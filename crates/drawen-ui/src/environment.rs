@@ -1,4 +1,4 @@
-use std::{cell::RefCell, collections::HashMap};
+use std::{cell::RefCell, collections::HashMap, sync::Arc};
 
 use drawen_render::{DEFAULT_DPI, Font, FontdueTextShaper, TextShaper};
 
@@ -20,7 +20,7 @@ const STYLE_CACHE_CAPACITY: usize = 1024;
 pub struct UiEnvironment {
     theme: Box<dyn Theme>,
     stylesheet: Option<StyleSheet>,
-    style_cache: RefCell<HashMap<StyleTarget, DssStyle>>,
+    style_cache: RefCell<HashMap<StyleTarget, Arc<DssStyle>>>,
     scale_factor: f32,
     logical_dpi: f32,
     application_font: Option<Font>,
@@ -89,31 +89,34 @@ impl UiEnvironment {
     /// Resolves the cascade for `target`.
     ///
     /// Results are cached because the runtime asks for the same control style
-    /// repeatedly while laying out and painting. The memo is bounded: once it
-    /// holds 1024 targets it restarts, keeping memory flat for applications
-    /// that churn through widget ids. Custom widgets and tooling can use this
-    /// method to resolve styles with exactly the same contract as standard
-    /// widgets.
+    /// repeatedly while laying out and painting. The resolved style is shared
+    /// behind [`Arc`], so a cache hit hands out a reference-counted handle
+    /// without copying the style's optional vectors and borders. The memo is
+    /// bounded: once it holds 1024 targets it restarts, keeping memory flat
+    /// for applications that churn through widget ids. Custom widgets and
+    /// tooling can use this method to resolve styles with exactly the same
+    /// contract as standard widgets.
     #[must_use]
-    pub fn style_for(&self, target: &StyleTarget) -> DssStyle {
+    pub fn style_for(&self, target: &StyleTarget) -> Arc<DssStyle> {
         if let Some(style) = self.style_cache.borrow().get(target) {
-            return style.clone();
+            return Arc::clone(style);
         }
-        let style = self
-            .stylesheet
-            .as_ref()
-            .map_or_else(DssStyle::default, |stylesheet| stylesheet.resolve(target));
+        let style = Arc::new(
+            self.stylesheet
+                .as_ref()
+                .map_or_else(DssStyle::default, |stylesheet| stylesheet.resolve(target)),
+        );
         let mut cache = self.style_cache.borrow_mut();
         if cache.len() >= STYLE_CACHE_CAPACITY {
             cache.clear();
         }
-        cache.insert(target.clone(), style.clone());
+        cache.insert(target.clone(), Arc::clone(&style));
         style
     }
 
     /// Resolves the `:root` style used as the inheritance root.
     #[must_use]
-    pub fn root_style(&self) -> DssStyle {
+    pub fn root_style(&self) -> Arc<DssStyle> {
         self.style_for(&StyleTarget::root())
     }
 
@@ -308,6 +311,17 @@ mod tests {
             let _ = environment.style_for(&target);
         }
         assert!(environment.style_cache.borrow().len() <= STYLE_CACHE_CAPACITY);
+    }
+
+    #[test]
+    fn style_cache_hits_share_one_resolved_style() {
+        let environment =
+            UiEnvironment::from_dss(LightTheme, "button { background: #445566; }")
+                .expect("valid DSS");
+        let target = StyleTarget::new("button");
+        let first = environment.style_for(&target);
+        let second = environment.style_for(&target);
+        assert!(std::sync::Arc::ptr_eq(&first, &second));
     }
 
     #[test]

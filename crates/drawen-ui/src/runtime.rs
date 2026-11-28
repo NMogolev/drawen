@@ -5,6 +5,7 @@ use std::{
     fmt,
     panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
     rc::Rc,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -221,12 +222,13 @@ impl LayoutContext<'_> {
     ///
     /// The value includes inherited `color`, `font-size`, and `accent-color`.
     /// It is sparse; widgets should use their semantic theme for missing
-    /// values.
+    /// values. The style is shared behind [`Arc`], so asking for it on every
+    /// layout pass does not copy the resolved values.
     #[must_use]
-    pub fn style(&self) -> DssStyle {
+    pub fn style(&self) -> Arc<DssStyle> {
         self.runtime
             .node(self.parent)
-            .map_or_else(DssStyle::default, |node| node.style.clone())
+            .map_or_else(Arc::default, |node| Arc::clone(&node.style))
     }
 
     /// Returns the number of direct children owned by the runtime.
@@ -501,7 +503,7 @@ struct Node {
     accepts_focus: bool,
     tab_index: Option<i32>,
     style_target: StyleTarget,
-    style: DssStyle,
+    style: Arc<DssStyle>,
     transition: NodeTransition,
     overlay: Option<OverlayRecord>,
 }
@@ -1295,10 +1297,11 @@ impl UiRuntime {
     ///
     /// The style is refreshed before each layout pass and before each paint
     /// pass, so it reflects the node's current type/id/class metadata and the
-    /// runtime-owned `:hover` and `:focus` states.
+    /// runtime-owned `:hover` and `:focus` states. The value is shared behind
+    /// [`Arc`] with the retained node.
     #[must_use]
-    pub fn computed_style(&self, node: WidgetId) -> Option<DssStyle> {
-        self.node(node).map(|node| node.style.clone())
+    pub fn computed_style(&self, node: WidgetId) -> Option<Arc<DssStyle>> {
+        self.node(node).map(|node| Arc::clone(&node.style))
     }
 
     /// Returns the style target most recently resolved for a live node.
@@ -2057,18 +2060,29 @@ impl UiRuntime {
         if let Some(parent_target) = parent_target {
             target = target.with_parent(parent_target);
         }
-        let mut style = self.environment.style_for(&target);
-        style.inherit_from(inherited);
+        let style = Self::inherit_style(self.environment.style_for(&target), inherited);
         let children = self
             .node(id)
             .map_or_else(Vec::new, |node| node.children.clone());
         if let Some(node) = self.node_mut(id) {
             node.style_target = target.clone();
-            node.style = style.clone();
+            node.style = Arc::clone(&style);
         }
         for child in children {
             self.compute_style_node(child, &style, Some(&target));
         }
+    }
+
+    /// Applies inheritance to a resolved cascade without copying when the
+    /// parent has nothing left to contribute, so siblings that resolve the
+    /// same rule share one style allocation.
+    fn inherit_style(resolved: Arc<DssStyle>, inherited: &DssStyle) -> Arc<DssStyle> {
+        if !resolved.needs_inheritance(inherited) {
+            return resolved;
+        }
+        let mut style = (*resolved).clone();
+        style.inherit_from(inherited);
+        Arc::new(style)
     }
 
     fn style_target_for(&self, id: WidgetId) -> StyleTarget {
@@ -2996,7 +3010,7 @@ impl UiRuntime {
             accepts_focus: false,
             tab_index: None,
             style_target: StyleTarget::empty(),
-            style: DssStyle::default(),
+            style: Arc::default(),
             transition: NodeTransition::default(),
             overlay: None,
         };
@@ -3154,6 +3168,7 @@ mod tests {
     use std::{
         cell::{Cell, RefCell},
         rc::Rc,
+        sync::Arc,
         time::Duration,
     };
 
@@ -3165,8 +3180,8 @@ mod tests {
 
     use crate::{
         ChildLayout, DismissPolicy, EventContext, EventPhase, EventStatus, LayoutContext,
-        LayoutResult, LightTheme, Property, Row, Theme, UiEnvironment, UiRuntime, UiRuntimeError,
-        Widget, event,
+        LayoutResult, LightTheme, Property, Row, StyleTarget, Theme, UiEnvironment, UiRuntime,
+        UiRuntimeError, Widget, event,
     };
 
     type EventRecord = (&'static str, EventPhase, Point);
@@ -3178,6 +3193,41 @@ mod tests {
         events: Events,
         capture_on_down: bool,
         focus_on_down: bool,
+    }
+
+    struct TypedRecorder;
+
+    impl Widget for TypedRecorder {
+        fn layout(&mut self, _: &mut LayoutContext<'_>, constraints: Constraints) -> LayoutResult {
+            LayoutResult::new(constraints.constrain(Size::ZERO))
+        }
+
+        fn style_target(&self) -> StyleTarget {
+            StyleTarget::new("button")
+        }
+    }
+
+    #[test]
+    fn node_styles_share_the_environment_cache_allocation() {
+        let environment =
+            UiEnvironment::from_dss(LightTheme, "button { color: #010203; }").expect("valid DSS");
+        let mut runtime = UiRuntime::with_environment(Row::new(), environment);
+        let button = runtime
+            .append_child(runtime.root(), TypedRecorder)
+            .expect("root exists");
+        runtime
+            .layout(Constraints::UNBOUNDED)
+            .expect("layout succeeds");
+
+        let target = runtime
+            .style_target(button)
+            .expect("button is live")
+            .clone();
+        let resolved = runtime.environment.style_for(&target);
+        let node_style = runtime.computed_style(button).expect("button is live");
+        // The rule defines every inheritable value the root could contribute,
+        // so the node keeps the cached Arc instead of copying the style.
+        assert!(Arc::ptr_eq(&resolved, &node_style));
     }
 
     struct EnvironmentRecorder {

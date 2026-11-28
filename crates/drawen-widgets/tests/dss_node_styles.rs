@@ -112,7 +112,7 @@ fn id_and_class_rules_apply_through_styled() {
     assert_eq!(style.corner_radius, Some(7.0));
     assert_eq!(style.foreground, Some(Color::rgba8(0, 0, 255, 255)));
     assert_eq!(
-        runtime.computed_style(plain).expect("plain button is live"),
+        *runtime.computed_style(plain).expect("plain button is live"),
         drawen_ui::DssStyle::default()
     );
     let stack = StyleTarget::new("stack");

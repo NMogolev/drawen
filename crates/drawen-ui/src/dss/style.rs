@@ -100,6 +100,19 @@ impl DssStyle {
         }
     }
 
+    /// Returns whether [`Self::inherit_from`] would copy a value from `parent`.
+    ///
+    /// Shared styles use this to skip the copy entirely when inheritance is a
+    /// no-op, keeping the resolved cascade behind one `Arc`.
+    pub(crate) fn needs_inheritance(&self, parent: &Self) -> bool {
+        (self.foreground.is_none() && parent.foreground.is_some())
+            || (self.font_families.is_none() && parent.font_families.is_some())
+            || (self.font_size.is_none() && parent.font_size.is_some())
+            || (self.font_weight.is_none() && parent.font_weight.is_some())
+            || (self.font_style.is_none() && parent.font_style.is_some())
+            || (self.accent.is_none() && parent.accent.is_some())
+    }
+
     /// Fills inheritable properties that this style does not define.
     ///
     /// `color`, `font-family`, `font-size`, `font-weight`, `font-style`, and
