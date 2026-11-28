@@ -360,7 +360,7 @@ pub struct VirtualList<D> {
     visible: Vec<VisibleRow>,
     cache: HashMap<u64, RowVisual>,
     selection: SelectionModel,
-    selection_changed: Signal<Vec<usize>>,
+    selection_changed: Signal<BTreeSet<usize>>,
     activated: Signal<usize>,
     keyboard_focus: bool,
     dragging: bool,
@@ -467,9 +467,13 @@ impl<D: VirtualDataSource> VirtualList<D> {
         &mut self.selection
     }
 
-    /// Emits the sorted selected row indices whenever selection changes.
+    /// Emits the selected row set whenever selection changes.
+    ///
+    /// The signal borrows the live sorted set, so announcing even a million
+    /// selected rows never copies them. Clone the set inside the listener to
+    /// retain it beyond the callback.
     #[must_use]
-    pub fn selection_changed(&self) -> Signal<Vec<usize>> {
+    pub fn selection_changed(&self) -> Signal<BTreeSet<usize>> {
         self.selection_changed.clone()
     }
 
@@ -628,14 +632,7 @@ impl<D: VirtualDataSource> VirtualList<D> {
     }
 
     fn announce_selection(&self) {
-        self.selection_changed.emit(
-            &self
-                .selection
-                .selected()
-                .iter()
-                .copied()
-                .collect::<Vec<_>>(),
-        );
+        self.selection_changed.emit(self.selection.selected());
     }
 
     fn set_selection(&mut self, context: &mut EventContext<'_>, changed: bool) {
@@ -1068,7 +1065,7 @@ pub struct VirtualTable<D> {
     cache: HashMap<u64, TableVisual>,
     selection: SelectionModel,
     focused_column: usize,
-    selection_changed: Signal<Vec<usize>>,
+    selection_changed: Signal<BTreeSet<usize>>,
     activated: Signal<(usize, usize)>,
     keyboard_focus: bool,
 }
@@ -1173,9 +1170,13 @@ impl<D: VirtualTableSource> VirtualTable<D> {
         &mut self.selection
     }
 
-    /// Emits sorted selected row indices whenever selection changes.
+    /// Emits the selected row set whenever selection changes.
+    ///
+    /// The signal borrows the live sorted set, so announcing even a million
+    /// selected rows never copies them. Clone the set inside the listener to
+    /// retain it beyond the callback.
     #[must_use]
-    pub fn selection_changed(&self) -> Signal<Vec<usize>> {
+    pub fn selection_changed(&self) -> Signal<BTreeSet<usize>> {
         self.selection_changed.clone()
     }
 
@@ -1233,14 +1234,7 @@ impl<D: VirtualTableSource> VirtualTable<D> {
     }
 
     fn announce_selection(&self) {
-        self.selection_changed.emit(
-            &self
-                .selection
-                .selected()
-                .iter()
-                .copied()
-                .collect::<Vec<_>>(),
-        );
+        self.selection_changed.emit(self.selection.selected());
     }
 
     fn row_at(&self, position: Point) -> Option<usize> {
@@ -1847,7 +1841,41 @@ mod tests {
             .layout(viewport(200.0, 100.0))
             .expect("layout succeeds");
 
-        assert_eq!(*observed.borrow(), vec![vec![0], vec![1]]);
+        assert_eq!(
+            *observed.borrow(),
+            vec![BTreeSet::from([0]), BTreeSet::from([1])]
+        );
+        drop(subscription);
+        drop(selection);
+    }
+
+    #[test]
+    fn select_all_announces_the_live_selection_without_copying_it() {
+        let mut list = VirtualList::new(Rows(1_000_000), 20.0);
+        list.selection_mut().set_mode(SelectionMode::Multiple);
+        let selection = list.selection_changed();
+        let observed = Rc::new(RefCell::new(Vec::new()));
+        let subscription = selection.subscribe({
+            let observed = Rc::clone(&observed);
+            move |rows| observed.borrow_mut().push(rows.len())
+        });
+        let mut runtime = UiRuntime::new(list);
+        runtime
+            .layout(viewport(200.0, 100.0))
+            .expect("layout succeeds");
+        let _ = runtime.dispatch_event(&pointer_down(10.0, 10.0));
+        runtime
+            .layout(viewport(200.0, 100.0))
+            .expect("layout succeeds");
+        let select_all = InputEvent::KeyDown(drawen_core::KeyEvent {
+            key: Key::Character("a".to_owned()),
+            code: KeyCode::Unidentified,
+            repeat: false,
+            modifiers: Modifiers::CONTROL,
+        });
+        assert!(runtime.dispatch_event(&select_all).is_handled());
+
+        assert_eq!(*observed.borrow(), vec![1, 1_000_000]);
         drop(subscription);
         drop(selection);
     }
@@ -2039,7 +2067,8 @@ mod tests {
             .last()
             .cloned()
             .expect("a row was selected");
-        let key_before = data.row_key(before[0]);
+        let first_before = *before.iter().next().expect("one selected row");
+        let key_before = data.row_key(first_before);
 
         // Prepend older history above the viewport and anchor the position.
         let older: Vec<(u64, String)> = (200..206).map(|key| (key, format!("Old {key}"))).collect();
@@ -2065,7 +2094,7 @@ mod tests {
             .expect("a row was activated");
         assert_eq!(
             after,
-            before[0] + 6,
+            first_before + 6,
             "indices shift with the prepended rows"
         );
         assert_eq!(
