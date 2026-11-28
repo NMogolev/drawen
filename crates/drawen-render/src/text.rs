@@ -1523,7 +1523,9 @@ mod tests {
 
     use drawen_core::Color;
 
-    use super::{FontdueTextShaper, GlyphRun, TEXT_LAYOUT_CACHE_BYTE_BUDGET, TextLayout, TextStyle};
+    use super::{
+        FontdueTextShaper, GlyphRun, TEXT_LAYOUT_CACHE_BYTE_BUDGET, TextLayout, TextStyle,
+    };
     use crate::font::{Font, FontFace, FontStyle, FontWeight};
 
     #[test]
