@@ -23,11 +23,22 @@ use drawen_render::{DisplayCommand, DisplayList, FrameDamage, RasterImage, TextL
 /// a separate dependency whose version might not match.
 pub use wgpu;
 
-// The glyph atlas starts small and doubles only when a frame's text no longer
+// The text atlas starts small and doubles only when a frame's text no longer
 // fits, so a simple window never pays for a full 2048×2048 (16 MiB) allocation.
-// It never shrinks: recreating the texture on every quiet frame would churn.
+// Placements persist across frames: unchanged text keeps its pixels resident
+// and is never re-uploaded, and cold placements are evicted least-recently-used
+// first. It never shrinks: recreating the texture on every quiet frame would
+// churn.
 const TEXT_ATLAS_INITIAL_SIZE: u32 = 512;
 const TEXT_ATLAS_MAX_SIZE: u32 = 2048;
+// Soft cap on live atlas placements. Tiny labels could otherwise pack tens of
+// thousands of entries into a 2048² atlas; beyond the cap, cold placements are
+// evicted even while space remains.
+const TEXT_ATLAS_MAX_ENTRIES: usize = 4096;
+// Cap on the free-rectangle list rebuilt from evictions. Overflow discards the
+// smallest holes; a frame that then cannot fit compacts the atlas once instead
+// of failing, so fragmentation can never wedge the renderer permanently.
+const TEXT_ATLAS_FREE_RECT_LIMIT: usize = 512;
 const RASTER_IMAGE_CACHE_BYTES: usize = 64 * 1024 * 1024;
 // Evicted image textures wait here for reuse instead of being destroyed and
 // reallocated, which keeps dynamic content (3D views, video) from churning
@@ -396,6 +407,14 @@ pub struct GpuCacheStats {
     pub oversized_image_bytes: usize,
     /// Current edge length of the square glyph atlas in pixels.
     pub text_atlas_size: u32,
+    /// Number of text bitmaps currently placed in the GPU atlas.
+    pub text_atlas_entries: usize,
+    /// Cumulative bitmap uploads into the atlas texture.
+    pub text_atlas_uploads: u64,
+    /// Atlas placements reused across frames without re-uploading pixels.
+    pub text_atlas_hits: u64,
+    /// Placements evicted to make room for new text.
+    pub text_atlas_evictions: u64,
 }
 
 /// A `wgpu` display-list renderer attached to one native surface.
@@ -409,9 +428,9 @@ pub struct GpuRenderer {
     image_pipeline: wgpu::RenderPipeline,
     texture_pipeline: wgpu::RenderPipeline,
     texture_bind_group_layout: wgpu::BindGroupLayout,
-    text_atlas: wgpu::Texture,
+    text_atlas_texture: wgpu::Texture,
     text_atlas_bind_group: wgpu::BindGroup,
-    text_atlas_size: u32,
+    text_atlas: TextAtlas,
     external_textures: HashMap<TextureId, ExternalTexture>,
     raster_images: RasterImageCache,
     // Larger than the LRU budget but still worth retaining: a 4K video frame
@@ -547,7 +566,7 @@ impl GpuRenderer {
             config.format,
             &texture_bind_group_layout,
         );
-        let (text_atlas, text_atlas_bind_group) =
+        let (text_atlas_texture, text_atlas_bind_group) =
             create_text_atlas(&device, &texture_bind_group_layout, TEXT_ATLAS_INITIAL_SIZE);
 
         Ok(Self {
@@ -560,9 +579,9 @@ impl GpuRenderer {
             image_pipeline,
             texture_pipeline,
             texture_bind_group_layout,
-            text_atlas,
+            text_atlas_texture,
             text_atlas_bind_group,
-            text_atlas_size: TEXT_ATLAS_INITIAL_SIZE,
+            text_atlas: TextAtlas::new(TEXT_ATLAS_INITIAL_SIZE),
             external_textures: HashMap::new(),
             raster_images: RasterImageCache::default(),
             oversized_image: None,
@@ -692,7 +711,11 @@ impl GpuRenderer {
                 .oversized_image
                 .as_ref()
                 .map_or(0, |cached| cached.image.pixels().len()),
-            text_atlas_size: self.text_atlas_size,
+            text_atlas_size: self.text_atlas.size,
+            text_atlas_entries: self.text_atlas.entries.len(),
+            text_atlas_uploads: self.text_atlas.uploads,
+            text_atlas_hits: self.text_atlas.hits,
+            text_atlas_evictions: self.text_atlas.evictions,
         }
     }
 
@@ -1283,99 +1306,92 @@ impl GpuRenderer {
     }
 
     fn create_text_batch(&mut self, texts: &[PreparedText]) -> Result<TextBatch, GpuRendererError> {
-        // Find the smallest atlas that fits this frame, doubling from the
-        // current size so quiet frames keep their small allocation.
-        let mut atlas_size = self.text_atlas_size;
-        let placements = loop {
-            if let Some(placements) = plan_text_placements(texts, atlas_size) {
-                break placements;
+        // Placements persist across frames, so a quiet frame uploads nothing:
+        // every bitmap keeps the atlas rectangle it was first written to. Only
+        // new keys cost a `write_texture`, and cold placements are evicted to
+        // make room before the atlas grows.
+        let mut compacted = false;
+        'frame: loop {
+            self.text_atlas.begin_frame();
+            let mut batch = TextBatch::default();
+            let atlas_extent = u32_to_f32(self.text_atlas.size);
+            for text in texts {
+                let Some((x, y, upload)) = self.text_atlas.place(text.key, text.width, text.height)
+                else {
+                    if self.text_atlas.size < TEXT_ATLAS_MAX_SIZE {
+                        self.grow_text_atlas();
+                        continue 'frame;
+                    }
+                    if !compacted && self.text_atlas.can_compact() {
+                        // Fragmentation, not genuine overflow: drop every
+                        // placement and re-upload this frame from scratch once.
+                        compacted = true;
+                        self.text_atlas.reset(self.text_atlas.size);
+                        continue 'frame;
+                    }
+                    return Err(GpuRendererError::TextAtlasFull);
+                };
+                if upload {
+                    self.queue.write_texture(
+                        wgpu::TexelCopyTextureInfo {
+                            texture: &self.text_atlas_texture,
+                            mip_level: 0,
+                            origin: wgpu::Origin3d { x, y, z: 0 },
+                            aspect: wgpu::TextureAspect::All,
+                        },
+                        &text.pixels,
+                        wgpu::TexelCopyBufferLayout {
+                            offset: 0,
+                            bytes_per_row: Some(text.width * 4),
+                            rows_per_image: Some(text.height),
+                        },
+                        wgpu::Extent3d {
+                            width: text.width,
+                            height: text.height,
+                            depth_or_array_layers: 1,
+                        },
+                    );
+                }
+                let start = u32::try_from(batch.vertices.len())
+                    .map_err(|_| GpuRendererError::NonFiniteGeometry)?;
+                let u0 = u32_to_f32(x) / atlas_extent;
+                let v0 = u32_to_f32(y) / atlas_extent;
+                let u1 = u32_to_f32(x + text.width) / atlas_extent;
+                let v1 = u32_to_f32(y + text.height) / atlas_extent;
+                for (vertex, uv) in text.vertices.iter().zip([
+                    [u0, v0],
+                    [u1, v0],
+                    [u0, v1],
+                    [u0, v1],
+                    [u1, v0],
+                    [u1, v1],
+                ]) {
+                    batch.vertices.push(TextVertex {
+                        position: vertex.position,
+                        uv,
+                    });
+                }
+                let draw_index =
+                    batch.push_draw(start..start + 6, text.scissor, text.merge_with_previous);
+                batch.text_draws.push(draw_index);
             }
-            if atlas_size >= TEXT_ATLAS_MAX_SIZE {
-                return Err(GpuRendererError::TextAtlasFull);
-            }
-            atlas_size *= 2;
-        };
-        if atlas_size > self.text_atlas_size {
-            let (texture, bind_group) =
-                create_text_atlas(&self.device, &self.texture_bind_group_layout, atlas_size);
-            self.text_atlas = texture;
-            self.text_atlas_bind_group = bind_group;
-            self.text_atlas_size = atlas_size;
+            return Ok(batch);
         }
-        let mut batch = TextBatch::default();
-        let atlas_extent = u32_to_f32(atlas_size);
-        for (text, &(x, y)) in texts.iter().zip(&placements) {
-            self.queue.write_texture(
-                wgpu::TexelCopyTextureInfo {
-                    texture: &self.text_atlas,
-                    mip_level: 0,
-                    origin: wgpu::Origin3d { x, y, z: 0 },
-                    aspect: wgpu::TextureAspect::All,
-                },
-                &text.pixels,
-                wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(text.width * 4),
-                    rows_per_image: Some(text.height),
-                },
-                wgpu::Extent3d {
-                    width: text.width,
-                    height: text.height,
-                    depth_or_array_layers: 1,
-                },
-            );
-            let start = u32::try_from(batch.vertices.len())
-                .map_err(|_| GpuRendererError::NonFiniteGeometry)?;
-            let u0 = u32_to_f32(x) / atlas_extent;
-            let v0 = u32_to_f32(y) / atlas_extent;
-            let u1 = u32_to_f32(x + text.width) / atlas_extent;
-            let v1 = u32_to_f32(y + text.height) / atlas_extent;
-            for (vertex, uv) in text.vertices.iter().zip([
-                [u0, v0],
-                [u1, v0],
-                [u0, v1],
-                [u0, v1],
-                [u1, v0],
-                [u1, v1],
-            ]) {
-                batch.vertices.push(TextVertex {
-                    position: vertex.position,
-                    uv,
-                });
-            }
-            let draw_index =
-                batch.push_draw(start..start + 6, text.scissor, text.merge_with_previous);
-            batch.text_draws.push(draw_index);
-        }
-        Ok(batch)
     }
-}
 
-/// Shelf-packs text bitmaps into a square atlas of `atlas_size` pixels.
-///
-/// Returns each bitmap's top-left corner in packing order, or `None` when the
-/// frame does not fit. Pure planning lets the renderer size the atlas before
-/// allocating or uploading anything.
-fn plan_text_placements(texts: &[PreparedText], atlas_size: u32) -> Option<Vec<(u32, u32)>> {
-    let mut placements = Vec::with_capacity(texts.len());
-    let (mut cursor_x, mut cursor_y, mut row_height): (u32, u32, u32) = (0, 0, 0);
-    for text in texts {
-        if text.width > atlas_size || text.height > atlas_size {
-            return None;
-        }
-        if cursor_x + text.width > atlas_size {
-            cursor_x = 0;
-            cursor_y = cursor_y.saturating_add(row_height);
-            row_height = 0;
-        }
-        if cursor_y + text.height > atlas_size {
-            return None;
-        }
-        placements.push((cursor_x, cursor_y));
-        cursor_x += text.width;
-        row_height = row_height.max(text.height);
+    /// Doubles the atlas texture and restarts placement bookkeeping.
+    ///
+    /// Every existing placement is invalidated, so the caller re-places and
+    /// re-uploads the whole frame. Growth happens at most twice over a
+    /// renderer's lifetime, making this churn negligible.
+    fn grow_text_atlas(&mut self) {
+        let size = self.text_atlas.size * 2;
+        let (texture, bind_group) =
+            create_text_atlas(&self.device, &self.texture_bind_group_layout, size);
+        self.text_atlas_texture = texture;
+        self.text_atlas_bind_group = bind_group;
+        self.text_atlas.reset(size);
     }
-    Some(placements)
 }
 
 /// Result of attempting to present a frame.
@@ -1437,6 +1453,9 @@ struct ShapeDraw {
 }
 
 struct PreparedText {
+    /// Layout identity, color, and scale — the atlas placement key. Equal
+    /// keys mean identical pixels, so an atlas hit never re-uploads.
+    key: TextBitmapKey,
     width: u32,
     height: u32,
     pixels: Arc<[u8]>,
@@ -1798,6 +1817,302 @@ impl TextBitmapCache {
     }
 }
 
+/// One resident bitmap placement in the GPU text atlas.
+#[derive(Clone, Copy)]
+struct AtlasPlacement {
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+    last_used: u64,
+    /// Frame generation that last drew this placement. Entries used by the
+    /// current frame must never be evicted: a later text would overwrite
+    /// pixels an earlier draw in the same frame still samples.
+    frame: u64,
+}
+
+/// A rectangle of atlas space released by an evicted placement.
+#[derive(Clone, Copy)]
+struct AtlasRect {
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+}
+
+/// Persistent placement bookkeeping for the GPU text atlas.
+///
+/// A bitmap's key is its layout identity, color, and scale, which together
+/// determine its pixels exactly. A hit therefore reuses the resident pixels
+/// without any upload; only first-time keys are written to the texture. New
+/// bitmaps take space from evicted rectangles first, then from a shelf cursor,
+/// and cold placements are evicted least-recently-used first when neither
+/// fits. The renderer grows or compacts the atlas when eviction cannot help.
+struct TextAtlas {
+    size: u32,
+    entries: HashMap<TextBitmapKey, AtlasPlacement>,
+    recency: BTreeSet<(u64, TextBitmapKey)>,
+    next_access: u64,
+    frame: u64,
+    cursor_x: u32,
+    cursor_y: u32,
+    row_height: u32,
+    free: Vec<AtlasRect>,
+    uploads: u64,
+    hits: u64,
+    evictions: u64,
+}
+
+impl TextAtlas {
+    fn new(size: u32) -> Self {
+        Self {
+            size,
+            entries: HashMap::new(),
+            recency: BTreeSet::new(),
+            next_access: 0,
+            frame: 0,
+            cursor_x: 0,
+            cursor_y: 0,
+            row_height: 0,
+            free: Vec::new(),
+            uploads: 0,
+            hits: 0,
+            evictions: 0,
+        }
+    }
+
+    /// Starts a new frame; placements touched from now on are eviction-proof.
+    fn begin_frame(&mut self) {
+        self.frame = self.frame.wrapping_add(1);
+    }
+
+    /// Drops every placement and restarts the allocator at `size`.
+    ///
+    /// Cumulative statistics survive so profiling sees the whole session.
+    fn reset(&mut self, size: u32) {
+        self.size = size;
+        self.entries.clear();
+        self.recency.clear();
+        self.cursor_x = 0;
+        self.cursor_y = 0;
+        self.row_height = 0;
+        self.free.clear();
+    }
+
+    /// Returns whether a compaction could reclaim space beyond this frame.
+    fn can_compact(&self) -> bool {
+        !self.free.is_empty()
+            || self
+                .entries
+                .values()
+                .any(|placement| placement.frame != self.frame)
+    }
+
+    /// Places `key`, returning its corner and whether pixels must be uploaded.
+    ///
+    /// `None` means the bitmap cannot fit even after evicting every cold
+    /// placement; the caller grows or compacts the atlas, or fails the frame.
+    fn place(&mut self, key: TextBitmapKey, width: u32, height: u32) -> Option<(u32, u32, bool)> {
+        if width == 0 || height == 0 || width > self.size || height > self.size {
+            return None;
+        }
+        if let Some(&placement) = self.entries.get(&key) {
+            self.recency.remove(&(placement.last_used, key));
+            let access = self.record_access();
+            let entry = self
+                .entries
+                .get_mut(&key)
+                .expect("atlas entry exists until its recency is updated");
+            entry.last_used = access;
+            entry.frame = self.frame;
+            self.recency.insert((access, key));
+            self.hits += 1;
+            return Some((placement.x, placement.y, false));
+        }
+        let mut spot = self.allocate(width, height);
+        while spot.is_none() {
+            if !self.evict_coldest() {
+                return None;
+            }
+            spot = self.allocate(width, height);
+        }
+        let (x, y) = spot?;
+        let access = self.record_access();
+        self.recency.insert((access, key));
+        self.entries.insert(
+            key,
+            AtlasPlacement {
+                x,
+                y,
+                width,
+                height,
+                last_used: access,
+                frame: self.frame,
+            },
+        );
+        self.uploads += 1;
+        while self.entries.len() > TEXT_ATLAS_MAX_ENTRIES && self.evict_coldest() {}
+        Some((x, y, true))
+    }
+
+    /// Takes a rectangle from the evicted-space list, then from the shelf.
+    fn allocate(&mut self, width: u32, height: u32) -> Option<(u32, u32)> {
+        if let Some(index) = self
+            .free
+            .iter()
+            .position(|rect| rect.width >= width && rect.height >= height)
+        {
+            let rect = self.free.remove(index);
+            // Guillotine split: the right strip keeps the requested height,
+            // the bottom strip keeps the full width.
+            if rect.width > width {
+                self.push_free(AtlasRect {
+                    x: rect.x + width,
+                    y: rect.y,
+                    width: rect.width - width,
+                    height,
+                });
+            }
+            if rect.height > height {
+                self.push_free(AtlasRect {
+                    x: rect.x,
+                    y: rect.y + height,
+                    width: rect.width,
+                    height: rect.height - height,
+                });
+            }
+            return Some((rect.x, rect.y));
+        }
+        if self.cursor_x + width > self.size {
+            self.cursor_x = 0;
+            self.cursor_y = self.cursor_y.saturating_add(self.row_height);
+            self.row_height = 0;
+        }
+        if self.cursor_y + height > self.size {
+            return None;
+        }
+        let spot = (self.cursor_x, self.cursor_y);
+        self.cursor_x += width;
+        self.row_height = self.row_height.max(height);
+        Some(spot)
+    }
+
+    /// Returns one evicted rectangle to the allocator, bounding the list.
+    ///
+    /// Adjacent holes are merged so evicting a run of neighbours can satisfy
+    /// a larger bitmap than any single placement could.
+    fn push_free(&mut self, mut rect: AtlasRect) {
+        loop {
+            let mut merged = false;
+            let mut index = 0;
+            while index < self.free.len() {
+                if let Some(combined) = merge_adjacent(rect, self.free[index]) {
+                    rect = combined;
+                    self.free.remove(index);
+                    merged = true;
+                } else {
+                    index += 1;
+                }
+            }
+            if !merged {
+                break;
+            }
+        }
+        while self.free.len() >= TEXT_ATLAS_FREE_RECT_LIMIT {
+            // Discard the smallest hole instead of growing without limit; the
+            // lost space is reclaimed wholesale by the next growth or
+            // compaction.
+            let smallest = self
+                .free
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, hole)| u64::from(hole.width) * u64::from(hole.height))
+                .map(|(index, _)| index)
+                .expect("free list is not empty");
+            if u64::from(self.free[smallest].width) * u64::from(self.free[smallest].height)
+                < u64::from(rect.width) * u64::from(rect.height)
+            {
+                self.free.remove(smallest);
+            } else {
+                return;
+            }
+        }
+        self.free.push(rect);
+    }
+
+    /// Evicts the least recently used placement not drawn this frame.
+    fn evict_coldest(&mut self) -> bool {
+        let victim = self
+            .recency
+            .iter()
+            .find(|&&(_, key)| {
+                self.entries
+                    .get(&key)
+                    .is_some_and(|placement| placement.frame != self.frame)
+            })
+            .copied();
+        let Some((last_used, key)) = victim else {
+            return false;
+        };
+        self.recency.remove(&(last_used, key));
+        let placement = self
+            .entries
+            .remove(&key)
+            .expect("recency index references an atlas entry");
+        self.evictions += 1;
+        if self.entries.is_empty() {
+            // Nothing resident remains: the whole atlas is reusable, so the
+            // shelf restarts from the origin instead of stranding its tail.
+            self.cursor_x = 0;
+            self.cursor_y = 0;
+            self.row_height = 0;
+            self.free.clear();
+        } else {
+            self.push_free(AtlasRect {
+                x: placement.x,
+                y: placement.y,
+                width: placement.width,
+                height: placement.height,
+            });
+        }
+        true
+    }
+
+    fn record_access(&mut self) -> u64 {
+        self.next_access = self.next_access.wrapping_add(1);
+        self.next_access
+    }
+}
+
+/// Unions two free rectangles that share an edge and one dimension.
+fn merge_adjacent(a: AtlasRect, b: AtlasRect) -> Option<AtlasRect> {
+    if a.y == b.y
+        && a.height == b.height
+        && (a.x + a.width == b.x || b.x + b.width == a.x)
+    {
+        let x = a.x.min(b.x);
+        return Some(AtlasRect {
+            x,
+            y: a.y,
+            width: a.width + b.width,
+            height: a.height,
+        });
+    }
+    if a.x == b.x
+        && a.width == b.width
+        && (a.y + a.height == b.y || b.y + b.height == a.y)
+    {
+        let y = a.y.min(b.y);
+        return Some(AtlasRect {
+            x: a.x,
+            y,
+            width: a.width,
+            height: a.height + b.height,
+        });
+    }
+    None
+}
+
 #[derive(Default)]
 struct ImageBatch {
     vertices: Vec<TextVertex>,
@@ -2107,6 +2422,7 @@ impl PreparedFrame {
         let merge_with_previous =
             matches!(self.operations.last(), Some(PreparedOperation::Text(_)));
         self.texts.push(PreparedText {
+            key,
             width,
             height,
             pixels,
@@ -2827,9 +3143,9 @@ mod tests {
 
     use super::{
         CachedTextBitmap, DisplayList, IMAGE_SHADER, ImageBatch, PreparedFrame, PreparedOperation,
-        PreparedText, Scissor, TEXT_ATLAS_INITIAL_SIZE, TEXT_ATLAS_MAX_SIZE, TEXTURE_SHADER,
-        TextBatch, TextBitmapCache, TextVertex, TextureId, TexturePool, plan_text_placements,
-        raster_image_fits_device, restrict_to_damage, source_over_alpha, vertex_buffer_capacity,
+        Scissor, TEXT_ATLAS_INITIAL_SIZE, TEXT_ATLAS_MAX_SIZE, TEXTURE_SHADER, TextAtlas, TextBatch,
+        TextBitmapCache, TextBitmapKey, TextureId, TexturePool, raster_image_fits_device,
+        restrict_to_damage, source_over_alpha, vertex_buffer_capacity,
     };
 
     #[test]
@@ -2863,40 +3179,100 @@ mod tests {
         assert_eq!(pool.bytes(), 0);
     }
 
-    fn prepared_text(width: u32, height: u32) -> PreparedText {
-        let bytes = usize::try_from(width * height * 4).expect("small test bitmap");
-        PreparedText {
-            width,
-            height,
-            pixels: Arc::from(vec![0u8; bytes].as_slice()),
-            vertices: [TextVertex {
-                position: [0.0, 0.0],
-                uv: [0.0, 0.0],
-            }; 6],
-            scissor: Scissor::full(width, height),
-            merge_with_previous: false,
+    fn atlas_key(id: u64) -> TextBitmapKey {
+        (id, [0; 4], 0)
+    }
+
+    #[test]
+    fn atlas_reuses_resident_pixels_for_repeated_keys() {
+        let mut atlas = TextAtlas::new(TEXT_ATLAS_INITIAL_SIZE);
+        atlas.begin_frame();
+        let first = atlas.place(atlas_key(1), 100, 40).expect("bitmap fits");
+        assert_eq!(first, (0, 0, true));
+
+        atlas.begin_frame();
+        let second = atlas.place(atlas_key(1), 100, 40).expect("resident hit");
+        assert_eq!(second, (0, 0, false));
+        // The same key drawn twice in one frame also uploads only once.
+        let third = atlas.place(atlas_key(1), 100, 40).expect("same-frame hit");
+        assert_eq!(third, (0, 0, false));
+        assert_eq!(atlas.uploads, 1);
+        assert_eq!(atlas.hits, 2);
+        assert_eq!(atlas.evictions, 0);
+    }
+
+    #[test]
+    fn atlas_shelf_packs_distinct_bitmaps_without_overlap() {
+        let mut atlas = TextAtlas::new(TEXT_ATLAS_INITIAL_SIZE);
+        atlas.begin_frame();
+        let mut spots = Vec::new();
+        for id in 0..25 {
+            spots.push(atlas.place(atlas_key(id), 100, 100).expect("25 tiles fit 512"));
         }
-    }
-
-    #[test]
-    fn text_placements_fit_the_initial_atlas_for_small_frames() {
-        assert!(plan_text_placements(&[], TEXT_ATLAS_INITIAL_SIZE).is_some());
-        let texts: Vec<_> = (0..25).map(|_| prepared_text(100, 100)).collect();
-        let placements =
-            plan_text_placements(&texts, TEXT_ATLAS_INITIAL_SIZE).expect("25 tiles fit 512");
-        assert_eq!(placements.len(), 25);
-        assert_eq!(placements[0], (0, 0));
-        assert_eq!(placements[5], (0, 100));
-    }
-
-    #[test]
-    fn text_placements_report_when_a_larger_atlas_is_needed() {
-        let texts: Vec<_> = (0..26).map(|_| prepared_text(100, 100)).collect();
-        assert!(plan_text_placements(&texts, TEXT_ATLAS_INITIAL_SIZE).is_none());
-        assert!(plan_text_placements(&texts, TEXT_ATLAS_INITIAL_SIZE * 2).is_some());
+        assert_eq!(spots[0].0, 0);
+        assert_eq!(spots[0].1, 0);
+        assert_eq!(spots[5].0, 0);
+        assert_eq!(spots[5].1, 100);
+        assert!(spots.iter().all(|&(_, _, upload)| upload));
+        // Every placement is hot this frame, so a 26th tile cannot evict any
+        // of them and reports that the atlas must grow.
+        assert!(atlas.place(atlas_key(25), 100, 100).is_none());
         // A single bitmap wider than the maximum atlas can never fit.
-        let huge = [prepared_text(TEXT_ATLAS_MAX_SIZE + 1, 10)];
-        assert!(plan_text_placements(&huge, TEXT_ATLAS_MAX_SIZE).is_none());
+        let mut max = TextAtlas::new(TEXT_ATLAS_MAX_SIZE);
+        max.begin_frame();
+        assert!(max.place(atlas_key(0), TEXT_ATLAS_MAX_SIZE + 1, 10).is_none());
+    }
+
+    #[test]
+    fn atlas_evicts_cold_placements_to_fit_new_text() {
+        let mut atlas = TextAtlas::new(TEXT_ATLAS_INITIAL_SIZE);
+        atlas.begin_frame();
+        for id in 0..25 {
+            atlas.place(atlas_key(id), 100, 100).expect("tile fits");
+        }
+        atlas.begin_frame();
+        // A full-atlas bitmap needs every old placement gone; eviction must
+        // reclaim the whole shelf, not strand its consumed tail.
+        let spot = atlas
+            .place(atlas_key(100), TEXT_ATLAS_INITIAL_SIZE, TEXT_ATLAS_INITIAL_SIZE)
+            .expect("eviction makes room");
+        assert_eq!(spot, (0, 0, true));
+        assert_eq!(atlas.evictions, 25);
+        assert_eq!(atlas.entries.len(), 1);
+    }
+
+    #[test]
+    fn atlas_never_evicts_placements_drawn_this_frame() {
+        let mut atlas = TextAtlas::new(TEXT_ATLAS_INITIAL_SIZE);
+        atlas.begin_frame();
+        for id in 0..25 {
+            atlas.place(atlas_key(id), 100, 100).expect("tile fits");
+        }
+        // Overwriting a hot placement would corrupt a draw already recorded
+        // in this frame, so the atlas refuses instead of evicting it.
+        assert!(atlas.place(atlas_key(100), 200, 200).is_none());
+        assert_eq!(atlas.evictions, 0);
+        assert_eq!(atlas.entries.len(), 25);
+    }
+
+    #[test]
+    fn atlas_merges_adjacent_holes_for_larger_bitmaps() {
+        let mut atlas = TextAtlas::new(TEXT_ATLAS_INITIAL_SIZE);
+        atlas.begin_frame();
+        for id in 0..25 {
+            atlas.place(atlas_key(id), 100, 100).expect("tile fits");
+        }
+        atlas.begin_frame();
+        // Keep the last tile hot so the allocator cannot reset wholesale.
+        atlas.place(atlas_key(24), 100, 100).expect("tile stays hot");
+        // The two coldest neighbours are evicted and their holes merge into
+        // one 200×100 rectangle for the wider bitmap.
+        let spot = atlas
+            .place(atlas_key(25), 200, 100)
+            .expect("merged hole fits the wider bitmap");
+        assert_eq!(spot, (0, 0, true));
+        assert_eq!(atlas.evictions, 2);
+        assert_eq!(atlas.entries.len(), 24);
     }
 
     #[test]
