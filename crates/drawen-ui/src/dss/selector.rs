@@ -1,3 +1,8 @@
+use std::{
+    hash::{DefaultHasher, Hash, Hasher},
+    sync::Arc,
+};
+
 /// One compound in a DSS selector complex.
 ///
 /// A compound is the part between combinators, such as `button.primary` or
@@ -214,7 +219,7 @@ impl Selector {
         let Some(combinators) = self.combinators.get(..self.compounds.len() - 1) else {
             return false;
         };
-        let mut ancestors = target.ancestors().iter();
+        let mut ancestors = target.ancestors();
         for (index, combinator) in combinators.iter().enumerate().rev() {
             let compound = &rest[index];
             match combinator {
@@ -251,7 +256,12 @@ impl Selector {
 /// Applications will eventually assign this metadata to retained runtime
 /// nodes. It is public now so custom widgets and tools can resolve a
 /// [`StyleSheet`](super::StyleSheet) using the exact same matching contract.
-#[derive(Clone, Debug, Default, Eq, Hash, PartialEq)]
+///
+/// Ancestor chains are shared behind [`Arc`]: [`Self::with_parent`] links one
+/// new record onto the parent's chain in constant time, and cloning a target
+/// copies only its own metadata. Hashing uses a cumulative chain digest, so
+/// cache lookups do not walk the whole ancestry.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct StyleTarget {
     pub(super) is_root: bool,
     pub(super) type_name: Option<String>,
@@ -259,8 +269,106 @@ pub struct StyleTarget {
     pub(super) classes: Vec<String>,
     pub(super) states: Vec<PseudoClass>,
     pub(super) position: Option<ChildPosition>,
-    /// Nearest ancestor first.
-    pub(super) ancestors: Vec<StyleTarget>,
+    /// Nearest ancestor first, shared with every target built from the same
+    /// parent chain.
+    pub(super) ancestors: AncestorChain,
+}
+
+impl Eq for StyleTarget {}
+
+impl Hash for StyleTarget {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.is_root.hash(state);
+        self.type_name.hash(state);
+        self.id.hash(state);
+        self.classes.hash(state);
+        self.states.hash(state);
+        self.position.hash(state);
+        // The chain stores a cumulative digest computed link by link, so
+        // hashing a deep target stays O(1) instead of walking every ancestor.
+        self.ancestors.len.hash(state);
+        self.ancestors.hash.hash(state);
+    }
+}
+
+/// A persistent nearest-first ancestor chain shared between style targets.
+///
+/// Each link stores one shallow ancestor record and the rest of the chain.
+/// Siblings built with [`StyleTarget::with_parent`] share the same tail, so a
+/// tree of depth `d` stores `d` links instead of `d²` copied records.
+#[derive(Clone, Debug, Default)]
+pub(super) struct AncestorChain {
+    head: Option<Arc<AncestorLink>>,
+    len: usize,
+    /// Cumulative digest of every record in the chain, folded link by link.
+    hash: u64,
+}
+
+impl PartialEq for AncestorChain {
+    fn eq(&self, other: &Self) -> bool {
+        if self.len != other.len || self.hash != other.hash {
+            return false;
+        }
+        match (&self.head, &other.head) {
+            (None, None) => true,
+            (Some(left), Some(right)) if Arc::ptr_eq(left, right) => true,
+            (Some(_), Some(_)) => {
+                // Equal digests with distinct allocations: confirm record by
+                // record. Shared chains never reach this walk.
+                let mut left = self.head.as_deref();
+                let mut right = other.head.as_deref();
+                while let (Some(a), Some(b)) = (left, right) {
+                    if a.target != b.target {
+                        return false;
+                    }
+                    left = a.next.as_deref();
+                    right = b.next.as_deref();
+                }
+                left.is_none() && right.is_none()
+            }
+            _ => false,
+        }
+    }
+}
+
+impl Eq for AncestorChain {}
+
+/// One shallow ancestor record plus the shared remainder of the chain.
+#[derive(Debug)]
+struct AncestorLink {
+    target: StyleTarget,
+    next: Option<Arc<Self>>,
+}
+
+/// Nearest-first iterator over the shallow ancestor records of a target.
+///
+/// Returned by [`StyleTarget::ancestors`]; entries describe each ancestor
+/// itself and do not repeat their own ancestry.
+#[derive(Debug)]
+pub struct Ancestors<'a> {
+    next: Option<&'a AncestorLink>,
+    remaining: usize,
+}
+
+impl<'a> Iterator for Ancestors<'a> {
+    type Item = &'a StyleTarget;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let link = self.next?;
+        self.next = link.next.as_deref();
+        self.remaining -= 1;
+        Some(&link.target)
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (self.remaining, Some(self.remaining))
+    }
+}
+
+impl ExactSizeIterator for Ancestors<'_> {
+    fn len(&self) -> usize {
+        self.remaining
+    }
 }
 
 impl StyleTarget {
@@ -287,7 +395,11 @@ impl StyleTarget {
             classes: Vec::new(),
             states: Vec::new(),
             position: None,
-            ancestors: Vec::new(),
+            ancestors: AncestorChain {
+                head: None,
+                len: 0,
+                hash: 0,
+            },
         }
     }
 
@@ -331,10 +443,14 @@ impl StyleTarget {
     /// Returns the nearest-first ancestor metadata usable by combinators.
     ///
     /// Ancestor entries are shallow: they describe the ancestor itself and do
-    /// not repeat their own ancestry.
+    /// not repeat their own ancestry. The iterator walks the shared chain
+    /// without copying it.
     #[must_use]
-    pub fn ancestors(&self) -> &[Self] {
-        &self.ancestors
+    pub fn ancestors(&self) -> Ancestors<'_> {
+        Ancestors {
+            next: self.ancestors.head.as_deref(),
+            remaining: self.ancestors.len,
+        }
     }
 
     /// Replaces the target's type name.
@@ -354,7 +470,11 @@ impl StyleTarget {
             classes: Vec::new(),
             states: Vec::new(),
             position: None,
-            ancestors: Vec::new(),
+            ancestors: AncestorChain {
+                head: None,
+                len: 0,
+                hash: 0,
+            },
         }
     }
 
@@ -394,15 +514,27 @@ impl StyleTarget {
     /// Prepends `parent` to this target's ancestor chain.
     ///
     /// Retained runtimes call this while walking the tree so descendant and
-    /// child selectors can match. The parent's own ancestry is copied, and the
-    /// stored record is shallow, so chains grow linearly with tree depth.
+    /// child selectors can match. The parent's chain is shared behind [`Arc`]
+    /// and only one shallow record is added, so building a chain costs constant
+    /// time per level instead of copying the whole ancestry.
     #[must_use]
     pub fn with_parent(mut self, parent: &Self) -> Self {
         let mut record = parent.clone();
-        record.ancestors = Vec::new();
-        self.ancestors = Vec::with_capacity(parent.ancestors.len() + 1);
-        self.ancestors.push(record);
-        self.ancestors.extend(parent.ancestors.iter().cloned());
+        record.ancestors = AncestorChain::default();
+        let mut hasher = DefaultHasher::new();
+        record.hash(&mut hasher);
+        let record_hash = hasher.finish();
+        let mut hasher = DefaultHasher::new();
+        parent.ancestors.hash.hash(&mut hasher);
+        record_hash.hash(&mut hasher);
+        self.ancestors = AncestorChain {
+            head: Some(Arc::new(AncestorLink {
+                target: record,
+                next: parent.ancestors.head.clone(),
+            })),
+            len: parent.ancestors.len + 1,
+            hash: hasher.finish(),
+        };
         self
     }
 }
@@ -436,5 +568,95 @@ impl PseudoClass {
             Self::Checked => "checked",
             Self::Selected => "selected",
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        collections::hash_map::DefaultHasher,
+        hash::{Hash, Hasher},
+        sync::Arc,
+    };
+
+    use super::{PseudoClass, StyleTarget};
+
+    fn hash_of(target: &StyleTarget) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        target.hash(&mut hasher);
+        hasher.finish()
+    }
+
+    #[test]
+    fn sibling_targets_share_the_parent_chain() {
+        let stack = StyleTarget::new("stack");
+        let parent = StyleTarget::new("toolbar")
+            .with_class("primary")
+            .with_parent(&stack);
+        let first = StyleTarget::new("button").with_parent(&parent);
+        let second = StyleTarget::new("button").with_parent(&parent);
+        let cloned = first.clone();
+        // Each target links its own shallow parent record, but the parent's
+        // ancestry behind that record is one shared allocation.
+        let first_tail = first
+            .ancestors
+            .head
+            .as_ref()
+            .expect("chain exists")
+            .next
+            .as_ref()
+            .expect("parent has ancestry");
+        let second_tail = second
+            .ancestors
+            .head
+            .as_ref()
+            .expect("chain exists")
+            .next
+            .as_ref()
+            .expect("parent has ancestry");
+        assert!(Arc::ptr_eq(first_tail, second_tail));
+        assert!(Arc::ptr_eq(
+            first.ancestors.head.as_ref().expect("chain exists"),
+            cloned.ancestors.head.as_ref().expect("chain exists"),
+        ));
+        assert_eq!(first, second);
+        assert_eq!(hash_of(&first), hash_of(&second));
+    }
+
+    #[test]
+    fn deep_chains_grow_one_link_per_level() {
+        let mut target = StyleTarget::new("root");
+        for depth in 0..64 {
+            target = StyleTarget::new(format!("level-{depth}")).with_parent(&target);
+        }
+        assert_eq!(target.ancestors().len(), 64);
+        let names: Vec<_> = target
+            .ancestors()
+            .map(|ancestor| ancestor.type_name().unwrap_or_default().to_owned())
+            .collect();
+        assert_eq!(names[0], "level-62");
+        assert_eq!(names[63], "root");
+    }
+
+    #[test]
+    fn equal_chains_built_separately_compare_and_hash_equal() {
+        let build = || {
+            let root = StyleTarget::new("stack");
+            let card = StyleTarget::new("box").with_class("card").with_parent(&root);
+            StyleTarget::new("button")
+                .with_state(PseudoClass::Hover)
+                .with_parent(&card)
+        };
+        let first = build();
+        let second = build();
+        // Distinct allocations with equal content must still compare equal.
+        assert!(!Arc::ptr_eq(
+            first.ancestors.head.as_ref().expect("chain exists"),
+            second.ancestors.head.as_ref().expect("chain exists"),
+        ));
+        assert_eq!(first, second);
+        assert_eq!(hash_of(&first), hash_of(&second));
+        let different = StyleTarget::new("button").with_parent(&StyleTarget::new("box"));
+        assert_ne!(first, different);
     }
 }

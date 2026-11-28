@@ -42,8 +42,8 @@ pub use column::Column;
 pub use command::{KeyChord, KeyboardCommand};
 pub use drawen_signals::{Binding, Property, PropertyDamage, Signal, Subscription};
 pub use dss::{
-    ChildPosition, DssError, DssStyle, DssTheme, PseudoClass, Selector, StyleRule, StyleSheet,
-    StyleTarget,
+    Ancestors, ChildPosition, DssError, DssStyle, DssTheme, PseudoClass, Selector, StyleRule,
+    StyleSheet, StyleTarget,
 };
 pub use environment::UiEnvironment;
 pub use event::{EventContext, EventPhase, EventStatus, ResizeEdge, WindowCommand};

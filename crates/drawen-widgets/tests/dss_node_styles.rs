@@ -183,9 +183,16 @@ fn descendant_and_child_selectors_follow_the_retained_tree() {
         .style_target(nested)
         .expect("nested button has a target");
     assert_eq!(target.child_position().map(ChildPosition::index), Some(0));
-    assert_eq!(target.ancestors().len(), 2);
-    assert_eq!(target.ancestors()[0].type_name(), Some("box"));
-    assert_eq!(target.ancestors()[1].type_name(), Some("stack"));
+    let mut ancestors = target.ancestors();
+    assert_eq!(ancestors.len(), 2);
+    assert_eq!(
+        ancestors.next().and_then(StyleTarget::type_name),
+        Some("box")
+    );
+    assert_eq!(
+        ancestors.next().and_then(StyleTarget::type_name),
+        Some("stack")
+    );
 }
 
 #[test]
