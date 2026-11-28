@@ -453,6 +453,10 @@ pub struct GpuRenderer {
     image_vertex_buffer: Option<VertexUpload>,
     texture_vertex_buffer: Option<VertexUpload>,
     damage_clear_buffer: Option<VertexUpload>,
+    // Persistent recording buffers for the frame being rasterized. Taking the
+    // frame out and putting it back keeps every Vec's capacity across frames,
+    // so a steady UI never reallocates its vertex and operation lists.
+    prepared: PreparedFrame,
 }
 
 /// A GPU vertex buffer kept alive across frames and grown on demand.
@@ -596,6 +600,7 @@ impl GpuRenderer {
             image_vertex_buffer: None,
             texture_vertex_buffer: None,
             damage_clear_buffer: None,
+            prepared: PreparedFrame::default(),
         })
     }
 
@@ -819,13 +824,32 @@ impl GpuRenderer {
                 .expect("retained frame was just ensured");
             (retained.view.clone(), retained.bind_group.clone())
         };
-        let mut prepared = PreparedFrame::new(width, height, scale_factor);
-        prepared.record(
-            display_list,
-            region.map(|(rect, _)| rect),
-            &mut self.text_bitmaps,
-        )?;
-        let mut text_batch = self.create_text_batch(&prepared.texts)?;
+        // Reuse the persistent recording buffers: reset clears them in place
+        // without releasing capacity, and the frame is put back on every exit
+        // path so a steady UI never reallocates its per-frame lists.
+        let mut prepared = std::mem::take(&mut self.prepared);
+        prepared.reset(width, height, scale_factor);
+        if let Err(error) =
+            prepared.record(display_list, region.map(|(rect, _)| rect), &mut self.text_bitmaps)
+        {
+            self.prepared = prepared;
+            return Err(error);
+        }
+        // Validate external textures up front so the render loop cannot fail
+        // after GPU work has already been encoded.
+        for texture in &prepared.textures {
+            if !self.external_textures.contains_key(&texture.texture) {
+                self.prepared = prepared;
+                return Err(GpuRendererError::UnknownTexture);
+            }
+        }
+        let mut text_batch = match self.create_text_batch(&prepared.texts) {
+            Ok(batch) => batch,
+            Err(error) => {
+                self.prepared = prepared;
+                return Err(error);
+            }
+        };
         let mut image_batch = self.prepare_image_batch(&prepared.images);
         if let Some((_, damage_scissor)) = region {
             restrict_to_damage(
@@ -1025,7 +1049,7 @@ impl GpuRenderer {
                         let texture = self
                             .external_textures
                             .get(&draw.texture)
-                            .ok_or(GpuRendererError::UnknownTexture)?;
+                            .expect("external textures were validated before encoding");
                         if current_pipeline != Some(PaintPipeline::Texture) {
                             pass.set_pipeline(&self.texture_pipeline);
                             current_pipeline = Some(PaintPipeline::Texture);
@@ -1048,6 +1072,7 @@ impl GpuRenderer {
         self.blit_retained(&mut encoder, &frame, &retained_bind_group);
         self.queue.submit([encoder.finish()]);
         self.queue.present(frame);
+        self.prepared = prepared;
         Ok(())
     }
 
@@ -2154,6 +2179,12 @@ impl PreparedFrame {
     }
 }
 
+impl Default for PreparedFrame {
+    fn default() -> Self {
+        Self::new(0, 0, 1.0)
+    }
+}
+
 impl PreparedFrame {
     fn new(width: u32, height: u32, scale_factor: f32) -> Self {
         Self {
@@ -2169,6 +2200,25 @@ impl PreparedFrame {
             state: RenderState::default(),
             saved_states: Vec::new(),
         }
+    }
+
+    /// Clears the frame for reuse at a new size, keeping every allocation.
+    ///
+    /// The renderer keeps one prepared frame across rasterized frames; this
+    /// resets its content in place so a steady UI never reallocates the
+    /// vertex, text, image, and operation buffers.
+    fn reset(&mut self, width: u32, height: u32, scale_factor: f32) {
+        self.width = width;
+        self.height = height;
+        self.scale_factor = scale_factor;
+        self.shape_vertices.clear();
+        self.texts.clear();
+        self.images.clear();
+        self.texture_vertices.clear();
+        self.textures.clear();
+        self.operations.clear();
+        self.state = RenderState::default();
+        self.saved_states.clear();
     }
 
     fn record(
@@ -3320,6 +3370,54 @@ mod tests {
 
         assert_eq!(frame.textures.len(), 1);
         assert_eq!(frame.texture_vertices.len(), 6);
+    }
+
+    #[test]
+    fn prepared_frame_reset_keeps_capacity_and_clears_content() {
+        let mut list = DisplayList::new();
+        PaintContext::new(&mut list).fill_rect(
+            Rect::new(Point::ZERO, Size::new(10.0, 10.0).expect("valid size")),
+            Color::BLACK,
+        );
+        let mut frame = PreparedFrame::new(100, 100, 1.0);
+        frame
+            .record(&list, None, &mut TextBitmapCache::default())
+            .expect("valid display list");
+        let shape_capacity = frame.shape_vertices.capacity();
+        let operation_capacity = frame.operations.capacity();
+        assert!(shape_capacity > 0);
+
+        frame.reset(200, 150, 2.0);
+
+        assert_eq!(frame.width, 200);
+        assert_eq!(frame.height, 150);
+        assert!((frame.scale_factor - 2.0).abs() < f32::EPSILON);
+        assert_eq!(frame.shape_vertices.len(), 0);
+        assert_eq!(frame.operations.len(), 0);
+        // The point of the reset: every buffer keeps its allocation.
+        assert_eq!(frame.shape_vertices.capacity(), shape_capacity);
+        assert_eq!(frame.operations.capacity(), operation_capacity);
+        frame
+            .record(&DisplayList::new(), None, &mut TextBitmapCache::default())
+            .expect("reset frame records cleanly");
+    }
+
+    #[test]
+    fn prepared_frame_reset_discards_unbalanced_save_state() {
+        let mut list = DisplayList::new();
+        PaintContext::new(&mut list).save();
+        let mut frame = PreparedFrame::new(100, 100, 1.0);
+        assert!(
+            frame
+                .record(&list, None, &mut TextBitmapCache::default())
+                .is_err()
+        );
+
+        frame.reset(100, 100, 1.0);
+
+        frame
+            .record(&DisplayList::new(), None, &mut TextBitmapCache::default())
+            .expect("recording state is clean after reset");
     }
 
     #[test]
