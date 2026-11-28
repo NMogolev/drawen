@@ -440,6 +440,13 @@ impl LayoutContext<'_> {
     }
 }
 
+/// Cached semantic snapshot plus its AccessKit conversion. Both are rebuilt
+/// together only after a paint, layout, or focus change invalidates them.
+struct SemanticCache {
+    tree: SemanticTree,
+    accesskit: accesskit::TreeUpdate,
+}
+
 /// Retained UI runtime responsible for tree ownership, layout, painting, input routing, and focus.
 ///
 /// Every widget occupies a generational arena slot. Nodes own their parent and
@@ -462,6 +469,10 @@ pub struct UiRuntime {
     /// and overlay changes invalidate it, so repeated tab-order queries reuse
     /// one walk instead of rescanning and resorting the arena every time.
     focus_order: RefCell<Option<Vec<WidgetId>>>,
+    /// Cached semantic snapshot and its AccessKit conversion; `None` marks
+    /// them stale. Paint, layout, and focus changes invalidate them, so
+    /// accessibility refreshes between changes reuse one build.
+    semantics: RefCell<Option<SemanticCache>>,
     commands: Vec<KeyboardCommand>,
     window_commands: Vec<WindowCommand>,
     redraw_requested: bool,
@@ -691,6 +702,7 @@ impl UiRuntime {
             focused: None,
             pressed: None,
             focus_order: RefCell::new(None),
+            semantics: RefCell::new(None),
             commands: Vec::new(),
             window_commands: Vec::new(),
             redraw_requested: true,
@@ -816,6 +828,7 @@ impl UiRuntime {
     fn discard_retained_paint(&mut self) {
         self.cached_display_list = None;
         self.redraw_requested = true;
+        self.invalidate_semantics();
         for slot in &mut self.nodes {
             if let Some(node) = &mut slot.node {
                 node.dirty.paint = true;
@@ -1379,6 +1392,7 @@ impl UiRuntime {
             return self.layout.as_ref().ok_or(UiRuntimeError::InvalidLayout);
         }
         self.invalidate_focus_order();
+        self.invalidate_semantics();
         // Keep the previous stacking order: overlay roots register in tree
         // order during layout, but the layer must stay LIFO by open time so a
         // surface opened later paints and hit tests above earlier ones.
@@ -1532,15 +1546,38 @@ impl UiRuntime {
     /// the typed nodes directly.
     #[must_use]
     pub fn semantic_tree(&self) -> SemanticTree {
-        let mut builder = SemanticsBuilder::new(self.focused);
-        self.collect_semantics(self.root, None, &mut builder);
-        builder.finish(Some(self.root))
+        self.cached_semantics().tree.clone()
     }
 
     /// Returns an AccessKit tree update for the current runtime state.
     #[must_use]
     pub fn accessibility_tree(&self) -> accesskit::TreeUpdate {
-        self.semantic_tree().to_accesskit()
+        self.cached_semantics().accesskit.clone()
+    }
+
+    /// Returns the cached snapshot, rebuilding it first when stale.
+    fn cached_semantics(&self) -> std::cell::Ref<'_, SemanticCache> {
+        self.refresh_semantics();
+        std::cell::Ref::map(self.semantics.borrow(), |cache| {
+            cache.as_ref().expect("semantics are cached")
+        })
+    }
+
+    /// Rebuilds the semantic snapshot and its AccessKit conversion only when
+    /// a tree, paint, or focus change marked the cache stale.
+    fn refresh_semantics(&self) {
+        let mut cache = self.semantics.borrow_mut();
+        if cache.is_none() {
+            let mut builder = SemanticsBuilder::new(self.focused);
+            self.collect_semantics(self.root, None, &mut builder);
+            let tree = builder.finish(Some(self.root));
+            let accesskit = tree.to_accesskit();
+            *cache = Some(SemanticCache { tree, accesskit });
+        }
+    }
+
+    fn invalidate_semantics(&self) {
+        *self.semantics.borrow_mut() = None;
     }
 
     /// Returns widget handles in sequential focus order.
@@ -3145,6 +3182,7 @@ impl UiRuntime {
         self.cached_display_list = None;
         self.redraw_requested = true;
         self.invalidate_focus_order();
+        self.invalidate_semantics();
         for slot in &mut self.nodes {
             if let Some(node) = &mut slot.node {
                 node.dirty = DirtyFlags::ALL;
@@ -3157,6 +3195,7 @@ impl UiRuntime {
         self.cached_display_list = None;
         self.pointer_capture.clear();
         self.invalidate_focus_order();
+        self.invalidate_semantics();
         // The interaction state is about to be dropped; let the affected nodes
         // transition back to their rest state instead of freezing mid-flight.
         let hovered: Vec<WidgetId> = self.hovered.values().copied().collect();
@@ -4347,6 +4386,48 @@ mod tests {
             .layout(Constraints::UNBOUNDED)
             .expect("layout succeeds");
         assert_eq!(runtime.tab_order(), vec![second]);
+    }
+
+    #[test]
+    fn semantic_cache_tracks_focus_and_tree_changes() {
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let mut runtime = UiRuntime::new(Row::new());
+        let root = runtime.root();
+        let first = runtime
+            .append_child(
+                root,
+                Recorder {
+                    size: size(10.0, 10.0),
+                    name: "first",
+                    events,
+                    capture_on_down: false,
+                    focus_on_down: true,
+                },
+            )
+            .expect("add focusable widget");
+        runtime
+            .layout(Constraints::UNBOUNDED)
+            .expect("layout succeeds");
+        let initial = runtime.semantic_tree();
+        assert_eq!(runtime.semantic_tree(), initial);
+        assert_eq!(initial.focused(), None);
+
+        let tab = InputEvent::KeyDown(drawen_core::KeyEvent {
+            key: Key::Named(NamedKey::Tab),
+            code: drawen_core::KeyCode::Unidentified,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        });
+        let _ = runtime.dispatch_event(&tab);
+        assert_eq!(runtime.semantic_tree().focused(), Some(first));
+
+        runtime.remove_subtree(first).expect("remove widget");
+        runtime
+            .layout(Constraints::UNBOUNDED)
+            .expect("layout succeeds");
+        let removed = runtime.semantic_tree();
+        assert_eq!(removed.focused(), None);
+        assert_ne!(removed, initial);
     }
 
     #[test]

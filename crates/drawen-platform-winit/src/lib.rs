@@ -156,6 +156,9 @@ struct Adapter {
     window: Option<Arc<Window>>,
     renderer: Option<GpuRenderer>,
     accessibility: Option<accesskit_winit::Adapter>,
+    /// Whether an assistive technology has requested the tree and not yet
+    /// deactivated. Semantic snapshots are built only while this is true.
+    accessibility_active: bool,
     event_loop_proxy: EventLoopProxy<UserEvent>,
     logical_size: Option<Size>,
     needs_render: bool,
@@ -213,6 +216,7 @@ impl Adapter {
             window: None,
             renderer: None,
             accessibility: None,
+            accessibility_active: false,
             event_loop_proxy,
             logical_size: None,
             needs_render: false,
@@ -446,6 +450,12 @@ impl Adapter {
     }
 
     fn refresh_accessibility(&mut self) {
+        // Building the semantic tree walks the whole widget tree, so do it
+        // only while an assistive technology is actually listening instead of
+        // on every input event.
+        if !self.accessibility_active {
+            return;
+        }
         let Some(tree) = self.application.accessibility_tree() else {
             return;
         };
@@ -456,14 +466,19 @@ impl Adapter {
 
     fn handle_accessibility_event(&mut self, event: accesskit_winit::Event) {
         match event.window_event {
-            accesskit_winit::WindowEvent::InitialTreeRequested => self.refresh_accessibility(),
+            accesskit_winit::WindowEvent::InitialTreeRequested => {
+                self.accessibility_active = true;
+                self.refresh_accessibility();
+            }
             accesskit_winit::WindowEvent::ActionRequested(request) => {
                 if self.application.accessibility_action(&request) {
                     self.refresh_accessibility();
                     self.request_render();
                 }
             }
-            accesskit_winit::WindowEvent::AccessibilityDeactivated => {}
+            accesskit_winit::WindowEvent::AccessibilityDeactivated => {
+                self.accessibility_active = false;
+            }
         }
     }
 
