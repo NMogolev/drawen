@@ -1703,6 +1703,10 @@ impl UiRuntime {
             self.paint_focus_ring(&mut paint);
         })) {
             Ok(()) => {
+                // Freeze once per dirty frame so every later retained frame
+                // hands the backend a shared handle instead of copying the
+                // whole command buffer.
+                cached.freeze();
                 context.append_display_list(&cached);
                 self.cached_display_list = Some(cached);
                 Ok(())

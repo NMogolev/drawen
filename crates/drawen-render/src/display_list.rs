@@ -51,9 +51,34 @@ impl DisplayListStats {
 }
 
 /// An ordered, backend-neutral sequence of paint operations.
-#[derive(Clone, Debug, Default, PartialEq)]
+///
+/// Commands live in an owned buffer while recording and can be frozen into
+/// shared storage once a frame is complete. Appending a frozen list into an
+/// empty list then shares the commands behind [`Arc`] instead of copying
+/// them, which is how retained runtimes hand unchanged frames to backends
+/// without a per-frame memcpy.
+#[derive(Clone, Debug, Default)]
 pub struct DisplayList {
-    commands: Vec<DisplayCommand>,
+    commands: CommandBuffer,
+}
+
+/// Owned recording buffer, or frozen commands shared between lists.
+#[derive(Clone, Debug)]
+enum CommandBuffer {
+    Owned(Vec<DisplayCommand>),
+    Shared(Arc<[DisplayCommand]>),
+}
+
+impl Default for CommandBuffer {
+    fn default() -> Self {
+        Self::Owned(Vec::new())
+    }
+}
+
+impl PartialEq for DisplayList {
+    fn eq(&self, other: &Self) -> bool {
+        self.commands() == other.commands()
+    }
 }
 
 /// The part of a frame that differs from the previously presented frame.
@@ -90,7 +115,7 @@ impl DisplayList {
     #[must_use]
     pub const fn new() -> Self {
         Self {
-            commands: Vec::new(),
+            commands: CommandBuffer::Owned(Vec::new()),
         }
     }
 
@@ -101,47 +126,53 @@ impl DisplayList {
     #[must_use]
     pub fn with_capacity(capacity: usize) -> Self {
         Self {
-            commands: Vec::with_capacity(capacity),
+            commands: CommandBuffer::Owned(Vec::with_capacity(capacity)),
         }
     }
 
-    /// Removes every recorded command while retaining the allocated capacity.
+    /// Removes every recorded command.
     ///
-    /// Reuse one display list across frames instead of allocating a fresh list
-    /// per frame; the recorded command count returns to zero without releasing
-    /// the underlying buffer.
+    /// An owned buffer keeps its allocated capacity, so reusing one display
+    /// list across frames does not reallocate. A frozen list releases its
+    /// shared handle and returns to an empty owned buffer.
     pub fn clear(&mut self) {
-        self.commands.clear();
+        match &mut self.commands {
+            CommandBuffer::Owned(commands) => commands.clear(),
+            CommandBuffer::Shared(_) => self.commands = CommandBuffer::Owned(Vec::new()),
+        }
     }
 
     /// Reserves capacity for at least `additional` more commands.
     pub fn reserve(&mut self, additional: usize) {
-        self.commands.reserve(additional);
+        self.owned_commands().reserve(additional);
     }
 
     /// Returns the paint commands in recording order.
     #[must_use]
     pub fn commands(&self) -> &[DisplayCommand] {
-        &self.commands
+        match &self.commands {
+            CommandBuffer::Owned(commands) => commands,
+            CommandBuffer::Shared(commands) => commands,
+        }
     }
 
     /// Returns the number of recorded commands.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.commands.len()
+        self.commands().len()
     }
 
     /// Returns whether no commands have been recorded.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.commands.is_empty()
+        self.commands().is_empty()
     }
 
     /// Returns per-command counters for profiling.
     #[must_use]
     pub fn stats(&self) -> DisplayListStats {
         let mut stats = DisplayListStats::default();
-        for command in &self.commands {
+        for command in self.commands() {
             match command {
                 DisplayCommand::FillRect { .. } => stats.fills += 1,
                 DisplayCommand::FillRoundedRect { .. } => stats.rounded_fills += 1,
@@ -168,22 +199,58 @@ impl DisplayList {
     /// tracking and diagnostics, not for exact culling.
     #[must_use]
     pub fn bounds(&self) -> Option<Rect> {
-        self.commands
+        self.commands()
             .iter()
             .filter_map(command_bounds)
             .reduce(Rect::union)
     }
 
-    /// Appends a copy of all commands from `other` in recording order.
+    /// Appends all commands from `other` in recording order.
     ///
-    /// This is useful for retained runtimes that reuse an unchanged display
-    /// list while preserving commands already recorded by the caller.
+    /// When this list is empty and `other` is frozen, the commands are shared
+    /// behind [`Arc`] instead of copied — the fast path for retained runtimes
+    /// presenting an unchanged frame. Otherwise the commands are appended by
+    /// value, preserving any already recorded here.
     pub fn extend_from(&mut self, other: &Self) {
-        self.commands.extend_from_slice(&other.commands);
+        if self.is_empty()
+            && let CommandBuffer::Shared(shared) = &other.commands
+        {
+            self.commands = CommandBuffer::Shared(Arc::clone(shared));
+            return;
+        }
+        self.owned_commands().extend_from_slice(other.commands());
+    }
+
+    /// Freezes the recorded commands into shared storage.
+    ///
+    /// After freezing, cloning this list or appending it into an empty list
+    /// shares the commands without copying them. Recording again transparently
+    /// returns to an owned buffer (copy-on-write), leaving every shared copy
+    /// untouched.
+    pub fn freeze(&mut self) {
+        let commands = std::mem::replace(&mut self.commands, CommandBuffer::Owned(Vec::new()));
+        self.commands = match commands {
+            CommandBuffer::Owned(commands) => CommandBuffer::Shared(Arc::from(commands)),
+            shared @ CommandBuffer::Shared(_) => shared,
+        };
     }
 
     pub(crate) fn push(&mut self, command: DisplayCommand) {
-        self.commands.push(command);
+        self.owned_commands().push(command);
+    }
+
+    /// Returns the owned recording buffer, copying frozen commands once when
+    /// a shared list is about to be mutated.
+    fn owned_commands(&mut self) -> &mut Vec<DisplayCommand> {
+        if let CommandBuffer::Shared(shared) = &self.commands {
+            self.commands = CommandBuffer::Owned(shared.to_vec());
+        }
+        match &mut self.commands {
+            CommandBuffer::Owned(commands) => commands,
+            CommandBuffer::Shared(_) => {
+                unreachable!("shared commands were just copied to an owned buffer")
+            }
+        }
     }
 }
 
@@ -419,32 +486,121 @@ impl TextureId {
 mod tests {
     use drawen_core::{Color, Point, Rect, Size};
 
-    use super::{DisplayCommand, DisplayList};
+    use super::{CommandBuffer, DisplayCommand, DisplayList};
 
     fn rect() -> Rect {
         Rect::new(Point::ZERO, Size::new(1.0, 1.0).expect("valid test size"))
     }
 
+    fn owned_capacity(list: &DisplayList) -> usize {
+        match &list.commands {
+            CommandBuffer::Owned(commands) => commands.capacity(),
+            CommandBuffer::Shared(_) => panic!("expected an owned recording buffer"),
+        }
+    }
+
+    fn shared_handle(list: &DisplayList) -> std::sync::Arc<[DisplayCommand]> {
+        match &list.commands {
+            CommandBuffer::Shared(commands) => std::sync::Arc::clone(commands),
+            CommandBuffer::Owned(_) => panic!("expected frozen shared commands"),
+        }
+    }
+
     #[test]
     fn clear_retains_the_command_buffer_for_reuse() {
         let mut list = DisplayList::with_capacity(16);
-        assert!(list.commands.capacity() >= 16);
+        assert!(owned_capacity(&list) >= 16);
         list.push(DisplayCommand::FillRect {
             rect: rect(),
             color: Color::BLACK,
         });
-        let capacity = list.commands.capacity();
+        let capacity = owned_capacity(&list);
 
         list.clear();
 
         assert!(list.is_empty());
-        assert_eq!(list.commands.capacity(), capacity);
+        assert_eq!(owned_capacity(&list), capacity);
         list.push(DisplayCommand::FillRect {
             rect: rect(),
             color: Color::WHITE,
         });
         assert_eq!(list.len(), 1);
-        assert_eq!(list.commands.capacity(), capacity);
+        assert_eq!(owned_capacity(&list), capacity);
+    }
+
+    #[test]
+    fn appending_a_frozen_list_into_an_empty_list_shares_the_commands() {
+        let mut retained = DisplayList::new();
+        retained.push(DisplayCommand::FillRect {
+            rect: rect(),
+            color: Color::BLACK,
+        });
+        retained.freeze();
+        let handle = shared_handle(&retained);
+
+        let mut frame = DisplayList::new();
+        frame.extend_from(&retained);
+
+        assert!(std::sync::Arc::ptr_eq(&handle, &shared_handle(&frame)));
+        assert_eq!(frame, retained);
+        // A second retained frame shares the same allocation again.
+        let mut next_frame = DisplayList::new();
+        next_frame.extend_from(&retained);
+        assert!(std::sync::Arc::ptr_eq(&handle, &shared_handle(&next_frame)));
+    }
+
+    #[test]
+    fn appending_after_recorded_commands_copies_instead_of_sharing() {
+        let mut retained = DisplayList::new();
+        retained.push(DisplayCommand::FillRect {
+            rect: rect(),
+            color: Color::BLACK,
+        });
+        retained.freeze();
+
+        let mut frame = DisplayList::new();
+        frame.push(DisplayCommand::Save);
+        frame.extend_from(&retained);
+
+        assert_eq!(frame.len(), 2);
+        assert!(matches!(frame.commands, CommandBuffer::Owned(_)));
+    }
+
+    #[test]
+    fn recording_into_a_frozen_list_copies_on_write() {
+        let mut retained = DisplayList::new();
+        retained.push(DisplayCommand::FillRect {
+            rect: rect(),
+            color: Color::BLACK,
+        });
+        retained.freeze();
+        let mut frame = DisplayList::new();
+        frame.extend_from(&retained);
+
+        frame.push(DisplayCommand::Restore);
+
+        assert_eq!(frame.len(), 2);
+        assert_eq!(retained.len(), 1);
+        assert!(matches!(frame.commands, CommandBuffer::Owned(_)));
+        assert!(matches!(retained.commands, CommandBuffer::Shared(_)));
+    }
+
+    #[test]
+    fn clearing_a_frozen_list_releases_the_shared_handle() {
+        let mut retained = DisplayList::new();
+        retained.push(DisplayCommand::FillRect {
+            rect: rect(),
+            color: Color::BLACK,
+        });
+        retained.freeze();
+        let handle = shared_handle(&retained);
+        let mut frame = DisplayList::new();
+        frame.extend_from(&retained);
+
+        frame.clear();
+
+        assert!(frame.is_empty());
+        assert_eq!(std::sync::Arc::strong_count(&handle), 2);
     }
 
     #[test]
