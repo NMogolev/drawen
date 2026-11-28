@@ -275,6 +275,31 @@ impl PartialEq for TextLayout {
     }
 }
 
+/// Empty shaping results shared by every deferred layout.
+///
+/// Widgets create empty layouts until they can query the font database, so
+/// the four result arrays and the empty string live in one process-wide
+/// allocation set instead of being re-allocated per layout.
+struct EmptyShaping {
+    text: Arc<str>,
+    glyph_runs: Arc<Vec<GlyphRun>>,
+    lines: Arc<Vec<LineMetrics>>,
+    clusters: Arc<Vec<TextCluster>>,
+    line_ranges: Arc<Vec<Range<usize>>>,
+}
+
+static EMPTY_SHAPING: OnceLock<EmptyShaping> = OnceLock::new();
+
+fn empty_shaping() -> &'static EmptyShaping {
+    EMPTY_SHAPING.get_or_init(|| EmptyShaping {
+        text: Arc::from(""),
+        glyph_runs: Arc::new(Vec::new()),
+        lines: Arc::new(Vec::new()),
+        clusters: Arc::new(Vec::new()),
+        line_ranges: Arc::new(Vec::new()),
+    })
+}
+
 impl TextLayout {
     /// Returns a process-unique identity stable across clones and recoloring.
     ///
@@ -291,15 +316,20 @@ impl TextLayout {
     /// runtime environment's font database.
     #[must_use]
     pub fn empty(text: &str, color: Color) -> Self {
+        let empty = empty_shaping();
         Self {
             identity: next_layout_identity(),
-            text: Arc::from(text),
+            text: if text.is_empty() {
+                Arc::clone(&empty.text)
+            } else {
+                Arc::from(text)
+            },
             size: Size::ZERO,
             color,
-            glyph_runs: Arc::new(Vec::new()),
-            lines: Arc::new(Vec::new()),
-            clusters: Arc::new(Vec::new()),
-            line_ranges: Arc::new(Vec::new()),
+            glyph_runs: Arc::clone(&empty.glyph_runs),
+            lines: Arc::clone(&empty.lines),
+            clusters: Arc::clone(&empty.clusters),
+            line_ranges: Arc::clone(&empty.line_ranges),
         }
     }
 
@@ -1493,8 +1523,24 @@ mod tests {
 
     use drawen_core::Color;
 
-    use super::{FontdueTextShaper, GlyphRun, TEXT_LAYOUT_CACHE_BYTE_BUDGET, TextStyle};
+    use super::{FontdueTextShaper, GlyphRun, TEXT_LAYOUT_CACHE_BYTE_BUDGET, TextLayout, TextStyle};
     use crate::font::{Font, FontFace, FontStyle, FontWeight};
+
+    #[test]
+    fn empty_layouts_share_one_static_allocation_set() {
+        let first = TextLayout::empty("", Color::BLACK);
+        let second = TextLayout::empty("", Color::WHITE);
+        assert!(Arc::ptr_eq(&first.glyph_runs, &second.glyph_runs));
+        assert!(Arc::ptr_eq(&first.lines, &second.lines));
+        assert!(Arc::ptr_eq(&first.clusters, &second.clusters));
+        assert!(Arc::ptr_eq(&first.line_ranges, &second.line_ranges));
+        assert!(Arc::ptr_eq(&first.text, &second.text));
+        assert_ne!(first.identity(), second.identity());
+
+        let remembered = TextLayout::empty("later", Color::BLACK);
+        assert!(Arc::ptr_eq(&first.glyph_runs, &remembered.glyph_runs));
+        assert_eq!(remembered.text(), "later");
+    }
 
     #[test]
     fn shapes_text_into_glyphs_and_line_metrics() {
