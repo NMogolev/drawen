@@ -1,7 +1,7 @@
 use std::{
     any::Any,
     cell::RefCell,
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fmt,
     panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
     rc::Rc,
@@ -3039,29 +3039,48 @@ impl UiRuntime {
     }
 
     fn deallocate_subtree(&mut self, id: WidgetId) {
-        let children = self.node(id).expect("node is live").children.clone();
-        for child in children {
-            self.deallocate_subtree(child);
+        // Collect the whole subtree once, then sweep each interaction index a
+        // single time. Retaining per node would rescan every index for each
+        // removed widget, turning a k-node removal into O(k·n) arena work.
+        let mut removed = Vec::new();
+        self.collect_subtree_ids(id, &mut removed);
+        for &id in &removed {
+            let index = usize::try_from(id.index()).expect("u32 fits usize");
+            let slot = &mut self.nodes[index];
+            slot.node = None;
+            if let Some(next_generation) = slot.generation.checked_add(1) {
+                slot.generation = next_generation;
+                self.free_slots.push(id.index());
+            }
         }
-        let index = usize::try_from(id.index()).expect("u32 fits usize");
-        let slot = &mut self.nodes[index];
-        slot.node = None;
-        if let Some(next_generation) = slot.generation.checked_add(1) {
-            slot.generation = next_generation;
-            self.free_slots.push(id.index());
-        }
-        self.pointer_capture.retain(|_, captured| *captured != id);
-        self.hovered.retain(|_, hovered| *hovered != id);
-        self.overlay_roots.retain(|overlay| *overlay != id);
-        self.floating_painters.retain(|painter| *painter != id);
+        let removed: HashSet<WidgetId> = removed.into_iter().collect();
+        self.pointer_capture
+            .retain(|_, captured| !removed.contains(captured));
+        self.hovered.retain(|_, hovered| !removed.contains(hovered));
+        self.overlay_roots.retain(|overlay| !removed.contains(overlay));
+        self.floating_painters
+            .retain(|painter| !removed.contains(painter));
         self.transition_active
-            .retain(|transition| *transition != id);
-        self.overlay_restore_focus.remove(&id);
-        self.overlay_owner.remove(&id);
-        self.overlay_owner.retain(|_, owner| *owner != id);
-        if self.focused == Some(id) {
+            .retain(|transition| !removed.contains(transition));
+        for id in &removed {
+            self.overlay_restore_focus.remove(id);
+            self.overlay_owner.remove(id);
+        }
+        self.overlay_owner
+            .retain(|_, owner| !removed.contains(owner));
+        if self.focused.is_some_and(|focused| removed.contains(&focused)) {
             self.focused = None;
         }
+    }
+
+    /// Records `id` and its descendants in post-order, the same order in
+    /// which the arena slots are freed.
+    fn collect_subtree_ids(&self, id: WidgetId, removed: &mut Vec<WidgetId>) {
+        let node = self.node(id).expect("node is live");
+        for &child in &node.children {
+            self.collect_subtree_ids(child, removed);
+        }
+        removed.push(id);
     }
 
     fn node(&self, id: WidgetId) -> Option<&Node> {
@@ -4357,6 +4376,48 @@ mod tests {
 
         assert_eq!(paints.get(), 2);
         assert!(runtime.take_redraw_request());
+    }
+
+    #[test]
+    fn deallocating_a_subtree_sweeps_interaction_indexes_once() {
+        let mut runtime = UiRuntime::new(PaintRecorder);
+        let parent = runtime
+            .append_child(runtime.root(), PaintRecorder)
+            .expect("root exists");
+        let child = runtime
+            .append_child(parent, PaintRecorder)
+            .expect("parent exists");
+        let grandchild = runtime
+            .append_child(child, PaintRecorder)
+            .expect("child exists");
+        let unrelated = runtime
+            .append_child(runtime.root(), PaintRecorder)
+            .expect("root exists");
+        runtime.hovered.insert(PointerId(1), child);
+        runtime.hovered.insert(PointerId(2), unrelated);
+        runtime.pointer_capture.insert(PointerId(1), grandchild);
+        runtime.overlay_roots.push(child);
+        runtime.floating_painters.push(grandchild);
+        runtime.transition_active.push(child);
+        runtime.overlay_owner.insert(grandchild, child);
+        runtime.overlay_restore_focus.insert(child, unrelated);
+        runtime.focused = Some(grandchild);
+
+        runtime.deallocate_subtree(parent);
+
+        assert!(runtime.node(parent).is_none());
+        assert!(runtime.node(child).is_none());
+        assert!(runtime.node(grandchild).is_none());
+        assert!(runtime.node(unrelated).is_some());
+        assert_eq!(runtime.hovered.get(&PointerId(2)), Some(&unrelated));
+        assert_eq!(runtime.hovered.len(), 1);
+        assert!(runtime.pointer_capture.is_empty());
+        assert_eq!(runtime.overlay_roots, []);
+        assert_eq!(runtime.floating_painters, []);
+        assert_eq!(runtime.transition_active, []);
+        assert!(runtime.overlay_owner.is_empty());
+        assert!(runtime.overlay_restore_focus.is_empty());
+        assert_eq!(runtime.focused, None);
     }
 
     struct SizedPaintCounter {
