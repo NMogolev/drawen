@@ -203,6 +203,9 @@ impl<'a> EventContext<'a> {
 
 pub(crate) struct EventEffects {
     pub(crate) propagation_stopped: bool,
+    /// The live capture map, moved out of the runtime for the duration of the
+    /// event and moved back when the event finishes. Handlers read and edit
+    /// the same map the runtime owns, so dispatch never copies it.
     pub(crate) pointer_capture: HashMap<PointerId, WidgetId>,
     pub(crate) focused: Option<WidgetId>,
     pub(crate) focus_request: Option<FocusRequest>,

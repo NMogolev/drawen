@@ -1686,7 +1686,13 @@ impl UiRuntime {
             self.style_tree();
             let mut paint = PaintContext::new(&mut cached);
             self.paint_node(self.root, &mut paint);
-            for id in self.overlay_roots.clone() {
+            // The overlay stack only changes during layout, so painting walks
+            // it by index instead of snapshotting a copy; a panicking widget
+            // must not leave the runtime with a taken-away stack either.
+            let mut overlay = 0;
+            while overlay < self.overlay_roots.len() {
+                let id = self.overlay_roots[overlay];
+                overlay += 1;
                 if !self.is_visible(id) {
                     continue;
                 }
@@ -1779,7 +1785,7 @@ impl UiRuntime {
         let route = self.route_to(target);
         let mut effects = EventEffects {
             propagation_stopped: false,
-            pointer_capture: self.pointer_capture.clone(),
+            pointer_capture: std::mem::take(&mut self.pointer_capture),
             focused: self.focused,
             focus_request: None,
             overlay_dismiss_target: None,
@@ -1867,9 +1873,11 @@ impl UiRuntime {
     }
 
     fn dismiss_all_overlays(&mut self) {
-        let roots = self.overlay_roots.clone();
         let mut changed = false;
-        for id in roots.into_iter().rev() {
+        let mut index = self.overlay_roots.len();
+        while index > 0 {
+            index -= 1;
+            let id = self.overlay_roots[index];
             if !self.is_visible(id) {
                 continue;
             }
@@ -1924,9 +1932,11 @@ impl UiRuntime {
         // While a modal is open, only the modal and overlays opened from inside
         // it may react to a click on the scrim. Surfaces behind it stay open.
         let mut passed_modal = false;
-        let roots = self.overlay_roots.clone();
         let mut changed = false;
-        for id in roots.into_iter().rev() {
+        let mut index = self.overlay_roots.len();
+        while index > 0 {
+            index -= 1;
+            let id = self.overlay_roots[index];
             if !self.is_visible(id) {
                 continue;
             }
@@ -1975,8 +1985,10 @@ impl UiRuntime {
     /// key, such as a text field inside a dialog, can leave their owner's
     /// policy as [`DismissPolicy::None`] and handle Escape themselves.
     fn dismiss_top_overlay(&mut self) -> bool {
-        let roots = self.overlay_roots.clone();
-        for id in roots.into_iter().rev() {
+        let mut index = self.overlay_roots.len();
+        while index > 0 {
+            index -= 1;
+            let id = self.overlay_roots[index];
             if !self.is_visible(id) {
                 continue;
             }
@@ -2436,7 +2448,7 @@ impl UiRuntime {
     fn dispatch_synthetic_pointer(&mut self, target: WidgetId, event: &InputEvent) -> EventStatus {
         let mut effects = EventEffects {
             propagation_stopped: false,
-            pointer_capture: self.pointer_capture.clone(),
+            pointer_capture: std::mem::take(&mut self.pointer_capture),
             focused: self.focused,
             focus_request: None,
             overlay_dismiss_target: None,
@@ -2980,7 +2992,7 @@ impl UiRuntime {
         for target in previous.into_iter().chain(requested) {
             let mut focus_effects = EventEffects {
                 propagation_stopped: false,
-                pointer_capture: self.pointer_capture.clone(),
+                pointer_capture: std::mem::take(&mut self.pointer_capture),
                 focused: self.focused,
                 focus_request: None,
                 overlay_dismiss_target: None,
