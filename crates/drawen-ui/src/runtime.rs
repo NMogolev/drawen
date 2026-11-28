@@ -2251,11 +2251,12 @@ impl UiRuntime {
         origin: Point,
         result: &LayoutResult,
     ) -> Result<(), UiRuntimeError> {
-        let children = self
+        // Validation only reads the child list, so borrow it in place; the
+        // loops below re-borrow by index because they mutate other nodes.
+        let children = &self
             .node(id)
             .ok_or(UiRuntimeError::InvalidWidgetId)?
-            .children
-            .clone();
+            .children;
         let mut next_child = 0;
         for layout in result.children() {
             let Some(index) = children[next_child..]
@@ -2280,8 +2281,10 @@ impl UiRuntime {
         node.dirty = DirtyFlags::default();
         node.accepts_focus = accepts_focus;
         node.tab_index = tab_index;
-        for child in &children {
-            self.node_mut(*child).expect("child was validated").visible = false;
+        let child_count = self.node(id).expect("node was validated").children.len();
+        for index in 0..child_count {
+            let child = self.node(id).expect("node was validated").children[index];
+            self.node_mut(child).expect("child was validated").visible = false;
         }
         for child in result.children() {
             self.node_mut(child.id())
@@ -2300,10 +2303,13 @@ impl UiRuntime {
             return;
         };
         let old = node.bounds.origin;
-        let children = node.children.clone();
+        let child_count = node.children.len();
         let delta = Point::new(origin.x - old.x, origin.y - old.y);
         self.node_mut(id).expect("node is live").bounds.origin = origin;
-        for child in children {
+        // Moving bounds never reshapes the tree, so walk the child list by
+        // index instead of cloning it for every node in the subtree.
+        for index in 0..child_count {
+            let child = self.node(id).expect("node is live").children[index];
             let child_origin = self.node(child).expect("child is live").bounds.origin;
             self.translate_subtree(
                 child,
@@ -4428,6 +4434,67 @@ mod tests {
         let removed = runtime.semantic_tree();
         assert_eq!(removed.focused(), None);
         assert_ne!(removed, initial);
+    }
+
+    #[test]
+    fn moving_a_subtree_translates_every_descendant() {
+        struct OffsetHost {
+            offset: Rc<Cell<Point>>,
+        }
+        impl Widget for OffsetHost {
+            fn layout(
+                &mut self,
+                context: &mut LayoutContext<'_>,
+                constraints: Constraints,
+            ) -> LayoutResult {
+                let mut children = Vec::with_capacity(context.child_count());
+                for index in 0..context.child_count() {
+                    let (child, _) = context
+                        .layout_child(index, Constraints::loose(constraints.max()))
+                        .expect("valid child");
+                    children.push(ChildLayout::new(child, self.offset.get()));
+                }
+                LayoutResult::with_children(constraints.constrain(size(100.0, 100.0)), children)
+            }
+        }
+
+        let offset = Rc::new(Cell::new(Point::new(10.0, 10.0)));
+        let mut runtime = UiRuntime::new(OffsetHost {
+            offset: Rc::clone(&offset),
+        });
+        let root = runtime.root();
+        let inner = runtime
+            .append_child(
+                root,
+                OffsetHost {
+                    offset: Rc::new(Cell::new(Point::new(5.0, 5.0))),
+                },
+            )
+            .expect("add inner host");
+        let leaf = runtime
+            .append_child(inner, TypedRecorder)
+            .expect("add leaf");
+        runtime
+            .layout(Constraints::UNBOUNDED)
+            .expect("layout succeeds");
+        assert_eq!(
+            runtime.bounds(leaf).expect("leaf has bounds").origin,
+            Point::new(15.0, 15.0)
+        );
+
+        offset.set(Point::new(40.0, 20.0));
+        runtime.invalidate_layout();
+        runtime
+            .layout(Constraints::UNBOUNDED)
+            .expect("layout succeeds");
+        assert_eq!(
+            runtime.bounds(inner).expect("inner has bounds").origin,
+            Point::new(40.0, 20.0)
+        );
+        assert_eq!(
+            runtime.bounds(leaf).expect("leaf has bounds").origin,
+            Point::new(45.0, 25.0)
+        );
     }
 
     #[test]
