@@ -1,4 +1,5 @@
 use core::fmt;
+use std::sync::Arc;
 
 use drawen_core::{Affine, Color, Diagnostic, DiagnosticReporter, Point, Rect, Size};
 use drawen_render::{DisplayCommand, DisplayList, FrameDamage, RasterImage, TextLayout};
@@ -509,13 +510,65 @@ impl SoftwareRenderer {
 #[derive(Clone, Default)]
 struct RenderState {
     transform: Affine,
-    clips: Vec<Clip>,
+    clips: ClipStack,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 struct Clip {
     rect: Rect,
     inverse: Affine,
+}
+
+/// Persistent clip stack shared between saved states.
+///
+/// `Save` snapshots the whole render state, so a copying clip vector made
+/// nested saves quadratic in clip depth. Here a snapshot only clones one
+/// `Arc`: pushing allocates a single immutable node, and popping or
+/// restoring moves pointers, even for unbalanced display lists.
+#[derive(Clone, Default)]
+struct ClipStack {
+    top: Option<Arc<ClipNode>>,
+}
+
+struct ClipNode {
+    clip: Clip,
+    parent: Option<Arc<ClipNode>>,
+    len: usize,
+}
+
+impl ClipStack {
+    fn push(&mut self, clip: Clip) {
+        let len = self.len() + 1;
+        self.top = Some(Arc::new(ClipNode {
+            clip,
+            parent: self.top.take(),
+            len,
+        }));
+    }
+
+    fn pop(&mut self) -> Option<Clip> {
+        let top = self.top.take()?;
+        self.top.clone_from(&top.parent);
+        Some(top.clip)
+    }
+
+    fn len(&self) -> usize {
+        self.top.as_ref().map_or(0, |node| node.len)
+    }
+
+    fn is_empty(&self) -> bool {
+        self.top.is_none()
+    }
+
+    /// Iterates clips from the innermost to the outermost.
+    fn iter(&self) -> impl Iterator<Item = &Clip> {
+        let mut next = self.top.as_deref();
+        std::iter::from_fn(move || {
+            let node = next?;
+            next = node.parent.as_deref();
+            Some(&node.clip)
+        })
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -924,7 +977,7 @@ fn clip_row_span(
     let x_scale = scale_factor.recip();
     let mut low = as_logical_coordinate(start_x) - 1.0;
     let mut high = as_logical_coordinate(end_x) + 1.0;
-    for clip in &state.clips {
+    for clip in state.clips.iter() {
         let inverse = clip.inverse;
         // local_x(x) = inverse.xx * (x + 0.5) / scale + inverse.yx * row_y + inverse.dx
         let x_slope = inverse.xx * x_scale;
@@ -1867,6 +1920,77 @@ mod tests {
         assert_eq!(pixels.get(0, 0), Some(Pixel::rgba(255, 255, 255, 255)));
         assert_eq!(pixels.get(1, 0), Some(Pixel::TRANSPARENT));
         assert_eq!(pixels.get(2, 0), Some(Pixel::rgba(0, 0, 0, 255)));
+    }
+
+    #[test]
+    fn clip_stack_snapshots_revive_popped_clips() {
+        // Saved states share the clip stack instead of copying it, so a
+        // snapshot must bring back even clips popped and replaced after the
+        // save, not merely truncate the current stack.
+        let left = super::Clip {
+            rect: rect(0.0, 0.0, 2.0, 1.0),
+            inverse: Affine::IDENTITY,
+        };
+        let right = super::Clip {
+            rect: rect(2.0, 0.0, 2.0, 1.0),
+            inverse: Affine::IDENTITY,
+        };
+        let mut stack = super::ClipStack::default();
+        stack.push(left);
+        let snapshot = stack.clone();
+        stack.pop();
+        stack.push(right);
+
+        assert_eq!(stack.len(), 1);
+        assert_eq!(stack.iter().next().expect("one clip").rect, right.rect);
+        assert_eq!(snapshot.len(), 1);
+        assert_eq!(snapshot.iter().next().expect("one clip").rect, left.rect);
+    }
+
+    #[test]
+    fn restore_returns_to_the_saved_clip_snapshot() {
+        let mut list = DisplayList::new();
+        let mut paint = PaintContext::new(&mut list);
+        paint.clip_rect(rect(0.0, 0.0, 2.0, 1.0));
+        paint.save();
+        paint.clip_rect(rect(2.0, 0.0, 2.0, 1.0));
+        paint.fill_rect(rect(0.0, 0.0, 4.0, 1.0), Color::BLACK);
+        paint.restore();
+        paint.fill_rect(rect(0.0, 0.0, 4.0, 1.0), Color::WHITE);
+        let mut pixels = PixelBuffer::new(4, 1).expect("small test buffer");
+
+        SoftwareRenderer
+            .render(&list, &mut pixels)
+            .expect("valid display list");
+
+        assert_eq!(pixels.get(0, 0), Some(Pixel::rgba(255, 255, 255, 255)));
+        assert_eq!(pixels.get(1, 0), Some(Pixel::rgba(255, 255, 255, 255)));
+        assert_eq!(pixels.get(2, 0), Some(Pixel::TRANSPARENT));
+        assert_eq!(pixels.get(3, 0), Some(Pixel::TRANSPARENT));
+    }
+
+    #[test]
+    fn deeply_nested_clip_scopes_render_like_a_single_clip() {
+        fn nest(paint: &mut PaintContext<'_>, depth: usize) {
+            if depth == 0 {
+                paint.fill_rect(rect(3.0, 3.0, 2.0, 2.0), Color::BLACK);
+                return;
+            }
+            paint.with_clip(rect(0.0, 0.0, 8.0, 8.0), |context| nest(context, depth - 1));
+        }
+
+        let mut list = DisplayList::new();
+        nest(&mut PaintContext::new(&mut list), 32);
+        let mut pixels = PixelBuffer::new(8, 8).expect("small test buffer");
+
+        SoftwareRenderer
+            .render(&list, &mut pixels)
+            .expect("valid display list");
+
+        assert_eq!(pixels.get(3, 3), Some(Pixel::rgba(0, 0, 0, 255)));
+        assert_eq!(pixels.get(4, 4), Some(Pixel::rgba(0, 0, 0, 255)));
+        assert_eq!(pixels.get(0, 0), Some(Pixel::TRANSPARENT));
+        assert_eq!(pixels.get(7, 7), Some(Pixel::TRANSPARENT));
     }
 
     #[test]

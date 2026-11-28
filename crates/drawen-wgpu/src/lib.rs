@@ -1456,14 +1456,14 @@ struct TextVertex {
 #[derive(Clone)]
 struct RenderState {
     transform: Affine,
-    clips: Vec<Clip>,
+    clips: ClipStack,
 }
 
 impl Default for RenderState {
     fn default() -> Self {
         Self {
             transform: Affine::IDENTITY,
-            clips: Vec::new(),
+            clips: ClipStack::default(),
         }
     }
 }
@@ -1472,6 +1472,54 @@ impl Default for RenderState {
 struct Clip {
     rect: Rect,
     transform: Affine,
+}
+
+/// Persistent clip stack shared between saved states.
+///
+/// `Save` snapshots the whole render state, so a copying clip vector made
+/// nested saves quadratic in clip depth. Here a snapshot only clones one
+/// `Arc`: pushing allocates a single immutable node, and popping or
+/// restoring moves pointers, even for unbalanced display lists.
+#[derive(Clone, Default)]
+struct ClipStack {
+    top: Option<Arc<ClipNode>>,
+}
+
+struct ClipNode {
+    clip: Clip,
+    parent: Option<Arc<ClipNode>>,
+    len: usize,
+}
+
+impl ClipStack {
+    fn push(&mut self, clip: Clip) {
+        let len = self.len() + 1;
+        self.top = Some(Arc::new(ClipNode {
+            clip,
+            parent: self.top.take(),
+            len,
+        }));
+    }
+
+    fn pop(&mut self) -> Option<Clip> {
+        let top = self.top.take()?;
+        self.top.clone_from(&top.parent);
+        Some(top.clip)
+    }
+
+    fn len(&self) -> usize {
+        self.top.as_ref().map_or(0, |node| node.len)
+    }
+
+    /// Iterates clips from the innermost to the outermost.
+    fn iter(&self) -> impl Iterator<Item = &Clip> {
+        let mut next = self.top.as_deref();
+        std::iter::from_fn(move || {
+            let node = next?;
+            next = node.parent.as_deref();
+            Some(&node.clip)
+        })
+    }
 }
 
 struct ShapeDraw {
@@ -3184,13 +3232,13 @@ fn u32_to_f32(value: u32) -> f32 {
 mod tests {
     use std::sync::Arc;
 
-    use drawen_core::{Color, Point, Rect, Size};
+    use drawen_core::{Affine, Color, Point, Rect, Size};
     use drawen_render::{FontdueTextShaper, PaintContext, RasterImage, TextStyle};
 
     use super::{
-        CachedTextBitmap, DisplayList, IMAGE_SHADER, ImageBatch, PreparedFrame, PreparedOperation,
-        Scissor, TEXT_ATLAS_INITIAL_SIZE, TEXT_ATLAS_MAX_SIZE, TEXTURE_SHADER, TextAtlas,
-        TextBatch, TextBitmapCache, TextBitmapKey, TextureId, TexturePool,
+        CachedTextBitmap, Clip, ClipStack, DisplayList, IMAGE_SHADER, ImageBatch, PreparedFrame,
+        PreparedOperation, Scissor, TEXT_ATLAS_INITIAL_SIZE, TEXT_ATLAS_MAX_SIZE, TEXTURE_SHADER,
+        TextAtlas, TextBatch, TextBitmapCache, TextBitmapKey, TextureId, TexturePool,
         raster_image_fits_device, restrict_to_damage, source_over_alpha, vertex_buffer_capacity,
     };
 
@@ -3532,6 +3580,83 @@ mod tests {
             )
             .expect("state commands stay balanced when draws are culled");
         assert!(frame.operations.is_empty());
+    }
+
+    #[test]
+    fn clip_stack_snapshots_revive_popped_clips() {
+        // Saved states share the clip stack instead of copying it, so a
+        // snapshot must bring back even clips popped and replaced after the
+        // save, not merely truncate the current stack.
+        let left = Clip {
+            rect: Rect::new(Point::ZERO, Size::new(20.0, 10.0).expect("valid size")),
+            transform: Affine::IDENTITY,
+        };
+        let right = Clip {
+            rect: Rect::new(
+                Point::new(20.0, 0.0),
+                Size::new(20.0, 10.0).expect("valid size"),
+            ),
+            transform: Affine::IDENTITY,
+        };
+        let mut stack = ClipStack::default();
+        stack.push(left);
+        let snapshot = stack.clone();
+        stack.pop();
+        stack.push(right);
+
+        assert_eq!(stack.len(), 1);
+        assert_eq!(stack.iter().next().expect("one clip").rect, right.rect);
+        assert_eq!(snapshot.len(), 1);
+        assert_eq!(snapshot.iter().next().expect("one clip").rect, left.rect);
+    }
+
+    #[test]
+    fn restore_returns_to_the_saved_clip_snapshot() {
+        let left = Rect::new(Point::ZERO, Size::new(20.0, 10.0).expect("valid size"));
+        let overlap = Rect::new(
+            Point::new(10.0, 0.0),
+            Size::new(20.0, 10.0).expect("valid size"),
+        );
+        let whole = Rect::new(Point::ZERO, Size::new(40.0, 10.0).expect("valid size"));
+        let mut list = DisplayList::new();
+        let mut paint = PaintContext::new(&mut list);
+        paint.clip_rect(left);
+        paint.save();
+        paint.clip_rect(overlap);
+        paint.fill_rect(whole, Color::BLACK);
+        paint.restore();
+        paint.fill_rect(whole, Color::WHITE);
+        let mut frame = PreparedFrame::new(100, 100, 1.0);
+
+        frame
+            .record(&list, None, &mut TextBitmapCache::default())
+            .expect("valid display list");
+
+        assert_eq!(frame.operations.len(), 2);
+        let PreparedOperation::Shape(black) = &frame.operations[0] else {
+            panic!("first draw should be a shape");
+        };
+        let PreparedOperation::Shape(white) = &frame.operations[1] else {
+            panic!("second draw should be a shape");
+        };
+        assert_eq!(
+            black.scissor,
+            Scissor {
+                x: 10,
+                y: 0,
+                width: 10,
+                height: 10,
+            }
+        );
+        assert_eq!(
+            white.scissor,
+            Scissor {
+                x: 0,
+                y: 0,
+                width: 20,
+                height: 10,
+            }
+        );
     }
 
     #[test]
