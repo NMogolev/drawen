@@ -1729,7 +1729,13 @@ mod tests {
 
     #[test]
     fn glyph_raster_cache_evicts_by_bytes_before_the_entry_cap() {
-        let face = FontFace::ubuntu_light();
+        // Use a private face: the bundled singleton's cache is shared with
+        // other tests, and flooding it here would evict their entries.
+        let face = FontFace::from_bytes_with_descriptor(
+            include_bytes!("../assets/Ubuntu-Light.ttf").as_slice(),
+            FontDescriptor::new("Ubuntu", FontWeight::LIGHT, FontStyle::Normal),
+        )
+        .expect("the bundled Ubuntu Light font must be valid");
         let glyph_id = face.font().lookup_glyph_index('W');
         // Large sizes make each coverage bitmap cost tens of kilobytes, so the
         // byte budget must evict long before the 512-entry count cap.
