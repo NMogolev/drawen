@@ -45,7 +45,7 @@ pub use dss::{
     Ancestors, ChildPosition, DssError, DssStyle, DssTheme, PseudoClass, Selector, StyleRule,
     StyleSheet, StyleTarget,
 };
-pub use environment::UiEnvironment;
+pub use environment::{StyleCacheStats, UiEnvironment};
 pub use event::{EventContext, EventPhase, EventStatus, ResizeEdge, WindowCommand};
 pub use layout::{ChildLayout, LayoutResult};
 pub use overlay::{

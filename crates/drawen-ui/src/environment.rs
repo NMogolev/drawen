@@ -8,8 +8,43 @@ use crate::{DssError, DssStyle, LightTheme, StyleSheet, StyleTarget, Theme};
 ///
 /// Style targets include per-widget ids and ancestor chains, so a long-lived
 /// application that creates and removes widgets would otherwise grow this
-/// memo forever. Resolution is cheap, so the cache simply restarts when full.
+/// memo forever. Resolution is cheap, so the cache evicts its least recently
+/// used entry when full; hot styles survive widget churn instead of the whole
+/// memo restarting cold.
 const STYLE_CACHE_CAPACITY: usize = 1024;
+
+/// A resolved style plus the access counter used for LRU eviction.
+struct CachedStyle {
+    style: Arc<DssStyle>,
+    last_used: u64,
+}
+
+/// Bounded memo of resolved node styles with least-recently-used eviction.
+#[derive(Default)]
+struct StyleCache {
+    entries: HashMap<StyleTarget, CachedStyle>,
+    next_access: u64,
+    hits: u64,
+    misses: u64,
+    evictions: u64,
+}
+
+/// A snapshot of the environment's resolved-style memo.
+///
+/// Applications watch these counters the same way [`crate::UiRuntime::stats`]
+/// exposes layout and paint work, to see whether widget churn is thrashing
+/// the style cascade.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct StyleCacheStats {
+    /// Number of targets currently memoized.
+    pub entries: usize,
+    /// Lookups served from the memo without resolving the cascade.
+    pub hits: u64,
+    /// Lookups that resolved the cascade from the stylesheet.
+    pub misses: u64,
+    /// Entries evicted to keep the memo within its capacity.
+    pub evictions: u64,
+}
 
 /// Runtime-wide services and semantic settings available to widgets.
 ///
@@ -20,7 +55,7 @@ const STYLE_CACHE_CAPACITY: usize = 1024;
 pub struct UiEnvironment {
     theme: Box<dyn Theme>,
     stylesheet: Option<StyleSheet>,
-    style_cache: RefCell<HashMap<StyleTarget, Arc<DssStyle>>>,
+    style_cache: RefCell<StyleCache>,
     scale_factor: f32,
     logical_dpi: f32,
     application_font: Option<Font>,
@@ -38,7 +73,7 @@ impl UiEnvironment {
         Self {
             theme: Box::new(theme),
             stylesheet: None,
-            style_cache: RefCell::new(HashMap::new()),
+            style_cache: RefCell::new(StyleCache::default()),
             scale_factor: 1.0,
             logical_dpi: DEFAULT_DPI,
             application_font: None,
@@ -83,7 +118,7 @@ impl UiEnvironment {
     /// The semantic theme remains the fallback for values the sheet omits.
     pub fn set_stylesheet(&mut self, stylesheet: Option<StyleSheet>) {
         self.stylesheet = stylesheet;
-        self.style_cache.get_mut().clear();
+        self.style_cache.get_mut().entries.clear();
     }
 
     /// Resolves the cascade for `target`.
@@ -92,14 +127,24 @@ impl UiEnvironment {
     /// repeatedly while laying out and painting. The resolved style is shared
     /// behind [`Arc`], so a cache hit hands out a reference-counted handle
     /// without copying the style's optional vectors and borders. The memo is
-    /// bounded: once it holds 1024 targets it restarts, keeping memory flat
-    /// for applications that churn through widget ids. Custom widgets and
-    /// tooling can use this method to resolve styles with exactly the same
-    /// contract as standard widgets.
+    /// bounded: at 1024 targets it evicts the least recently used entry, so
+    /// applications that churn through widget ids keep their hot styles
+    /// cached instead of restarting cold. Custom widgets and tooling can use
+    /// this method to resolve styles with exactly the same contract as
+    /// standard widgets.
     #[must_use]
     pub fn style_for(&self, target: &StyleTarget) -> Arc<DssStyle> {
-        if let Some(style) = self.style_cache.borrow().get(target) {
-            return Arc::clone(style);
+        {
+            let mut cache = self.style_cache.borrow_mut();
+            let access = cache.next_access.wrapping_add(1);
+            if let Some(entry) = cache.entries.get_mut(target) {
+                entry.last_used = access;
+                let style = Arc::clone(&entry.style);
+                cache.next_access = access;
+                cache.hits += 1;
+                return style;
+            }
+            cache.misses += 1;
         }
         let style = Arc::new(
             self.stylesheet
@@ -107,11 +152,41 @@ impl UiEnvironment {
                 .map_or_else(DssStyle::default, |stylesheet| stylesheet.resolve(target)),
         );
         let mut cache = self.style_cache.borrow_mut();
-        if cache.len() >= STYLE_CACHE_CAPACITY {
-            cache.clear();
+        if cache.entries.len() >= STYLE_CACHE_CAPACITY {
+            // The capacity is small, so scanning for the oldest access is
+            // cheaper than maintaining a second ordered index of targets.
+            let oldest = cache
+                .entries
+                .iter()
+                .min_by_key(|(_, entry)| entry.last_used)
+                .map(|(target, _)| target.clone());
+            if let Some(oldest) = oldest {
+                cache.entries.remove(&oldest);
+                cache.evictions += 1;
+            }
         }
-        cache.insert(target.clone(), Arc::clone(&style));
+        cache.next_access += 1;
+        let last_used = cache.next_access;
+        cache.entries.insert(
+            target.clone(),
+            CachedStyle {
+                style: Arc::clone(&style),
+                last_used,
+            },
+        );
         style
+    }
+
+    /// Returns a snapshot of the resolved-style memo for profiling.
+    #[must_use]
+    pub fn style_cache_stats(&self) -> StyleCacheStats {
+        let cache = self.style_cache.borrow();
+        StyleCacheStats {
+            entries: cache.entries.len(),
+            hits: cache.hits,
+            misses: cache.misses,
+            evictions: cache.evictions,
+        }
     }
 
     /// Resolves the `:root` style used as the inheritance root.
@@ -304,13 +379,23 @@ mod tests {
     use crate::{DssStyle, LightTheme, StyleTarget, Theme};
 
     #[test]
-    fn style_cache_restarts_instead_of_growing_without_limit() {
+    fn style_cache_evicts_cold_targets_and_keeps_hot_ones() {
         let environment = UiEnvironment::new(LightTheme);
-        for index in 0..=(STYLE_CACHE_CAPACITY * 2) {
+        let hot = StyleTarget::new("button").with_id("hot");
+        let first = environment.style_for(&hot);
+        for index in 0..(STYLE_CACHE_CAPACITY * 2) {
             let target = StyleTarget::new("button").with_id(format!("widget-{index}"));
             let _ = environment.style_for(&target);
+            let _ = environment.style_for(&hot);
         }
-        assert!(environment.style_cache.borrow().len() <= STYLE_CACHE_CAPACITY);
+        let stats = environment.style_cache_stats();
+        assert!(stats.entries <= STYLE_CACHE_CAPACITY);
+        assert!(stats.evictions > 0);
+        // The hot target survived the churn: no cold restart re-resolved it.
+        assert!(std::sync::Arc::ptr_eq(
+            &first,
+            &environment.style_for(&hot)
+        ));
     }
 
     #[test]
