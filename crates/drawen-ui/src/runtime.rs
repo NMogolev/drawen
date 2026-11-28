@@ -3061,7 +3061,8 @@ impl UiRuntime {
         self.pointer_capture
             .retain(|_, captured| !removed.contains(captured));
         self.hovered.retain(|_, hovered| !removed.contains(hovered));
-        self.overlay_roots.retain(|overlay| !removed.contains(overlay));
+        self.overlay_roots
+            .retain(|overlay| !removed.contains(overlay));
         self.floating_painters
             .retain(|painter| !removed.contains(painter));
         self.transition_active
@@ -3072,7 +3073,10 @@ impl UiRuntime {
         }
         self.overlay_owner
             .retain(|_, owner| !removed.contains(owner));
-        if self.focused.is_some_and(|focused| removed.contains(&focused)) {
+        if self
+            .focused
+            .is_some_and(|focused| removed.contains(&focused))
+        {
             self.focused = None;
         }
     }

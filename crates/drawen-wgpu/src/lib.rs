@@ -829,9 +829,11 @@ impl GpuRenderer {
         // path so a steady UI never reallocates its per-frame lists.
         let mut prepared = std::mem::take(&mut self.prepared);
         prepared.reset(width, height, scale_factor);
-        if let Err(error) =
-            prepared.record(display_list, region.map(|(rect, _)| rect), &mut self.text_bitmaps)
-        {
+        if let Err(error) = prepared.record(
+            display_list,
+            region.map(|(rect, _)| rect),
+            &mut self.text_bitmaps,
+        ) {
             self.prepared = prepared;
             return Err(error);
         }
@@ -2111,10 +2113,7 @@ impl TextAtlas {
 
 /// Unions two free rectangles that share an edge and one dimension.
 fn merge_adjacent(a: AtlasRect, b: AtlasRect) -> Option<AtlasRect> {
-    if a.y == b.y
-        && a.height == b.height
-        && (a.x + a.width == b.x || b.x + b.width == a.x)
-    {
+    if a.y == b.y && a.height == b.height && (a.x + a.width == b.x || b.x + b.width == a.x) {
         let x = a.x.min(b.x);
         return Some(AtlasRect {
             x,
@@ -2123,10 +2122,7 @@ fn merge_adjacent(a: AtlasRect, b: AtlasRect) -> Option<AtlasRect> {
             height: a.height,
         });
     }
-    if a.x == b.x
-        && a.width == b.width
-        && (a.y + a.height == b.y || b.y + b.height == a.y)
-    {
+    if a.x == b.x && a.width == b.width && (a.y + a.height == b.y || b.y + b.height == a.y) {
         let y = a.y.min(b.y);
         return Some(AtlasRect {
             x: a.x,
@@ -3193,9 +3189,9 @@ mod tests {
 
     use super::{
         CachedTextBitmap, DisplayList, IMAGE_SHADER, ImageBatch, PreparedFrame, PreparedOperation,
-        Scissor, TEXT_ATLAS_INITIAL_SIZE, TEXT_ATLAS_MAX_SIZE, TEXTURE_SHADER, TextAtlas, TextBatch,
-        TextBitmapCache, TextBitmapKey, TextureId, TexturePool, raster_image_fits_device,
-        restrict_to_damage, source_over_alpha, vertex_buffer_capacity,
+        Scissor, TEXT_ATLAS_INITIAL_SIZE, TEXT_ATLAS_MAX_SIZE, TEXTURE_SHADER, TextAtlas,
+        TextBatch, TextBitmapCache, TextBitmapKey, TextureId, TexturePool,
+        raster_image_fits_device, restrict_to_damage, source_over_alpha, vertex_buffer_capacity,
     };
 
     #[test]
@@ -3257,7 +3253,11 @@ mod tests {
         atlas.begin_frame();
         let mut spots = Vec::new();
         for id in 0..25 {
-            spots.push(atlas.place(atlas_key(id), 100, 100).expect("25 tiles fit 512"));
+            spots.push(
+                atlas
+                    .place(atlas_key(id), 100, 100)
+                    .expect("25 tiles fit 512"),
+            );
         }
         assert_eq!(spots[0].0, 0);
         assert_eq!(spots[0].1, 0);
@@ -3270,7 +3270,10 @@ mod tests {
         // A single bitmap wider than the maximum atlas can never fit.
         let mut max = TextAtlas::new(TEXT_ATLAS_MAX_SIZE);
         max.begin_frame();
-        assert!(max.place(atlas_key(0), TEXT_ATLAS_MAX_SIZE + 1, 10).is_none());
+        assert!(
+            max.place(atlas_key(0), TEXT_ATLAS_MAX_SIZE + 1, 10)
+                .is_none()
+        );
     }
 
     #[test]
@@ -3284,7 +3287,11 @@ mod tests {
         // A full-atlas bitmap needs every old placement gone; eviction must
         // reclaim the whole shelf, not strand its consumed tail.
         let spot = atlas
-            .place(atlas_key(100), TEXT_ATLAS_INITIAL_SIZE, TEXT_ATLAS_INITIAL_SIZE)
+            .place(
+                atlas_key(100),
+                TEXT_ATLAS_INITIAL_SIZE,
+                TEXT_ATLAS_INITIAL_SIZE,
+            )
             .expect("eviction makes room");
         assert_eq!(spot, (0, 0, true));
         assert_eq!(atlas.evictions, 25);
@@ -3314,7 +3321,9 @@ mod tests {
         }
         atlas.begin_frame();
         // Keep the last tile hot so the allocator cannot reset wholesale.
-        atlas.place(atlas_key(24), 100, 100).expect("tile stays hot");
+        atlas
+            .place(atlas_key(24), 100, 100)
+            .expect("tile stays hot");
         // The two coldest neighbours are evicted and their holes merge into
         // one 200×100 rectangle for the wider bitmap.
         let spot = atlas

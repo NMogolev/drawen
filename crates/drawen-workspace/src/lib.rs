@@ -1093,8 +1093,7 @@ fn normalize_node(node: &mut LayoutNode) {
                 return;
             }
             if matches!(second.as_ref(), LayoutNode::Empty) {
-                *node =
-                    Arc::unwrap_or_clone(std::mem::replace(first, Arc::new(LayoutNode::Empty)));
+                *node = Arc::unwrap_or_clone(std::mem::replace(first, Arc::new(LayoutNode::Empty)));
                 return;
             }
         }
@@ -1701,9 +1700,7 @@ mod tests {
                 DockAxis::Vertical,
                 0.5,
                 LayoutNode::Panel { id: first.clone() },
-                LayoutNode::Panel {
-                    id: second.clone(),
-                },
+                LayoutNode::Panel { id: second.clone() },
             ),
             LayoutNode::Panel { id: third },
         ))

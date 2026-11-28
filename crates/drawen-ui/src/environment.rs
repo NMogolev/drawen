@@ -392,17 +392,13 @@ mod tests {
         assert!(stats.entries <= STYLE_CACHE_CAPACITY);
         assert!(stats.evictions > 0);
         // The hot target survived the churn: no cold restart re-resolved it.
-        assert!(std::sync::Arc::ptr_eq(
-            &first,
-            &environment.style_for(&hot)
-        ));
+        assert!(std::sync::Arc::ptr_eq(&first, &environment.style_for(&hot)));
     }
 
     #[test]
     fn style_cache_hits_share_one_resolved_style() {
-        let environment =
-            UiEnvironment::from_dss(LightTheme, "button { background: #445566; }")
-                .expect("valid DSS");
+        let environment = UiEnvironment::from_dss(LightTheme, "button { background: #445566; }")
+            .expect("valid DSS");
         let target = StyleTarget::new("button");
         let first = environment.style_for(&target);
         let second = environment.style_for(&target);

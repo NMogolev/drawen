@@ -642,7 +642,9 @@ mod tests {
     fn equal_chains_built_separately_compare_and_hash_equal() {
         let build = || {
             let root = StyleTarget::new("stack");
-            let card = StyleTarget::new("box").with_class("card").with_parent(&root);
+            let card = StyleTarget::new("box")
+                .with_class("card")
+                .with_parent(&root);
             StyleTarget::new("button")
                 .with_state(PseudoClass::Hover)
                 .with_parent(&card)
