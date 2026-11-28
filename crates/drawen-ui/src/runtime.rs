@@ -458,6 +458,10 @@ pub struct UiRuntime {
     hovered: HashMap<PointerId, WidgetId>,
     focused: Option<WidgetId>,
     pressed: Option<WidgetId>,
+    /// Cached sequential focus order; `None` marks it stale. Tree, layout,
+    /// and overlay changes invalidate it, so repeated tab-order queries reuse
+    /// one walk instead of rescanning and resorting the arena every time.
+    focus_order: RefCell<Option<Vec<WidgetId>>>,
     commands: Vec<KeyboardCommand>,
     window_commands: Vec<WindowCommand>,
     redraw_requested: bool,
@@ -686,6 +690,7 @@ impl UiRuntime {
             hovered: HashMap::new(),
             focused: None,
             pressed: None,
+            focus_order: RefCell::new(None),
             commands: Vec::new(),
             window_commands: Vec::new(),
             redraw_requested: true,
@@ -1373,6 +1378,7 @@ impl UiRuntime {
             self.stats.record_layout(Duration::ZERO, true);
             return self.layout.as_ref().ok_or(UiRuntimeError::InvalidLayout);
         }
+        self.invalidate_focus_order();
         // Keep the previous stacking order: overlay roots register in tree
         // order during layout, but the layer must stay LIFO by open time so a
         // surface opened later paints and hit tests above earlier ones.
@@ -2527,20 +2533,30 @@ impl UiRuntime {
     }
 
     fn focusable_nodes(&self) -> Vec<WidgetId> {
-        let mut result = Vec::new();
-        // A visible modal traps sequential focus inside its subtree.
-        if let Some(modal) = self.modal_overlay() {
-            self.collect_focusable(modal, &mut result);
-        } else {
-            self.collect_focusable(self.root, &mut result);
+        let mut cache = self.focus_order.borrow_mut();
+        if cache.is_none() {
+            let mut result = Vec::new();
+            // A visible modal traps sequential focus inside its subtree.
+            if let Some(modal) = self.modal_overlay() {
+                self.collect_focusable(modal, &mut result);
+            } else {
+                self.collect_focusable(self.root, &mut result);
+            }
+            // Positive tab indices sort before zero/unspecified values; equal
+            // indices retain tree order thanks to the stable sort.
+            result.sort_by_key(|id| {
+                let index = self.node(*id).and_then(|node| node.tab_index).unwrap_or(0);
+                (i32::from(index <= 0), index)
+            });
+            *cache = Some(result);
         }
-        // Positive tab indices sort before zero/unspecified values; equal
-        // indices retain tree order thanks to the stable sort.
-        result.sort_by_key(|id| {
-            let index = self.node(*id).and_then(|node| node.tab_index).unwrap_or(0);
-            (i32::from(index <= 0), index)
-        });
-        result
+        cache.as_ref().expect("focus order is populated").clone()
+    }
+
+    /// Marks the cached focus order stale after a tree, layout, or overlay
+    /// change. The next tab-order query rebuilds it from the live arena.
+    fn invalidate_focus_order(&self) {
+        *self.focus_order.borrow_mut() = None;
     }
 
     fn collect_focusable(&self, id: WidgetId, result: &mut Vec<WidgetId>) {
@@ -3051,6 +3067,7 @@ impl UiRuntime {
                 .partition_point(|painter| painter.index() < id.index());
             self.floating_painters.insert(position, id);
         }
+        self.invalidate_focus_order();
         id
     }
 
@@ -3091,6 +3108,7 @@ impl UiRuntime {
         {
             self.focused = None;
         }
+        self.invalidate_focus_order();
     }
 
     /// Records `id` and its descendants in post-order, the same order in
@@ -3126,6 +3144,7 @@ impl UiRuntime {
         self.layout = None;
         self.cached_display_list = None;
         self.redraw_requested = true;
+        self.invalidate_focus_order();
         for slot in &mut self.nodes {
             if let Some(node) = &mut slot.node {
                 node.dirty = DirtyFlags::ALL;
@@ -3137,6 +3156,7 @@ impl UiRuntime {
         self.layout = None;
         self.cached_display_list = None;
         self.pointer_capture.clear();
+        self.invalidate_focus_order();
         // The interaction state is about to be dropped; let the affected nodes
         // transition back to their rest state instead of freezing mid-flight.
         let hovered: Vec<WidgetId> = self.hovered.values().copied().collect();
@@ -4281,6 +4301,52 @@ mod tests {
         assert_eq!(runtime.focused_widget(), Some(second));
         let _ = runtime.dispatch_event(&tab(Modifiers::SHIFT));
         assert_eq!(runtime.focused_widget(), Some(first));
+    }
+
+    #[test]
+    fn tab_order_cache_tracks_tree_changes() {
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let mut runtime = UiRuntime::new(Row::new());
+        let root = runtime.root();
+        let first = runtime
+            .append_child(
+                root,
+                Recorder {
+                    size: size(10.0, 10.0),
+                    name: "first",
+                    events: Rc::clone(&events),
+                    capture_on_down: false,
+                    focus_on_down: true,
+                },
+            )
+            .expect("add first focusable widget");
+        runtime
+            .layout(Constraints::UNBOUNDED)
+            .expect("layout succeeds");
+        assert_eq!(runtime.tab_order(), vec![first]);
+
+        let second = runtime
+            .append_child(
+                root,
+                Recorder {
+                    size: size(10.0, 10.0),
+                    name: "second",
+                    events,
+                    capture_on_down: false,
+                    focus_on_down: true,
+                },
+            )
+            .expect("add second focusable widget");
+        runtime
+            .layout(Constraints::UNBOUNDED)
+            .expect("layout succeeds");
+        assert_eq!(runtime.tab_order(), vec![first, second]);
+
+        runtime.remove_subtree(first).expect("remove first");
+        runtime
+            .layout(Constraints::UNBOUNDED)
+            .expect("layout succeeds");
+        assert_eq!(runtime.tab_order(), vec![second]);
     }
 
     #[test]
