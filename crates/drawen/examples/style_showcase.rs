@@ -67,6 +67,12 @@ const BASE_FONT_SIZE: f32 = 14.0;
 const BASE_SPACING: f32 = 8.0;
 const PAGE_COUNT: usize = 14;
 
+/// Pages that must stay mounted while inactive. Inactive pages are unmounted by
+/// default so only the tab the user is on costs widgets, shaping, and memory.
+/// Add a page index here to forbid its unmount — the single line of code that
+/// pins a page (e.g. to keep ongoing playback or scroll state alive).
+const KEEP_ALIVE_PAGES: &[usize] = &[];
+
 /// Scoped DSS rules used by the dedicated stylesheet page. They deliberately
 /// target only `.dss-sample`, leaving the semantic-theme laboratory untouched.
 const SHOWCASE_DSS: &str = r"
@@ -140,6 +146,56 @@ mod idle_probe {
             None,
             "a hidden looping clip must not schedule frames"
         );
+    }
+}
+
+#[cfg(test)]
+mod page_lifecycle {
+    use super::*;
+
+    #[test]
+    fn switching_tabs_unmounts_the_inactive_page() {
+        let mut app = StyleShowcase::new(0);
+        let host0 = app.page_hosts[0];
+        let content = app.runtime.children(host0).expect("page 0 mounts")[0];
+        assert!(app.runtime.bounds(content).is_some());
+
+        app.mount_page(1);
+        assert!(
+            app.runtime.children(host0).is_some_and(|c| c.is_empty()),
+            "leaving a tab clears its host"
+        );
+        assert!(
+            app.runtime.bounds(content).is_none(),
+            "the inactive page's widgets are deallocated"
+        );
+        assert!(
+            app.runtime
+                .children(app.page_hosts[1])
+                .is_some_and(|c| !c.is_empty()),
+            "the requested page mounts"
+        );
+        assert_eq!(app.active_page, Some(1));
+
+        app.mount_page(0);
+        assert!(
+            app.runtime.children(host0).is_some_and(|c| !c.is_empty()),
+            "returning remounts the page"
+        );
+    }
+
+    #[test]
+    fn a_keep_alive_page_stays_mounted_while_inactive() {
+        let mut app = StyleShowcase::new(0);
+        let host0 = app.page_hosts[0];
+        app.pages[0].as_mut().expect("page 0 mounts").keep_alive = true;
+
+        app.mount_page(1);
+        assert!(
+            app.runtime.children(host0).is_some_and(|c| !c.is_empty()),
+            "a pinned page is not unmounted"
+        );
+        assert!(app.pages[0].is_some());
     }
 }
 
@@ -615,6 +671,9 @@ impl TaskDemo {
 struct MountedPage {
     _subscriptions: Vec<Subscription>,
     _bindings: Vec<Binding>,
+    /// When true the page is never unmounted while inactive (see
+    /// [`KEEP_ALIVE_PAGES`]); its content stays in the tree, hidden by the tab bar.
+    keep_alive: bool,
 }
 
 struct StyleShowcase {
@@ -640,6 +699,9 @@ struct StyleShowcase {
     page_hosts: Vec<drawen::WidgetId>,
     pages: Vec<Option<MountedPage>>,
     page_request: Rc<Cell<Option<usize>>>,
+    /// The tab whose content is currently mounted and visible. Switching tabs
+    /// unmounts this page (unless pinned) before mounting the requested one.
+    active_page: Option<usize>,
     #[cfg(feature = "media")]
     media_import_requested: Rc<Cell<Option<MediaImport>>>,
     #[cfg(feature = "audio")]
@@ -813,6 +875,7 @@ impl StyleShowcase {
             page_hosts,
             pages: (0..PAGE_COUNT).map(|_| None).collect(),
             page_request,
+            active_page: None,
             #[cfg(feature = "media")]
             media_import_requested,
             #[cfg(feature = "audio")]
@@ -851,6 +914,14 @@ impl StyleShowcase {
     /// bindings stay alive exactly as long as the page content does.
     #[allow(clippy::too_many_lines)]
     fn mount_page(&mut self, index: usize) {
+        // Leaving a tab unmounts its page unless it is pinned keep-alive, so
+        // only the active tab (plus any pinned pages) retains content.
+        if let Some(previous) = self.active_page
+            && previous != index
+        {
+            self.unmount_page(previous);
+        }
+        self.active_page = Some(index);
         if self.pages[index].is_some() {
             return;
         }
@@ -940,8 +1011,60 @@ impl StyleShowcase {
         self.pages[index] = Some(MountedPage {
             _subscriptions: subscriptions,
             _bindings: bindings,
+            keep_alive: KEEP_ALIVE_PAGES.contains(&index),
         });
         self.runtime.invalidate_layout();
+    }
+
+    /// Tears down an inactive page: removes its content from the host (keeping
+    /// the empty host so tab indices stay stable), drops its subscriptions and
+    /// bindings, and clears the cross-page handles that pointed into it. A page
+    /// pinned through [`KEEP_ALIVE_PAGES`] is left mounted.
+    fn unmount_page(&mut self, index: usize) {
+        let Some(page) = self.pages[index].take() else {
+            return;
+        };
+        if page.keep_alive {
+            self.pages[index] = Some(page);
+            return;
+        }
+        self.clear_page_handles(index);
+        let host = self.page_hosts[index];
+        let children = self
+            .runtime
+            .children(host)
+            .map(<[drawen::WidgetId]>::to_vec)
+            .unwrap_or_default();
+        for child in children {
+            let _ = self.runtime.remove_subtree(child);
+        }
+        // `page` drops here, disconnecting the page's callbacks.
+        self.runtime.invalidate_layout();
+    }
+
+    /// Resets the app-level handles that reference widgets inside `index`, so a
+    /// torn-down page never leaves a stale `WidgetId` behind.
+    fn clear_page_handles(&mut self, index: usize) {
+        match index {
+            #[cfg(feature = "audio")]
+            6 => {
+                self.media_preview_frame = None;
+                self.media_preview = None;
+                self.audio_preview_parent = None;
+                self.audio_preview = None;
+            }
+            #[cfg(feature = "cubex")]
+            7 => {
+                self.cubex_mount = None;
+                self.cubex_view = None;
+            }
+            10 => self.toast_handle = None,
+            11 => {
+                self.task_status_id = None;
+                self.diagnostics_id = None;
+            }
+            _ => {}
+        }
     }
 
     #[cfg(feature = "cubex")]
@@ -1074,46 +1197,47 @@ impl StyleShowcase {
         };
 
         match import {
-            MediaImport::Video => match Video::open_paleo_audio(&path) {
-                Ok(video) => {
-                    let frame = self
-                        .media_preview_frame
-                        .expect("import is requested from the mounted media page");
-                    let preview = self
-                        .media_preview
-                        .expect("import is requested from the mounted media page");
-                    self.runtime
-                        .remove_subtree(preview)
-                        .expect("media preview remains in the showcase tree");
-                    self.media_preview = Some(
+            MediaImport::Video => {
+                let (Some(frame), Some(preview)) = (self.media_preview_frame, self.media_preview)
+                else {
+                    return;
+                };
+                match Video::open_paleo_audio(&path) {
+                    Ok(video) => {
                         self.runtime
-                            .append_child(frame, video)
-                            .expect("media preview frame remains in the showcase tree"),
-                    );
-                    self.runtime.invalidate_layout();
+                            .remove_subtree(preview)
+                            .expect("media preview remains in the showcase tree");
+                        self.media_preview = Some(
+                            self.runtime
+                                .append_child(frame, video)
+                                .expect("media preview frame remains in the showcase tree"),
+                        );
+                        self.runtime.invalidate_layout();
+                    }
+                    Err(error) => eprintln!("Could not open {}: {error}", path.display()),
                 }
-                Err(error) => eprintln!("Could not open {}: {error}", path.display()),
-            },
-            MediaImport::Audio => match AudioPlayer::open(&path) {
-                Ok(player) => {
-                    let parent = self
-                        .audio_preview_parent
-                        .expect("import is requested from the mounted media page");
-                    let preview = self
-                        .audio_preview
-                        .expect("import is requested from the mounted media page");
-                    self.runtime
-                        .remove_subtree(preview)
-                        .expect("audio preview remains in the showcase tree");
-                    self.audio_preview = Some(
+            }
+            MediaImport::Audio => {
+                let (Some(parent), Some(preview)) =
+                    (self.audio_preview_parent, self.audio_preview)
+                else {
+                    return;
+                };
+                match AudioPlayer::open(&path) {
+                    Ok(player) => {
                         self.runtime
-                            .append_child(parent, player)
-                            .expect("media card remains in the showcase tree"),
-                    );
-                    self.runtime.invalidate_layout();
+                            .remove_subtree(preview)
+                            .expect("audio preview remains in the showcase tree");
+                        self.audio_preview = Some(
+                            self.runtime
+                                .append_child(parent, player)
+                                .expect("media card remains in the showcase tree"),
+                        );
+                        self.runtime.invalidate_layout();
+                    }
+                    Err(error) => eprintln!("Could not open {}: {error}", path.display()),
                 }
-                Err(error) => eprintln!("Could not open {}: {error}", path.display()),
-            },
+            }
         }
     }
 
