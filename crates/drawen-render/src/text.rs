@@ -913,6 +913,12 @@ impl FontdueTextShaper {
 
 impl FontdueTextShaper {
     fn cached_layout(&self, text: &str, style: &TextStyle, width: Option<f32>) -> TextLayout {
+        // A wrap width below one pixel cannot fit any glyph. Treat it as
+        // unconstrained so a hidden or collapsed widget does not degenerate into
+        // one shaped line per grapheme, and so it shares the cache entry of the
+        // equivalent unwrapped request instead of flooding the cache with
+        // throwaway layouts during a collapse animation.
+        let width = width.filter(|value| value.is_finite() && *value >= 1.0);
         let query = TextLayoutQuery {
             text,
             font: style.font(),
@@ -966,7 +972,7 @@ impl FontdueTextShaper {
             return TextLayout::empty(text, style.color);
         }
 
-        let max_width = width.filter(|value| value.is_finite() && *value >= 0.0);
+        let max_width = width.filter(|value| value.is_finite() && *value >= 1.0);
         let default_metrics = faces[0].metrics(font_size);
         let (ascent, descent, leading) = default_metrics
             .map_or((font_size * 0.8, font_size * 0.2, 0.0), |metrics| {
@@ -1683,6 +1689,33 @@ mod tests {
         assert!(stats.evictions >= 1);
         assert!(stats.entries < 65);
         assert!(stats.retained_bytes <= TEXT_LAYOUT_CACHE_BYTE_BUDGET);
+    }
+
+    #[test]
+    fn a_collapsed_wrap_width_does_not_degenerate_into_one_line_per_grapheme() {
+        let shaper = FontdueTextShaper::new(FontFace::ubuntu_light());
+        let style = TextStyle::new(16.0, Color::BLACK);
+        let text = "one two three four five six";
+        let unconstrained = shaper.layout(text, &style, None);
+
+        // Hidden pages and collapse animations request zero or sub-pixel widths.
+        // They must share the unwrapped layout instead of shaping a tall stack of
+        // single-grapheme lines that floods the cache with throwaway entries.
+        for width in [0.0, -4.0, 0.5] {
+            let collapsed = shaper.layout(text, &style, Some(width));
+            assert_eq!(
+                collapsed.lines().len(),
+                unconstrained.lines().len(),
+                "width {width} must not wrap per grapheme"
+            );
+            assert_eq!(collapsed.size(), unconstrained.size());
+        }
+        assert_eq!(shaper.cache_stats().entries, 1);
+
+        // A real wrap width still wraps and keeps its own entry.
+        let wrapped = shaper.layout(text, &style, Some(30.0));
+        assert!(wrapped.lines().len() > unconstrained.lines().len());
+        assert_eq!(shaper.cache_stats().entries, 2);
     }
 
     #[test]
