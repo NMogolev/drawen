@@ -491,8 +491,13 @@ impl Widget for TextEdit {
                 if max_scroll_y == 0.0 {
                     return EventStatus::Ignored;
                 }
+                let old = self.scroll_y;
                 self.scroll_y = (self.scroll_y - delta.y).clamp(0.0, max_scroll_y);
                 context.request_redraw();
+                if (self.scroll_y - old).abs() > f32::EPSILON {
+                    // Consumed the scroll; do not also scroll an ancestor.
+                    context.stop_propagation();
+                }
                 EventStatus::Handled
             }
             InputEvent::KeyDown(key) => self.handle_key(context, key),

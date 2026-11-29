@@ -970,6 +970,8 @@ impl<D: VirtualDataSource> Widget for VirtualList<D> {
                     return EventStatus::Ignored;
                 }
                 context.request_layout();
+                // Consumed the scroll; do not also scroll an ancestor container.
+                context.stop_propagation();
                 EventStatus::Handled
             }
             InputEvent::KeyDown(key) => self.handle_key(context, key),
@@ -1573,6 +1575,8 @@ impl<D: VirtualTableSource> Widget for VirtualTable<D> {
                     return EventStatus::Ignored;
                 }
                 context.request_layout();
+                // Consumed the scroll; do not also scroll an ancestor container.
+                context.stop_propagation();
                 EventStatus::Handled
             }
             InputEvent::KeyDown(key) => self.handle_key(context, key),

@@ -150,6 +150,8 @@ impl Widget for ListView {
             return EventStatus::Ignored;
         }
         context.request_layout();
+        // Consumed the scroll; do not also scroll an ancestor container.
+        context.stop_propagation();
         EventStatus::Handled
     }
 

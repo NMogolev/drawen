@@ -1114,6 +1114,8 @@ impl Widget for Video {
                             }
                         };
                     self.change_volume(direction * self.behavior.volume_step, context);
+                    // Consumed the wheel for volume; do not also scroll an ancestor.
+                    context.stop_propagation();
                     EventStatus::Handled
                 } else {
                     EventStatus::Ignored

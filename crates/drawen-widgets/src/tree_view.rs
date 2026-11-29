@@ -529,8 +529,13 @@ impl Widget for TreeView {
                 if self.max_scroll() <= 0.0 {
                     return EventStatus::Ignored;
                 }
+                let old = self.scroll_y;
                 self.scroll_y = (self.scroll_y - delta.y).clamp(0.0, self.max_scroll());
                 context.request_redraw();
+                if (self.scroll_y - old).abs() > f32::EPSILON {
+                    // Consumed the scroll; do not also scroll an ancestor.
+                    context.stop_propagation();
+                }
                 EventStatus::Handled
             }
             InputEvent::KeyDown(key) if !key.repeat => self.handle_key(context, key),

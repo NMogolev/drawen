@@ -152,6 +152,9 @@ impl Widget for ScrollView {
             return EventStatus::Ignored;
         }
         context.request_layout();
+        // Consumed the scroll: stop the wheel from bubbling to an ancestor
+        // scroll container, which would scroll the whole page at the same time.
+        context.stop_propagation();
         EventStatus::Handled
     }
 
@@ -180,7 +183,10 @@ fn size(width: f32, height: f32) -> Size {
 
 #[cfg(test)]
 mod tests {
-    use std::{cell::RefCell, rc::Rc};
+    use std::{
+        cell::{Cell, RefCell},
+        rc::Rc,
+    };
 
     use drawen_core::{Modifiers, Rect, WheelEvent};
     use drawen_render::{DisplayList, PaintContext};
@@ -276,5 +282,68 @@ mod tests {
         assert_eq!(runtime.dispatch_event(&wheel), EventStatus::Handled);
         assert!((offset.get() - 20.0).abs() <= f32::EPSILON);
         assert_eq!(changes.borrow().len(), 1);
+    }
+
+    #[test]
+    fn consumed_wheel_does_not_bubble_to_an_ancestor() {
+        struct WheelSpy {
+            bubbled: Rc<Cell<u32>>,
+        }
+        impl Widget for WheelSpy {
+            fn layout(
+                &mut self,
+                context: &mut LayoutContext<'_>,
+                constraints: Constraints,
+            ) -> LayoutResult {
+                let (child, layout) = context
+                    .layout_child(0, constraints)
+                    .expect("spy has one child");
+                LayoutResult::with_children(
+                    layout.size(),
+                    vec![ChildLayout::new(child, Point::ZERO)],
+                )
+            }
+            fn handle_event(
+                &mut self,
+                context: &mut EventContext<'_>,
+                event: &InputEvent,
+            ) -> EventStatus {
+                if context.phase() == EventPhase::Bubble
+                    && matches!(event, InputEvent::Wheel(_))
+                {
+                    self.bubbled.set(self.bubbled.get() + 1);
+                }
+                EventStatus::Ignored
+            }
+        }
+
+        let bubbled = Rc::new(Cell::new(0));
+        let mut runtime = UiRuntime::new(WheelSpy {
+            bubbled: Rc::clone(&bubbled),
+        });
+        let view = ScrollView::vertical();
+        let offset = view.offset();
+        let scroll = runtime
+            .append_child(runtime.root(), view)
+            .expect("spy accepts a scroll view");
+        runtime
+            .append_child(scroll, SizedBox::new(Some(100.0), Some(100.0)))
+            .expect("scroll view accepts content");
+        runtime
+            .layout(Constraints::tight(size(100.0, 20.0)).expect("viewport is finite"))
+            .expect("layout succeeds");
+
+        let wheel = InputEvent::Wheel(WheelEvent {
+            position: Point::new(5.0, 5.0),
+            delta: WheelDelta::Pixels(Point::new(0.0, -20.0)),
+            modifiers: Modifiers::NONE,
+        });
+        assert_eq!(runtime.dispatch_event(&wheel), EventStatus::Handled);
+        assert!((offset.get() - 20.0).abs() <= f32::EPSILON);
+        assert_eq!(
+            bubbled.get(),
+            0,
+            "the consumed wheel must not reach the ancestor"
+        );
     }
 }

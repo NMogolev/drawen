@@ -438,8 +438,13 @@ impl Widget for TextField {
                 if total_width <= self.viewport.width() {
                     return EventStatus::Ignored;
                 }
+                let old = self.scroll_x;
                 self.scroll_x = (self.scroll_x - delta.y - delta.x).max(0.0);
                 context.request_redraw();
+                if (self.scroll_x - old).abs() > f32::EPSILON {
+                    // Consumed the scroll; do not also scroll an ancestor.
+                    context.stop_propagation();
+                }
                 EventStatus::Handled
             }
             InputEvent::KeyDown(key) => self.handle_key(context, key),

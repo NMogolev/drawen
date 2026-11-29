@@ -493,6 +493,8 @@ impl Widget for Menu {
                 if (next - self.scroll_y).abs() > f32::EPSILON {
                     self.scroll_y = next;
                     context.request_redraw();
+                    // Consumed the scroll; do not also scroll an ancestor.
+                    context.stop_propagation();
                 }
                 EventStatus::Handled
             }

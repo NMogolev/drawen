@@ -850,6 +850,8 @@ impl Widget for CommandPalette {
                 }
                 self.scroll = next;
                 context.request_redraw();
+                // Consumed the scroll; do not also scroll an ancestor.
+                context.stop_propagation();
                 EventStatus::Handled
             }
             InputEvent::KeyDown(key) => self.handle_key(context, key),

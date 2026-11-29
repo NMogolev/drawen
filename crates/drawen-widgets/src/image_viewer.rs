@@ -449,6 +449,8 @@ impl Widget for ImageViewer {
                 }
                 let zoom = self.zoom.get() * (-delta * 0.0015).exp();
                 self.zoom_at(zoom, wheel.position, context);
+                // Consumed the wheel for zoom; do not also scroll an ancestor.
+                context.stop_propagation();
                 EventStatus::Handled
             }
             InputEvent::KeyDown(key) => self.handle_key(key, context),

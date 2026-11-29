@@ -339,6 +339,8 @@ impl Widget for CubeXView {
                 }
                 self.zoom(delta);
                 context.request_redraw();
+                // Consumed the wheel for zoom; do not also scroll an ancestor.
+                context.stop_propagation();
                 EventStatus::Handled
             }
             _ => EventStatus::Ignored,
