@@ -230,7 +230,7 @@ mod tests {
     use std::{cell::Cell, rc::Rc};
 
     use drawen_core::{Constraints, Key, KeyCode, Modifiers, NamedKey, Size};
-    use drawen_ui::UiRuntime;
+    use drawen_ui::{EventStatus, UiRuntime};
 
     use super::Modal;
     use crate::{Button, Dialog};
@@ -298,6 +298,81 @@ mod tests {
 
         handle.close();
         assert_eq!(closed.get(), 1);
+    }
+
+    /// A modal mounted deep in the page flow must center in the window, not
+    /// inherit the cumulative flow offset of its ancestors. Before the fix the
+    /// panel was centered during layout and then dragged down by every
+    /// ancestor's `apply_layout`, landing far outside a small window.
+    #[test]
+    fn a_nested_modal_centers_in_the_window_not_the_parent_flow() {
+        let modal = Modal::new();
+        let handle = modal.handle();
+        let mut runtime = UiRuntime::new(drawen_ui::Column);
+        let root = runtime.root();
+        runtime
+            .append_child(root, crate::SizedBox::new(Some(200.0), Some(400.0)))
+            .expect("spacer appends");
+        let host = runtime.append_child(root, modal).expect("modal host");
+        let panel = runtime.append_child(host, Dialog::new()).expect("panel");
+        handle.open();
+        runtime
+            .layout(Constraints::tight(size(800.0, 600.0)).expect("valid constraints"))
+            .expect("layout succeeds");
+
+        let bounds = runtime.bounds(panel).expect("panel has bounds");
+        let expected_x = (800.0 - bounds.size.width()) / 2.0;
+        let expected_y = (600.0 - bounds.size.height()) / 2.0;
+        assert!(
+            (bounds.origin.x - expected_x).abs() < f32::EPSILON
+                && (bounds.origin.y - expected_y).abs() < f32::EPSILON,
+            "a nested modal must center in the window, got {:?}",
+            bounds.origin
+        );
+    }
+
+    /// Scrolling the page under an open modal must not move the modal: it is
+    /// anchored to the window, not to the scrolled content.
+    #[test]
+    fn scrolling_the_page_keeps_an_open_modal_centered() {
+        use drawen_core::{Modifiers, WheelDelta, WheelEvent};
+
+        let modal = Modal::new();
+        let handle = modal.handle();
+        let mut runtime = UiRuntime::new(crate::ScrollView::vertical());
+        let root = runtime.root();
+        let column = runtime
+            .append_child(root, drawen_ui::Column)
+            .expect("scroll content");
+        runtime
+            .append_child(column, crate::SizedBox::new(Some(200.0), Some(900.0)))
+            .expect("spacer appends");
+        let host = runtime.append_child(column, modal).expect("modal host");
+        let panel = runtime.append_child(host, Dialog::new()).expect("panel");
+        handle.open();
+        runtime
+            .layout(Constraints::tight(size(800.0, 600.0)).expect("valid constraints"))
+            .expect("layout succeeds");
+
+        let wheel = drawen_core::InputEvent::Wheel(WheelEvent {
+            position: drawen_core::Point::new(5.0, 5.0),
+            delta: WheelDelta::Pixels(drawen_core::Point::new(0.0, -120.0)),
+            modifiers: Modifiers::NONE,
+        });
+        assert_eq!(runtime.dispatch_event(&wheel), EventStatus::Handled);
+        runtime
+            .layout(Constraints::tight(size(800.0, 600.0)).expect("valid constraints"))
+            .expect("scrolled layout succeeds");
+
+        let bounds = runtime.bounds(panel).expect("panel has bounds");
+        let expected_x = (800.0 - bounds.size.width()) / 2.0;
+        let expected_y = (600.0 - bounds.size.height()) / 2.0;
+        assert!(
+            (bounds.origin.x - expected_x).abs() < f32::EPSILON
+                && (bounds.origin.y - expected_y).abs() < f32::EPSILON,
+            "scrolling must not drag the modal, got {:?}",
+            bounds.origin
+        );
     }
 
     #[test]

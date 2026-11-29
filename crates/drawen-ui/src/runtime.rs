@@ -356,6 +356,7 @@ impl LayoutContext<'_> {
                 anchor: Some(anchor),
                 dismiss: options.dismiss,
                 modal: false,
+                options,
             });
         }
         let relative = Point::new(
@@ -411,6 +412,10 @@ impl LayoutContext<'_> {
                 anchor: None,
                 dismiss,
                 modal: true,
+                options: OverlayOptions {
+                    dismiss,
+                    ..OverlayOptions::default()
+                },
             });
         }
         let relative = Point::new(
@@ -521,6 +526,10 @@ struct OverlayRecord {
     dismiss: DismissPolicy,
     /// Whether the overlay blocks the rest of the window and traps focus.
     modal: bool,
+    /// Placement request kept so the post-layout settlement pass can re-resolve
+    /// the overlay against its owner's final bounds. Unused for modals, which
+    /// center in the viewport.
+    options: OverlayOptions,
 }
 
 /// Per-node interaction progress in linear `0.0..=1.0` space.
@@ -1536,6 +1545,12 @@ impl UiRuntime {
         })) {
             Ok(Ok(layout)) => {
                 let registered = std::mem::take(&mut self.overlay_roots);
+                // Ancestors' `apply_layout` dragged every overlay subtree by its
+                // flow offset after the overlay placed itself in absolute
+                // coordinates. Re-anchor each root against the now-final owner
+                // bounds so a modal centers in the window and a popover tracks
+                // its anchor regardless of nesting or scroll.
+                self.settle_overlay_positions(&registered);
                 let mut ordered: Vec<WidgetId> = previous_roots
                     .iter()
                     .copied()
@@ -3019,6 +3034,52 @@ impl UiRuntime {
     /// Focus restores outermost-first: the outer restore target sits outside
     /// the whole closed chain, and `focus_within` then skips the inner roots.
     /// Also prunes ownership and restore entries for roots no longer open.
+    /// Re-resolves every overlay root against the final bounds of its owner.
+    ///
+    /// During layout an overlay places itself in absolute viewport coordinates,
+    /// but each ancestor's `apply_layout` then translates its subtree by the
+    /// flow offset, dragging the overlay away from where it was placed. This
+    /// pass runs once the whole tree has settled: modals re-center in the
+    /// viewport and anchored surfaces re-run [`overlay::place_overlay`] against
+    /// the owner's final bounds. Roots are visited in registration order (outer
+    /// before inner) so a nested overlay is re-resolved against its owner after
+    /// the enclosing overlay has been corrected.
+    fn settle_overlay_positions(&mut self, roots: &[WidgetId]) {
+        for &id in roots {
+            let Some((record, size, parent, current)) = self.node(id).and_then(|node| {
+                node.overlay
+                    .map(|record| (record, node.bounds.size, node.parent, node.bounds.origin))
+            }) else {
+                continue;
+            };
+            let target = if record.modal {
+                self.viewport.map_or(current, |viewport| {
+                    Point::new(
+                        viewport.origin.x + (viewport.size.width() - size.width()) / 2.0,
+                        viewport.origin.y + (viewport.size.height() - size.height()) / 2.0,
+                    )
+                })
+            } else if let Some(anchor) = record.anchor {
+                let owner_origin = parent
+                    .and_then(|owner| self.node(owner))
+                    .map_or(Point::ZERO, |owner| owner.bounds.origin);
+                let absolute = Rect::new(
+                    Point::new(
+                        owner_origin.x + anchor.origin.x,
+                        owner_origin.y + anchor.origin.y,
+                    ),
+                    anchor.size,
+                );
+                overlay::place_overlay(absolute, size, self.viewport, record.options).origin
+            } else {
+                current
+            };
+            if current != target {
+                self.translate_subtree(id, target);
+            }
+        }
+    }
+
     fn settle_closed_overlays(&mut self, closed: Vec<WidgetId>) {
         let mut closed: Vec<WidgetId> = closed
             .into_iter()
