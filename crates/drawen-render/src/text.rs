@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::HashMap,
     hash::{DefaultHasher, Hash, Hasher},
     ops::Range,
     sync::{
@@ -20,7 +20,11 @@ use crate::font::{
     SystemFallbackStats, is_ignorable_for_coverage,
 };
 
-const TEXT_LAYOUT_CACHE_CAPACITY: usize = 256;
+/// Entry cap for the layout cache. The byte budget below is the real memory
+/// bound; this cap only stops a flood of tiny labels from growing the index
+/// without limit. It is sized for a full screen of an editor or messenger, and
+/// the LRU policy keeps the visible working set resident instead of thrashing.
+const TEXT_LAYOUT_CACHE_CAPACITY: usize = 1024;
 const TEXT_LAYOUT_CACHE_BYTE_BUDGET: usize = 4 * 1024 * 1024;
 const SHAPING_FRACTION_BITS: f32 = 64.0;
 
@@ -671,12 +675,14 @@ fn layout_request_hash(query: &TextLayoutQuery<'_>) -> u64 {
 }
 
 /// Bounded layout cache: hash buckets resolve borrowed queries in O(1), and a
-/// FIFO queue of bucket hashes drives eviction under the entry cap and byte
-/// budget. Collisions share a bucket and are resolved by full key comparison.
+/// per-entry recency stamp drives least-recently-used eviction under the entry
+/// cap and byte budget. A hit only writes a stamp, so the visible working set of
+/// an editor or messenger stays resident instead of thrashing the way a FIFO
+/// queue does. Collisions share a bucket and are resolved by full key comparison.
 #[derive(Debug, Default)]
 struct TextLayoutCache {
-    buckets: HashMap<u64, Vec<(TextLayoutKey, Arc<TextLayout>)>>,
-    order: VecDeque<u64>,
+    buckets: HashMap<u64, Vec<(TextLayoutKey, Arc<TextLayout>, u64)>>,
+    clock: u64,
     entries: usize,
     bytes: usize,
     hits: u64,
@@ -685,30 +691,39 @@ struct TextLayoutCache {
 }
 
 impl TextLayoutCache {
-    fn get(&self, hash: u64, query: &TextLayoutQuery<'_>) -> Option<&Arc<TextLayout>> {
-        self.buckets
-            .get(&hash)?
-            .iter()
-            .find(|(key, _)| key.matches(query))
-            .map(|(_, layout)| layout)
+    /// Resolves a query and marks the matching entry most recently used.
+    fn get(&mut self, hash: u64, query: &TextLayoutQuery<'_>) -> Option<&Arc<TextLayout>> {
+        let bucket = self.buckets.get_mut(&hash)?;
+        let entry = bucket.iter_mut().find(|(key, _, _)| key.matches(query))?;
+        self.clock = self.clock.saturating_add(1);
+        entry.2 = self.clock;
+        Some(&entry.1)
     }
 
-    /// Evicts oldest entries until both the entry count and the retained byte
-    /// budget can accept `incoming_bytes` more.
+    /// Evicts least-recently-used entries until both the entry count and the
+    /// retained byte budget can accept `incoming_bytes` more. The scan is bounded
+    /// by the entry cap and only runs under pressure; warm hits never scan.
     fn make_room(&mut self, incoming_bytes: usize) {
-        while !self.order.is_empty()
+        while self.entries > 0
             && (self.entries >= TEXT_LAYOUT_CACHE_CAPACITY
                 || self.bytes.saturating_add(incoming_bytes) > TEXT_LAYOUT_CACHE_BYTE_BUDGET)
         {
-            let hash = self
-                .order
-                .pop_front()
-                .expect("a non-empty order yields a hash");
+            let mut victim = None;
+            let mut oldest = u64::MAX;
+            for (&hash, bucket) in &self.buckets {
+                for (index, entry) in bucket.iter().enumerate() {
+                    if entry.2 < oldest {
+                        oldest = entry.2;
+                        victim = Some((hash, index));
+                    }
+                }
+            }
+            let (hash, index) = victim.expect("a non-empty cache yields a victim");
             let bucket = self
                 .buckets
                 .get_mut(&hash)
-                .expect("a queued hash retains a bucket");
-            let (key, layout) = bucket.remove(0);
+                .expect("a scanned hash retains a bucket");
+            let (key, layout, _) = bucket.remove(index);
             self.bytes = self
                 .bytes
                 .saturating_sub(key.text.capacity() + layout.retained_bytes());
@@ -725,8 +740,11 @@ impl TextLayoutCache {
         self.make_room(bytes);
         self.bytes = self.bytes.saturating_add(bytes);
         self.entries += 1;
-        self.buckets.entry(hash).or_default().push((key, layout));
-        self.order.push_back(hash);
+        self.clock = self.clock.saturating_add(1);
+        self.buckets
+            .entry(hash)
+            .or_default()
+            .push((key, layout, self.clock));
     }
 }
 
@@ -1530,7 +1548,8 @@ mod tests {
     use drawen_core::Color;
 
     use super::{
-        FontdueTextShaper, GlyphRun, TEXT_LAYOUT_CACHE_BYTE_BUDGET, TextLayout, TextStyle,
+        FontdueTextShaper, GlyphRun, TEXT_LAYOUT_CACHE_BYTE_BUDGET, TEXT_LAYOUT_CACHE_CAPACITY,
+        TextLayout, TextStyle,
     };
     use crate::font::{Font, FontFace, FontStyle, FontWeight};
 
@@ -1716,6 +1735,36 @@ mod tests {
         let wrapped = shaper.layout(text, &style, Some(30.0));
         assert!(wrapped.lines().len() > unconstrained.lines().len());
         assert_eq!(shaper.cache_stats().entries, 2);
+    }
+
+    #[test]
+    fn the_layout_cache_keeps_the_recently_used_working_set_resident() {
+        let shaper = FontdueTextShaper::new(FontFace::ubuntu_light());
+        let style = TextStyle::new(16.0, Color::BLACK);
+        // Fill the cache to its entry cap with distinct labels.
+        for index in 0..TEXT_LAYOUT_CACHE_CAPACITY {
+            let _ = shaper.layout(&format!("label {index}"), &style, None);
+        }
+        assert_eq!(shaper.cache_stats().entries, TEXT_LAYOUT_CACHE_CAPACITY);
+
+        // Touch the oldest entry so it becomes the most recently used.
+        let oldest = shaper.layout("label 0", &style, None);
+        assert_eq!(shaper.cache_stats().hits, 1);
+
+        // One more distinct label must evict the least recently used ("label 1"),
+        // not the freshly touched "label 0" — a FIFO queue would drop "label 0".
+        let _ = shaper.layout("newcomer", &style, None);
+        let stats = shaper.cache_stats();
+        assert_eq!(stats.entries, TEXT_LAYOUT_CACHE_CAPACITY);
+        assert_eq!(stats.evictions, 1);
+
+        let survivor = shaper.layout("label 0", &style, None);
+        assert!(Arc::ptr_eq(&oldest.glyph_runs, &survivor.glyph_runs));
+
+        // "label 1" was evicted, so requesting it shapes again.
+        let misses = shaper.cache_stats().misses;
+        let _ = shaper.layout("label 1", &style, None);
+        assert_eq!(shaper.cache_stats().misses, misses + 1);
     }
 
     #[test]
