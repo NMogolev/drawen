@@ -22,8 +22,8 @@ use drawen::{
     Alert, AlertTone, Align, Alignment, Autocomplete, Avatar, AvatarStatus, Badge, BadgeTone,
     Binding, Box as DrawenBox, Button, Card, CardStyle, Checkbox, ChildLayout, Clipboard, Color,
     CommandPalette, Constraints, Date, DatePicker, Divider, DockArea, DockAxis, Dropdown, Expander,
-    Image, ImageViewer, Insets, LayoutContext, LayoutNode, LayoutResult, ListView, Menu, MenuBar,
-    MenuEntry, Modal, NumberInput, Padding, PaletteCommand, PanelId, Point, Popover,
+    Font, Image, ImageViewer, Insets, LayoutContext, LayoutNode, LayoutResult, ListView, Menu,
+    MenuBar, MenuEntry, Modal, NumberInput, Padding, PaletteCommand, PanelId, Point, Popover,
     PopoverTrigger, ProgressBar, Property, RadioButton, RadioGroup, RangeSlider, Rect, Row,
     ScrollView, SegmentedControl, SelectionMode, Size, SizedBox, Skeleton, Slider, Spinner,
     SplitAxis, SplitButton, Splitter, Stack, Styled, Subscription, SurfaceStyle, Switch, TabBar,
@@ -196,6 +196,106 @@ mod page_lifecycle {
             "a pinned page is not unmounted"
         );
         assert!(app.pages[0].is_some());
+    }
+}
+
+#[cfg(test)]
+mod text_memo {
+    use drawen::render::{FontdueTextShaper, TextShaper};
+
+    use super::*;
+
+    struct CountingShaper {
+        calls: Rc<Cell<usize>>,
+        inner: FontdueTextShaper,
+    }
+
+    impl TextShaper for CountingShaper {
+        fn layout(&self, text: &str, style: &TextStyle, width: Option<f32>) -> TextLayout {
+            self.calls.set(self.calls.get() + 1);
+            self.inner.layout(text, style, width)
+        }
+    }
+
+    fn counting_environment() -> (UiEnvironment, Rc<Cell<usize>>) {
+        let calls = Rc::new(Cell::new(0));
+        let mut environment = UiEnvironment::default();
+        environment.set_text_shaper(CountingShaper {
+            calls: Rc::clone(&calls),
+            inner: FontdueTextShaper::ubuntu_light(),
+        });
+        (environment, calls)
+    }
+
+    /// A static label must reshape only when its geometry inputs change, not on
+    /// every layout pass. Before memoization each pass re-hashed the text and
+    /// re-locked the shaper cache for every label on the page.
+    #[test]
+    fn a_static_label_reshapes_only_when_its_inputs_change() {
+        let (environment, calls) = counting_environment();
+        let mut runtime = UiRuntime::with_environment(
+            Label::new("cached label", 1.0, TextTone::Primary),
+            environment,
+        );
+
+        runtime
+            .layout(Constraints::UNBOUNDED)
+            .expect("first layout succeeds");
+        assert_eq!(calls.get(), 1);
+
+        // Force the widget to lay out again with identical inputs: the memo must
+        // serve the cached geometry without a shaping call.
+        runtime.invalidate_layout();
+        runtime
+            .layout(Constraints::UNBOUNDED)
+            .expect("unchanged layout succeeds");
+        assert_eq!(calls.get(), 1, "an unchanged pass must not reshape");
+
+        // A width change is a real geometry change and must reshape.
+        runtime.invalidate_layout();
+        runtime
+            .layout(Constraints::loose(
+                Size::new(40.0, 40.0).expect("valid constraints"),
+            ))
+            .expect("resized layout succeeds");
+        assert_eq!(calls.get(), 2);
+    }
+
+    /// The memo recolors cached geometry without reshaping, and live text
+    /// reshapes only when its content actually changes.
+    #[test]
+    fn memo_recolors_without_reshaping_and_tracks_live_content() {
+        let (environment, calls) = counting_environment();
+        let mut memo = MemoText::default();
+
+        memo.resolve(&environment, "hello", 1.0, Color::BLACK, None);
+        assert_eq!(calls.get(), 1);
+        memo.resolve(&environment, "hello", 1.0, Color::BLACK, None);
+        assert_eq!(
+            calls.get(),
+            1,
+            "unchanged static text is served from the memo"
+        );
+        memo.resolve(&environment, "hello", 1.0, Color::WHITE, None);
+        assert_eq!(calls.get(), 1, "a color change recolors without reshaping");
+        assert_eq!(
+            memo.layout.as_ref().expect("memo holds a layout").color(),
+            Color::WHITE
+        );
+        memo.resolve(&environment, "hello", 1.0, Color::WHITE, Some(20.0));
+        assert_eq!(calls.get(), 2, "a wrap-width change reshapes");
+
+        let mut live = MemoText::default();
+        live.resolve_live(&environment, "report a", 1.0, Color::BLACK, None);
+        assert_eq!(calls.get(), 3);
+        live.resolve_live(&environment, "report a", 1.0, Color::BLACK, None);
+        assert_eq!(
+            calls.get(),
+            3,
+            "unchanged live text is served from the memo"
+        );
+        live.resolve_live(&environment, "report b", 1.0, Color::BLACK, None);
+        assert_eq!(calls.get(), 4, "changed live content reshapes");
     }
 }
 
@@ -1218,8 +1318,7 @@ impl StyleShowcase {
                 }
             }
             MediaImport::Audio => {
-                let (Some(parent), Some(preview)) =
-                    (self.audio_preview_parent, self.audio_preview)
+                let (Some(parent), Some(preview)) = (self.audio_preview_parent, self.audio_preview)
                 else {
                     return;
                 };
@@ -1794,7 +1893,7 @@ struct Label {
     text: String,
     scale: f32,
     tone: TextTone,
-    layout: Option<TextLayout>,
+    memo: MemoText,
 }
 
 impl Label {
@@ -1803,7 +1902,7 @@ impl Label {
             text: text.into(),
             scale,
             tone,
-            layout: None,
+            memo: MemoText::default(),
         }
     }
 }
@@ -1817,20 +1916,18 @@ impl Widget for Label {
         let environment = context.environment();
         let max = constraints.max();
         let wrap = max.width().is_finite().then_some(max.width());
-        let layout = layout_text(
+        let layout = self.memo.resolve(
             environment,
             &self.text,
             self.scale,
             self.tone.color(environment),
             wrap,
         );
-        let size = layout.size();
-        self.layout = Some(layout);
-        LayoutResult::new(constraints.constrain(size))
+        LayoutResult::new(constraints.constrain(layout.size()))
     }
 
     fn paint(&self, context: &mut PaintContext<'_>, _: &UiEnvironment, bounds: Rect) {
-        if let Some(layout) = &self.layout {
+        if let Some(layout) = &self.memo.layout {
             context.draw_text(layout.clone(), bounds.origin);
         }
     }
@@ -1843,12 +1940,15 @@ impl Widget for Label {
 /// Live, clipped report text. It owns only a string, never the UI tree.
 struct LiveText {
     text: Rc<RefCell<String>>,
-    layout: Option<TextLayout>,
+    memo: MemoText,
 }
 
 impl LiveText {
     fn new(text: Rc<RefCell<String>>) -> Self {
-        Self { text, layout: None }
+        Self {
+            text,
+            memo: MemoText::default(),
+        }
     }
 }
 
@@ -1859,13 +1959,13 @@ impl Widget for LiveText {
         constraints: Constraints,
     ) -> LayoutResult {
         let size = available_size(constraints);
-        self.layout = Some(layout_text(
+        self.memo.resolve_live(
             context.environment(),
             &self.text.borrow(),
             0.82,
             context.environment().theme().foreground(),
             Some((size.width() - 24.0).max(0.0)),
-        ));
+        );
         LayoutResult::new(size)
     }
 
@@ -1881,7 +1981,7 @@ impl Widget for LiveText {
             1.0,
             environment.theme().border(),
         );
-        if let Some(layout) = &self.layout {
+        if let Some(layout) = &self.memo.layout {
             context.draw_text(
                 layout.clone(),
                 Point::new(bounds.origin.x + 12.0, bounds.origin.y + 12.0),
@@ -1901,7 +2001,7 @@ impl Widget for LiveText {
 /// A row of rounded pill chips with theme-tinted accent fills.
 struct Chips {
     labels: Vec<&'static str>,
-    layouts: Vec<TextLayout>,
+    memos: Vec<MemoText>,
     chip_widths: Vec<f32>,
     height: f32,
 }
@@ -1910,7 +2010,7 @@ impl Chips {
     fn new(labels: &[&'static str]) -> Self {
         Self {
             labels: labels.to_vec(),
-            layouts: Vec::new(),
+            memos: Vec::new(),
             chip_widths: Vec::new(),
             height: 0.0,
         }
@@ -1927,15 +2027,14 @@ impl Widget for Chips {
         let theme = environment.theme();
         let padding = theme.spacing() * 1.4;
         let gap = theme.spacing() * 0.75;
-        self.layouts.clear();
+        self.memos.resize_with(self.labels.len(), MemoText::default);
         self.chip_widths.clear();
         let mut total = 0.0;
-        for label in &self.labels {
-            let layout = layout_text(environment, label, 0.84, theme.accent(), None);
+        for (index, label) in self.labels.iter().enumerate() {
+            let layout = self.memos[index].resolve(environment, label, 0.84, theme.accent(), None);
             let width = layout.size().width() + padding;
             total += width + gap;
             self.chip_widths.push(width);
-            self.layouts.push(layout);
         }
         if !self.labels.is_empty() {
             total -= gap;
@@ -1955,21 +2054,23 @@ impl Widget for Chips {
         let gap = theme.spacing() * 0.75;
         let radius = self.height / 2.0;
         let mut cursor = 0.0;
-        for ((layout, width), _) in self.layouts.iter().zip(&self.chip_widths).zip(&self.labels) {
+        for ((memo, width), _) in self.memos.iter().zip(&self.chip_widths).zip(&self.labels) {
             let chip = Rect::new(
                 Point::new(bounds.origin.x + cursor, bounds.origin.y),
                 valid_size(*width, self.height),
             );
             context.fill_rounded_rect(chip, radius, theme.accent().with_alpha(0.14));
             context.stroke_rounded_rect(chip, radius, 1.0, theme.accent().with_alpha(0.34));
-            let text_height = layout.size().height();
-            context.draw_text(
-                layout.clone(),
-                Point::new(
-                    chip.origin.x + (chip.size.width() - layout.size().width()) / 2.0,
-                    chip.origin.y + (self.height - text_height) / 2.0,
-                ),
-            );
+            if let Some(layout) = &memo.layout {
+                let text_height = layout.size().height();
+                context.draw_text(
+                    layout.clone(),
+                    Point::new(
+                        chip.origin.x + (chip.size.width() - layout.size().width()) / 2.0,
+                        chip.origin.y + (self.height - text_height) / 2.0,
+                    ),
+                );
+            }
             cursor += width + gap;
         }
     }
@@ -1983,17 +2084,17 @@ impl Widget for Chips {
 struct StatCard {
     value: &'static str,
     caption: &'static str,
-    value_layout: Option<TextLayout>,
-    caption_layout: Option<TextLayout>,
+    value_memo: MemoText,
+    caption_memo: MemoText,
 }
 
 impl StatCard {
-    const fn new(value: &'static str, caption: &'static str) -> Self {
+    fn new(value: &'static str, caption: &'static str) -> Self {
         Self {
             value,
             caption,
-            value_layout: None,
-            caption_layout: None,
+            value_memo: MemoText::default(),
+            caption_memo: MemoText::default(),
         }
     }
 }
@@ -2013,20 +2114,16 @@ impl Widget for StatCard {
             180.0
         };
         let height = (theme.font_size() * 4.4).max(86.0);
-        self.value_layout = Some(layout_text(
-            environment,
-            self.value,
-            1.9,
-            theme.accent(),
-            Some((width - 28.0).max(0.0)),
-        ));
-        self.caption_layout = Some(layout_text(
+        let wrap = Some((width - 28.0).max(0.0));
+        self.value_memo
+            .resolve(environment, self.value, 1.9, theme.accent(), wrap);
+        self.caption_memo.resolve(
             environment,
             self.caption,
             0.84,
             theme.muted_foreground(),
-            Some((width - 28.0).max(0.0)),
-        ));
+            wrap,
+        );
         LayoutResult::new(constraints.constrain(valid_size(width, height)))
     }
 
@@ -2036,13 +2133,13 @@ impl Widget for StatCard {
         context.fill_rounded_rect(bounds, radius, theme.surface());
         context.stroke_rounded_rect(bounds, radius, 1.0, theme.border());
         let padding = 14.0;
-        if let Some(layout) = &self.value_layout {
+        if let Some(layout) = &self.value_memo.layout {
             context.draw_text(
                 layout.clone(),
                 Point::new(bounds.origin.x + padding, bounds.origin.y + padding),
             );
         }
-        if let Some(layout) = &self.caption_layout {
+        if let Some(layout) = &self.caption_memo.layout {
             context.draw_text(
                 layout.clone(),
                 Point::new(
@@ -2177,9 +2274,9 @@ struct FormRow {
     appearance: Option<Rc<RefCell<Appearance>>>,
     align_end: bool,
     stretch: bool,
-    title_layout: Option<TextLayout>,
-    description_layout: Option<TextLayout>,
-    metric_layout: Option<TextLayout>,
+    title_memo: MemoText,
+    description_memo: MemoText,
+    metric_memo: MemoText,
     metric_swatch: Option<Color>,
     title_height: f32,
     description_y: f32,
@@ -2196,9 +2293,9 @@ impl FormRow {
             appearance: None,
             align_end: false,
             stretch: true,
-            title_layout: None,
-            description_layout: None,
-            metric_layout: None,
+            title_memo: MemoText::default(),
+            description_memo: MemoText::default(),
+            metric_memo: MemoText::default(),
             metric_swatch: None,
             title_height: 0.0,
             description_y: 0.0,
@@ -2256,18 +2353,18 @@ impl Widget for FormRow {
             .or_else(|| self.static_metric.clone());
 
         let mut metric_width = 0.0;
-        self.metric_layout = None;
         self.metric_swatch = None;
         if let Some(text) = metric_text {
-            let layout = layout_text(environment, &text, 0.86, theme.accent(), None);
+            let layout =
+                self.metric_memo
+                    .resolve_live(environment, &text, 0.86, theme.accent(), None);
             metric_width = layout.size().width();
             self.metric_swatch = self
                 .metric
                 .zip(appearance)
                 .and_then(|(metric, appearance)| metric.swatch(&appearance));
-            self.metric_layout = Some(layout);
         }
-        let metric_space = if self.metric_layout.is_some() {
+        let metric_space = if self.metric_memo.layout.is_some() {
             metric_width + 26.0
         } else {
             0.0
@@ -2275,7 +2372,7 @@ impl Widget for FormRow {
         self.metric_x = (width - metric_width).max(0.0);
 
         let title_wrap = (width - metric_space).max(0.0);
-        let title = layout_text(
+        let title = self.title_memo.resolve(
             environment,
             &self.title,
             1.0,
@@ -2283,12 +2380,10 @@ impl Widget for FormRow {
             Some(title_wrap),
         );
         self.title_height = title.size().height();
-        self.title_layout = Some(title);
 
         self.description_y = self.title_height;
-        self.description_layout = None;
         if let Some(description) = &self.description {
-            let layout = layout_text(
+            let layout = self.description_memo.resolve(
                 environment,
                 description,
                 0.84,
@@ -2297,7 +2392,6 @@ impl Widget for FormRow {
             );
             self.description_y += 3.0;
             self.title_height += 3.0 + layout.size().height();
-            self.description_layout = Some(layout);
         }
 
         let gap = theme.spacing() * 0.9;
@@ -2332,10 +2426,10 @@ impl Widget for FormRow {
     }
 
     fn paint(&self, context: &mut PaintContext<'_>, _: &UiEnvironment, bounds: Rect) {
-        if let Some(layout) = &self.title_layout {
+        if let Some(layout) = &self.title_memo.layout {
             context.draw_text(layout.clone(), bounds.origin);
         }
-        if let Some(layout) = &self.metric_layout {
+        if let Some(layout) = &self.metric_memo.layout {
             let mut x = bounds.origin.x + self.metric_x;
             if let Some(color) = self.metric_swatch {
                 let swatch = Rect::new(
@@ -2347,7 +2441,7 @@ impl Widget for FormRow {
             }
             context.draw_text(layout.clone(), Point::new(x, bounds.origin.y));
         }
-        if let Some(layout) = &self.description_layout {
+        if let Some(layout) = &self.description_memo.layout {
             context.draw_text(
                 layout.clone(),
                 Point::new(bounds.origin.x, bounds.origin.y + self.description_y),
@@ -4595,18 +4689,18 @@ struct PanelCard {
     title: &'static str,
     body: &'static str,
     tint: f32,
-    title_layout: Option<TextLayout>,
-    body_layout: Option<TextLayout>,
+    title_memo: MemoText,
+    body_memo: MemoText,
 }
 
 impl PanelCard {
-    const fn new(title: &'static str, body: &'static str, tint: f32) -> Self {
+    fn new(title: &'static str, body: &'static str, tint: f32) -> Self {
         Self {
             title,
             body,
             tint,
-            title_layout: None,
-            body_layout: None,
+            title_memo: MemoText::default(),
+            body_memo: MemoText::default(),
         }
     }
 }
@@ -4621,20 +4715,20 @@ impl Widget for PanelCard {
         let theme = environment.theme();
         let size = available_size(constraints);
         let wrap = (size.width() - 36.0).max(0.0);
-        self.title_layout = Some(layout_text(
+        self.title_memo.resolve(
             environment,
             self.title,
             1.28,
             theme.foreground(),
             Some(wrap),
-        ));
-        self.body_layout = Some(layout_text(
+        );
+        self.body_memo.resolve(
             environment,
             self.body,
             0.94,
             theme.muted_foreground(),
             Some(wrap),
-        ));
+        );
         LayoutResult::new(size)
     }
 
@@ -4652,15 +4746,16 @@ impl Widget for PanelCard {
             2.0,
             theme.accent(),
         );
-        if let Some(layout) = &self.title_layout {
+        if let Some(layout) = &self.title_memo.layout {
             context.draw_text(
                 layout.clone(),
                 Point::new(bounds.origin.x + 18.0, bounds.origin.y + 32.0),
             );
         }
-        if let Some(layout) = &self.body_layout {
+        if let Some(layout) = &self.body_memo.layout {
             let title_height = self
-                .title_layout
+                .title_memo
+                .layout
                 .as_ref()
                 .map_or(0.0, |layout| layout.size().height());
             context.draw_text(
@@ -4920,6 +5015,102 @@ fn append_badge(runtime: &mut UiRuntime, parent: drawen::WidgetId, tone: BadgeTo
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+
+/// Memoized shaped text for showcase widgets that lay out every pass.
+///
+/// Mirrors the library [`Text`] widget: a geometry key (resolved font, wrap
+/// width, shaper generation) decides when to reshape, and color is applied to
+/// the cached geometry without reshaping. An unchanged pass therefore never
+/// re-hashes the text or locks the shaper cache — a page of static labels costs
+/// one font compare per pass instead of a full shaping query per label.
+///
+/// Use [`Self::resolve`] for text that is fixed for the widget's lifetime and
+/// [`Self::resolve_live`] for text that may change (its content joins the key).
+#[derive(Default)]
+struct MemoText {
+    key: Option<TextGeometryKey>,
+    layout: Option<TextLayout>,
+}
+
+/// The inputs that determine shaped geometry. Color is deliberately excluded:
+/// recoloring shares the cached glyphs instead of reshaping them.
+#[derive(PartialEq)]
+struct TextGeometryKey {
+    font: Font,
+    width: Option<f32>,
+    generation: u64,
+    /// Empty for static text; holds the last content for live text so a change
+    /// is detected without reshaping unchanged reports.
+    text: String,
+}
+
+impl MemoText {
+    /// Resolves text that never changes over the widget's lifetime.
+    fn resolve(
+        &mut self,
+        environment: &UiEnvironment,
+        text: &str,
+        scale: f32,
+        color: Color,
+        wrap: Option<f32>,
+    ) -> &TextLayout {
+        self.resolve_inner(environment, text, scale, color, wrap, false)
+    }
+
+    /// Resolves text whose content may change between passes.
+    fn resolve_live(
+        &mut self,
+        environment: &UiEnvironment,
+        text: &str,
+        scale: f32,
+        color: Color,
+        wrap: Option<f32>,
+    ) -> &TextLayout {
+        self.resolve_inner(environment, text, scale, color, wrap, true)
+    }
+
+    fn resolve_inner(
+        &mut self,
+        environment: &UiEnvironment,
+        text: &str,
+        scale: f32,
+        color: Color,
+        wrap: Option<f32>,
+        live: bool,
+    ) -> &TextLayout {
+        let mut font = environment.default_font();
+        font.set_pixel_size(environment.theme().font_size() * scale);
+        // Match the shaper: a sub-pixel wrap width is unconstrained, so it shares
+        // the key (and the cached geometry) of the equivalent unwrapped request.
+        let width = wrap.filter(|value| value.is_finite() && *value >= 1.0);
+        let generation = environment.text_shaper_generation();
+        let unchanged = self.layout.is_some()
+            && self.key.as_ref().is_some_and(|key| {
+                key.font == font
+                    && key.width == width
+                    && key.generation == generation
+                    && (!live || key.text == text)
+            });
+        if !unchanged {
+            let style = TextStyle::new_with_font(font.clone(), color);
+            self.layout = Some(environment.text_shaper().layout(text, &style, width));
+            self.key = Some(TextGeometryKey {
+                font,
+                width,
+                generation,
+                text: if live { text.to_owned() } else { String::new() },
+            });
+        } else if self
+            .layout
+            .as_ref()
+            .is_some_and(|layout| layout.color() != color)
+        {
+            let layout = self.layout.take().expect("unchanged memo holds a layout");
+            self.layout = Some(layout.with_color(color));
+        }
+        self.layout.as_ref().expect("memo resolves a layout")
+    }
+}
 
 fn layout_text(
     environment: &UiEnvironment,
