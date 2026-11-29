@@ -40,25 +40,6 @@ const ANIMATION_FRAME_INTERVAL: Duration = Duration::from_millis(16);
 const BACKGROUND_FRAME_INTERVAL: Duration = Duration::from_millis(100);
 const TRANSITION_EPSILON: f32 = 0.000_1;
 
-/// Per-node invalidation state maintained by [`UiRuntime`].
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct DirtyFlags {
-    /// The node needs layout.
-    pub layout: bool,
-    /// The node needs repainting.
-    pub paint: bool,
-    /// The node's hit-test bounds have changed.
-    pub hit_test: bool,
-}
-
-impl DirtyFlags {
-    const ALL: Self = Self {
-        layout: true,
-        paint: true,
-        hit_test: true,
-    };
-}
-
 /// Paint damage accumulated by one animation pass.
 ///
 /// `full` wins over `region`: once any change cannot be localized, the whole
@@ -514,7 +495,6 @@ struct Node {
     children: Vec<WidgetId>,
     bounds: Rect,
     visible: bool,
-    dirty: DirtyFlags,
     accepts_focus: bool,
     tab_index: Option<i32>,
     style_target: StyleTarget,
@@ -829,11 +809,6 @@ impl UiRuntime {
         self.cached_display_list = None;
         self.redraw_requested = true;
         self.invalidate_semantics();
-        for slot in &mut self.nodes {
-            if let Some(node) = &mut slot.node {
-                node.dirty.paint = true;
-            }
-        }
     }
 
     fn damage_rect(&mut self, rect: Rect) {
@@ -1303,12 +1278,6 @@ impl UiRuntime {
     #[must_use]
     pub fn bounds(&self, node: WidgetId) -> Option<Rect> {
         self.node(node).map(|node| node.bounds)
-    }
-
-    /// Returns the invalidation state of a live node.
-    #[must_use]
-    pub fn dirty_flags(&self, node: WidgetId) -> Option<DirtyFlags> {
-        self.node(node).map(|node| node.dirty)
     }
 
     /// Returns the style most recently resolved for a live node.
@@ -2278,7 +2247,6 @@ impl UiRuntime {
             });
         let node = self.node_mut(id).expect("node was validated");
         node.bounds = Rect::new(origin, result.size());
-        node.dirty = DirtyFlags::default();
         node.accepts_focus = accepts_focus;
         node.tab_index = tab_index;
         let child_count = self.node(id).expect("node was validated").children.len();
@@ -3081,7 +3049,6 @@ impl UiRuntime {
             children: Vec::new(),
             bounds: Rect::ZERO,
             visible: true,
-            dirty: DirtyFlags::ALL,
             accepts_focus: false,
             tab_index: None,
             style_target: StyleTarget::empty(),
@@ -3189,11 +3156,6 @@ impl UiRuntime {
         self.redraw_requested = true;
         self.invalidate_focus_order();
         self.invalidate_semantics();
-        for slot in &mut self.nodes {
-            if let Some(node) = &mut slot.node {
-                node.dirty = DirtyFlags::ALL;
-            }
-        }
     }
 
     fn clear_layout_state(&mut self) {
