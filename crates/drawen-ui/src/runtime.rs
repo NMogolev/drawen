@@ -1,6 +1,6 @@
 use std::{
     any::Any,
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
     fmt,
     panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
@@ -482,6 +482,13 @@ pub struct UiRuntime {
     last_animation_tick: Instant,
     animating: bool,
     presented: bool,
+    /// Widgets known to report live animation, maintained by the advance pass
+    /// so frame scheduling and ticking skip the arena-wide scan on steady
+    /// frames. `animation_discovery_pending` marks it stale after external
+    /// activity (input, invalidation, tree edits) that can start an animation
+    /// through a shared handle without going through the advance pass.
+    animating_widgets: Vec<WidgetId>,
+    animation_discovery_pending: Cell<bool>,
 }
 
 struct ArenaSlot {
@@ -703,6 +710,8 @@ impl UiRuntime {
             last_animation_tick: Instant::now(),
             animating: false,
             presented: true,
+            animating_widgets: Vec::new(),
+            animation_discovery_pending: Cell::new(true),
         };
         runtime.root = runtime.insert_node(Box::new(root), None);
         runtime
@@ -812,6 +821,7 @@ impl UiRuntime {
         self.cached_display_list = None;
         self.redraw_requested = true;
         self.invalidate_semantics();
+        self.note_animation_discovery();
     }
 
     fn damage_rect(&mut self, rect: Rect) {
@@ -979,33 +989,14 @@ impl UiRuntime {
     /// `Some(Duration::ZERO)` so the next paint can snap it to its target.
     #[must_use]
     pub fn next_frame_in(&self) -> Option<Duration> {
-        let widget_animating = self.nodes.iter().enumerate().any(|(index, slot)| {
-            let Some(node) = &slot.node else {
-                return false;
-            };
-            let Ok(index) = u32::try_from(index) else {
-                return false;
-            };
-            let id = WidgetId::new(index, slot.generation);
-            let Some(widget) = node.widget.as_deref() else {
-                return false;
-            };
-            // An offscreen or collapsed widget must not schedule frames just
-            // because it reports a live loop; only media/state clocks that opt
-            // in keep ticking regardless of visibility.
-            widget.is_animating() && (widget.advances_while_hidden() || self.animation_visible(id))
-        });
         if !self.presented {
             // Visual transitions freeze while the window is hidden. Only
             // widgets that keep a media clock alive need a low-frequency tick.
-            let background_animating = self.nodes.iter().any(|slot| {
-                slot.node
-                    .as_ref()
-                    .and_then(|node| node.widget.as_deref())
-                    .is_some_and(|widget| widget.is_animating() && widget.advances_while_hidden())
-            });
-            return background_animating.then_some(BACKGROUND_FRAME_INTERVAL);
+            return self
+                .background_animating()
+                .then_some(BACKGROUND_FRAME_INTERVAL);
         }
+        let widget_animating = self.widget_animating_for_frame();
         let transition_animating = self.transition_active.iter().any(|id| {
             self.node(*id).is_some_and(|node| {
                 node.transition.is_animating(self.transition_targets(*id))
@@ -1027,6 +1018,80 @@ impl UiRuntime {
             return Some(Duration::ZERO);
         }
         Some(ANIMATION_FRAME_INTERVAL)
+    }
+
+    /// Whether any widget needs a presented animation frame. Steady frames
+    /// consult the maintained set; after external activity the pending flag
+    /// forces one arena scan so a shared handle that started an animation
+    /// without invalidating is still discovered.
+    fn widget_animating_for_frame(&self) -> bool {
+        if self.animation_discovery_pending.get() {
+            return self.nodes.iter().enumerate().any(|(index, slot)| {
+                let Some(node) = &slot.node else {
+                    return false;
+                };
+                let Ok(index) = u32::try_from(index) else {
+                    return false;
+                };
+                let id = WidgetId::new(index, slot.generation);
+                let Some(widget) = node.widget.as_deref() else {
+                    return false;
+                };
+                widget.is_animating()
+                    && (widget.advances_while_hidden() || self.animation_visible(id))
+            });
+        }
+        self.animating_widgets.iter().any(|id| {
+            self.node(*id)
+                .and_then(|node| node.widget.as_deref())
+                .is_some_and(|widget| {
+                    widget.is_animating()
+                        && (widget.advances_while_hidden() || self.animation_visible(*id))
+                })
+        })
+    }
+
+    /// Whether a background clock keeps ticking while the window is hidden.
+    fn background_animating(&self) -> bool {
+        if self.animation_discovery_pending.get() {
+            return self.nodes.iter().any(|slot| {
+                slot.node
+                    .as_ref()
+                    .and_then(|node| node.widget.as_deref())
+                    .is_some_and(|widget| widget.is_animating() && widget.advances_while_hidden())
+            });
+        }
+        self.animating_widgets.iter().any(|id| {
+            self.node(*id)
+                .and_then(|node| node.widget.as_deref())
+                .is_some_and(|widget| widget.is_animating() && widget.advances_while_hidden())
+        })
+    }
+
+    /// Marks that external activity may have changed which widgets animate, so
+    /// the next frame query or advance pass rediscovers them from the arena.
+    fn note_animation_discovery(&self) {
+        self.animation_discovery_pending.set(true);
+    }
+
+    /// Rebuilds the maintained animating set from the live arena and clears the
+    /// discovery flag.
+    fn rebuild_animating_widgets(&mut self) {
+        self.animating_widgets.clear();
+        for slot_index in 0..self.nodes.len() {
+            let Ok(index) = u32::try_from(slot_index) else {
+                continue;
+            };
+            let id = WidgetId::new(index, self.nodes[slot_index].generation);
+            if self
+                .node(id)
+                .and_then(|node| node.widget.as_deref())
+                .is_some_and(Widget::is_animating)
+            {
+                self.animating_widgets.push(id);
+            }
+        }
+        self.animation_discovery_pending.set(false);
     }
 
     fn begin_animation(&mut self) {
@@ -1187,6 +1252,9 @@ impl UiRuntime {
             }
             widgets_animating |= widget.is_animating();
         }
+        // Refresh the maintained set so frame scheduling can skip the arena
+        // scan until external activity marks discovery pending again.
+        self.rebuild_animating_widgets();
         (damage, widgets_animating)
     }
 
@@ -1590,6 +1658,7 @@ impl UiRuntime {
         if self.node(node).is_none() {
             return false;
         }
+        self.note_animation_discovery();
         if matches!(action, AccessibilityAction::Focus) {
             return self.focus_widget(node).is_ok() && self.focused == Some(node);
         }
@@ -2943,6 +3012,9 @@ impl UiRuntime {
         event: &InputEvent,
         effects: &mut EventEffects,
     ) -> EventStatus {
+        // A handler may start an animation through a shared handle without
+        // invalidating, so rediscover animating widgets before the next frame.
+        self.note_animation_discovery();
         let clipboard = Rc::clone(&self.clipboard);
         let origin = self
             .node(id)
@@ -3097,6 +3169,7 @@ impl UiRuntime {
             self.floating_painters.insert(position, id);
         }
         self.invalidate_focus_order();
+        self.note_animation_discovery();
         id
     }
 
@@ -3125,6 +3198,9 @@ impl UiRuntime {
             .retain(|painter| !removed.contains(painter));
         self.transition_active
             .retain(|transition| !removed.contains(transition));
+        self.animating_widgets
+            .retain(|widget| !removed.contains(widget));
+        self.note_animation_discovery();
         for id in &removed {
             self.overlay_restore_focus.remove(id);
             self.overlay_owner.remove(id);
@@ -3175,6 +3251,7 @@ impl UiRuntime {
         self.redraw_requested = true;
         self.invalidate_focus_order();
         self.invalidate_semantics();
+        self.note_animation_discovery();
     }
 
     fn clear_layout_state(&mut self) {
@@ -3183,6 +3260,7 @@ impl UiRuntime {
         self.pointer_capture.clear();
         self.invalidate_focus_order();
         self.invalidate_semantics();
+        self.note_animation_discovery();
         // The interaction state is about to be dropped; let the affected nodes
         // transition back to their rest state instead of freezing mid-flight.
         let hovered: Vec<WidgetId> = self.hovered.values().copied().collect();
@@ -5284,6 +5362,99 @@ mod tests {
             Some(super::ANIMATION_FRAME_INTERVAL)
         );
         runtime.advance_animations(std::time::Duration::from_millis(30));
+        assert!(runtime.next_frame_in().is_none());
+    }
+
+    #[test]
+    fn discovers_animation_started_through_a_shared_handle() {
+        struct SharedClock {
+            live: Rc<Cell<bool>>,
+        }
+        impl Widget for SharedClock {
+            fn layout(
+                &mut self,
+                _: &mut LayoutContext<'_>,
+                constraints: Constraints,
+            ) -> LayoutResult {
+                LayoutResult::new(constraints.constrain(Size::ZERO))
+            }
+            fn is_animating(&self) -> bool {
+                self.live.get()
+            }
+            fn advances_while_hidden(&self) -> bool {
+                true
+            }
+        }
+        struct Starter {
+            live: Rc<Cell<bool>>,
+        }
+        impl Widget for Starter {
+            fn layout(
+                &mut self,
+                context: &mut LayoutContext<'_>,
+                constraints: Constraints,
+            ) -> LayoutResult {
+                let (child, _) = context
+                    .layout_child(0, Constraints::loose(constraints.max()))
+                    .expect("valid child");
+                LayoutResult::with_children(
+                    constraints.constrain(size(10.0, 10.0)),
+                    vec![ChildLayout::new(child, Point::ZERO)],
+                )
+            }
+            fn handle_event(
+                &mut self,
+                _: &mut EventContext<'_>,
+                event: &InputEvent,
+            ) -> EventStatus {
+                // Start the shared clock without requesting a redraw or
+                // invalidating anything: only the dispatch hook can reveal it.
+                if matches!(event, InputEvent::KeyDown(_)) {
+                    self.live.set(true);
+                }
+                EventStatus::Handled
+            }
+            fn accepts_focus(&self) -> bool {
+                true
+            }
+        }
+
+        let live = Rc::new(Cell::new(false));
+        let mut runtime = UiRuntime::new(Starter {
+            live: Rc::clone(&live),
+        });
+        let root = runtime.root();
+        runtime
+            .append_child(
+                root,
+                SharedClock {
+                    live: Rc::clone(&live),
+                },
+            )
+            .expect("add clock");
+        runtime
+            .layout(Constraints::tight(size(10.0, 10.0)).expect("valid constraints"))
+            .expect("layout succeeds");
+        runtime.focus_widget(root).expect("focus starter");
+        runtime.settle_animations();
+        assert!(runtime.next_frame_in().is_none());
+
+        let key = InputEvent::KeyDown(drawen_core::KeyEvent {
+            key: Key::Named(NamedKey::Space),
+            code: drawen_core::KeyCode::Unidentified,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        });
+        let _ = runtime.dispatch_event(&key);
+        assert_eq!(
+            runtime.next_frame_in(),
+            Some(super::ANIMATION_FRAME_INTERVAL)
+        );
+
+        runtime.advance_animations(std::time::Duration::from_millis(16));
+        assert!(runtime.next_frame_in().is_some());
+        live.set(false);
+        runtime.advance_animations(std::time::Duration::from_millis(16));
         assert!(runtime.next_frame_in().is_none());
     }
 
