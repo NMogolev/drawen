@@ -493,6 +493,9 @@ struct Node {
     widget: Option<Box<dyn Widget>>,
     parent: Option<WidgetId>,
     children: Vec<WidgetId>,
+    /// Position among the parent's children, maintained on append and removal
+    /// so style resolution reads it in O(1) instead of searching the siblings.
+    child_index: usize,
     bounds: Rect,
     visible: bool,
     accepts_focus: bool,
@@ -1245,6 +1248,19 @@ impl UiRuntime {
             .ok_or(UiRuntimeError::InvalidWidgetId)?
             .children
             .retain(|id| *id != node);
+        // Retain shifts the survivors; refresh their stored positions so style
+        // resolution keeps reading the correct child index.
+        let sibling_count = self.node(parent).map_or(0, |node| node.children.len());
+        for index in 0..sibling_count {
+            let child = self
+                .node(parent)
+                .and_then(|node| node.children.get(index).copied());
+            if let Some(child) = child
+                && let Some(node) = self.node_mut(child)
+            {
+                node.child_index = index;
+            }
+        }
         self.deallocate_subtree(node);
         self.invalidate_layout();
         Ok(())
@@ -2073,31 +2089,32 @@ impl UiRuntime {
     }
 
     fn style_tree(&mut self) {
-        let inherited = self.environment.root_style();
         let root = self.root;
-        self.compute_style_node(root, &inherited, None);
+        self.compute_style_node(root, None);
     }
 
-    fn compute_style_node(
-        &mut self,
-        id: WidgetId,
-        inherited: &DssStyle,
-        parent_target: Option<&StyleTarget>,
-    ) {
+    fn compute_style_node(&mut self, id: WidgetId, parent: Option<WidgetId>) {
         let mut target = self.style_target_for(id);
-        if let Some(parent_target) = parent_target {
-            target = target.with_parent(parent_target);
-        }
-        let style = Self::inherit_style(self.environment.style_for(&target), inherited);
-        let children = self
-            .node(id)
-            .map_or_else(Vec::new, |node| node.children.clone());
+        // Read the parent's resolved style and target in place; the root
+        // inherits from the environment. Borrowing the parent node here avoids
+        // cloning its target for every child.
+        let style = if let Some(parent_node) = parent.and_then(|parent| self.node(parent)) {
+            target = target.with_parent(&parent_node.style_target);
+            Self::inherit_style(self.environment.style_for(&target), &parent_node.style)
+        } else {
+            let inherited = self.environment.root_style();
+            Self::inherit_style(self.environment.style_for(&target), &inherited)
+        };
+        let child_count = self.node(id).map_or(0, |node| node.children.len());
         if let Some(node) = self.node_mut(id) {
-            node.style_target = target.clone();
-            node.style = Arc::clone(&style);
+            node.style_target = target;
+            node.style = style;
         }
-        for child in children {
-            self.compute_style_node(child, &style, Some(&target));
+        // The child list is stable during the style pass, so walk it by index
+        // and let each child re-read this node's stored target and style.
+        for index in 0..child_count {
+            let child = self.node(id).expect("node is live").children[index];
+            self.compute_style_node(child, Some(id));
         }
     }
 
@@ -2121,10 +2138,8 @@ impl UiRuntime {
             return StyleTarget::empty();
         };
         let mut target = widget.style_target();
-        if let Some(parent) = node.parent.and_then(|parent| self.node(parent))
-            && let Some(index) = parent.children.iter().position(|child| *child == id)
-        {
-            target = target.with_child_position(index, parent.children.len());
+        if let Some(parent) = node.parent.and_then(|parent| self.node(parent)) {
+            target = target.with_child_position(node.child_index, parent.children.len());
         }
         if self.hovered.values().any(|hovered| *hovered == id) {
             target = target.with_state(PseudoClass::Hover);
@@ -3043,10 +3058,14 @@ impl UiRuntime {
 
     fn insert_node(&mut self, widget: Box<dyn Widget>, parent: Option<WidgetId>) -> WidgetId {
         let paints_floating = widget.paints_floating();
+        let child_index = parent
+            .and_then(|parent| self.node(parent))
+            .map_or(0, |node| node.children.len());
         let node = Node {
             widget: Some(widget),
             parent,
             children: Vec::new(),
+            child_index,
             bounds: Rect::ZERO,
             visible: true,
             accepts_focus: false,
@@ -4457,6 +4476,41 @@ mod tests {
             runtime.bounds(leaf).expect("leaf has bounds").origin,
             Point::new(45.0, 25.0)
         );
+    }
+
+    #[test]
+    fn child_positions_reindex_after_removal() {
+        let mut runtime = UiRuntime::new(Row::new());
+        let root = runtime.root();
+        let first = runtime
+            .append_child(root, TypedRecorder)
+            .expect("add first");
+        let second = runtime
+            .append_child(root, TypedRecorder)
+            .expect("add second");
+        let third = runtime
+            .append_child(root, TypedRecorder)
+            .expect("add third");
+        runtime
+            .layout(Constraints::UNBOUNDED)
+            .expect("layout succeeds");
+        let position = |runtime: &UiRuntime, id| {
+            runtime
+                .style_target(id)
+                .expect("node is live")
+                .child_position()
+                .expect("has a parent")
+        };
+        assert_eq!(position(&runtime, first), crate::ChildPosition::new(0, 3));
+        assert_eq!(position(&runtime, second), crate::ChildPosition::new(1, 3));
+        assert_eq!(position(&runtime, third), crate::ChildPosition::new(2, 3));
+
+        runtime.remove_subtree(first).expect("remove first");
+        runtime
+            .layout(Constraints::UNBOUNDED)
+            .expect("layout succeeds");
+        assert_eq!(position(&runtime, second), crate::ChildPosition::new(0, 2));
+        assert_eq!(position(&runtime, third), crate::ChildPosition::new(1, 2));
     }
 
     #[test]
