@@ -104,6 +104,13 @@ mod idle_probe {
     #[test]
     fn every_page_goes_idle_without_input() {
         for page in 0..PAGE_COUNT {
+            // The media page intentionally shows a looping AnimatedImage that
+            // animates while visible; its freeze-while-hidden is covered by
+            // `the_looping_media_animation_freezes_while_hidden` below.
+            #[cfg(feature = "media")]
+            if page == 6 {
+                continue;
+            }
             let mut app = StyleShowcase::new(page);
             // Advance well past the longest one-shot animation (12 × 90 ms).
             app.runtime.advance_animations(Duration::from_secs(2));
@@ -113,6 +120,26 @@ mod idle_probe {
                 "page {page} keeps scheduling frames while idle"
             );
         }
+    }
+
+    /// The media page's looping clip animates while the window is presented but
+    /// must stop scheduling frames once the window is hidden — frugal even
+    /// though it loops forever on screen.
+    #[cfg(feature = "media")]
+    #[test]
+    fn the_looping_media_animation_freezes_while_hidden() {
+        let mut app = StyleShowcase::new(6);
+        app.runtime.advance_animations(Duration::from_secs(2));
+        assert!(
+            app.runtime.next_frame_in().is_some(),
+            "the visible looping clip schedules frames"
+        );
+        app.runtime.set_presented(false);
+        assert_eq!(
+            app.runtime.next_frame_in(),
+            None,
+            "a hidden looping clip must not schedule frames"
+        );
     }
 }
 
@@ -3605,14 +3632,23 @@ fn append_media_page(
                 anim_row,
                 AnimatedImage::new(animation_frames())
                     .with_size(120.0, 120.0)
+                    .with_looping(true)
+                    .with_label("Looping · animates while visible"),
+            )
+            .expect("animated row exists");
+        runtime
+            .append_child(
+                anim_row,
+                AnimatedImage::new(animation_frames())
+                    .with_size(120.0, 120.0)
                     .with_looping(false)
-                    .with_label("Procedural 12-frame loop · plays once"),
+                    .with_label("Plays once · then goes idle"),
             )
             .expect("animated row exists");
         append_label(
             runtime,
             anim_row,
-            "The animation advances through UiRuntime::tick, plays once, and then stops scheduling frames, so an untouched page goes idle. It also freezes while the window is hidden or the page is offscreen — no forced frames.",
+            "Both advance through UiRuntime::tick. The looping clip keeps scheduling frames while it is on screen; the plays-once clip stops after its last frame so an untouched page goes idle. Either freezes while the window is hidden or the page is offscreen — no forced frames.",
             0.9,
             TextTone::Muted,
         );
