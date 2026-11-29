@@ -517,6 +517,7 @@ impl Widget for Autocomplete {
         }
 
         let font = environment.font_for(&style);
+        let font_size = font.pixel_size(environment.logical_dpi());
         let text_style = TextStyle::new_with_font(font.clone(), self.text_color);
         let (text, _) = self.display();
         self.query_layout = environment.text_shaper().layout(&text, &text_style, None);
@@ -527,7 +528,21 @@ impl Widget for Autocomplete {
                 None,
             )
         });
-        let height = (self.query_layout.size().height() + self.padding.vertical()).max(1.0);
+        // An empty query shapes to a zero-height layout, so floor the field at
+        // the font line (as TextField does) and the placeholder height. Without
+        // this the empty field collapses to a sliver and clips its placeholder,
+        // then visibly grows once the first character is typed.
+        let content_height = self
+            .query_layout
+            .size()
+            .height()
+            .max(font_size)
+            .max(
+                self.placeholder_layout
+                    .as_ref()
+                    .map_or(0.0, |layout| layout.size().height()),
+            );
+        let height = (content_height + self.padding.vertical()).max(1.0);
         let max = constraints.max();
         let width = if max.width().is_finite() {
             max.width()
@@ -1006,6 +1021,36 @@ mod tests {
         assert_eq!(*observed.borrow(), vec![1]);
         assert!(!expanded(&runtime), "commit closes the list");
         drop(selected);
+    }
+
+    #[test]
+    fn empty_field_with_placeholder_keeps_a_full_line_height() {
+        let field = Autocomplete::new(["alice", "bob", "carol"]).with_placeholder("Search cities");
+        let mut runtime = UiRuntime::new(field);
+        let root = runtime.root();
+        runtime.layout(viewport()).expect("layout succeeds");
+        let empty_height = runtime.bounds(root).expect("field laid out").size.height();
+
+        // Focus and type one character: the field must already be a full line
+        // tall while empty, not grow on the first glyph (zero-height query).
+        assert!(
+            runtime
+                .dispatch_event(&pointer_down(10.0, 5.0))
+                .is_handled()
+        );
+        runtime.layout(viewport()).expect("layout succeeds");
+        assert!(
+            runtime
+                .dispatch_event(&InputEvent::TextInput("a".into()))
+                .is_handled()
+        );
+        runtime.layout(viewport()).expect("layout succeeds");
+        let typed_height = runtime.bounds(root).expect("field laid out").size.height();
+
+        assert!(
+            (empty_height - typed_height).abs() < 0.5,
+            "empty field ({empty_height}) must be as tall as typed ({typed_height})"
+        );
     }
 
     #[test]
