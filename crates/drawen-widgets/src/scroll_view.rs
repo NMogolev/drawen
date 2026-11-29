@@ -308,9 +308,7 @@ mod tests {
                 context: &mut EventContext<'_>,
                 event: &InputEvent,
             ) -> EventStatus {
-                if context.phase() == EventPhase::Bubble
-                    && matches!(event, InputEvent::Wheel(_))
-                {
+                if context.phase() == EventPhase::Bubble && matches!(event, InputEvent::Wheel(_)) {
                     self.bubbled.set(self.bubbled.get() + 1);
                 }
                 EventStatus::Ignored

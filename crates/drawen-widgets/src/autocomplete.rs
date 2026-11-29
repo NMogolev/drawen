@@ -532,16 +532,11 @@ impl Widget for Autocomplete {
         // the font line (as TextField does) and the placeholder height. Without
         // this the empty field collapses to a sliver and clips its placeholder,
         // then visibly grows once the first character is typed.
-        let content_height = self
-            .query_layout
-            .size()
-            .height()
-            .max(font_size)
-            .max(
-                self.placeholder_layout
-                    .as_ref()
-                    .map_or(0.0, |layout| layout.size().height()),
-            );
+        let content_height = self.query_layout.size().height().max(font_size).max(
+            self.placeholder_layout
+                .as_ref()
+                .map_or(0.0, |layout| layout.size().height()),
+        );
         let height = (content_height + self.padding.vertical()).max(1.0);
         let max = constraints.max();
         let width = if max.width().is_finite() {
