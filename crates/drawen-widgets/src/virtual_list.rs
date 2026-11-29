@@ -889,27 +889,32 @@ impl<D: VirtualDataSource> Widget for VirtualList<D> {
             style.background_or(theme.background()),
         );
         let width = bounds.size.width();
-        for row in &self.visible {
-            let row_bounds = Rect::new(
-                Point::new(bounds.origin.x, bounds.origin.y + row.y),
-                size(width, row.height),
-            );
-            if self.selection.contains(row.index) {
-                context.fill_rect(row_bounds, accent.with_alpha(0.22));
-            } else if self.selection.focused() == Some(row.index) && self.keyboard_focus {
-                context.stroke_rect(row_bounds, 1.0, accent);
-            }
-            let layout = (*row.layout).clone().with_color(foreground);
-            context.with_clip(row_bounds.inset(default_insets()), |context| {
-                context.draw_text(
-                    layout,
-                    Point::new(
-                        row_bounds.origin.x + HORIZONTAL_PADDING,
-                        row_bounds.origin.y + (row.height - row.layout.size().height()) / 2.0,
-                    ),
+        // Overscan rows extend past the viewport for smooth scrolling. This
+        // widget paints rows itself (they are not child widgets), so clip the
+        // whole pass to the widget bounds; `clips_children` would not cover it.
+        context.with_clip(bounds, |context| {
+            for row in &self.visible {
+                let row_bounds = Rect::new(
+                    Point::new(bounds.origin.x, bounds.origin.y + row.y),
+                    size(width, row.height),
                 );
-            });
-        }
+                if self.selection.contains(row.index) {
+                    context.fill_rect(row_bounds, accent.with_alpha(0.22));
+                } else if self.selection.focused() == Some(row.index) && self.keyboard_focus {
+                    context.stroke_rect(row_bounds, 1.0, accent);
+                }
+                let layout = (*row.layout).clone().with_color(foreground);
+                context.with_clip(row_bounds.inset(default_insets()), |context| {
+                    context.draw_text(
+                        layout,
+                        Point::new(
+                            row_bounds.origin.x + HORIZONTAL_PADDING,
+                            row_bounds.origin.y + (row.height - row.layout.size().height()) / 2.0,
+                        ),
+                    );
+                });
+            }
+        });
     }
 
     fn handle_event(&mut self, context: &mut EventContext<'_>, event: &InputEvent) -> EventStatus {
