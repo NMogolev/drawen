@@ -2218,7 +2218,7 @@ impl<T> TexturePool<T> {
 ///
 /// Identity is stable across clones and recoloring, but the color and scale
 /// still change the composed pixels, so they are part of the key.
-type TextBitmapKey = (u64, [u32; 4], u32);
+type TextBitmapKey = (u64, [u32; 4], u32, u32, u32);
 
 /// A text run's composed RGBA bitmap, cached across frames.
 struct CachedTextBitmap {
@@ -3220,13 +3220,24 @@ impl PreparedFrame {
             return Err(GpuRendererError::NonFiniteGeometry);
         }
         validate_color(layout.color())?;
-        let width = logical_to_pixel(layout.size().width(), self.scale_factor)?;
-        let height = logical_to_pixel(layout.size().height(), self.scale_factor)?;
+        // Fold the fractional destination into the composition and keep the
+        // quad on the integer grid, so the GPU samples the bitmap 1:1 instead
+        // of antialiasing it a second time at a fractional offset.
+        let dest_x = origin.x * self.scale_factor;
+        let dest_y = origin.y * self.scale_factor;
+        if !dest_x.is_finite() || !dest_y.is_finite() {
+            return Err(GpuRendererError::NonFiniteGeometry);
+        }
+        let frac_x = dest_x - dest_x.floor();
+        let frac_y = dest_y - dest_y.floor();
+        let width = logical_to_pixel(layout.size().width(), self.scale_factor)? + 1;
+        let height = logical_to_pixel(layout.size().height(), self.scale_factor)? + 1;
         if width == 0 || height == 0 || layout.color().alpha <= 0.0 {
             return Ok(());
         }
         // Unchanged text keeps the same layout identity across frames, so a
-        // composed bitmap keyed by identity, color, and scale is reusable.
+        // composed bitmap keyed by identity, color, scale, and destination
+        // fraction is reusable.
         let color = layout.color();
         let key = (
             layout.identity(),
@@ -3237,12 +3248,15 @@ impl PreparedFrame {
                 color.alpha.to_bits(),
             ],
             self.scale_factor.to_bits(),
+            frac_x.to_bits(),
+            frac_y.to_bits(),
         );
         let pixels = if let Some(pixels) = text_bitmaps.get(key) {
             pixels
         } else {
             let composed: Arc<[u8]> =
-                compose_text_bitmap(layout, self.scale_factor, width, height)?.into();
+                compose_text_bitmap(layout, self.scale_factor, width, height, frac_x, frac_y)?
+                    .into();
             let byte_count = composed.len();
             if byte_count <= TEXT_BITMAP_CACHE_BYTES {
                 text_bitmaps.insert(
@@ -3259,6 +3273,10 @@ impl PreparedFrame {
         let logical_size = Point::new(
             usize_to_f32(usize::try_from(width).unwrap_or(usize::MAX)) / self.scale_factor,
             usize_to_f32(usize::try_from(height).unwrap_or(usize::MAX)) / self.scale_factor,
+        );
+        let origin = Point::new(
+            dest_x.floor() / self.scale_factor,
+            dest_y.floor() / self.scale_factor,
         );
         let positions = [
             Point::new(origin.x, origin.y),
@@ -4133,13 +4151,18 @@ fn logical_to_pixel(value: f32, scale_factor: f32) -> Result<u32, GpuRendererErr
 /// Composes a text layout's glyphs into a straight-RGBA bitmap at `scale_factor`.
 ///
 /// This is the expensive CPU step behind every GPU text draw: rasterize each
-/// glyph and source-over its coverage into the run's color. The result depends
-/// only on the layout and scale, so callers cache it by layout identity.
+/// glyph and source-over its coverage into the run's color. `offset_x`/`offset_y`
+/// fold the fractional part of the destination origin into the composition so
+/// the quad can sit on the integer pixel grid: sampling an already composed
+/// bitmap at a fractional offset would antialias it a second time. The result
+/// depends only on the layout, scale, and offset, so callers cache it by those.
 fn compose_text_bitmap(
     layout: &TextLayout,
     scale_factor: f32,
     width: u32,
     height: u32,
+    offset_x: f32,
+    offset_y: f32,
 ) -> Result<Vec<u8>, GpuRendererError> {
     let byte_count = usize::try_from(u64::from(width) * u64::from(height) * 4)
         .map_err(|_| GpuRendererError::NonFiniteGeometry)?;
@@ -4161,54 +4184,63 @@ fn compose_text_bitmap(
                 if coverage == 0 {
                     continue;
                 }
-                // Splat each coverage texel over its four neighbouring pixels
-                // with bilinear weights. This is the adjoint of the software
-                // executor's pixel-center sampling: a texel at bitmap index i
-                // lands at origin + i - 0.5, so pixel p receives exactly the
-                // bilinear sample the reference takes at its center p + 0.5.
-                // Snapping the texel to one pixel would quantize every glyph
-                // independently and bounce the baseline; the weighted splat
-                // preserves fractional bearings exactly.
-                let x = glyph_origin.x * scale_factor + usize_to_f32(index % bitmap.width()) - 0.5;
-                let y = glyph_origin.y * scale_factor + usize_to_f32(index / bitmap.width()) - 0.5;
-                if !x.is_finite() || !y.is_finite() {
+                // Resample each coverage texel by pixel-area overlap: the
+                // texel covers [a, a+1) in destination pixels and contributes
+                // its coverage weighted by the overlap with each pixel it
+                // touches. At scale 1 with an integer bearing this is an exact
+                // 1:1 copy, keeping the rasterizer's subpixel antialiasing
+                // crisp; at fractional scales the area weights spread it
+                // smoothly, so no glyph snaps to the grid independently of
+                // its neighbours. The software executor averages coverage
+                // over the same pixel areas, so both agree pixel-for-pixel.
+                let ax =
+                    glyph_origin.x * scale_factor + offset_x + usize_to_f32(index % bitmap.width());
+                let ay =
+                    glyph_origin.y * scale_factor + offset_y + usize_to_f32(index / bitmap.width());
+                if !ax.is_finite() || !ay.is_finite() {
                     continue;
                 }
-                let x0 = x.floor();
-                let y0 = y.floor();
-                let fx = x - x0;
-                let fy = y - y0;
+                let x0 = ax.floor();
+                let y0 = ay.floor();
                 let alpha = f32::from(coverage) / 255.0 * color_alpha;
-                for (dx, dy, weight) in [
-                    (0.0, 0.0, (1.0 - fx) * (1.0 - fy)),
-                    (1.0, 0.0, fx * (1.0 - fy)),
-                    (0.0, 1.0, (1.0 - fx) * fy),
-                    (1.0, 1.0, fx * fy),
-                ] {
-                    let source_alpha = alpha * weight;
-                    if source_alpha <= 0.0 {
+                let weights_x = [
+                    (ax + 1.0).min(x0 + 1.0) - ax.max(x0),
+                    (ax + 1.0).min(x0 + 2.0) - ax.max(x0 + 1.0),
+                ];
+                let weights_y = [
+                    (ay + 1.0).min(y0 + 1.0) - ay.max(y0),
+                    (ay + 1.0).min(y0 + 2.0) - ay.max(y0 + 1.0),
+                ];
+                for (dx, wx) in [(0.0, weights_x[0]), (1.0, weights_x[1])] {
+                    if wx <= 0.0 {
                         continue;
                     }
                     let Some(x) = coordinate_to_pixel(x0 + dx, width) else {
                         continue;
                     };
-                    let Some(y) = coordinate_to_pixel(y0 + dy, height) else {
-                        continue;
-                    };
-                    let offset = (usize::try_from(y)
-                        .unwrap_or(usize::MAX)
-                        .saturating_mul(usize::try_from(width).unwrap_or(usize::MAX))
-                        .saturating_add(usize::try_from(x).unwrap_or(usize::MAX)))
-                    .saturating_mul(4);
-                    if offset + 3 >= pixels.len() {
-                        continue;
+                    for (dy, wy) in [(0.0, weights_y[0]), (1.0, weights_y[1])] {
+                        let source_alpha = alpha * wx * wy;
+                        if source_alpha <= 0.0 {
+                            continue;
+                        }
+                        let Some(y) = coordinate_to_pixel(y0 + dy, height) else {
+                            continue;
+                        };
+                        let offset = (usize::try_from(y)
+                            .unwrap_or(usize::MAX)
+                            .saturating_mul(usize::try_from(width).unwrap_or(usize::MAX))
+                            .saturating_add(usize::try_from(x).unwrap_or(usize::MAX)))
+                        .saturating_mul(4);
+                        if offset + 3 >= pixels.len() {
+                            continue;
+                        }
+                        let destination_alpha = f32::from(pixels[offset + 3]) / 255.0;
+                        pixels[offset] = color_red;
+                        pixels[offset + 1] = color_green;
+                        pixels[offset + 2] = color_blue;
+                        pixels[offset + 3] =
+                            component_to_u8(source_over_alpha(source_alpha, destination_alpha));
                     }
-                    let destination_alpha = f32::from(pixels[offset + 3]) / 255.0;
-                    pixels[offset] = color_red;
-                    pixels[offset + 1] = color_green;
-                    pixels[offset + 2] = color_blue;
-                    pixels[offset + 3] =
-                        component_to_u8(source_over_alpha(source_alpha, destination_alpha));
                 }
             }
         }
@@ -4306,7 +4338,7 @@ mod tests {
     }
 
     fn atlas_key(id: u64) -> TextBitmapKey {
-        (id, [0; 4], 0)
+        (id, [0; 4], 0, 0, 0)
     }
 
     #[test]
@@ -4944,10 +4976,10 @@ mod tests {
             byte_count: bytes,
             last_used: 0,
         };
-        cache.insert((1, [0; 4], 0), entry(6));
-        cache.insert((2, [0; 4], 0), entry(6));
-        assert!(cache.get((1, [0; 4], 0)).is_none());
-        assert!(cache.get((2, [0; 4], 0)).is_some());
+        cache.insert((1, [0; 4], 0, 0, 0), entry(6));
+        cache.insert((2, [0; 4], 0, 0, 0), entry(6));
+        assert!(cache.get((1, [0; 4], 0, 0, 0)).is_none());
+        assert!(cache.get((2, [0; 4], 0, 0, 0)).is_some());
     }
 
     #[test]

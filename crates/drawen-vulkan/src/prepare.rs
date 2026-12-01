@@ -467,13 +467,24 @@ impl PreparedFrame {
             return Err(Error::NonFiniteGeometry);
         }
         validate_color(layout.color())?;
-        let width = logical_to_pixel(layout.size().width(), self.scale_factor)?;
-        let height = logical_to_pixel(layout.size().height(), self.scale_factor)?;
+        // Fold the fractional destination into the composition and keep the
+        // quad on the integer grid, so the GPU samples the bitmap 1:1 instead
+        // of antialiasing it a second time at a fractional offset.
+        let dest_x = origin.x * self.scale_factor;
+        let dest_y = origin.y * self.scale_factor;
+        if !dest_x.is_finite() || !dest_y.is_finite() {
+            return Err(Error::NonFiniteGeometry);
+        }
+        let frac_x = dest_x - dest_x.floor();
+        let frac_y = dest_y - dest_y.floor();
+        let width = logical_to_pixel(layout.size().width(), self.scale_factor)? + 1;
+        let height = logical_to_pixel(layout.size().height(), self.scale_factor)? + 1;
         if width == 0 || height == 0 || layout.color().alpha <= 0.0 {
             return Ok(());
         }
         // Unchanged text keeps the same layout identity across frames, so a
-        // composed bitmap keyed by identity, color, and scale is reusable.
+        // composed bitmap keyed by identity, color, scale, and destination
+        // fraction is reusable.
         let color = layout.color();
         let key = (
             layout.identity(),
@@ -484,18 +495,25 @@ impl PreparedFrame {
                 color.alpha.to_bits(),
             ],
             self.scale_factor.to_bits(),
+            frac_x.to_bits(),
+            frac_y.to_bits(),
         );
         let pixels = if let Some(pixels) = text_bitmaps.get(key) {
             pixels
         } else {
             let composed: Arc<[u8]> =
-                compose_text_bitmap(layout, self.scale_factor, width, height)?.into();
+                compose_text_bitmap(layout, self.scale_factor, width, height, frac_x, frac_y)?
+                    .into();
             text_bitmaps.insert(key, Arc::clone(&composed));
             composed
         };
         let logical_size = Point::new(
             usize_to_f32(usize::try_from(width).unwrap_or(usize::MAX)) / self.scale_factor,
             usize_to_f32(usize::try_from(height).unwrap_or(usize::MAX)) / self.scale_factor,
+        );
+        let origin = Point::new(
+            dest_x.floor() / self.scale_factor,
+            dest_y.floor() / self.scale_factor,
         );
         let positions = [
             Point::new(origin.x, origin.y),

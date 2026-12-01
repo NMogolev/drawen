@@ -441,7 +441,7 @@ mod tests {
     use super::{TextAtlas, TextBitmapKey};
 
     fn key(id: u64) -> TextBitmapKey {
-        (id, [0, 0, 0, 0], 0)
+        (id, [0, 0, 0, 0], 0, 0, 0)
     }
 
     #[test]

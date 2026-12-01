@@ -770,7 +770,11 @@ impl FontFace {
     /// `ymin` offsets its bottom below the baseline (negative upwards).
     ///
     /// The bounds always match [`Self::rasterize_cached`] for the same glyph
-    /// and size, so shaping and painting place the bitmap identically.
+    /// and size, so shaping and painting place the bitmap identically. The
+    /// coverage folds the fractional part of the bounds into its edge texels
+    /// (`fontdue`'s internal subpixel offset, `ab_glyph`'s antialiased edges), so
+    /// callers place the bitmap at floored bounds; `ink_height` exposes the
+    /// true fractional ink height for flooring the vertical bearing.
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     pub(crate) fn raster_bounds(&self, glyph_id: u16, font_size: f32) -> GlyphRasterBounds {
         match &self.inner {
@@ -781,6 +785,7 @@ impl FontFace {
                     ymin: metrics.bounds.ymin,
                     width: metrics.width,
                     height: metrics.height,
+                    ink_height: metrics.bounds.height,
                 }
             }
             FaceBackend::Lazy(lazy) => {
@@ -790,6 +795,7 @@ impl FontFace {
                         ymin: 0.0,
                         width: 0,
                         height: 0,
+                        ink_height: 0.0,
                     };
                 };
                 let bounds = outlined.px_bounds();
@@ -798,6 +804,7 @@ impl FontFace {
                     ymin: -bounds.max.y,
                     width: bounds.width() as usize,
                     height: bounds.height() as usize,
+                    ink_height: bounds.height(),
                 }
             }
         }
@@ -884,6 +891,9 @@ pub(crate) struct GlyphRasterBounds {
     pub ymin: f32,
     pub width: usize,
     pub height: usize,
+    /// True fractional ink height, before the rasterizer's internal subpixel
+    /// offset is folded into the canvas height.
+    pub ink_height: f32,
 }
 
 /// Outlines one glyph of a lazy face at the origin, ready to rasterize.
