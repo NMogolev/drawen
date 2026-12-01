@@ -449,6 +449,10 @@ pub struct UiRuntime {
     reporter: Option<Box<dyn DiagnosticReporter>>,
     pointer_capture: HashMap<PointerId, WidgetId>,
     hovered: HashMap<PointerId, WidgetId>,
+    /// Reverse index of hovered nodes, refreshed whenever `hovered` changes so
+    /// hover membership is O(1) per node instead of scanning every pointer.
+    /// Rebuilt from the tiny pointer map on change, never per frame.
+    hovered_nodes: HashSet<WidgetId>,
     focused: Option<WidgetId>,
     pressed: Option<WidgetId>,
     /// Cached sequential focus order; `None` marks it stale. Tree, layout,
@@ -698,6 +702,7 @@ impl UiRuntime {
             reporter: None,
             pointer_capture: HashMap::new(),
             hovered: HashMap::new(),
+            hovered_nodes: HashSet::new(),
             focused: None,
             pressed: None,
             focus_order: RefCell::new(None),
@@ -1120,8 +1125,14 @@ impl UiRuntime {
         self.begin_animation();
     }
 
+    /// Refreshes the reverse hover index after the pointer→node map changes.
+    fn refresh_hovered_nodes(&mut self) {
+        self.hovered_nodes.clear();
+        self.hovered_nodes.extend(self.hovered.values().copied());
+    }
+
     fn transition_targets(&self, id: WidgetId) -> (f32, f32, f32) {
-        let hover = self.hovered.values().any(|hovered| *hovered == id);
+        let hover = self.hovered_nodes.contains(&id);
         let press = self.pressed == Some(id);
         let focus = self.focused == Some(id);
         (
@@ -1170,7 +1181,6 @@ impl UiRuntime {
         if step <= 0.0 || (!self.presented && !settle) {
             return damage;
         }
-        let hovered: Vec<WidgetId> = self.hovered.values().copied().collect();
         let focused = self.focused;
         let pressed = self.pressed;
         let active = std::mem::take(&mut self.transition_active);
@@ -1178,7 +1188,11 @@ impl UiRuntime {
             if self.node(id).is_none() {
                 continue;
             }
-            let hover = if hovered.contains(&id) { 1.0 } else { 0.0 };
+            let hover = if self.hovered_nodes.contains(&id) {
+                1.0
+            } else {
+                0.0
+            };
             let press = if pressed == Some(id) { 1.0 } else { 0.0 };
             let focus = if focused == Some(id) { 1.0 } else { 0.0 };
             if !settle && !self.animation_visible(id) {
@@ -2034,6 +2048,7 @@ impl UiRuntime {
         let previous_pressed = self.pressed;
         self.pressed = None;
         let hovered: Vec<_> = self.hovered.drain().collect();
+        self.refresh_hovered_nodes();
         for target in previous_pressed
             .into_iter()
             .chain(hovered.iter().map(|(_, target)| *target))
@@ -2240,6 +2255,7 @@ impl UiRuntime {
         let Some(target) = self.hovered.remove(&pointer.pointer_id) else {
             return EventStatus::Ignored;
         };
+        self.refresh_hovered_nodes();
         self.wake_transition(target);
         self.invalidate_paint();
         self.dispatch_synthetic_pointer(target, &InputEvent::PointerLeave(pointer.clone()))
@@ -2628,9 +2644,11 @@ impl UiRuntime {
         }
         if let Some(next) = next {
             self.hovered.insert(pointer.pointer_id, next);
+            self.refresh_hovered_nodes();
             self.dispatch_synthetic_pointer(next, &InputEvent::PointerEnter(pointer.clone()));
         } else {
             self.hovered.remove(&pointer.pointer_id);
+            self.refresh_hovered_nodes();
         }
     }
 
@@ -3326,6 +3344,7 @@ impl UiRuntime {
         self.pointer_capture
             .retain(|_, captured| !removed.contains(captured));
         self.hovered.retain(|_, hovered| !removed.contains(hovered));
+        self.refresh_hovered_nodes();
         self.overlay_roots
             .retain(|overlay| !removed.contains(overlay));
         self.floating_painters
@@ -3402,6 +3421,7 @@ impl UiRuntime {
             self.wake_transition(target);
         }
         self.hovered.clear();
+        self.refresh_hovered_nodes();
         self.overlay_roots.clear();
         self.overlay_restore_focus.clear();
         self.overlay_owner.clear();
@@ -5202,6 +5222,74 @@ mod tests {
             runtime.stats().last_damage(),
             Some(Rect::new(Point::new(6.0, 16.0), size(68.0, 68.0)))
         );
+    }
+
+    #[test]
+    fn hover_index_tracks_multiple_pointers_independently() {
+        let mut runtime = UiRuntime::new(Row::new());
+        let root = runtime.root();
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let first = runtime
+            .append_child(
+                root,
+                Recorder {
+                    size: size(40.0, 40.0),
+                    name: "first",
+                    events: Rc::clone(&events),
+                    capture_on_down: false,
+                    focus_on_down: false,
+                },
+            )
+            .expect("first child");
+        let second = runtime
+            .append_child(
+                root,
+                Recorder {
+                    size: size(40.0, 40.0),
+                    name: "second",
+                    events: Rc::clone(&events),
+                    capture_on_down: false,
+                    focus_on_down: false,
+                },
+            )
+            .expect("second child");
+        runtime
+            .layout(Constraints::tight(size(200.0, 100.0)).expect("valid constraints"))
+            .expect("layout succeeds");
+
+        let center = |bounds: Rect| {
+            Point::new(
+                bounds.origin.x + bounds.size.width() / 2.0,
+                bounds.origin.y + bounds.size.height() / 2.0,
+            )
+        };
+        let first_center = center(runtime.bounds(first).expect("first bounds"));
+        let second_center = center(runtime.bounds(second).expect("second bounds"));
+        let move_event = |pointer: u64, position: Point| {
+            InputEvent::PointerMove(PointerEvent {
+                pointer_id: PointerId(pointer),
+                position,
+                button: None,
+                buttons: PointerButtons::NONE,
+                modifiers: Modifiers::NONE,
+            })
+        };
+
+        // Two pointers hovering two widgets: the reverse index holds both.
+        let _ = runtime.dispatch_event(&move_event(1, first_center));
+        let _ = runtime.dispatch_event(&move_event(2, second_center));
+        assert!(runtime.hovered_nodes.contains(&first));
+        assert!(runtime.hovered_nodes.contains(&second));
+        assert_eq!(runtime.hovered_nodes.len(), 2);
+
+        // Leaving with one pointer removes only its node, not the other's.
+        let _ = runtime.dispatch_event(&move_event(1, Point::new(500.0, 500.0)));
+        assert!(!runtime.hovered_nodes.contains(&first));
+        assert!(runtime.hovered_nodes.contains(&second));
+
+        // The last pointer leaving empties the index.
+        let _ = runtime.dispatch_event(&move_event(2, Point::new(500.0, 500.0)));
+        assert!(runtime.hovered_nodes.is_empty());
     }
 
     #[test]
