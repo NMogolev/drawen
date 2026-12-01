@@ -134,24 +134,25 @@ impl UiEnvironment {
     /// standard widgets.
     #[must_use]
     pub fn style_for(&self, target: &StyleTarget) -> Arc<DssStyle> {
-        {
-            let mut cache = self.style_cache.borrow_mut();
-            let access = cache.next_access.wrapping_add(1);
-            if let Some(entry) = cache.entries.get_mut(target) {
-                entry.last_used = access;
-                let style = Arc::clone(&entry.style);
-                cache.next_access = access;
-                cache.hits += 1;
-                return style;
-            }
-            cache.misses += 1;
+        // A single mutable borrow spans the hit check, the (pure, non-reentrant)
+        // cascade resolve, and the insert. The hit path borrows the key by
+        // reference and never clones it; only a miss clones the target to own it
+        // in the cache.
+        let mut cache = self.style_cache.borrow_mut();
+        cache.next_access = cache.next_access.wrapping_add(1);
+        let access = cache.next_access;
+        if let Some(entry) = cache.entries.get_mut(target) {
+            entry.last_used = access;
+            let style = Arc::clone(&entry.style);
+            cache.hits += 1;
+            return style;
         }
+        cache.misses += 1;
         let style = Arc::new(
             self.stylesheet
                 .as_ref()
                 .map_or_else(DssStyle::default, |stylesheet| stylesheet.resolve(target)),
         );
-        let mut cache = self.style_cache.borrow_mut();
         if cache.entries.len() >= STYLE_CACHE_CAPACITY {
             // The capacity is small, so scanning for the oldest access is
             // cheaper than maintaining a second ordered index of targets.
@@ -165,13 +166,11 @@ impl UiEnvironment {
                 cache.evictions += 1;
             }
         }
-        cache.next_access += 1;
-        let last_used = cache.next_access;
         cache.entries.insert(
             target.clone(),
             CachedStyle {
                 style: Arc::clone(&style),
-                last_used,
+                last_used: access,
             },
         );
         style
