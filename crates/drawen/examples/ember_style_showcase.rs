@@ -297,8 +297,14 @@ fn main() -> Result<(), drawen_platform_winit::RunError> {
         write_snapshots();
         return Ok(());
     }
+    // `--page N` opens a specific page, for visual A/B captures.
+    let page = std::env::args()
+        .skip_while(|argument| argument != "--page")
+        .nth(1)
+        .and_then(|value| value.parse::<usize>().ok())
+        .unwrap_or(0);
     drawen_platform_winit::run_with(
-        EmberStyleShowcase::new(0),
+        EmberStyleShowcase::new(page),
         drawen_platform_winit::GpuBackend::Ember,
     )
 }

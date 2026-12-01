@@ -1454,8 +1454,12 @@ fn shape_buffer(
         let offset = position.x_offset as f32 / SHAPING_FRACTION_BITS;
         let glyph_id = u16::try_from(info.glyph_id).unwrap_or(0);
         let bounds = face.raster_bounds(glyph_id, font_size);
-        let x = pen + offset + bounds.xmin.floor();
-        let y = baseline + (-(bounds.height as f32) - bounds.ymin).floor();
+        // Keep the true fractional bitmap origin: flooring here would snap
+        // every glyph to the pixel grid independently and make neighbours
+        // sit up to a pixel apart ("bouncing" baselines). Executors distribute
+        // coverage fractionally when they blit, which preserves these offsets.
+        let x = pen + offset + bounds.xmin;
+        let y = baseline - bounds.height as f32 - bounds.ymin;
         let glyph_source = if replacement {
             source.clone()
         } else {

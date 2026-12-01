@@ -2,7 +2,9 @@ use core::fmt;
 use std::sync::Arc;
 
 use drawen_core::{Affine, Color, Diagnostic, DiagnosticReporter, Point, Rect, Size};
-use drawen_render::{DisplayCommand, DisplayList, FrameDamage, RasterImage, TextLayout};
+use drawen_render::{
+    DisplayCommand, DisplayList, FrameDamage, GlyphBitmap, RasterImage, TextLayout,
+};
 
 use crate::{Pixel, PixelBuffer};
 
@@ -425,23 +427,25 @@ impl SoftwareRenderer {
                 );
                 let (start_x, start_y, end_x, end_y) =
                     physical_bounds(glyph_rect, state.transform, target, scale_factor);
+                // One extra physical pixel on every side catches the bilinear
+                // fringe of edge texels, matching the GPU executors' splat.
+                let start_x = start_x.saturating_sub(1);
+                let start_y = start_y.saturating_sub(1);
+                let end_x = (end_x + 1).min(target.width());
+                let end_y = (end_y + 1).min(target.height());
                 let mut point_y = logical_pixel_center(0, start_y, scale_factor).y;
                 for y in start_y..end_y {
                     let mut point_x = logical_pixel_center(start_x, 0, scale_factor).x;
                     let mut local = inverse.transform_point(Point::new(point_x, point_y));
                     for x in start_x..end_x {
                         if !has_clips || is_visible(Point::new(point_x, point_y), state) {
-                            let bitmap_x =
-                                coordinate_to_usize((local.x - glyph_origin.x) * scale_factor);
-                            let bitmap_y =
-                                coordinate_to_usize((local.y - glyph_origin.y) * scale_factor);
-                            if let Some(&coverage) = bitmap.coverage().get(
-                                bitmap_y
-                                    .saturating_mul(bitmap.width())
-                                    .saturating_add(bitmap_x),
-                            ) && coverage != 0
-                            {
-                                glyph_source.apply(target, x, y, f32::from(coverage) / 255.0);
+                            let coverage = sample_glyph_coverage(
+                                &bitmap,
+                                (local.x - glyph_origin.x) * scale_factor,
+                                (local.y - glyph_origin.y) * scale_factor,
+                            );
+                            if coverage > 0.0 {
+                                glyph_source.apply(target, x, y, coverage);
                             }
                         }
                         point_x += inv_scale;
@@ -1462,14 +1466,43 @@ fn coordinate_to_pixel(coordinate: f32, limit: u32) -> u32 {
     }
 }
 
-fn coordinate_to_usize(coordinate: f32) -> usize {
-    if coordinate.is_sign_negative() || !coordinate.is_finite() {
-        return usize::MAX;
+/// Bilinearly samples glyph coverage at a fractional bitmap coordinate.
+///
+/// Nearest sampling would snap every glyph to the pixel grid independently,
+/// leaving neighbours up to a pixel apart; the weighted sample preserves the
+/// shaper's fractional bearings, exactly like the GPU executors' splat.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn sample_glyph_coverage(bitmap: &GlyphBitmap, x: f32, y: f32) -> f32 {
+    if !x.is_finite() || !y.is_finite() {
+        return 0.0;
     }
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    {
-        coordinate.floor() as usize
-    }
+    // No bounds check here: a texel's tent kernel reaches one texel past the
+    // bitmap edge, and that fringe is real coverage the GPU splat keeps too.
+    // `fetch` below rejects out-of-range texel indices instead.
+    let width = bitmap.width();
+    let height = bitmap.height();
+    let width_f = as_logical_coordinate_usize(width);
+    let height_f = as_logical_coordinate_usize(height);
+    let x0 = x.floor();
+    let y0 = y.floor();
+    let fx = x - x0;
+    let fy = y - y0;
+    let fetch = |px: f32, py: f32| -> f32 {
+        if px < 0.0 || py < 0.0 || px >= width_f || py >= height_f {
+            return 0.0;
+        }
+        let index = (py as usize)
+            .saturating_mul(width)
+            .saturating_add(px as usize);
+        bitmap
+            .coverage()
+            .get(index)
+            .map_or(0.0, |&c| f32::from(c) / 255.0)
+    };
+    (1.0 - fx) * (1.0 - fy) * fetch(x0, y0)
+        + fx * (1.0 - fy) * fetch(x0 + 1.0, y0)
+        + (1.0 - fx) * fy * fetch(x0, y0 + 1.0)
+        + fx * fy * fetch(x0 + 1.0, y0 + 1.0)
 }
 
 fn image_coordinate(position: f32, length: u32) -> usize {

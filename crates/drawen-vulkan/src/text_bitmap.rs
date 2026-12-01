@@ -131,28 +131,58 @@ pub(crate) fn compose_text_bitmap(
             let glyph_origin = glyph.position();
             let bitmap = run.font().rasterize_cached(glyph.glyph_id(), raster_size);
             for (index, coverage) in bitmap.coverage().iter().copied().enumerate() {
-                let x = glyph_origin.x * scale_factor + usize_to_f32(index % bitmap.width());
-                let y = glyph_origin.y * scale_factor + usize_to_f32(index / bitmap.width());
-                let Some(x) = coordinate_to_pixel(x, width) else {
-                    continue;
-                };
-                let Some(y) = coordinate_to_pixel(y, height) else {
-                    continue;
-                };
-                let alpha = f32::from(coverage) / 255.0 * color_alpha;
-                let offset = (usize::try_from(y)
-                    .unwrap_or(usize::MAX)
-                    .saturating_mul(usize::try_from(width).unwrap_or(usize::MAX))
-                    .saturating_add(usize::try_from(x).unwrap_or(usize::MAX)))
-                .saturating_mul(4);
-                if offset + 3 >= pixels.len() {
+                if coverage == 0 {
                     continue;
                 }
-                let destination_alpha = f32::from(pixels[offset + 3]) / 255.0;
-                pixels[offset] = color_red;
-                pixels[offset + 1] = color_green;
-                pixels[offset + 2] = color_blue;
-                pixels[offset + 3] = component_to_u8(source_over_alpha(alpha, destination_alpha));
+                // Splat each coverage texel over its four neighbouring pixels
+                // with bilinear weights. This is the adjoint of the software
+                // executor's pixel-center sampling: a texel at bitmap index i
+                // lands at origin + i - 0.5, so pixel p receives exactly the
+                // bilinear sample the reference takes at its center p + 0.5.
+                // Snapping the texel to one pixel would quantize every glyph
+                // independently and bounce the baseline; the weighted splat
+                // preserves fractional bearings exactly.
+                let x = glyph_origin.x * scale_factor + usize_to_f32(index % bitmap.width()) - 0.5;
+                let y = glyph_origin.y * scale_factor + usize_to_f32(index / bitmap.width()) - 0.5;
+                if !x.is_finite() || !y.is_finite() {
+                    continue;
+                }
+                let x0 = x.floor();
+                let y0 = y.floor();
+                let fx = x - x0;
+                let fy = y - y0;
+                let alpha = f32::from(coverage) / 255.0 * color_alpha;
+                for (dx, dy, weight) in [
+                    (0.0, 0.0, (1.0 - fx) * (1.0 - fy)),
+                    (1.0, 0.0, fx * (1.0 - fy)),
+                    (0.0, 1.0, (1.0 - fx) * fy),
+                    (1.0, 1.0, fx * fy),
+                ] {
+                    let source_alpha = alpha * weight;
+                    if source_alpha <= 0.0 {
+                        continue;
+                    }
+                    let Some(x) = coordinate_to_pixel(x0 + dx, width) else {
+                        continue;
+                    };
+                    let Some(y) = coordinate_to_pixel(y0 + dy, height) else {
+                        continue;
+                    };
+                    let offset = (usize::try_from(y)
+                        .unwrap_or(usize::MAX)
+                        .saturating_mul(usize::try_from(width).unwrap_or(usize::MAX))
+                        .saturating_add(usize::try_from(x).unwrap_or(usize::MAX)))
+                    .saturating_mul(4);
+                    if offset + 3 >= pixels.len() {
+                        continue;
+                    }
+                    let destination_alpha = f32::from(pixels[offset + 3]) / 255.0;
+                    pixels[offset] = color_red;
+                    pixels[offset + 1] = color_green;
+                    pixels[offset + 2] = color_blue;
+                    pixels[offset + 3] =
+                        component_to_u8(source_over_alpha(source_alpha, destination_alpha));
+                }
             }
         }
     }
