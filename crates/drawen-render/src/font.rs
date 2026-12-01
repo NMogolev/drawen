@@ -12,6 +12,7 @@ use std::{
     sync::{Arc, Mutex, OnceLock},
 };
 
+use ab_glyph::{Font as AbGlyphFont, FontVec, GlyphId, PxScale};
 use fontdue::{Font as FontdueFont, FontSettings};
 
 /// The logical dots per inch used when a point size is resolved without an
@@ -21,6 +22,10 @@ pub const DEFAULT_DPI: f32 = 96.0;
 const GLYPH_RASTER_CACHE_CAPACITY: usize = 512;
 const GLYPH_RASTER_CACHE_BYTE_BUDGET: usize = 2 * 1024 * 1024;
 const SYSTEM_FACE_CACHE_CAPACITY: usize = 24;
+/// Retained system-font file budget. System faces are whole font files (a CJK
+/// face can weigh tens of megabytes), so the entry cap alone cannot bound
+/// memory; the byte budget evicts cold faces first.
+const SYSTEM_FACE_CACHE_BYTE_BUDGET: usize = 32 * 1024 * 1024;
 
 /// A font family name.
 ///
@@ -434,11 +439,34 @@ impl Default for FontDescriptor {
 /// An immutable font resource used by shaped glyph runs.
 #[derive(Clone)]
 pub struct FontFace {
-    inner: Arc<FontdueFont>,
+    inner: FaceBackend,
     descriptor: FontDescriptor,
     data: Arc<[u8]>,
     index: u32,
     glyph_rasters: Arc<Mutex<GlyphRasterCache>>,
+    /// Whether this face was loaded by the lazy system fallback scan. Such
+    /// faces are whole system font files; layouts referencing them must not
+    /// be cached, or they would pin evicted files in memory forever.
+    system_fallback: bool,
+}
+
+/// How a face parses and rasterizes its glyphs.
+///
+/// Registered faces use `fontdue`, which parses every glyph outline up front:
+/// fast to draw, but a CJK face can retain hundreds of megabytes of parsed
+/// outlines. System fallback faces therefore use `ab_glyph`, which keeps only
+/// the file bytes and outlines one glyph at a time, so a bounded face cache
+/// really bounds memory.
+#[derive(Clone)]
+enum FaceBackend {
+    Fontdue(Arc<FontdueFont>),
+    Lazy(Arc<LazyFace>),
+}
+
+/// A lazily parsed system face: file bytes plus a content hash for identity.
+struct LazyFace {
+    font: FontVec,
+    hash: u64,
 }
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
@@ -524,12 +552,49 @@ impl FontFace {
         index: u32,
     ) -> Self {
         Self {
-            inner: Arc::new(font),
+            inner: FaceBackend::Fontdue(Arc::new(font)),
             descriptor,
             data: Arc::from(data),
             index,
             glyph_rasters: Arc::new(Mutex::new(GlyphRasterCache::default())),
+            system_fallback: false,
         }
+    }
+
+    /// Parses one system fallback face without eager glyph-outline loading.
+    ///
+    /// The face retains only the font file bytes; outlines are parsed and
+    /// rasterized one glyph at a time. This keeps whole CJK files affordable
+    /// in the bounded fallback cache.
+    pub(crate) fn lazy_from_bytes_with_descriptor(
+        bytes: Vec<u8>,
+        descriptor: FontDescriptor,
+        index: u32,
+    ) -> Result<Self, FontError> {
+        let font = FontVec::try_from_vec_and_index(bytes, index)
+            .map_err(|_| FontError("unsupported system font"))?;
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        std::hash::Hasher::write(&mut hasher, font.as_slice());
+        let hash = std::hash::Hasher::finish(&hasher);
+        Ok(Self {
+            inner: FaceBackend::Lazy(Arc::new(LazyFace { font, hash })),
+            descriptor,
+            data: empty_font_data(),
+            index,
+            glyph_rasters: Arc::new(Mutex::new(GlyphRasterCache::default())),
+            system_fallback: false,
+        })
+    }
+
+    /// Marks the face as loaded by the lazy system fallback scan.
+    pub(crate) fn into_system_fallback(mut self) -> Self {
+        self.system_fallback = true;
+        self
+    }
+
+    /// Whether this face was loaded by the lazy system fallback scan.
+    pub(crate) const fn is_system_fallback(&self) -> bool {
+        self.system_fallback
     }
 
     /// Returns Drawen's bundled Ubuntu Light font.
@@ -594,13 +659,25 @@ impl FontFace {
     /// re-rasterized at any size; this exposes that cost for diagnostics.
     #[must_use]
     pub fn byte_len(&self) -> usize {
-        self.data.len()
+        self.data().len()
     }
 
     /// Returns whether this face contains a glyph for `character`.
     #[must_use]
     pub fn has_glyph(&self, character: char) -> bool {
-        self.inner.has_glyph(character)
+        match &self.inner {
+            FaceBackend::Fontdue(font) => font.has_glyph(character),
+            FaceBackend::Lazy(lazy) => lazy.font.glyph_id(character) != GlyphId(0),
+        }
+    }
+
+    /// Returns the glyph identifier for `character`, or `0` when uncovered.
+    #[cfg(test)]
+    pub(crate) fn lookup_glyph_index(&self, character: char) -> u16 {
+        match &self.inner {
+            FaceBackend::Fontdue(font) => font.lookup_glyph_index(character),
+            FaceBackend::Lazy(lazy) => lazy.font.glyph_id(character).0,
+        }
     }
 
     /// Rasterizes one glyph to an 8-bit coverage bitmap.
@@ -629,12 +706,7 @@ impl FontFace {
         if let Some(bitmap) = cache.entries.get(&key) {
             return Arc::clone(bitmap);
         }
-        let (metrics, coverage) = self.inner.rasterize_indexed(glyph_id, font_size);
-        let bitmap = Arc::new(GlyphBitmap {
-            width: metrics.width,
-            height: metrics.height,
-            coverage,
-        });
+        let bitmap = Arc::new(self.rasterize_uncached(glyph_id, font_size));
         let bytes = bitmap.coverage.len();
         while !cache.insertion_order.is_empty()
             && (cache.entries.len() >= GLYPH_RASTER_CACHE_CAPACITY
@@ -650,6 +722,85 @@ impl FontFace {
         cache.insertion_order.push_back(key);
         cache.entries.insert(key, Arc::clone(&bitmap));
         bitmap
+    }
+
+    /// Rasterizes one glyph without touching the shared raster cache.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    fn rasterize_uncached(&self, glyph_id: u16, font_size: f32) -> GlyphBitmap {
+        match &self.inner {
+            FaceBackend::Fontdue(font) => {
+                let (metrics, coverage) = font.rasterize_indexed(glyph_id, font_size);
+                GlyphBitmap {
+                    width: metrics.width,
+                    height: metrics.height,
+                    coverage,
+                }
+            }
+            FaceBackend::Lazy(lazy) => {
+                let Some(outlined) = lazy_outlined(&lazy.font, glyph_id, font_size) else {
+                    return GlyphBitmap {
+                        width: 0,
+                        height: 0,
+                        coverage: Vec::new(),
+                    };
+                };
+                let bounds = outlined.px_bounds();
+                let width = bounds.width() as usize;
+                let height = bounds.height() as usize;
+                let mut coverage = vec![0u8; width.saturating_mul(height)];
+                if width > 0 && height > 0 {
+                    outlined.draw(|x, y, value| {
+                        let clamped = value.clamp(0.0, 1.0);
+                        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                        let byte = (clamped * 255.0).round() as u8;
+                        coverage[y as usize * width + x as usize] = byte;
+                    });
+                }
+                GlyphBitmap {
+                    width,
+                    height,
+                    coverage,
+                }
+            }
+        }
+    }
+
+    /// Returns the pixel bounds of one rasterized glyph in the shaper's
+    /// coordinate convention: `xmin` offsets the bitmap left of the pen,
+    /// `ymin` offsets its bottom below the baseline (negative upwards).
+    ///
+    /// The bounds always match [`Self::rasterize_cached`] for the same glyph
+    /// and size, so shaping and painting place the bitmap identically.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    pub(crate) fn raster_bounds(&self, glyph_id: u16, font_size: f32) -> GlyphRasterBounds {
+        match &self.inner {
+            FaceBackend::Fontdue(font) => {
+                let metrics = font.metrics_indexed(glyph_id, font_size);
+                GlyphRasterBounds {
+                    xmin: metrics.bounds.xmin,
+                    ymin: metrics.bounds.ymin,
+                    width: metrics.width,
+                    height: metrics.height,
+                }
+            }
+            FaceBackend::Lazy(lazy) => {
+                let Some(outlined) = lazy_outlined(&lazy.font, glyph_id, font_size) else {
+                    return GlyphRasterBounds {
+                        xmin: 0.0,
+                        ymin: 0.0,
+                        width: 0,
+                        height: 0,
+                    };
+                };
+                let bounds = outlined.px_bounds();
+                GlyphRasterBounds {
+                    xmin: bounds.min.x,
+                    ymin: -bounds.max.y,
+                    width: bounds.width() as usize,
+                    height: bounds.height() as usize,
+                }
+            }
+        }
     }
 
     /// Returns a snapshot of this face's shared glyph raster cache.
@@ -677,32 +828,89 @@ impl FontFace {
         if !font_size.is_finite() || font_size <= 0.0 {
             return None;
         }
-        self.inner
-            .horizontal_line_metrics(font_size)
-            .map(|metrics| FontMetrics {
-                ascent: metrics.ascent,
-                descent: -metrics.descent,
-                leading: metrics.line_gap,
-                height: metrics.new_line_size,
-            })
+        match &self.inner {
+            FaceBackend::Fontdue(font) => {
+                font.horizontal_line_metrics(font_size)
+                    .map(|metrics| FontMetrics {
+                        ascent: metrics.ascent,
+                        descent: -metrics.descent,
+                        leading: metrics.line_gap,
+                        height: metrics.new_line_size,
+                    })
+            }
+            FaceBackend::Lazy(lazy) => {
+                let units = lazy.font.units_per_em()?;
+                let scale = font_size / units;
+                let ascent = lazy.font.ascent_unscaled() * scale;
+                let descent = lazy.font.descent_unscaled() * scale;
+                let leading = lazy.font.line_gap_unscaled() * scale;
+                Some(FontMetrics {
+                    ascent,
+                    descent: -descent,
+                    leading,
+                    height: ascent - descent + leading,
+                })
+            }
+        }
     }
 
     /// Returns whether both handles refer to the same face of the same file.
     fn same_face(&self, other: &Self) -> bool {
-        self.index == other.index && self.inner.file_hash() == other.inner.file_hash()
+        self.index == other.index && self.content_hash() == other.content_hash()
     }
 
-    pub(crate) fn font(&self) -> &FontdueFont {
-        &self.inner
+    fn content_hash(&self) -> u64 {
+        match &self.inner {
+            FaceBackend::Fontdue(font) => font.file_hash() as u64,
+            FaceBackend::Lazy(lazy) => lazy.hash,
+        }
     }
 
     /// Returns the raw OpenType file used to build this face.
     ///
-    /// Shaping consumes the same bytes so `HarfRust` and `fontdue` always agree
-    /// on the face's glyph identifiers and metrics.
+    /// Shaping consumes the same bytes so `HarfRust` and the raster backend
+    /// always agree on the face's glyph identifiers and metrics.
     pub(crate) fn data(&self) -> &[u8] {
-        &self.data
+        match &self.inner {
+            FaceBackend::Fontdue(_) => &self.data,
+            FaceBackend::Lazy(lazy) => lazy.font.as_slice(),
+        }
     }
+}
+
+/// Pixel bounds of one rasterized glyph; see [`FontFace::raster_bounds`].
+pub(crate) struct GlyphRasterBounds {
+    pub xmin: f32,
+    pub ymin: f32,
+    pub width: usize,
+    pub height: usize,
+}
+
+/// Outlines one glyph of a lazy face at the origin, ready to rasterize.
+fn lazy_outlined(font: &FontVec, glyph_id: u16, font_size: f32) -> Option<ab_glyph::OutlinedGlyph> {
+    if !font_size.is_finite() || font_size <= 0.0 {
+        return None;
+    }
+    let units = font.units_per_em()?;
+    let height = font.height_unscaled();
+    if units <= 0.0 || height <= 0.0 {
+        return None;
+    }
+    // ab_glyph scales by the font's line-box height, not by the em square.
+    // Convert so `font_size` means em pixels, matching the fontdue backend.
+    let glyph = ab_glyph::Glyph {
+        id: GlyphId(glyph_id),
+        scale: PxScale::from(font_size * height / units),
+        position: ab_glyph::point(0.0, 0.0),
+    };
+    font.outline_glyph(glyph)
+}
+
+/// The shared empty byte buffer carried by lazy faces, whose file bytes live
+/// inside the `ab_glyph` handle instead.
+fn empty_font_data() -> Arc<[u8]> {
+    static EMPTY: OnceLock<Arc<[u8]>> = OnceLock::new();
+    Arc::clone(EMPTY.get_or_init(|| Arc::from(&[] as &[u8])))
 }
 
 impl fmt::Debug for FontFace {
@@ -711,8 +919,17 @@ impl fmt::Debug for FontFace {
             .debug_struct("FontFace")
             .field("descriptor", &self.descriptor)
             .field("index", &self.index)
-            .field("name", &self.inner.name())
+            .field("name", &self.backend_name())
             .finish_non_exhaustive()
+    }
+}
+
+impl FontFace {
+    fn backend_name(&self) -> Option<&str> {
+        match &self.inner {
+            FaceBackend::Fontdue(font) => font.name(),
+            FaceBackend::Lazy(_) => None,
+        }
     }
 }
 
@@ -853,8 +1070,9 @@ struct SystemFallback {
 /// A snapshot of the lazy system fallback caches, exposed for diagnostics.
 ///
 /// Every counter is zero until the deferred system scan has run. The loaded
-/// face count and byte total describe the bounded face cache; the coverage
-/// count describes the per-character answer memo.
+/// face count and byte total describe the face cache, bounded by both an entry
+/// cap and a retained-byte budget; the coverage count describes the
+/// per-character answer memo.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct SystemFallbackStats {
     /// Number of installed faces indexed by the system scan.
@@ -904,6 +1122,7 @@ struct SystemFace {
 struct SystemFallbackCache {
     loaded: HashMap<fontdb::ID, FontFace>,
     loaded_order: VecDeque<fontdb::ID>,
+    loaded_bytes: usize,
     coverage: HashMap<char, Option<fontdb::ID>>,
 }
 
@@ -1001,10 +1220,11 @@ impl SystemFontSet {
             };
             let descriptor = FontDescriptor::new(face.family.clone(), face.weight, face.style);
             let Ok(loaded) =
-                FontFace::from_bytes_with_descriptor_and_index(bytes, descriptor, face_index)
+                FontFace::lazy_from_bytes_with_descriptor(bytes, descriptor, face_index)
             else {
                 continue;
             };
+            let loaded = loaded.into_system_fallback();
             self.store_loaded(face.id, loaded.clone());
             found = Some((face.id, loaded));
             break;
@@ -1019,21 +1239,47 @@ impl SystemFontSet {
     }
 
     fn loaded_face(&self, id: fontdb::ID) -> Option<FontFace> {
-        self.lock_cache().loaded.get(&id).cloned()
+        let mut cache = self.lock_cache();
+        let face = cache.loaded.get(&id).cloned()?;
+        // Refresh recency so the byte budget evicts cold faces, not hot ones.
+        if let Some(position) = cache.loaded_order.iter().position(|entry| *entry == id) {
+            cache.loaded_order.remove(position);
+            cache.loaded_order.push_back(id);
+        }
+        Some(face)
     }
 
     fn store_loaded(&self, id: fontdb::ID, face: FontFace) {
+        self.store_loaded_budgeted(id, face, SYSTEM_FACE_CACHE_BYTE_BUDGET);
+    }
+
+    fn store_loaded_budgeted(&self, id: fontdb::ID, face: FontFace, byte_budget: usize) {
         let mut cache = self.lock_cache();
+        let bytes = face.byte_len();
         if let Some(existing) = cache.loaded.get_mut(&id) {
+            let previous = existing.byte_len();
             *existing = face;
+            cache.loaded_bytes = cache
+                .loaded_bytes
+                .saturating_sub(previous)
+                .saturating_add(bytes);
             return;
         }
-        if cache.loaded.len() == SYSTEM_FACE_CACHE_CAPACITY
-            && let Some(oldest) = cache.loaded_order.pop_front()
+        // Evict oldest faces until both limits accept the newcomer. At least
+        // one face always stays: a single oversized CJK file must not make
+        // fallback impossible, it just owns the whole budget until evicted.
+        while cache.loaded.len() >= SYSTEM_FACE_CACHE_CAPACITY
+            || (!cache.loaded.is_empty() && cache.loaded_bytes.saturating_add(bytes) > byte_budget)
         {
-            cache.loaded.remove(&oldest);
+            let Some(oldest) = cache.loaded_order.pop_front() else {
+                break;
+            };
+            if let Some(evicted) = cache.loaded.remove(&oldest) {
+                cache.loaded_bytes = cache.loaded_bytes.saturating_sub(evicted.byte_len());
+            }
         }
         cache.loaded_order.push_back(id);
+        cache.loaded_bytes = cache.loaded_bytes.saturating_add(bytes);
         cache.loaded.insert(id, face);
     }
 
@@ -1631,11 +1877,12 @@ const fn weight_distance(face: FontWeight, requested: FontWeight) -> u16 {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex};
 
     use super::{
         Font, FontDatabase, FontDescriptor, FontFace, FontFamily, FontSize, FontStyle, FontWeight,
-        GLYPH_RASTER_CACHE_BYTE_BUDGET, ScriptGroup, SystemFallbackStats, family_script_score,
+        GLYPH_RASTER_CACHE_BYTE_BUDGET, SYSTEM_FACE_CACHE_CAPACITY, ScriptGroup,
+        SystemFallbackCache, SystemFallbackStats, SystemFontSet, family_script_score,
         is_ignorable_for_coverage, script_group,
     };
 
@@ -1719,7 +1966,7 @@ mod tests {
     fn caches_rasterized_glyphs_across_font_face_clones() {
         let face = FontFace::ubuntu_light();
         let clone = face.clone();
-        let glyph_id = face.font().lookup_glyph_index('T');
+        let glyph_id = face.lookup_glyph_index('T');
 
         let first = face.rasterize_cached(glyph_id, 16.0);
         let second = clone.rasterize_cached(glyph_id, 16.0);
@@ -1736,7 +1983,7 @@ mod tests {
             FontDescriptor::new("Ubuntu", FontWeight::LIGHT, FontStyle::Normal),
         )
         .expect("the bundled Ubuntu Light font must be valid");
-        let glyph_id = face.font().lookup_glyph_index('W');
+        let glyph_id = face.lookup_glyph_index('W');
         // Large sizes make each coverage bitmap cost tens of kilobytes, so the
         // byte budget must evict long before the 512-entry count cap.
         for step in 0..256u16 {
@@ -1860,5 +2107,129 @@ mod tests {
         let bytes = include_bytes!("../assets/Ubuntu-Light.ttf");
         let face = FontFace::from_bytes(bytes.as_slice()).expect("bundled font is valid");
         assert_eq!(face.byte_len(), bytes.len());
+    }
+
+    #[test]
+    fn lazy_face_rasterizes_and_reports_consistent_bounds() {
+        let bytes = include_bytes!("../assets/Ubuntu-Light.ttf");
+        let face = FontFace::lazy_from_bytes_with_descriptor(
+            bytes.to_vec(),
+            FontDescriptor::new("Ubuntu", FontWeight::LIGHT, FontStyle::Normal),
+            0,
+        )
+        .expect("bundled font is valid");
+        assert_eq!(face.byte_len(), bytes.len());
+        assert!(face.has_glyph('T'));
+        assert!(!face.has_glyph('日'));
+
+        let glyph = face.lookup_glyph_index('T');
+        let bounds = face.raster_bounds(glyph, 16.0);
+        let bitmap = face.rasterize(glyph, 16.0);
+        assert_eq!(bounds.width, bitmap.width);
+        assert_eq!(bounds.height, bitmap.height);
+        assert!(bitmap.width > 0 && bitmap.height > 0);
+        assert!(bitmap.coverage.iter().any(|&value| value > 0));
+
+        // The eager and lazy backends must agree closely on glyph geometry so
+        // mixed registered/fallback text lines up.
+        let eager = FontFace::from_bytes_with_descriptor(
+            bytes.as_slice(),
+            FontDescriptor::new("Ubuntu", FontWeight::LIGHT, FontStyle::Normal),
+        )
+        .expect("bundled font is valid");
+        let eager_bounds = eager.raster_bounds(glyph, 16.0);
+        assert!(
+            eager_bounds.width.abs_diff(bounds.width) <= 1,
+            "width eager={} lazy={}",
+            eager_bounds.width,
+            bounds.width
+        );
+        assert!(
+            eager_bounds.height.abs_diff(bounds.height) <= 1,
+            "height eager={} lazy={}",
+            eager_bounds.height,
+            bounds.height
+        );
+        assert!((eager_bounds.xmin - bounds.xmin).abs() <= 1.0);
+        assert!((eager_bounds.ymin - bounds.ymin).abs() <= 1.0);
+
+        let metrics = face.metrics(16.0).expect("line metrics");
+        assert!(metrics.ascent() > 0.0);
+        assert!(metrics.height() > 0.0);
+    }
+
+    fn fallback_set_with_faces(count: usize) -> (SystemFontSet, Vec<fontdb::ID>, usize) {
+        let bytes = include_bytes!("../assets/Ubuntu-Light.ttf");
+        let mut database = fontdb::Database::new();
+        let ids: Vec<fontdb::ID> = (0..count)
+            .map(|_| {
+                database.load_font_data(bytes.to_vec());
+                database.faces().last().expect("loaded face is indexed").id
+            })
+            .collect();
+        let set = SystemFontSet {
+            database,
+            faces: Vec::new(),
+            cache: Mutex::new(SystemFallbackCache::default()),
+        };
+        (set, ids, bytes.len())
+    }
+
+    fn bundled_face() -> FontFace {
+        FontFace::from_bytes(include_bytes!("../assets/Ubuntu-Light.ttf").as_slice())
+            .expect("bundled font is valid")
+    }
+
+    #[test]
+    fn system_face_cache_evicts_cold_faces_under_byte_budget() {
+        let (set, ids, bytes) = fallback_set_with_faces(3);
+        let budget = 2 * bytes + 1;
+        for id in &ids {
+            set.store_loaded_budgeted(*id, bundled_face(), budget);
+        }
+        let cache = set.lock_cache();
+        assert_eq!(cache.loaded.len(), 2);
+        assert!(!cache.loaded.contains_key(&ids[0]));
+        assert!(cache.loaded.contains_key(&ids[1]));
+        assert!(cache.loaded.contains_key(&ids[2]));
+        assert_eq!(cache.loaded_bytes, 2 * bytes);
+    }
+
+    #[test]
+    fn system_face_cache_hit_refreshes_recency() {
+        let (set, ids, bytes) = fallback_set_with_faces(3);
+        let budget = 2 * bytes + 1;
+        set.store_loaded_budgeted(ids[0], bundled_face(), budget);
+        set.store_loaded_budgeted(ids[1], bundled_face(), budget);
+        assert!(set.loaded_face(ids[0]).is_some());
+        set.store_loaded_budgeted(ids[2], bundled_face(), budget);
+        let cache = set.lock_cache();
+        assert!(cache.loaded.contains_key(&ids[0]));
+        assert!(!cache.loaded.contains_key(&ids[1]));
+        assert!(cache.loaded.contains_key(&ids[2]));
+    }
+
+    #[test]
+    fn system_face_cache_keeps_one_oversized_face() {
+        let (set, ids, bytes) = fallback_set_with_faces(2);
+        let budget = bytes / 2;
+        set.store_loaded_budgeted(ids[0], bundled_face(), budget);
+        set.store_loaded_budgeted(ids[1], bundled_face(), budget);
+        let cache = set.lock_cache();
+        assert_eq!(cache.loaded.len(), 1);
+        assert!(cache.loaded.contains_key(&ids[1]));
+        assert_eq!(cache.loaded_bytes, bytes);
+    }
+
+    #[test]
+    fn system_face_cache_still_honors_entry_cap() {
+        let (set, ids, bytes) = fallback_set_with_faces(SYSTEM_FACE_CACHE_CAPACITY + 1);
+        for id in &ids {
+            set.store_loaded_budgeted(*id, bundled_face(), usize::MAX);
+        }
+        let cache = set.lock_cache();
+        assert_eq!(cache.loaded.len(), SYSTEM_FACE_CACHE_CAPACITY);
+        assert!(!cache.loaded.contains_key(&ids[0]));
+        assert_eq!(cache.loaded_bytes, SYSTEM_FACE_CACHE_CAPACITY * bytes);
     }
 }

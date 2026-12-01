@@ -12,6 +12,7 @@ readme.workspace = true
 workspace = true
 
 [dependencies]
+ab_glyph = "0.2"
 cubex = { version = "0.4", path = "../cubex" }
 fontdue = "0.9.3"
 fontdb = { version = "0.24", default-features = false, features = ["std", "fs", "memmap"] }

@@ -921,6 +921,7 @@ dependencies = [
 name = "drawen-render"
 version = "0.4.0"
 dependencies = [
+ "ab_glyph",
  "cubex",
  "drawen-core",
  "fontdb",

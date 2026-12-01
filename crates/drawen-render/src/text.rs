@@ -956,7 +956,26 @@ impl FontdueTextShaper {
                 return layout.as_ref().clone().with_color(style.color());
             }
         }
-        let layout = Arc::new(self.shape(text, style, width));
+        let shaped = self.shape(text, style, width);
+        if shaped
+            .glyph_runs()
+            .iter()
+            .any(|run| run.font().is_system_fallback())
+        {
+            // System fallback faces are whole font files owned by the bounded
+            // fallback cache. Caching this layout would pin evicted files in
+            // memory forever, so it stays uncached; a content-hash identity
+            // keeps renderer bitmap caches stable across repaints instead.
+            let mut layout = shaped;
+            layout.identity = hash;
+            let mut cache = self
+                .layouts
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            cache.misses = cache.misses.saturating_add(1);
+            return layout.with_color(style.color());
+        }
+        let layout = Arc::new(shaped);
         let mut cache = self
             .layouts
             .lock()
@@ -1434,9 +1453,9 @@ fn shape_buffer(
         let advance = position.x_advance as f32 / SHAPING_FRACTION_BITS;
         let offset = position.x_offset as f32 / SHAPING_FRACTION_BITS;
         let glyph_id = u16::try_from(info.glyph_id).unwrap_or(0);
-        let metrics = face.font().metrics_indexed(glyph_id, font_size);
-        let x = pen + offset + metrics.bounds.xmin.floor();
-        let y = baseline + (-metrics.bounds.height - metrics.bounds.ymin).floor();
+        let bounds = face.raster_bounds(glyph_id, font_size);
+        let x = pen + offset + bounds.xmin.floor();
+        let y = baseline + (-(bounds.height as f32) - bounds.ymin).floor();
         let glyph_source = if replacement {
             source.clone()
         } else {
@@ -1454,8 +1473,8 @@ fn shape_buffer(
             source: glyph_source,
             advance,
             pen_start: pen + offset,
-            rasterize_width: metrics.width,
-            rasterize_height: metrics.height,
+            rasterize_width: bounds.width,
+            rasterize_height: bounds.height,
         });
         pen += advance;
     }
@@ -1551,7 +1570,7 @@ mod tests {
         FontdueTextShaper, GlyphRun, TEXT_LAYOUT_CACHE_BYTE_BUDGET, TEXT_LAYOUT_CACHE_CAPACITY,
         TextLayout, TextStyle,
     };
-    use crate::font::{Font, FontFace, FontStyle, FontWeight};
+    use crate::font::{Font, FontDescriptor, FontFace, FontStyle, FontWeight};
 
     #[test]
     fn empty_layouts_share_one_static_allocation_set() {
@@ -1906,5 +1925,44 @@ mod tests {
             (arabic_left - space_right).abs() < 0.01,
             "RTL run starts at {arabic_left}, expected {space_right}"
         );
+    }
+
+    #[test]
+    fn system_fallback_layouts_stay_uncached_with_a_stable_identity() {
+        let bytes = include_bytes!("../assets/Ubuntu-Light.ttf");
+        let lazy = FontFace::lazy_from_bytes_with_descriptor(
+            bytes.to_vec(),
+            FontDescriptor::new("Lazy", FontWeight::NORMAL, FontStyle::Normal),
+            0,
+        )
+        .expect("bundled font is valid")
+        .into_system_fallback();
+        let shaper = FontdueTextShaper::with_fallbacks(lazy, []);
+        let style = TextStyle::new(16.0, Color::BLACK);
+
+        // Fallback faces are whole font files owned by the bounded fallback
+        // cache; a cached layout would pin evicted files forever. The layout
+        // must therefore stay out of the cache yet keep a content-stable
+        // identity so renderer bitmap caches still hit across repaints.
+        let first = shaper.layout("Drawen", &style, None);
+        let second = shaper.layout("Drawen", &style, None);
+        assert_eq!(first.identity(), second.identity());
+        assert_eq!(shaper.cache_stats().entries, 0);
+
+        let other = shaper.layout("Other text", &style, None);
+        assert_ne!(first.identity(), other.identity());
+        let wrapped = shaper.layout("Drawen", &style, Some(20.0));
+        assert_ne!(first.identity(), wrapped.identity());
+    }
+
+    #[test]
+    fn registered_face_layouts_still_use_the_cache() {
+        let shaper = FontdueTextShaper::new(FontFace::ubuntu_light());
+        let style = TextStyle::new(16.0, Color::BLACK);
+        let first = shaper.layout("Drawen", &style, None);
+        let second = shaper.layout("Drawen", &style, None);
+        assert_eq!(first.identity(), second.identity());
+        assert_eq!(shaper.cache_stats().entries, 1);
+        assert_eq!(shaper.cache_stats().hits, 1);
     }
 }
