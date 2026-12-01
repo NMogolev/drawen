@@ -5,15 +5,20 @@
 //! browser-grade validation tax. It is experimental (0.x); see `docs/EMBER.md`
 //! in the Drawen repository for the positioning and roadmap.
 //!
-//! The safe API owns instance/device selection, swapchain recreation, and
-//! frame synchronization. Raw Vulkan handles are available through documented
-//! escape hatches ([`Context::instance`], [`Context::device`],
-//! [`Frame::commands`]) for code that needs to record its own commands.
+//! The safe API owns instance/device selection, swapchain recreation, frame
+//! synchronization, suballocated resources, and staged uploads. Raw Vulkan
+//! handles are available through documented escape hatches
+//! ([`Context::instance`], [`Context::device`], [`Frame::commands`],
+//! [`Buffer::handle`]) for code that needs to record its own commands.
 
+mod buffer;
 mod context;
 mod error;
+mod staging;
 mod swapchain;
 
+pub use buffer::{Buffer, BufferUsage, Memory};
 pub use context::{Context, ContextBuilder};
 pub use error::{Error, Result};
+pub use staging::{Staged, StagingRing, StagingStats};
 pub use swapchain::{Frame, PresentStatus, Swapchain};
