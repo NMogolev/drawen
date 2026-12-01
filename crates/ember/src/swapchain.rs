@@ -150,6 +150,12 @@ impl Swapchain {
         self.extent.height
     }
 
+    /// The format of the swapchain images, for executors that copy into them.
+    #[must_use]
+    pub fn format(&self) -> vk::Format {
+        self.format
+    }
+
     /// Begins the next frame, or returns `None` while the surface is
     /// zero-sized.
     ///
@@ -388,7 +394,7 @@ impl Swapchain {
         self.views.clear();
         self.present_semaphores.clear();
         self.extent = extent;
-        self.images = images.clone();
+        self.images.clone_from(&images);
 
         for &image in &images {
             let view_info = vk::ImageViewCreateInfo::default()

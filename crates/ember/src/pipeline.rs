@@ -64,7 +64,7 @@ impl Drop for ShaderModule {
         unsafe {
             self.context
                 .device()
-                .destroy_shader_module(self.handle, None)
+                .destroy_shader_module(self.handle, None);
         };
     }
 }
@@ -122,7 +122,7 @@ impl Drop for PipelineCache {
         unsafe {
             self.context
                 .device()
-                .destroy_pipeline_cache(self.handle, None)
+                .destroy_pipeline_cache(self.handle, None);
         };
     }
 }
