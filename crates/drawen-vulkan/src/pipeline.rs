@@ -15,10 +15,13 @@ use ember::Context;
 const SHAPE_SPIRV: &[u8] = include_bytes!("../shaders/shape.spv");
 /// The embedded textured-quad shader, shared by text and raster images.
 const QUAD_SPIRV: &[u8] = include_bytes!("../shaders/quad.spv");
+/// The embedded external-texture shader (premultiplied sRGB producers).
+const EXTERNAL_SPIRV: &[u8] = include_bytes!("../shaders/external.spv");
 
 /// The executor's pipelines: premultiplied source-over shape paint, an unblended
-/// shape variant that resets damaged regions, and a textured-quad pipeline for
-/// text and images. Also owns the shared texture+sampler descriptor set layout.
+/// shape variant that resets damaged regions, a textured-quad pipeline for text
+/// and images, and an external-texture variant that un-premultiplies browser
+/// compositor output. Also owns the shared texture+sampler descriptor set layout.
 pub(crate) struct Pipelines {
     context: Context,
     shape_module: vk::ShaderModule,
@@ -26,9 +29,11 @@ pub(crate) struct Pipelines {
     pub shape: vk::Pipeline,
     pub clear: vk::Pipeline,
     quad_module: vk::ShaderModule,
+    external_module: vk::ShaderModule,
     pub descriptor_set_layout: vk::DescriptorSetLayout,
     pub quad_layout: vk::PipelineLayout,
     pub quad: vk::Pipeline,
+    pub external: vk::Pipeline,
 }
 
 impl Pipelines {
@@ -38,6 +43,7 @@ impl Pipelines {
     ///
     /// Returns an error when a shader module, layout, or pipeline cannot be
     /// created.
+    #[allow(clippy::too_many_lines)]
     pub fn new(context: &Context, render_pass: vk::RenderPass) -> Result<Self> {
         let device = context.device();
         let shape_words = shader_words(SHAPE_SPIRV);
@@ -134,6 +140,45 @@ impl Pipelines {
                 return Err(error);
             }
         };
+        let external_words = shader_words(EXTERNAL_SPIRV);
+        let external_module = match create_module(device, &external_words) {
+            Ok(module) => module,
+            Err(error) => {
+                // SAFETY: every object below is idle.
+                unsafe {
+                    device.destroy_pipeline(quad, None);
+                    device.destroy_pipeline_layout(quad_layout, None);
+                    device.destroy_descriptor_set_layout(descriptor_set_layout, None);
+                    device.destroy_shader_module(quad_module, None);
+                    device.destroy_pipeline(clear, None);
+                    device.destroy_pipeline(shape, None);
+                    device.destroy_pipeline_layout(shape_layout, None);
+                    device.destroy_shader_module(shape_module, None);
+                }
+                return Err(error);
+            }
+        };
+        // The external variant shares the quad vertex input and pipeline layout;
+        // only the fragment stage differs (premultiplied sRGB input).
+        let external = match create_quad_pipeline(device, external_module, quad_layout, render_pass)
+        {
+            Ok(pipeline) => pipeline,
+            Err(error) => {
+                // SAFETY: every object below is idle.
+                unsafe {
+                    device.destroy_shader_module(external_module, None);
+                    device.destroy_pipeline(quad, None);
+                    device.destroy_pipeline_layout(quad_layout, None);
+                    device.destroy_descriptor_set_layout(descriptor_set_layout, None);
+                    device.destroy_shader_module(quad_module, None);
+                    device.destroy_pipeline(clear, None);
+                    device.destroy_pipeline(shape, None);
+                    device.destroy_pipeline_layout(shape_layout, None);
+                    device.destroy_shader_module(shape_module, None);
+                }
+                return Err(error);
+            }
+        };
         Ok(Self {
             context: context.clone(),
             shape_module,
@@ -141,9 +186,11 @@ impl Pipelines {
             shape,
             clear,
             quad_module,
+            external_module,
             descriptor_set_layout,
             quad_layout,
             quad,
+            external,
         })
     }
 }
@@ -154,6 +201,8 @@ impl Drop for Pipelines {
         // in-flight work before dropping its pipelines.
         unsafe {
             let device = self.context.device();
+            device.destroy_pipeline(self.external, None);
+            device.destroy_shader_module(self.external_module, None);
             device.destroy_pipeline(self.quad, None);
             device.destroy_pipeline_layout(self.quad_layout, None);
             device.destroy_descriptor_set_layout(self.descriptor_set_layout, None);
@@ -262,7 +311,8 @@ fn create_shape_pipeline(
     )
 }
 
-/// Builds the textured-quad pipeline (text and images).
+/// Builds a textured-quad pipeline (text, images, or external textures); the
+/// caller picks the fragment behavior through the shader module.
 fn create_quad_pipeline(
     device: &ash::Device,
     module: vk::ShaderModule,

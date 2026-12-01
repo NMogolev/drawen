@@ -98,12 +98,23 @@ Audit of `drawen-wgpu` (the reference executor) before writing ember:
   atlas with shelf + free-list allocation, frame-protected LRU eviction, and
   grow/compact retry. Atlas sub-regions upload through ember's content-preserving
   `upload_image_region`. Shapes, text, and images interleave in display-list
-  order. External textures and scenes still return `UnsupportedCommand` until
-  M5. Done.
-- **M5 — interop and media.** dmabuf import reusing `drawen-servo-linux` work;
-  Paleo video frames without copies.
+  order. Scenes still return `UnsupportedCommand` until ember matures. Done.
+- **M5 — interop and media (`drawen-vulkan`).** Registered external textures
+  draw through a second quad pipeline whose fragment un-premultiplies browser
+  compositor output (the wgpu `TEXTURE_SHADER`): `register_texture` accepts an
+  ember texture, and a documented raw seam (`register_raw_texture`) accepts a
+  shader-readable view created on the same device — exactly the pattern
+  `drawen-servo-linux` uses, since its dmabuf producer creates the shared image
+  on the consumer device. The seam is platform-neutral; the Linux EGL/dmabuf
+  producer itself stays in `drawen-servo-linux` until a Linux test stand is
+  available. Media needs no new path: Paleo frames already arrive as shared
+  `RasterImage`s through `draw_image`, and the M4 cache uploads each fresh
+  frame once, evicts under budget, and reuses retired textures; golden tests
+  prove the churn, the oversized slot, and pool reuse. Done.
 - **M6 — polish and publication.** Disk pipeline cache, best-effort device-loss
-  recovery, docs, examples, before/after benchmarks.
+  recovery, docs, examples, before/after benchmarks. Facade wiring lands here
+  too: a `gpu-vulkan` feature plus an ember copy of `style_showcase` with the
+  3D pages removed, as the end-to-end styling test.
 
 CubeX stays off the road until it matures; its backend-neutral `DrawScene`
 contract is the natural entry point when ember is ready for meshes and depth.
@@ -156,6 +167,17 @@ contract is the natural entry point when ember is ready for meshes and depth.
 - `RendererStats` adds quad-buffer occupancy, image-cache/pool/oversized bytes,
   text-bitmap bytes/entries, and atlas bytes/entries/uploads/hits/evictions.
 
+### Frugal defaults (M5)
+
+- External textures are registered views, not copies: the renderer never
+  uploads or owns their pixels. One descriptor set per distinct identifier is
+  allocated from the same per-frame pool as images and the atlas; an idle
+  registration costs a map entry.
+- The external quad pipeline shares the quad vertex buffer, vertex input, and
+  descriptor set layout with text and images; only the fragment module differs.
+- `RendererStats` adds the registration count and raster-image
+  uploads/evictions/pool-reuses, so video churn is observable without tracing.
+
 ### Parity posture (M3)
 
 The shape shader and CPU vertex generation are byte-for-byte the wgpu
@@ -183,6 +205,19 @@ the full byte range and double the mean-edge bound, while keeping interiors
 exact and the local-gamut check (a shifted edge still stays within its inputs'
 color range). This matches the wgpu executor's own atlas behavior; it is a
 property of bitmap-atlas text, not a regression.
+
+### Parity posture (M5)
+
+The software executor cannot resolve external textures, so the golden tests
+compare an opaque registered texture against a reference scene that draws the
+same pixels as a `RasterImage`: at alpha 255 premultiplied equals straight, and
+a 1:1 integer-aligned draw makes the two paths pixel-identical under the M3
+tolerances. The premultiplied fragment path itself is checked analytically: a
+translucent premultiplied texel over an opaque background must equal the
+linear-light blend computed in the test with the same piecewise sRGB curve
+(within 2 byte levels). Media parity uses the same model — fresh frames upload
+once and match the reference; scaled solid-color frames keep exact interiors,
+so eviction and pool reuse are exercised without sampler disagreement.
 
 ## Stability posture
 

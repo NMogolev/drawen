@@ -8,10 +8,11 @@
 //!
 //! Milestone 3 executes shapes: fills, rounded fills, strokes, shadows,
 //! clips, transforms, and save/restore. Milestone 4 adds raster images and
-//! text through a shared textured-quad pipeline; external textures and media
-//! arrive in M5; `CubeX` stays off the road until it matures. Unsupported
-//! commands return [`Error::UnsupportedCommand`] rather than rendering
-//! something approximate.
+//! text through a shared textured-quad pipeline. Milestone 5 adds registered
+//! external textures (the zero-copy interop seam for browser surfaces and
+//! other GPU producers); media frames already arrive as raster images.
+//! `CubeX` stays off the road until it matures. Unsupported commands return
+//! [`Error::UnsupportedCommand`] rather than rendering something approximate.
 //!
 //! Like ember, the renderer is single-threaded: keep it on the UI thread.
 
@@ -27,7 +28,7 @@ use std::sync::Arc;
 
 use ash::vk::{self, Handle};
 use drawen_core::Affine;
-use drawen_render::{DisplayList, FrameDamage};
+use drawen_render::{DisplayList, FrameDamage, TextureId};
 use ember::{
     AddressMode, Buffer, BufferUsage, Context, Filter, Memory, MipmapMode, SamplerCache,
     SamplerDesc, StagingRing, Texture, TextureUsage,
@@ -63,6 +64,12 @@ pub struct RendererStats {
     pub texture_pool_bytes: u64,
     /// Bytes held by the single oversized-image slot.
     pub oversized_image_bytes: u64,
+    /// Cumulative raster-image texture uploads (cache misses).
+    pub raster_image_uploads: u64,
+    /// Cumulative raster-image evictions from the LRU cache.
+    pub raster_image_evictions: u64,
+    /// Cumulative reuses of a retired pooled texture instead of a new allocation.
+    pub raster_image_pool_reuses: u64,
     /// Capacity of the persistent textured-quad vertex buffer in bytes.
     pub quad_buffer_bytes: u64,
     /// CPU-composed text bitmap bytes retained by the LRU cache.
@@ -79,6 +86,8 @@ pub struct RendererStats {
     pub text_atlas_hits: u64,
     /// Cumulative atlas evictions of cold placements.
     pub text_atlas_evictions: u64,
+    /// External texture identifiers currently registered.
+    pub registered_textures: usize,
 }
 
 /// The retained offscreen frame: texture, framebuffer, and the two render
@@ -186,6 +195,7 @@ pub struct VulkanRenderer {
     images: ImageCache,
     text_atlas: TextAtlasCache,
     text_bitmaps: TextBitmapCache,
+    external_textures: HashMap<TextureId, vk::ImageView>,
     // Owns the sampler handles the descriptor sets reference; dropping it would
     // destroy them. The handles themselves are cached below.
     #[allow(dead_code)]
@@ -271,6 +281,7 @@ impl VulkanRenderer {
             images,
             text_atlas,
             text_bitmaps: TextBitmapCache::default(),
+            external_textures: HashMap::new(),
             samplers,
             image_sampler,
             text_sampler,
@@ -301,6 +312,43 @@ impl VulkanRenderer {
         self.height
     }
 
+    /// Registers `texture` for display-list drawing under `id`.
+    ///
+    /// Re-registering an identifier replaces the previous view, which is how a
+    /// browser surface publishes a texture that was recreated after a resize.
+    /// The renderer samples the texture's view but does not own it: keep the
+    /// texture alive and shader-readable until it is unregistered or the
+    /// renderer is dropped. Its pixels are interpreted as premultiplied sRGB,
+    /// the browser-compositor contract shared with the wgpu executor.
+    pub fn register_texture(&mut self, id: TextureId, texture: &Texture) {
+        self.external_textures.insert(id, texture.view());
+    }
+
+    /// Raw escape hatch: registers an externally created image view under `id`.
+    ///
+    /// This is the seam a zero-copy producer plugs into — the Servo dmabuf
+    /// surface, for example, creates its shared image on this very device and
+    /// exports it to the producer API. The renderer does not own, upload, or
+    /// transition the image; it only samples the view with a linear sampler.
+    ///
+    /// # Safety
+    ///
+    /// `view` must belong to this renderer's device, describe a 2D color image
+    /// with premultiplied sRGB contents that is shader-readable at every draw,
+    /// and stay alive until the identifier is unregistered or the renderer is
+    /// dropped.
+    pub unsafe fn register_raw_texture(&mut self, id: TextureId, view: vk::ImageView) {
+        self.external_textures.insert(id, view);
+    }
+
+    /// Removes a texture registration, returning whether `id` was registered.
+    ///
+    /// Call this before dropping a registered texture whose view may still be
+    /// referenced by a later frame.
+    pub fn unregister_texture(&mut self, id: TextureId) -> bool {
+        self.external_textures.remove(&id).is_some()
+    }
+
     /// A snapshot of activity and buffer occupancy.
     #[must_use]
     pub fn stats(&self) -> RendererStats {
@@ -311,6 +359,9 @@ impl VulkanRenderer {
         stats.raster_image_bytes = self.images.bytes();
         stats.texture_pool_bytes = self.images.pool_bytes();
         stats.oversized_image_bytes = self.images.oversized_bytes();
+        stats.raster_image_uploads = self.images.uploads();
+        stats.raster_image_evictions = self.images.evictions();
+        stats.raster_image_pool_reuses = self.images.pool_reuses();
         stats.text_bitmap_bytes = self.text_bitmaps.bytes() as u64;
         stats.text_bitmap_entries = self.text_bitmaps.entries();
         stats.text_atlas_bytes = self.text_atlas.bytes();
@@ -318,6 +369,7 @@ impl VulkanRenderer {
         stats.text_atlas_uploads = self.text_atlas.uploads();
         stats.text_atlas_hits = self.text_atlas.hits();
         stats.text_atlas_evictions = self.text_atlas.evictions();
+        stats.registered_textures = self.external_textures.len();
         stats
     }
 
@@ -409,8 +461,9 @@ impl VulkanRenderer {
     ///
     /// # Errors
     ///
-    /// Returns an error for invalid geometry, unbalanced paint state, or
-    /// commands this milestone does not execute yet.
+    /// Returns an error for invalid geometry, unbalanced paint state,
+    /// unregistered texture identifiers, or commands this milestone does not
+    /// execute yet.
     ///
     /// # Panics
     ///
@@ -468,6 +521,13 @@ impl VulkanRenderer {
             region.map(|(rect, _)| rect),
             &mut self.text_bitmaps,
         )?;
+        // Validate external textures up front so the render loop cannot fail
+        // after GPU work has already been encoded.
+        for texture in &self.prepared.textures {
+            if !self.external_textures.contains_key(&texture.texture) {
+                return Err(Error::UnknownTexture);
+            }
+        }
         let clear_range = match region {
             Some((_, scissor)) => Some(self.prepared.push_damage_clear(scissor)?),
             None => None,
@@ -489,6 +549,10 @@ impl VulkanRenderer {
                         let image = &mut self.prepared.images[*index];
                         image.scissor = image.scissor.intersect(damage);
                     }
+                    PreparedOperation::Texture(index) => {
+                        let texture = &mut self.prepared.textures[*index];
+                        texture.scissor = texture.scissor.intersect(damage);
+                    }
                 }
             }
         }
@@ -504,39 +568,58 @@ impl VulkanRenderer {
         }
         // Ensure every drawn image has a GPU texture and every text run has an
         // atlas placement, then assemble the shared quad vertex buffer and one
-        // descriptor set per distinct image plus one for the glyph atlas.
+        // descriptor set per distinct image, one for the glyph atlas, and one
+        // per registered external texture drawn this frame.
         let has_text = !self.prepared.texts.is_empty();
+        let has_external = !self.prepared.textures.is_empty();
         let mut set_by_key: HashMap<usize, vk::DescriptorSet> = HashMap::new();
+        let mut texture_sets: HashMap<TextureId, vk::DescriptorSet> = HashMap::new();
         let mut atlas_set = vk::DescriptorSet::null();
-        if !self.prepared.images.is_empty() || has_text {
-            if self.upload_ring.is_none() {
-                self.upload_ring = Some(StagingRing::new(&self.context)?);
-            }
-            let ring = self
-                .upload_ring
-                .as_mut()
-                .expect("upload ring was just ensured");
+        if !self.prepared.images.is_empty() || has_text || has_external {
             let mut views: Vec<(usize, vk::ImageView)> = Vec::new();
-            for image in &self.prepared.images {
-                let key = Arc::as_ptr(&image.image) as usize;
-                if views.iter().any(|(k, _)| *k == key) {
+            let mut placements = Vec::new();
+            if !self.prepared.images.is_empty() || has_text {
+                if self.upload_ring.is_none() {
+                    self.upload_ring = Some(StagingRing::new(&self.context)?);
+                }
+                let ring = self
+                    .upload_ring
+                    .as_mut()
+                    .expect("upload ring was just ensured");
+                for image in &self.prepared.images {
+                    let key = Arc::as_ptr(&image.image) as usize;
+                    if views.iter().any(|(k, _)| *k == key) {
+                        continue;
+                    }
+                    if let Some(view) = self.images.texture_for(&image.image, ring)? {
+                        views.push((key, view));
+                    }
+                }
+                // Placing text may grow or compact the atlas, re-uploading the
+                // whole frame; the returned origins index the final atlas.
+                if has_text {
+                    placements = self
+                        .text_atlas
+                        .place_and_upload(&self.prepared.texts, ring)?;
+                }
+            }
+            // External textures were validated above; one set per distinct id.
+            let mut external_views: Vec<(TextureId, vk::ImageView)> = Vec::new();
+            for texture in &self.prepared.textures {
+                if external_views.iter().any(|(id, _)| *id == texture.texture) {
                     continue;
                 }
-                if let Some(view) = self.images.texture_for(&image.image, ring)? {
-                    views.push((key, view));
-                }
+                let view = self
+                    .external_textures
+                    .get(&texture.texture)
+                    .copied()
+                    .expect("external textures were validated before encoding");
+                external_views.push((texture.texture, view));
             }
-            // Placing text may grow or compact the atlas, re-uploading the whole
-            // frame; the returned origins index the final atlas texture.
-            let placements = if has_text {
-                self.text_atlas
-                    .place_and_upload(&self.prepared.texts, ring)?
-            } else {
-                Vec::new()
-            };
-            // Images keep their unit UVs; text UVs map into the atlas. The quad
-            // buffer lists images first, then text, but each draw references an
-            // explicit vertex range so buffer order need not match draw order.
+            // Images and external textures keep their unit UVs; text UVs map
+            // into the atlas. The quad buffer lists images first, then text,
+            // then external textures, but each draw references an explicit
+            // vertex range so buffer order need not match draw order.
             self.prepared.quad_vertices.clear();
             for image in &self.prepared.images {
                 self.prepared
@@ -563,6 +646,11 @@ impl VulkanRenderer {
                     });
                 }
             }
+            for texture in &self.prepared.textures {
+                self.prepared
+                    .quad_vertices
+                    .extend_from_slice(&texture.vertices);
+            }
             let quad_bytes = self.prepared.quad_vertices.len() * core::mem::size_of::<QuadVertex>();
             self.ensure_quad_buffer(quad_bytes)?;
             if quad_bytes != 0 {
@@ -571,7 +659,7 @@ impl VulkanRenderer {
                     .expect("quad buffer was just ensured")
                     .write(0, bytemuck::cast_slice(&self.prepared.quad_vertices))?;
             }
-            let total_sets = views.len() + usize::from(has_text);
+            let total_sets = views.len() + usize::from(has_text) + external_views.len();
             self.prepare_descriptor_pool(u32::try_from(total_sets).unwrap_or(u32::MAX))?;
             let sets = allocate_descriptor_sets(
                 self.context.device(),
@@ -591,6 +679,11 @@ impl VulkanRenderer {
                     .expect("atlas texture exists after placement");
                 write_descriptor_set(self.context.device(), set, view, self.text_sampler);
                 atlas_set = set;
+            }
+            let external_start = views.len() + usize::from(has_text);
+            for ((id, view), set) in external_views.iter().zip(sets[external_start..].iter()) {
+                write_descriptor_set(self.context.device(), *set, *view, self.image_sampler);
+                texture_sets.insert(*id, *set);
             }
         }
         let device = self.context.device();
@@ -670,6 +763,7 @@ impl VulkanRenderer {
                 device.cmd_draw(self.buffer, range.end - range.start, 1, range.start, 0);
             }
             let image_count = self.prepared.images.len();
+            let text_count = self.prepared.texts.len();
             let operations = &self.prepared.operations;
             let mut op_index = 0;
             while op_index < operations.len() {
@@ -795,6 +889,47 @@ impl VulkanRenderer {
                         let start = u32::try_from((image_count + first) * 6).unwrap_or(u32::MAX);
                         let count = u32::try_from((last - first + 1) * 6).unwrap_or(u32::MAX);
                         device.cmd_draw(self.buffer, count, 1, start, 0);
+                    }
+                    PreparedOperation::Texture(index) => {
+                        op_index += 1;
+                        let texture = &self.prepared.textures[*index];
+                        if texture.scissor.is_empty() {
+                            continue;
+                        }
+                        let set = texture_sets
+                            .get(&texture.texture)
+                            .copied()
+                            .expect("external textures were validated before encoding");
+                        if current_pipeline != self.pipelines.external {
+                            device.cmd_bind_pipeline(
+                                self.buffer,
+                                vk::PipelineBindPoint::GRAPHICS,
+                                self.pipelines.external,
+                            );
+                            current_pipeline = self.pipelines.external;
+                        }
+                        if current_buffer != quad_buffer {
+                            let bindings = [quad_buffer];
+                            let offsets = [0u64];
+                            device.cmd_bind_vertex_buffers(self.buffer, 0, &bindings, &offsets);
+                            current_buffer = quad_buffer;
+                        }
+                        if current_set != set {
+                            let sets = [set];
+                            device.cmd_bind_descriptor_sets(
+                                self.buffer,
+                                vk::PipelineBindPoint::GRAPHICS,
+                                self.pipelines.quad_layout,
+                                0,
+                                &sets,
+                                &[],
+                            );
+                            current_set = set;
+                        }
+                        device.cmd_set_scissor(self.buffer, 0, &[scissor_rect(texture.scissor)]);
+                        let start = u32::try_from((image_count + text_count + index) * 6)
+                            .unwrap_or(u32::MAX);
+                        device.cmd_draw(self.buffer, 6, 1, start, 0);
                     }
                 }
             }

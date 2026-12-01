@@ -115,6 +115,9 @@ pub(crate) struct ImageCache {
     oversized: Option<CachedImage>,
     pool: TexturePool,
     max_dim: u32,
+    uploads: u64,
+    evictions: u64,
+    pool_reuses: u64,
 }
 
 impl ImageCache {
@@ -129,6 +132,9 @@ impl ImageCache {
             oversized: None,
             pool: TexturePool::new(),
             max_dim,
+            uploads: 0,
+            evictions: 0,
+            pool_reuses: 0,
         }
     }
 
@@ -216,7 +222,10 @@ impl ImageCache {
         image: &RasterImage,
     ) -> Result<Texture> {
         let mut texture = match self.pool.take(width, height) {
-            Some(texture) => texture,
+            Some(texture) => {
+                self.pool_reuses += 1;
+                texture
+            }
             None => Texture::new(
                 &self.context,
                 width,
@@ -226,6 +235,7 @@ impl ImageCache {
             )?,
         };
         texture.upload(ring, image.pixels())?;
+        self.uploads += 1;
         Ok(texture)
     }
 
@@ -238,6 +248,7 @@ impl ImageCache {
         if let Some(entry) = self.entries.remove(&key) {
             self.bytes -= entry.byte_count;
             self.pool.give(entry.texture);
+            self.evictions += 1;
         }
         true
     }
@@ -252,5 +263,17 @@ impl ImageCache {
 
     pub fn oversized_bytes(&self) -> u64 {
         self.oversized.as_ref().map_or(0, |entry| entry.byte_count)
+    }
+
+    pub const fn uploads(&self) -> u64 {
+        self.uploads
+    }
+
+    pub const fn evictions(&self) -> u64 {
+        self.evictions
+    }
+
+    pub const fn pool_reuses(&self) -> u64 {
+        self.pool_reuses
     }
 }

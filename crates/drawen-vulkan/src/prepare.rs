@@ -2,14 +2,15 @@
 //!
 //! This is the port of drawen-wgpu's `PreparedFrame`. Geometry, validation,
 //! clipping, and damage culling follow the same rules so both executors
-//! rasterize identical pixels. Shapes, text, and images interleave in display
-//! list order through [`PreparedOperation`]; scenes arrive in a later milestone.
+//! rasterize identical pixels. Shapes, text, images, and external textures
+//! interleave in display list order through [`PreparedOperation`]; scenes
+//! arrive in a later milestone.
 
 use std::ops::Range;
 use std::sync::Arc;
 
 use drawen_core::{Affine, Color, Point, Rect};
-use drawen_render::{DisplayCommand, DisplayList, RasterImage, TextLayout};
+use drawen_render::{DisplayCommand, DisplayList, RasterImage, TextLayout, TextureId};
 
 use crate::error::{Error, Result};
 use crate::text_bitmap::{TextBitmapCache, TextBitmapKey, compose_text_bitmap};
@@ -66,14 +67,25 @@ pub(crate) struct PreparedText {
     pub scissor: Scissor,
 }
 
+/// An external texture drawn as a textured quad. The pixels live in a texture
+/// registered with the renderer; preparation only records where to sample it.
+#[derive(Clone)]
+pub(crate) struct PreparedTexture {
+    pub texture: TextureId,
+    pub vertices: [QuadVertex; 6],
+    pub scissor: Scissor,
+}
+
 /// One paint operation in display-list order. Shapes reference the shape
-/// vertex buffer; text and images index [`PreparedFrame::texts`] /
-/// [`PreparedFrame::images`] and reference the shared quad vertex buffer.
+/// vertex buffer; text, images, and external textures index
+/// [`PreparedFrame::texts`] / [`PreparedFrame::images`] /
+/// [`PreparedFrame::textures`] and reference the shared quad vertex buffer.
 #[derive(Clone)]
 pub(crate) enum PreparedOperation {
     Shape(ShapeDraw),
     Text(usize),
     Image(usize),
+    Texture(usize),
 }
 
 #[derive(Clone)]
@@ -236,6 +248,7 @@ pub(crate) struct PreparedFrame {
     pub operations: Vec<PreparedOperation>,
     pub texts: Vec<PreparedText>,
     pub images: Vec<PreparedImage>,
+    pub textures: Vec<PreparedTexture>,
     state: RenderState,
     saved_states: Vec<RenderState>,
 }
@@ -251,6 +264,7 @@ impl PreparedFrame {
             operations: Vec::new(),
             texts: Vec::new(),
             images: Vec::new(),
+            textures: Vec::new(),
             state: RenderState::default(),
             saved_states: Vec::new(),
         }
@@ -266,6 +280,7 @@ impl PreparedFrame {
         self.operations.clear();
         self.texts.clear();
         self.images.clear();
+        self.textures.clear();
         self.state = RenderState::default();
         self.saved_states.clear();
     }
@@ -343,8 +358,11 @@ impl PreparedFrame {
                 DisplayCommand::DrawImage { image, destination } => {
                     self.add_image(Arc::clone(image), *destination)?;
                 }
-                DisplayCommand::DrawTexture { .. } => {
-                    return Err(Error::UnsupportedCommand("texture"));
+                DisplayCommand::DrawTexture {
+                    texture,
+                    destination,
+                } => {
+                    self.add_texture(*texture, *destination)?;
                 }
                 DisplayCommand::DrawScene { .. } => {
                     return Err(Error::UnsupportedCommand("scene"));
@@ -556,6 +574,43 @@ impl PreparedFrame {
             scissor: self.scissor(),
         });
         self.operations.push(PreparedOperation::Image(index));
+        Ok(())
+    }
+
+    /// Records an external texture as a textured quad with unit UVs. The pixels
+    /// live in a texture registered with the renderer; whether the identifier
+    /// resolves is validated at batch time, before any GPU work is encoded.
+    fn add_texture(&mut self, texture: TextureId, destination: Rect) -> Result<()> {
+        validate_rect(destination)?;
+        if destination.size.width() == 0.0 || destination.size.height() == 0.0 {
+            return Ok(());
+        }
+        let mut vertices = [QuadVertex {
+            position: [0.0; 2],
+            uv: [0.0; 2],
+        }; 6];
+        for (vertex, (x, y, uv)) in vertices.iter_mut().zip([
+            (0.0, 0.0, [0.0, 0.0]),
+            (1.0, 0.0, [1.0, 0.0]),
+            (0.0, 1.0, [0.0, 1.0]),
+            (0.0, 1.0, [0.0, 1.0]),
+            (1.0, 0.0, [1.0, 0.0]),
+            (1.0, 1.0, [1.0, 1.0]),
+        ]) {
+            let point = self.state.transform.transform_point(Point::new(
+                destination.origin.x + x * destination.size.width(),
+                destination.origin.y + y * destination.size.height(),
+            ));
+            vertex.position = self.ndc(point);
+            vertex.uv = uv;
+        }
+        let index = self.textures.len();
+        self.textures.push(PreparedTexture {
+            texture,
+            vertices,
+            scissor: self.scissor(),
+        });
+        self.operations.push(PreparedOperation::Texture(index));
         Ok(())
     }
 

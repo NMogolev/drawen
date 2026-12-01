@@ -25,6 +25,8 @@ pub enum Error {
     NoRetainedFrame,
     /// The glyph atlas overflowed even at maximum size after compaction.
     TextAtlasFull,
+    /// A `DrawTexture` command referenced an identifier that was never registered.
+    UnknownTexture,
     /// The underlying Vulkan layer failed.
     Ember(ember::Error),
 }
@@ -59,6 +61,9 @@ impl fmt::Display for Error {
             }
             Self::TextAtlasFull => {
                 formatter.write_str("glyph atlas overflowed at maximum size after compaction")
+            }
+            Self::UnknownTexture => {
+                formatter.write_str("display list drew a texture that was never registered")
             }
             Self::Ember(error) => write!(formatter, "Vulkan error: {error}"),
         }

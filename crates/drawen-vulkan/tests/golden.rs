@@ -8,13 +8,15 @@
 //!
 //! Machines without a Vulkan loader or device skip instead of failing.
 
+use std::sync::Arc;
+
 use drawen_core::{Affine, Color, Point, Rect, Size};
 use drawen_render::{
     DisplayList, FontdueTextShaper, FrameDamage, PaintContext, RasterImage, TextStyle, TextureId,
 };
 use drawen_software::{PixelBuffer, SoftwareRenderer};
 use drawen_vulkan::{Error, VulkanRenderer};
-use ember::{Context, StagingRing};
+use ember::{Context, Format, StagingRing, Texture, TextureUsage};
 
 const WIDTH: u32 = 256;
 const HEIGHT: u32 = 192;
@@ -190,6 +192,84 @@ fn text_scene(text_x: f32) -> DisplayList {
         Color::rgba8(60, 160, 220, 255),
     );
     list
+}
+
+/// Uploads `image` into a standalone ember texture, the way an external
+/// producer (a browser surface or a video decoder) would publish GPU pixels.
+fn gpu_texture(context: &Context, ring: &mut StagingRing, image: &RasterImage) -> Texture {
+    let mut texture = Texture::new(
+        context,
+        image.width(),
+        image.height(),
+        Format::Rgba8Unorm,
+        TextureUsage::SAMPLED | TextureUsage::TRANSFER_DST,
+    )
+    .unwrap();
+    texture.upload(ring, image.pixels()).unwrap();
+    texture
+}
+
+/// The image scene with the raster image replaced by a registered external
+/// texture drawn at the same destination. Opaque pixels make the two paths
+/// produce identical output: premultiplied equals straight at alpha 255.
+fn external_scene(texture: TextureId, texture_x: f32) -> DisplayList {
+    let mut list = DisplayList::new();
+    let mut paint = PaintContext::new(&mut list);
+    paint.fill_rect(rect(0.0, 0.0, 256.0, 192.0), Color::rgba8(24, 28, 36, 255));
+    paint.draw_texture(texture, rect(texture_x, 30.0, 64.0, 48.0));
+    paint.fill_rounded_rect(
+        rect(texture_x + 40.0, 60.0, 60.0, 40.0),
+        8.0,
+        Color::rgba8(235, 235, 240, 255),
+    );
+    list
+}
+
+/// A solid-color image; scaled draws of solid content still match the software
+/// reference exactly in the interior, whatever the sampler.
+fn solid_image(width: u32, height: u32, color: [u8; 4]) -> RasterImage {
+    let pixels = (0..width * height).flat_map(|_| color).collect();
+    RasterImage::new(width, height, pixels).unwrap()
+}
+
+/// One opaque full-target video frame: horizontal color bands plus a white
+/// stripe, both shifted by the frame index so every frame is distinct.
+fn video_frame(frame: u32) -> RasterImage {
+    let (width, height) = (WIDTH, HEIGHT);
+    let palette = [
+        [200u8, 60, 60, 255],
+        [60, 160, 220, 255],
+        [120, 220, 140, 255],
+    ];
+    let mut pixels = vec![0u8; (width * height * 4) as usize];
+    for y in 0..height {
+        for x in 0..width {
+            let mut color = palette[((y / 24 + frame) % 3) as usize];
+            if x == frame * 40 + 20 {
+                color = [250, 250, 250, 255];
+            }
+            let offset = ((y * width + x) * 4) as usize;
+            pixels[offset..offset + 4].copy_from_slice(&color);
+        }
+    }
+    RasterImage::new(width, height, pixels).unwrap()
+}
+
+/// The sRGB transfer functions, mirroring the quad shaders' piecewise curve.
+fn srgb_to_linear(value: f32) -> f32 {
+    if value <= 0.04045 {
+        value / 12.92
+    } else {
+        ((value + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn linear_to_srgb(value: f32) -> f32 {
+    if value <= 0.003_130_8 {
+        value * 12.92
+    } else {
+        1.055 * value.powf(1.0 / 2.4) - 0.055
+    }
 }
 
 /// Compares straight sRGBA bytes against the software reference.
@@ -682,6 +762,338 @@ fn text_respects_clip_and_transform() {
 }
 
 #[test]
+fn external_texture_matches_image_reference() {
+    let _gpu = gpu_lock();
+    let Some(context) = context() else { return };
+    let mut renderer = VulkanRenderer::new(&context, WIDTH, HEIGHT).unwrap();
+    let mut ring = StagingRing::new(&context).unwrap();
+    let texture = gpu_texture(&context, &mut ring, &test_image());
+    let id = TextureId::new(7);
+    renderer.register_texture(id, &texture);
+    let list = external_scene(id, 20.0);
+    renderer.render(&list, 1.0, FrameDamage::Full).unwrap();
+    let actual = renderer.read_pixels(&mut ring).unwrap();
+    // The software reference draws the same pixels as a raster image; opaque
+    // 1:1 content makes the external and image paths pixel-identical.
+    let reference_list = image_scene(20.0);
+    let mut reference = PixelBuffer::new(WIDTH, HEIGHT).unwrap();
+    SoftwareRenderer
+        .render(&reference_list, &mut reference)
+        .unwrap();
+    assert_parity(&reference, &actual, WIDTH, HEIGHT, "external texture");
+    assert_eq!(renderer.stats().registered_textures, 1);
+}
+
+#[test]
+fn external_texture_damage_repaint_matches_full_render() {
+    let _gpu = gpu_lock();
+    let Some(context) = context() else { return };
+    let mut renderer = VulkanRenderer::new(&context, WIDTH, HEIGHT).unwrap();
+    let mut ring = StagingRing::new(&context).unwrap();
+    let texture = gpu_texture(&context, &mut ring, &test_image());
+    let id = TextureId::new(7);
+    renderer.register_texture(id, &texture);
+    let before = external_scene(id, 20.0);
+    renderer.render(&before, 1.0, FrameDamage::Full).unwrap();
+    let retained = renderer.read_pixels(&mut ring).unwrap();
+    let after = external_scene(id, 120.0);
+    let damage = rect(16.0, 26.0, 208.0, 80.0);
+    renderer
+        .render(&after, 1.0, FrameDamage::Region(damage))
+        .unwrap();
+    let actual = renderer.read_pixels(&mut ring).unwrap();
+    let mut reference = PixelBuffer::new(WIDTH, HEIGHT).unwrap();
+    SoftwareRenderer
+        .render(&image_scene(120.0), &mut reference)
+        .unwrap();
+    assert_parity(
+        &reference,
+        &actual,
+        WIDTH,
+        HEIGHT,
+        "external texture damage",
+    );
+    for y in 0..HEIGHT as usize {
+        for x in 0..WIDTH as usize {
+            let inside = (16..224).contains(&x) && (26..106).contains(&y);
+            if !inside {
+                let index = (y * WIDTH as usize + x) * 4;
+                assert_eq!(
+                    actual[index..index + 4],
+                    retained[index..index + 4],
+                    "pixel ({x},{y}) outside damage changed"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn external_texture_respects_clip_and_transform() {
+    let _gpu = gpu_lock();
+    let Some(context) = context() else { return };
+    let mut renderer = VulkanRenderer::new(&context, WIDTH, HEIGHT).unwrap();
+    let mut ring = StagingRing::new(&context).unwrap();
+    let image = test_image();
+    let texture = gpu_texture(&context, &mut ring, &image);
+    let id = TextureId::new(7);
+    renderer.register_texture(id, &texture);
+    let mut list = DisplayList::new();
+    let mut paint = PaintContext::new(&mut list);
+    paint.fill_rect(rect(0.0, 0.0, 256.0, 192.0), Color::rgba8(24, 28, 36, 255));
+    paint.with_clip(rect(40.0, 40.0, 32.0, 24.0), |paint| {
+        paint.draw_texture(id, rect(20.0, 30.0, 64.0, 48.0));
+    });
+    paint.with_save(|paint| {
+        paint.translate(Point::new(150.0, 100.0));
+        paint.draw_texture(id, rect(0.0, 0.0, 64.0, 48.0));
+    });
+    renderer.render(&list, 1.0, FrameDamage::Full).unwrap();
+    let actual = renderer.read_pixels(&mut ring).unwrap();
+    let mut reference_list = DisplayList::new();
+    let mut paint = PaintContext::new(&mut reference_list);
+    paint.fill_rect(rect(0.0, 0.0, 256.0, 192.0), Color::rgba8(24, 28, 36, 255));
+    let shared = Arc::new(image);
+    paint.with_clip(rect(40.0, 40.0, 32.0, 24.0), |paint| {
+        paint.draw_image(Arc::clone(&shared), rect(20.0, 30.0, 64.0, 48.0));
+    });
+    paint.with_save(|paint| {
+        paint.translate(Point::new(150.0, 100.0));
+        paint.draw_image(shared, rect(0.0, 0.0, 64.0, 48.0));
+    });
+    let mut reference = PixelBuffer::new(WIDTH, HEIGHT).unwrap();
+    SoftwareRenderer
+        .render(&reference_list, &mut reference)
+        .unwrap();
+    assert_parity(
+        &reference,
+        &actual,
+        WIDTH,
+        HEIGHT,
+        "external texture clip+transform",
+    );
+}
+
+#[test]
+fn external_texture_registration_lifecycle() {
+    let _gpu = gpu_lock();
+    let Some(context) = context() else { return };
+    let mut renderer = VulkanRenderer::new(&context, WIDTH, HEIGHT).unwrap();
+    let mut ring = StagingRing::new(&context).unwrap();
+    let id = TextureId::new(11);
+    let mut list = DisplayList::new();
+    PaintContext::new(&mut list).draw_texture(id, rect(20.0, 30.0, 64.0, 48.0));
+    // An unregistered identifier fails before any GPU work is encoded.
+    assert!(matches!(
+        renderer.render(&list, 1.0, FrameDamage::Full),
+        Err(Error::UnknownTexture)
+    ));
+    let first = gpu_texture(&context, &mut ring, &test_image());
+    renderer.register_texture(id, &first);
+    renderer.render(&list, 1.0, FrameDamage::Full).unwrap();
+    assert!(renderer.unregister_texture(id));
+    assert!(!renderer.unregister_texture(id));
+    assert!(matches!(
+        renderer.render(&list, 1.0, FrameDamage::Full),
+        Err(Error::UnknownTexture)
+    ));
+    // Re-registering the same identifier replaces the view, which is how a
+    // browser surface publishes a texture recreated after a resize.
+    let replacement = solid_image(64, 48, [30, 30, 200, 255]);
+    let second = gpu_texture(&context, &mut ring, &replacement);
+    renderer.register_texture(id, &second);
+    renderer.render(&list, 1.0, FrameDamage::Full).unwrap();
+    let actual = renderer.read_pixels(&mut ring).unwrap();
+    let mut reference_list = DisplayList::new();
+    PaintContext::new(&mut reference_list)
+        .draw_image(Arc::new(replacement), rect(20.0, 30.0, 64.0, 48.0));
+    let mut reference = PixelBuffer::new(WIDTH, HEIGHT).unwrap();
+    SoftwareRenderer
+        .render(&reference_list, &mut reference)
+        .unwrap();
+    assert_parity(&reference, &actual, WIDTH, HEIGHT, "external replace");
+}
+
+#[test]
+fn premultiplied_external_texture_blends_linearly() {
+    let _gpu = gpu_lock();
+    let Some(context) = context() else { return };
+    let mut renderer = VulkanRenderer::new(&context, WIDTH, HEIGHT).unwrap();
+    let mut ring = StagingRing::new(&context).unwrap();
+    // Premultiplied sRGB of straight (200, 100, 50) at alpha 128/255: the
+    // browser-compositor contract. The external shader must un-premultiply,
+    // linearize, and blend in linear light — not blend the stored bytes.
+    let premultiplied = [100u8, 50, 25, 128];
+    let texture = gpu_texture(&context, &mut ring, &solid_image(2, 2, premultiplied));
+    let id = TextureId::new(5);
+    renderer.register_texture(id, &texture);
+    let mut list = DisplayList::new();
+    let mut paint = PaintContext::new(&mut list);
+    paint.fill_rect(rect(0.0, 0.0, 256.0, 192.0), Color::rgba8(24, 28, 36, 255));
+    paint.draw_texture(id, rect(64.0, 64.0, 2.0, 2.0));
+    renderer.render(&list, 1.0, FrameDamage::Full).unwrap();
+    let actual = renderer.read_pixels(&mut ring).unwrap();
+    let alpha = f32::from(premultiplied[3]) / 255.0;
+    let background = [24u8, 28, 36];
+    for (x, y) in [(64usize, 64usize), (65, 64), (64, 65), (65, 65)] {
+        let index = (y * WIDTH as usize + x) * 4;
+        for channel in 0..3 {
+            let straight = (f32::from(premultiplied[channel]) / 255.0) / alpha;
+            let source_linear = srgb_to_linear(straight) * alpha;
+            let destination_linear = srgb_to_linear(f32::from(background[channel]) / 255.0);
+            let blended = source_linear + destination_linear * (1.0 - alpha);
+            let expected = (linear_to_srgb(blended) * 255.0).round();
+            let difference = (f32::from(actual[index + channel]) - expected).abs();
+            assert!(
+                difference <= 2.0,
+                "pixel ({x},{y}) channel {channel}: expected {expected}, got {}",
+                actual[index + channel]
+            );
+        }
+        assert_eq!(actual[index + 3], 255, "opaque background stays opaque");
+    }
+    // Outside the quad the background is untouched.
+    let index = (10 * WIDTH as usize + 10) * 4;
+    assert_eq!(&actual[index..index + 4], &[24, 28, 36, 255]);
+}
+
+#[test]
+fn video_frame_churn_matches_reference() {
+    let _gpu = gpu_lock();
+    let Some(context) = context() else { return };
+    let mut renderer = VulkanRenderer::new(&context, WIDTH, HEIGHT).unwrap();
+    let mut ring = StagingRing::new(&context).unwrap();
+    // Paleo-style playback: every frame is a fresh shared image, so each one
+    // uploads once and stays cached while its Arc is alive.
+    let frames: Vec<Arc<RasterImage>> = (0..3).map(|i| Arc::new(video_frame(i))).collect();
+    for (i, image) in frames.iter().enumerate() {
+        let mut list = DisplayList::new();
+        PaintContext::new(&mut list).draw_image(Arc::clone(image), rect(0.0, 0.0, 256.0, 192.0));
+        renderer.render(&list, 1.0, FrameDamage::Full).unwrap();
+        let actual = renderer.read_pixels(&mut ring).unwrap();
+        let mut reference = PixelBuffer::new(WIDTH, HEIGHT).unwrap();
+        SoftwareRenderer.render(&list, &mut reference).unwrap();
+        assert_parity(
+            &reference,
+            &actual,
+            WIDTH,
+            HEIGHT,
+            &format!("video frame {i}"),
+        );
+    }
+    let stats = renderer.stats();
+    assert_eq!(stats.raster_image_uploads, 3);
+    assert_eq!(stats.raster_image_evictions, 0);
+    assert_eq!(
+        stats.raster_image_bytes,
+        3 * u64::from(WIDTH) * u64::from(HEIGHT) * 4
+    );
+    // Re-rendering a retained frame hits the cache: no recompose, no re-upload.
+    let mut list = DisplayList::new();
+    PaintContext::new(&mut list).draw_image(Arc::clone(&frames[2]), rect(0.0, 0.0, 256.0, 192.0));
+    renderer.render(&list, 1.0, FrameDamage::Full).unwrap();
+    assert_eq!(renderer.stats().raster_image_uploads, 3);
+}
+
+#[test]
+fn video_frames_evict_and_reuse_pool() {
+    // Nine 1080p frames overflow the 64 MiB LRU: the coldest frame retires to
+    // the pool, and drawing it again must reuse that pooled texture.
+    const VW: u32 = 1920;
+    const VH: u32 = 1080;
+    let _gpu = gpu_lock();
+    let Some(context) = context() else { return };
+    let mut renderer = VulkanRenderer::new(&context, WIDTH, HEIGHT).unwrap();
+    let mut ring = StagingRing::new(&context).unwrap();
+    let colors = [
+        [200u8, 30, 30, 255],
+        [30, 200, 30, 255],
+        [30, 30, 200, 255],
+        [200, 200, 30, 255],
+        [200, 30, 200, 255],
+        [30, 200, 200, 255],
+        [200, 120, 30, 255],
+        [120, 30, 200, 255],
+        [30, 120, 200, 255],
+    ];
+    let frames: Vec<Arc<RasterImage>> = colors
+        .iter()
+        .map(|&color| Arc::new(solid_image(VW, VH, color)))
+        .collect();
+    for image in &frames {
+        let mut list = DisplayList::new();
+        let mut paint = PaintContext::new(&mut list);
+        paint.fill_rect(rect(0.0, 0.0, 256.0, 192.0), Color::rgba8(24, 28, 36, 255));
+        paint.draw_image(Arc::clone(image), rect(32.0, 24.0, 192.0, 144.0));
+        renderer.render(&list, 1.0, FrameDamage::Full).unwrap();
+        let actual = renderer.read_pixels(&mut ring).unwrap();
+        let mut reference = PixelBuffer::new(WIDTH, HEIGHT).unwrap();
+        SoftwareRenderer.render(&list, &mut reference).unwrap();
+        assert_parity(&reference, &actual, WIDTH, HEIGHT, "video churn");
+    }
+    let stats = renderer.stats();
+    assert_eq!(stats.raster_image_uploads, 9);
+    assert!(stats.raster_image_evictions >= 1, "the LRU must overflow");
+    assert!(stats.raster_image_bytes <= 64 * 1024 * 1024);
+    assert!(
+        stats.texture_pool_bytes > 0,
+        "evicted textures retire to the pool"
+    );
+    assert!(stats.texture_pool_bytes <= 32 * 1024 * 1024);
+    // The first frame was evicted; drawing it again reuses its pooled texture
+    // instead of allocating a new one.
+    let reuses_before = stats.raster_image_pool_reuses;
+    let mut list = DisplayList::new();
+    let mut paint = PaintContext::new(&mut list);
+    paint.fill_rect(rect(0.0, 0.0, 256.0, 192.0), Color::rgba8(24, 28, 36, 255));
+    paint.draw_image(Arc::clone(&frames[0]), rect(32.0, 24.0, 192.0, 144.0));
+    renderer.render(&list, 1.0, FrameDamage::Full).unwrap();
+    let after = renderer.stats();
+    assert_eq!(after.raster_image_uploads, 10);
+    assert!(
+        after.raster_image_pool_reuses > reuses_before,
+        "an evicted video frame must reuse a pooled texture"
+    );
+    let actual = renderer.read_pixels(&mut ring).unwrap();
+    let mut reference = PixelBuffer::new(WIDTH, HEIGHT).unwrap();
+    SoftwareRenderer.render(&list, &mut reference).unwrap();
+    assert_parity(&reference, &actual, WIDTH, HEIGHT, "video reuse");
+}
+
+#[test]
+fn oversized_video_frame_replaces_slot() {
+    // Frames larger than the whole LRU budget live in the single oversized
+    // slot: the previous frame's texture is retired, not accumulated.
+    const OW: u32 = 4096;
+    const OH: u32 = 4100;
+    let _gpu = gpu_lock();
+    let Some(context) = context() else { return };
+    let mut renderer = VulkanRenderer::new(&context, WIDTH, HEIGHT).unwrap();
+    let mut ring = StagingRing::new(&context).unwrap();
+    let byte_count = u64::from(OW) * u64::from(OH) * 4;
+    assert!(byte_count > 64 * 1024 * 1024);
+    for color in [[200u8, 30, 30, 255], [30, 30, 200, 255]] {
+        let image = Arc::new(solid_image(OW, OH, color));
+        let mut list = DisplayList::new();
+        let mut paint = PaintContext::new(&mut list);
+        paint.fill_rect(rect(0.0, 0.0, 256.0, 192.0), Color::rgba8(24, 28, 36, 255));
+        paint.draw_image(image, rect(32.0, 24.0, 192.0, 144.0));
+        renderer.render(&list, 1.0, FrameDamage::Full).unwrap();
+        let actual = renderer.read_pixels(&mut ring).unwrap();
+        let mut reference = PixelBuffer::new(WIDTH, HEIGHT).unwrap();
+        SoftwareRenderer.render(&list, &mut reference).unwrap();
+        assert_parity(&reference, &actual, WIDTH, HEIGHT, "oversized video frame");
+    }
+    let stats = renderer.stats();
+    assert_eq!(stats.oversized_image_bytes, byte_count);
+    assert_eq!(stats.raster_image_bytes, 0);
+    assert_eq!(stats.raster_image_uploads, 2);
+    // The retired texture exceeds the pool budget, so it is trimmed rather
+    // than kept: memory stays bounded by one oversized texture.
+    assert_eq!(stats.texture_pool_bytes, 0);
+}
+
+#[test]
 fn unsupported_and_unbalanced_lists_report_errors() {
     let _gpu = gpu_lock();
     let Some(context) = context() else { return };
@@ -690,7 +1102,7 @@ fn unsupported_and_unbalanced_lists_report_errors() {
     PaintContext::new(&mut list).draw_texture(TextureId::new(1), rect(0.0, 0.0, 10.0, 10.0));
     assert!(matches!(
         renderer.render(&list, 1.0, FrameDamage::Full),
-        Err(Error::UnsupportedCommand("texture"))
+        Err(Error::UnknownTexture)
     ));
     let mut list = DisplayList::new();
     PaintContext::new(&mut list).restore();
