@@ -8,8 +8,8 @@ use ember::{
 };
 
 fn context() -> Option<Context> {
-    // Default validation: on in debug builds, so these tests double as a
-    // validation-layer audit of every resource path.
+    // Validation is opt-in (`EMBER_VALIDATION=1`); run these tests with it set
+    // to double as a validation-layer audit of every resource path.
     match Context::new() {
         Ok(context) => Some(context),
         Err(

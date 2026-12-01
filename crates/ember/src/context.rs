@@ -29,9 +29,10 @@ const VALIDATION_LAYER: &CStr = c"VK_LAYER_KHRONOS_validation";
 
 /// Configures a [`Context`] before creation.
 ///
-/// Validation defaults to on in debug builds and off in release builds; the
-/// `EMBER_VALIDATION` environment variable (`0`/`1`) overrides the default,
-/// and [`ContextBuilder::validation`] overrides both.
+/// Validation is opt-in: it stays off unless the `EMBER_VALIDATION`
+/// environment variable is `1`/`true` or [`ContextBuilder::validation`]
+/// enables it. The Khronos layer adds hundreds of megabytes of host memory,
+/// so frugal defaults keep it out of everyday debug runs.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ContextBuilder {
     validation: Option<bool>,
@@ -370,11 +371,10 @@ fn has_extension(properties: &[vk::ExtensionProperties], name: &CStr) -> bool {
 }
 
 fn validation_default() -> bool {
-    match std::env::var("EMBER_VALIDATION").as_deref() {
-        Ok("0" | "false") => false,
-        Ok("1" | "true") => true,
-        _ => cfg!(debug_assertions),
-    }
+    matches!(
+        std::env::var("EMBER_VALIDATION").as_deref(),
+        Ok("1" | "true")
+    )
 }
 
 /// Destroys the messenger and instance after a failed device setup.
