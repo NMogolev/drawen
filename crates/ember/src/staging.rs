@@ -314,8 +314,10 @@ impl StagingRing {
 
     /// Copies a shader-readable 2D image into `dst` for CPU readback.
     ///
-    /// The image is left in `TRANSFER_SRC` layout. Wait for the copy with
-    /// [`StagingRing::wait_idle`] before reading the destination.
+    /// The image is returned to `SHADER_READ_ONLY_OPTIMAL` afterwards, so a
+    /// retained frame can be read repeatedly and repainted with damage after
+    /// a readback. Wait for the copy with [`StagingRing::wait_idle`] before
+    /// reading the destination.
     ///
     /// # Errors
     ///
@@ -362,6 +364,19 @@ impl StagingRing {
                 vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
                 dst,
                 &[region],
+            );
+            // Return the source to shader-readable so retained frames stay
+            // repaintable after a readback.
+            image_barrier(
+                device,
+                command_buffer,
+                src,
+                vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                vk::PipelineStageFlags::TRANSFER,
+                vk::PipelineStageFlags::FRAGMENT_SHADER,
+                vk::AccessFlags::TRANSFER_READ,
+                vk::AccessFlags::SHADER_READ,
             );
             device.end_command_buffer(command_buffer)?;
         }
