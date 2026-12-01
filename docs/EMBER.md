@@ -80,8 +80,14 @@ Audit of `drawen-wgpu` (the reference executor) before writing ember:
   recycling, texture upload/readback, budgeted LRU sampler cache, shader
   modules from precompiled SPIR-V, and a serializable pipeline cache. Every
   cache has a budget, eviction, and a stats accessor. Done.
-- **M3 — display-list executor (`drawen-vulkan`).** Rect/rounded/clip/transform
-  plus damage rendering; golden-image parity with wgpu and software.
+- **M3 — display-list executor (`drawen-vulkan`).** The shape SDF shader is
+  ported verbatim from `drawen-wgpu` and precompiled to SPIR-V with naga (the
+  `compile_shaders` example regenerates the committed blob). Executes fills,
+  rounded fills, strokes, shadows, clips, transforms, and save/restore into a
+  retained offscreen frame with damage-limited repaints; presentation copies
+  that frame straight into the swapchain image (no blit shader). Headless
+  readback drives golden-image parity against the software executor. Text,
+  images, textures, and scenes return `UnsupportedCommand` until M4/M5. Done.
 - **M4 — text and images.** Glyph atlas and `TextLayout`/`RasterImage`
   integration inside the budgets.
 - **M5 — interop and media.** dmabuf import reusing `drawen-servo-linux` work;
@@ -103,6 +109,33 @@ contract is the natural entry point when ember is ready for meshes and depth.
   cache serializes to bytes for later disk persistence.
 - `StagingStats` and `SamplerStats` expose occupancy, hits/misses, evictions,
   wraps, and stalls so budgets can be tuned from measurements.
+
+### Frugal defaults (M3)
+
+- One retained offscreen target, rebuilt only on resize; the two render passes
+  (clear / load) and both shape pipelines are created once and survive resizes.
+- A single persistent host-visible vertex buffer, doubled on demand, is written
+  directly each frame — no per-frame staging for shapes. A readback buffer is
+  allocated lazily on the first `read_pixels` and then reused.
+- One command buffer and one fence recycle across frames; the previous submit
+  is waited before its recorder and vertex buffer are reused.
+- `FrameDamage::Unchanged` skips rasterization entirely and presents the
+  retained frame; `Region` culls commands outside the damage, clips every draw
+  to it, and resets only that region before repainting.
+- `RendererStats` reports rasterized/skipped frames, vertex and readback buffer
+  occupancy, and the last frame's vertex/draw counts.
+
+### Parity posture (M3)
+
+The shape shader and CPU vertex generation are byte-for-byte the wgpu
+executor's, so the two GPU executors agree by construction. The software
+executor is a deterministic reference but rasterizes **hard edges** (pixel
+center containment, no antialiasing) and blends in sRGB byte space, while the
+GPU antialiases every boundary and blends in linear light. Golden tests
+therefore demand near-exact equality on fully covered pixels and, on edges, a
+coverage tolerance plus a local-gamut check (a blended color must stay within
+the range of its reference neighbors). This catches color, transform, clip,
+and damage regressions without pretending the two rasterizers antialias alike.
 
 ## Stability posture
 
