@@ -155,8 +155,12 @@ pub trait VirtualDataSource {
     /// control uses them to reuse shaped row visuals across frames.
     fn row_key(&self, row: usize) -> u64;
 
-    /// Returns the row's display text.
-    fn row_text(&self, row: usize) -> String;
+    /// Writes the row's display text into `buffer`.
+    ///
+    /// The control clears `buffer` before every call and reuses one allocation
+    /// across rows and frames. Implementations should overwrite the buffer
+    /// (`clone_from`, `push_str`, `write!`) instead of allocating a new string.
+    fn row_text(&self, row: usize, buffer: &mut String);
 
     /// Returns an optional accessible name for the whole list.
     fn label(&self) -> Option<String> {
@@ -359,6 +363,9 @@ pub struct VirtualList<D> {
     viewport: Size,
     visible: Vec<VisibleRow>,
     cache: HashMap<u64, RowVisual>,
+    /// Reusable scratch for `VirtualDataSource::row_text`, so refreshing the
+    /// visible range never allocates a string per row per layout.
+    text_buffer: String,
     selection: SelectionModel,
     selection_changed: Signal<BTreeSet<usize>>,
     activated: Signal<usize>,
@@ -405,6 +412,7 @@ impl<D: VirtualDataSource> VirtualList<D> {
             viewport: Size::ZERO,
             visible: Vec::new(),
             cache: HashMap::new(),
+            text_buffer: String::new(),
             selection: SelectionModel::new(),
             selection_changed: Signal::new(),
             activated: Signal::new(),
@@ -813,20 +821,27 @@ impl<D: VirtualDataSource> Widget for VirtualList<D> {
         self.visible.clear();
         for row in first..last {
             let key = self.data.row_key(row);
-            let text = self.data.row_text(row);
+            // Key-first lookup with a reused text buffer: a cached row whose
+            // text is unchanged costs no allocation and no shaping.
+            self.text_buffer.clear();
+            self.data.row_text(row, &mut self.text_buffer);
             let cached = self
                 .cache
                 .get(&key)
-                .filter(|visual| visual.text == text)
+                .filter(|visual| visual.text.as_str() == self.text_buffer.as_str())
                 .map(|visual| Arc::clone(&visual.layout));
             let layout = if let Some(layout) = cached {
                 layout
             } else {
-                let layout = Arc::new(environment.text_shaper().layout(&text, &text_style, wrap));
+                let layout = Arc::new(environment.text_shaper().layout(
+                    &self.text_buffer,
+                    &text_style,
+                    wrap,
+                ));
                 self.cache.insert(
                     key,
                     RowVisual {
-                        text,
+                        text: self.text_buffer.clone(),
                         layout: Arc::clone(&layout),
                     },
                 );
@@ -1740,8 +1755,9 @@ mod tests {
             u64::try_from(row).expect("test rows fit u64")
         }
 
-        fn row_text(&self, row: usize) -> String {
-            format!("Row {row}")
+        fn row_text(&self, row: usize, buffer: &mut String) {
+            use std::fmt::Write;
+            write!(buffer, "Row {row}").expect("writing to a String cannot fail");
         }
     }
 
@@ -1945,8 +1961,8 @@ mod tests {
             self.0.borrow()[row].0
         }
 
-        fn row_text(&self, row: usize) -> String {
-            self.0.borrow()[row].1.clone()
+        fn row_text(&self, row: usize, buffer: &mut String) {
+            buffer.clone_from(&self.0.borrow()[row].1);
         }
     }
 

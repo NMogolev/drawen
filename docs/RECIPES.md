@@ -262,8 +262,8 @@ impl VirtualDataSource for Rows {
         row as u64
     }
 
-    fn row_text(&self, row: usize) -> String {
-        self.0[row].clone()
+    fn row_text(&self, row: usize, buffer: &mut String) {
+        buffer.clone_from(&self.0[row]);
     }
 }
 
@@ -299,8 +299,8 @@ impl VirtualDataSource for Messages {
     fn row_key(&self, row: usize) -> u64 {
         self.0.borrow()[row].0 // stable id, not the index
     }
-    fn row_text(&self, row: usize) -> String {
-        self.0.borrow()[row].1.clone()
+    fn row_text(&self, row: usize, buffer: &mut String) {
+        buffer.clone_from(&self.0.borrow()[row].1);
     }
 }
 

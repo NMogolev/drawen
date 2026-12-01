@@ -3121,8 +3121,13 @@ impl VirtualDataSource for LogSource {
         row as u64
     }
 
-    fn row_text(&self, row: usize) -> String {
-        format!("[{row:05}] event=frame.commit channel=render severity=info")
+    fn row_text(&self, row: usize, buffer: &mut String) {
+        use std::fmt::Write;
+        write!(
+            buffer,
+            "[{row:05}] event=frame.commit channel=render severity=info"
+        )
+        .expect("writing to a String cannot fail");
     }
 
     fn label(&self) -> Option<String> {

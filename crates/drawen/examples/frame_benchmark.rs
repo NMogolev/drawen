@@ -437,8 +437,10 @@ impl VirtualDataSource for BenchmarkRows {
         row as u64
     }
 
-    fn row_text(&self, row: usize) -> String {
-        format!("Item {row:06} — cached row visual")
+    fn row_text(&self, row: usize, buffer: &mut String) {
+        use std::fmt::Write;
+        write!(buffer, "Item {row:06} — cached row visual")
+            .expect("writing to a String cannot fail");
     }
 }
 
