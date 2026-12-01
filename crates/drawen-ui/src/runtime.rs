@@ -455,6 +455,9 @@ pub struct UiRuntime {
     hovered_nodes: HashSet<WidgetId>,
     focused: Option<WidgetId>,
     pressed: Option<WidgetId>,
+    /// Reusable ancestor-route buffer for event dispatch, taken during a
+    /// dispatch and returned afterwards so routing never allocates per event.
+    route_buffer: Vec<WidgetId>,
     /// Cached sequential focus order; `None` marks it stale. Tree, layout,
     /// and overlay changes invalidate it, so repeated tab-order queries reuse
     /// one walk instead of rescanning and resorting the arena every time.
@@ -705,6 +708,7 @@ impl UiRuntime {
             hovered_nodes: HashSet::new(),
             focused: None,
             pressed: None,
+            route_buffer: Vec::new(),
             focus_order: RefCell::new(None),
             semantics: RefCell::new(None),
             commands: Vec::new(),
@@ -1977,11 +1981,16 @@ impl UiRuntime {
         {
             return EventStatus::Handled;
         }
-        self.update_hover(event);
-        let Some(target) = self.select_target(event) else {
+        // Resolve the pointer hit once; hover tracking and target selection both
+        // reuse it instead of walking the tree twice per pointer move.
+        let pointer_hit =
+            event::pointer_position(event).and_then(|position| self.hit_test(position));
+        self.update_hover(event, pointer_hit);
+        let Some(target) = self.select_target(event, pointer_hit) else {
             return EventStatus::Ignored;
         };
-        let route = self.route_to(target);
+        let mut route = std::mem::take(&mut self.route_buffer);
+        self.route_into(target, &mut route);
         let mut effects = EventEffects {
             propagation_stopped: false,
             pointer_capture: std::mem::take(&mut self.pointer_capture),
@@ -1993,6 +2002,7 @@ impl UiRuntime {
             window_commands: Vec::new(),
         };
         let mut handled = EventStatus::Ignored;
+        let mut capture_stopped = false;
 
         for id in route.iter().take(route.len().saturating_sub(1)) {
             handled = merge_status(
@@ -2000,27 +2010,30 @@ impl UiRuntime {
                 self.dispatch_to(*id, target, EventPhase::Capture, event, &mut effects),
             );
             if effects.propagation_stopped {
-                self.finish_event(event, effects);
-                return handled;
+                capture_stopped = true;
+                break;
             }
         }
-        handled = merge_status(
-            handled,
-            self.dispatch_to(target, target, EventPhase::Target, event, &mut effects),
-        );
-        if !effects.propagation_stopped {
-            for id in route.iter().rev().skip(1) {
-                handled = merge_status(
-                    handled,
-                    self.dispatch_to(*id, target, EventPhase::Bubble, event, &mut effects),
-                );
-                if effects.propagation_stopped {
-                    break;
+        if !capture_stopped {
+            handled = merge_status(
+                handled,
+                self.dispatch_to(target, target, EventPhase::Target, event, &mut effects),
+            );
+            if !effects.propagation_stopped {
+                for id in route.iter().rev().skip(1) {
+                    handled = merge_status(
+                        handled,
+                        self.dispatch_to(*id, target, EventPhase::Bubble, event, &mut effects),
+                    );
+                    if effects.propagation_stopped {
+                        break;
+                    }
                 }
             }
         }
+        self.route_buffer = route;
         self.finish_event(event, effects);
-        if handled.is_handled() {
+        if !capture_stopped && handled.is_handled() {
             // A handler that acted on the event may have changed pixels without
             // an explicit redraw request; `Ignored` means it did not act.
             self.invalidate_paint();
@@ -2603,28 +2616,26 @@ impl UiRuntime {
         }
     }
 
-    fn select_target(&self, event: &InputEvent) -> Option<WidgetId> {
+    fn select_target(&self, event: &InputEvent, hit: Option<WidgetId>) -> Option<WidgetId> {
         if let Some(pointer_id) = pointer_id(event) {
             return self
                 .pointer_capture
                 .get(&pointer_id)
                 .copied()
                 .filter(|id| self.is_visible(*id))
-                .or_else(|| {
-                    event::pointer_position(event).and_then(|position| self.hit_test(position))
-                });
+                .or(hit);
         }
         if matches!(event, InputEvent::Wheel(_)) {
-            return event::pointer_position(event).and_then(|position| self.hit_test(position));
+            return hit;
         }
         self.focused.filter(|id| self.is_visible(*id))
     }
 
-    fn update_hover(&mut self, event: &InputEvent) {
+    fn update_hover(&mut self, event: &InputEvent, hit: Option<WidgetId>) {
         let InputEvent::PointerMove(pointer) = event else {
             return;
         };
-        let next = self.hit_test(pointer.position);
+        let next = hit;
         let previous = self.hovered.get(&pointer.pointer_id).copied();
         if previous == next {
             return;
@@ -2663,33 +2674,38 @@ impl UiRuntime {
             redraw_requested: false,
             window_commands: Vec::new(),
         };
-        let route = self.route_to(target);
+        let mut route = std::mem::take(&mut self.route_buffer);
+        self.route_into(target, &mut route);
         let mut handled = EventStatus::Ignored;
+        let mut capture_stopped = false;
         for id in route.iter().take(route.len().saturating_sub(1)) {
             handled = merge_status(
                 handled,
                 self.dispatch_to(*id, target, EventPhase::Capture, event, &mut effects),
             );
             if effects.propagation_stopped {
-                self.finish_event(event, effects);
-                return handled;
+                capture_stopped = true;
+                break;
             }
         }
-        handled = merge_status(
-            handled,
-            self.dispatch_to(target, target, EventPhase::Target, event, &mut effects),
-        );
-        if !effects.propagation_stopped {
-            for id in route.iter().rev().skip(1) {
-                handled = merge_status(
-                    handled,
-                    self.dispatch_to(*id, target, EventPhase::Bubble, event, &mut effects),
-                );
-                if effects.propagation_stopped {
-                    break;
+        if !capture_stopped {
+            handled = merge_status(
+                handled,
+                self.dispatch_to(target, target, EventPhase::Target, event, &mut effects),
+            );
+            if !effects.propagation_stopped {
+                for id in route.iter().rev().skip(1) {
+                    handled = merge_status(
+                        handled,
+                        self.dispatch_to(*id, target, EventPhase::Bubble, event, &mut effects),
+                    );
+                    if effects.propagation_stopped {
+                        break;
+                    }
                 }
             }
         }
+        self.route_buffer = route;
         self.finish_event(event, effects);
         handled
     }
@@ -2813,15 +2829,14 @@ impl UiRuntime {
             .then_some(id)
     }
 
-    fn route_to(&self, target: WidgetId) -> Vec<WidgetId> {
-        let mut route = Vec::new();
+    fn route_into(&self, target: WidgetId, route: &mut Vec<WidgetId>) {
+        route.clear();
         let mut current = Some(target);
         while let Some(id) = current {
             route.push(id);
             current = self.node(id).and_then(|node| node.parent);
         }
         route.reverse();
-        route
     }
 
     fn is_visible(&self, id: WidgetId) -> bool {
