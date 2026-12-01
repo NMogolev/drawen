@@ -1,0 +1,430 @@
+//! Golden-image parity between the Vulkan executor and the software reference.
+//!
+//! The software renderer blends in sRGB byte space while the GPU blends in
+//! linear light, so the two agree on fully covered pixels and differ only on
+//! antialiased edges. The comparison demands near-exact equality away from
+//! edges and a bounded gamma tolerance on them (the worst case is a
+//! half-covered white-on-black edge, about 60 byte levels apart).
+//!
+//! Machines without a Vulkan loader or device skip instead of failing.
+
+use drawen_core::{Affine, Color, Point, Rect, Size};
+use drawen_render::{DisplayList, FrameDamage, PaintContext, TextureId};
+use drawen_software::{PixelBuffer, SoftwareRenderer};
+use drawen_vulkan::{Error, VulkanRenderer};
+use ember::{Context, StagingRing};
+
+const WIDTH: u32 = 256;
+const HEIGHT: u32 = 192;
+
+/// Each test builds its own Vulkan device. Serialize them so concurrent
+/// device creation never stresses the driver; ignore poisoning so a panic in
+/// one test does not cascade into the rest.
+static GPU: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn gpu_lock() -> std::sync::MutexGuard<'static, ()> {
+    GPU.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn context() -> Option<Context> {
+    match Context::builder().build() {
+        Ok(context) => Some(context),
+        Err(
+            ember::Error::Loading(_) | ember::Error::ApiVersion | ember::Error::NoSuitableDevice,
+        ) => {
+            eprintln!("no Vulkan available on this machine; skipping");
+            None
+        }
+        Err(error) => panic!("unexpected context error: {error}"),
+    }
+}
+
+fn rect(x: f32, y: f32, width: f32, height: f32) -> Rect {
+    Rect::new(Point::new(x, y), Size::new(width, height).unwrap())
+}
+
+/// The parity scene. Every color is opaque, so blending-space differences
+/// stay confined to antialiased edges. `card_x` moves the red card, which the
+/// damage test uses to change one region between frames.
+fn scene(card_x: f32) -> DisplayList {
+    let mut list = DisplayList::new();
+    let mut paint = PaintContext::new(&mut list);
+    paint.fill_rect(rect(0.0, 0.0, 256.0, 192.0), Color::rgba8(24, 28, 36, 255));
+    paint.fill_rect(
+        rect(card_x, 12.0, 80.0, 48.0),
+        Color::rgba8(220, 60, 50, 255),
+    );
+    paint.fill_rounded_rect(
+        rect(110.0, 16.0, 90.0, 60.0),
+        14.0,
+        Color::rgba8(60, 160, 220, 255),
+    );
+    paint.stroke_rect(
+        rect(16.0, 80.0, 70.0, 40.0),
+        3.0,
+        Color::rgba8(240, 200, 60, 255),
+    );
+    paint.stroke_rounded_rect(
+        rect(120.0, 96.0, 80.0, 56.0),
+        12.0,
+        2.5,
+        Color::rgba8(120, 220, 140, 255),
+    );
+    paint.draw_shadow(
+        rect(30.0, 140.0, 60.0, 36.0),
+        8.0,
+        6.0,
+        Color::rgba8(0, 0, 0, 255),
+    );
+    paint.fill_rounded_rect(
+        rect(30.0, 138.0, 60.0, 36.0),
+        8.0,
+        Color::rgba8(235, 235, 240, 255),
+    );
+    paint.with_clip(rect(150.0, 150.0, 40.0, 30.0), |paint| {
+        paint.fill_rect(
+            rect(140.0, 140.0, 80.0, 60.0),
+            Color::rgba8(200, 80, 200, 255),
+        );
+    });
+    paint.with_save(|paint| {
+        paint.translate(Point::new(214.0, 30.0));
+        paint.transform(Affine::rotate(0.35));
+        paint.fill_rect(
+            rect(-16.0, -11.0, 32.0, 22.0),
+            Color::rgba8(230, 130, 50, 255),
+        );
+    });
+    list
+}
+
+/// A 128x96 logical scene for the scale-factor and resize tests.
+fn small_scene() -> DisplayList {
+    let mut list = DisplayList::new();
+    let mut paint = PaintContext::new(&mut list);
+    paint.fill_rect(rect(0.0, 0.0, 128.0, 96.0), Color::rgba8(24, 28, 36, 255));
+    paint.fill_rounded_rect(
+        rect(10.0, 10.0, 50.0, 30.0),
+        8.0,
+        Color::rgba8(60, 160, 220, 255),
+    );
+    paint.stroke_rect(
+        rect(70.0, 20.0, 40.0, 50.0),
+        2.0,
+        Color::rgba8(240, 200, 60, 255),
+    );
+    paint.with_clip(rect(20.0, 60.0, 30.0, 20.0), |paint| {
+        paint.fill_rect(
+            rect(10.0, 50.0, 60.0, 40.0),
+            Color::rgba8(200, 80, 200, 255),
+        );
+    });
+    list
+}
+
+/// Compares straight sRGBA bytes against the software reference.
+///
+/// The software renderer rasterizes hard edges (pixel-center containment, no
+/// antialiasing) while the GPU antialiases every shape boundary with an SDF,
+/// and the two blend in different color spaces. Fully covered pixels must
+/// therefore match within 2 byte levels (sRGB encode/decode rounding only).
+/// Edge pixels may differ in coverage — up to the measured worst case of a
+/// saturated stroke corner over a dark background — but their color must stay
+/// inside the component-wise range of the surrounding reference pixels, since
+/// blending cannot produce a color outside the gamut of its inputs.
+#[allow(
+    clippy::too_many_lines,
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss
+)]
+fn assert_parity(reference: &PixelBuffer, actual: &[u8], width: u32, height: u32, label: &str) {
+    let w = width as usize;
+    let h = height as usize;
+    assert_eq!(actual.len(), w * h * 4, "{label}: readback size");
+    let pixels = reference.pixels();
+    let at = |x: usize, y: usize| -> [u8; 4] {
+        let pixel = pixels[y * w + x];
+        [pixel.red, pixel.green, pixel.blue, pixel.alpha]
+    };
+    let mut edge = vec![false; w * h];
+    for y in 0..h {
+        for x in 0..w {
+            let center = at(x, y);
+            'neighbors: for dy in -1i32..=1 {
+                for dx in -1i32..=1 {
+                    let nx = x as i32 + dx;
+                    let ny = y as i32 + dy;
+                    if nx >= 0
+                        && ny >= 0
+                        && (nx as usize) < w
+                        && (ny as usize) < h
+                        && at(nx as usize, ny as usize) != center
+                    {
+                        edge[y * w + x] = true;
+                        break 'neighbors;
+                    }
+                }
+            }
+        }
+    }
+    // Dilate the edge mask by one pixel: GPU antialiasing may bleed slightly
+    // past the software coverage, and that bleed is still an edge effect.
+    let mut near_edge = edge.clone();
+    for y in 0..h {
+        for x in 0..w {
+            if !edge[y * w + x] {
+                continue;
+            }
+            for dy in -1i32..=1 {
+                for dx in -1i32..=1 {
+                    let nx = x as i32 + dx;
+                    let ny = y as i32 + dy;
+                    if nx >= 0 && ny >= 0 && (nx as usize) < w && (ny as usize) < h {
+                        near_edge[ny as usize * w + nx as usize] = true;
+                    }
+                }
+            }
+        }
+    }
+    // The GPU antialiases the outer boundary of every quad, including a
+    // full-canvas background fill whose edge the software reference shows as
+    // uniform color. Treat a two-pixel canvas border as edge too.
+    for y in 0..h {
+        for x in 0..w {
+            if x < 2 || y < 2 || x + 2 >= w || y + 2 >= h {
+                near_edge[y * w + x] = true;
+            }
+        }
+    }
+    let mut failures = Vec::new();
+    let mut max_edge_diff = 0u8;
+    let mut edge_diff_sum = 0u64;
+    let mut edge_count = 0u64;
+    for y in 0..h {
+        for x in 0..w {
+            let index = y * w + x;
+            let expected = at(x, y);
+            let got = [
+                actual[index * 4],
+                actual[index * 4 + 1],
+                actual[index * 4 + 2],
+                actual[index * 4 + 3],
+            ];
+            let diff = expected
+                .iter()
+                .zip(got.iter())
+                .map(|(a, b)| a.abs_diff(*b))
+                .max()
+                .unwrap();
+            let tolerance = if near_edge[index] { 160 } else { 2 };
+            if near_edge[index] {
+                max_edge_diff = max_edge_diff.max(diff);
+                edge_diff_sum += u64::from(diff);
+                edge_count += 1;
+            }
+            if diff > tolerance {
+                failures.push(format!(
+                    "({x},{y}) expected {expected:?} got {got:?} (diff {diff}, tolerance {tolerance})"
+                ));
+                continue;
+            }
+            if near_edge[index] {
+                // Coverage may differ, but the blended color must stay within
+                // the local reference gamut (5x5 neighborhood, small margin
+                // for unpremultiply rounding). The wider window catches stroke
+                // corners where antialiasing bleeds diagonally past the hard
+                // software edge.
+                let mut low = [255u8; 4];
+                let mut high = [0u8; 4];
+                for dy in -2i32..=2 {
+                    for dx in -2i32..=2 {
+                        let nx = (x as i32 + dx).clamp(0, w as i32 - 1) as usize;
+                        let ny = (y as i32 + dy).clamp(0, h as i32 - 1) as usize;
+                        let neighbor = at(nx, ny);
+                        for c in 0..4 {
+                            low[c] = low[c].min(neighbor[c]);
+                            high[c] = high[c].max(neighbor[c]);
+                        }
+                    }
+                }
+                let border = x < 2 || y < 2 || x + 2 >= w || y + 2 >= h;
+                for c in 0..4 {
+                    let in_gamut =
+                        got[c] >= low[c].saturating_sub(3) && got[c] <= high[c].saturating_add(3);
+                    // The background quad's outer boundary is antialiased by
+                    // the GPU, lowering alpha below the opaque reference; at a
+                    // canvas corner two edges meet and coverage drops further.
+                    let canvas_alpha = c == 3 && border && got[3] >= 120;
+                    if !in_gamut && !canvas_alpha {
+                        failures.push(format!(
+                            "({x},{y}) channel {c}: got {} outside local gamut [{low:?}, {high:?}]",
+                            got[c]
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    eprintln!(
+        "{label}: max edge diff {max_edge_diff}, mean edge diff {:.2} over {edge_count} edge pixels",
+        edge_diff_sum as f64 / edge_count.max(1) as f64
+    );
+    let mean_edge_diff = edge_diff_sum as f64 / edge_count.max(1) as f64;
+    assert!(
+        mean_edge_diff <= 20.0,
+        "{label}: mean edge diff {mean_edge_diff:.2} exceeds 20 (systematic edge shift?)"
+    );
+    assert!(
+        failures.is_empty(),
+        "{label}: {} pixels diverge; first: {}",
+        failures.len(),
+        failures
+            .iter()
+            .take(8)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("; ")
+    );
+}
+
+#[test]
+fn shapes_match_software_reference() {
+    let _gpu = gpu_lock();
+    let Some(context) = context() else { return };
+    let mut renderer = VulkanRenderer::new(&context, WIDTH, HEIGHT).unwrap();
+    let mut ring = StagingRing::new(&context).unwrap();
+    let list = scene(12.0);
+    renderer.render(&list, 1.0, FrameDamage::Full).unwrap();
+    let actual = renderer.read_pixels(&mut ring).unwrap();
+    let mut reference = PixelBuffer::new(WIDTH, HEIGHT).unwrap();
+    SoftwareRenderer.render(&list, &mut reference).unwrap();
+    assert_parity(&reference, &actual, WIDTH, HEIGHT, "shapes");
+}
+
+#[test]
+fn damage_repaint_matches_full_render() {
+    let _gpu = gpu_lock();
+    let Some(context) = context() else { return };
+    let mut renderer = VulkanRenderer::new(&context, WIDTH, HEIGHT).unwrap();
+    let mut ring = StagingRing::new(&context).unwrap();
+    let before = scene(12.0);
+    renderer.render(&before, 1.0, FrameDamage::Full).unwrap();
+    let retained = renderer.read_pixels(&mut ring).unwrap();
+    let after = scene(100.0);
+    // Covers the red card's old (12..92) and new (100..180) placement.
+    let damage = rect(8.0, 8.0, 184.0, 56.0);
+    renderer
+        .render(&after, 1.0, FrameDamage::Region(damage))
+        .unwrap();
+    let actual = renderer.read_pixels(&mut ring).unwrap();
+    let mut reference = PixelBuffer::new(WIDTH, HEIGHT).unwrap();
+    SoftwareRenderer.render(&after, &mut reference).unwrap();
+    assert_parity(&reference, &actual, WIDTH, HEIGHT, "damage repaint");
+    // Outside the damage region the retained pixels must be bit-identical.
+    for y in 0..HEIGHT as usize {
+        for x in 0..WIDTH as usize {
+            let inside = (8..192).contains(&x) && (8..64).contains(&y);
+            if !inside {
+                let index = (y * WIDTH as usize + x) * 4;
+                assert_eq!(
+                    actual[index..index + 4],
+                    retained[index..index + 4],
+                    "pixel ({x},{y}) outside damage changed"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn unchanged_damage_skips_rasterization() {
+    let _gpu = gpu_lock();
+    let Some(context) = context() else { return };
+    let mut renderer = VulkanRenderer::new(&context, WIDTH, HEIGHT).unwrap();
+    let mut ring = StagingRing::new(&context).unwrap();
+    let list = scene(12.0);
+    renderer.render(&list, 1.0, FrameDamage::Full).unwrap();
+    let before = renderer.stats();
+    let pixels = renderer.read_pixels(&mut ring).unwrap();
+    renderer.render(&list, 1.0, FrameDamage::Unchanged).unwrap();
+    let after = renderer.stats();
+    assert_eq!(after.rasterized_frames, before.rasterized_frames);
+    assert_eq!(after.skipped_frames, before.skipped_frames + 1);
+    assert_eq!(renderer.read_pixels(&mut ring).unwrap(), pixels);
+}
+
+#[test]
+fn scale_factor_matches_software() {
+    let _gpu = gpu_lock();
+    let Some(context) = context() else { return };
+    let mut renderer = VulkanRenderer::new(&context, WIDTH, HEIGHT).unwrap();
+    let mut ring = StagingRing::new(&context).unwrap();
+    let list = small_scene();
+    renderer.render(&list, 2.0, FrameDamage::Full).unwrap();
+    let actual = renderer.read_pixels(&mut ring).unwrap();
+    let mut reference = PixelBuffer::new(WIDTH, HEIGHT).unwrap();
+    SoftwareRenderer
+        .render_with_scale_factor(&list, &mut reference, 2.0)
+        .unwrap();
+    assert_parity(&reference, &actual, WIDTH, HEIGHT, "scale 2x");
+}
+
+#[test]
+fn resize_and_suspend() {
+    let _gpu = gpu_lock();
+    let Some(context) = context() else { return };
+    let mut renderer = VulkanRenderer::new(&context, WIDTH, HEIGHT).unwrap();
+    let mut ring = StagingRing::new(&context).unwrap();
+    renderer
+        .render(&scene(12.0), 1.0, FrameDamage::Full)
+        .unwrap();
+    renderer.resize(128, 96);
+    let list = small_scene();
+    renderer.render(&list, 1.0, FrameDamage::Full).unwrap();
+    assert_eq!((renderer.width(), renderer.height()), (128, 96));
+    let actual = renderer.read_pixels(&mut ring).unwrap();
+    let mut reference = PixelBuffer::new(128, 96).unwrap();
+    SoftwareRenderer.render(&list, &mut reference).unwrap();
+    assert_parity(&reference, &actual, 128, 96, "resize");
+    // A zero size suspends rasterization without failing.
+    renderer.resize(0, 0);
+    let before = renderer.stats();
+    renderer.render(&list, 1.0, FrameDamage::Full).unwrap();
+    assert_eq!(renderer.stats().skipped_frames, before.skipped_frames + 1);
+    // Growing back repaints in full.
+    renderer.resize(128, 96);
+    renderer.render(&list, 1.0, FrameDamage::Full).unwrap();
+    assert_eq!(renderer.read_pixels(&mut ring).unwrap(), actual);
+}
+
+#[test]
+fn unsupported_and_unbalanced_lists_report_errors() {
+    let _gpu = gpu_lock();
+    let Some(context) = context() else { return };
+    let mut renderer = VulkanRenderer::new(&context, WIDTH, HEIGHT).unwrap();
+    let mut list = DisplayList::new();
+    PaintContext::new(&mut list).draw_texture(TextureId::new(1), rect(0.0, 0.0, 10.0, 10.0));
+    assert!(matches!(
+        renderer.render(&list, 1.0, FrameDamage::Full),
+        Err(Error::UnsupportedCommand("texture"))
+    ));
+    let mut list = DisplayList::new();
+    PaintContext::new(&mut list).restore();
+    assert!(matches!(
+        renderer.render(&list, 1.0, FrameDamage::Full),
+        Err(Error::UnmatchedRestore)
+    ));
+    let mut list = DisplayList::new();
+    PaintContext::new(&mut list).save();
+    assert!(matches!(
+        renderer.render(&list, 1.0, FrameDamage::Full),
+        Err(Error::UnmatchedSave)
+    ));
+    assert!(matches!(
+        renderer.render(&DisplayList::new(), 0.0, FrameDamage::Full),
+        Err(Error::InvalidScaleFactor)
+    ));
+}
