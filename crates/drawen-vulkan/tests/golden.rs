@@ -9,7 +9,7 @@
 //! Machines without a Vulkan loader or device skip instead of failing.
 
 use drawen_core::{Affine, Color, Point, Rect, Size};
-use drawen_render::{DisplayList, FrameDamage, PaintContext, TextureId};
+use drawen_render::{DisplayList, FrameDamage, PaintContext, RasterImage, TextureId};
 use drawen_software::{PixelBuffer, SoftwareRenderer};
 use drawen_vulkan::{Error, VulkanRenderer};
 use ember::{Context, StagingRing};
@@ -120,6 +120,50 @@ fn small_scene() -> DisplayList {
             Color::rgba8(200, 80, 200, 255),
         );
     });
+    list
+}
+
+/// A 64x48 opaque test image: four colored quadrants with a white diagonal.
+/// Opaque pixels keep blend-space differences out of the comparison, and a 1:1
+/// destination makes the GPU's linear sampler land on exact texel centers, so
+/// the software's nearest sampling agrees pixel-for-pixel.
+#[allow(clippy::cast_possible_wrap)]
+fn test_image() -> RasterImage {
+    let (width, height) = (64u32, 48u32);
+    let mut pixels = vec![0u8; (width * height * 4) as usize];
+    for y in 0..height {
+        for x in 0..width {
+            let quadrant = match (x < width / 2, y < height / 2) {
+                (true, true) => [200u8, 60, 60, 255],
+                (false, true) => [60, 160, 220, 255],
+                (true, false) => [120, 220, 140, 255],
+                (false, false) => [240, 200, 60, 255],
+            };
+            let diagonal = (x as i32 - y as i32).abs() < 3;
+            let color = if diagonal {
+                [250, 250, 250, 255]
+            } else {
+                quadrant
+            };
+            let offset = ((y * width + x) * 4) as usize;
+            pixels[offset..offset + 4].copy_from_slice(&color);
+        }
+    }
+    RasterImage::new(width, height, pixels).unwrap()
+}
+
+/// Background plus the test image drawn 1:1 at `image_x`, with a shape painted
+/// over part of it so shape/image interleaving is exercised.
+fn image_scene(image_x: f32) -> DisplayList {
+    let mut list = DisplayList::new();
+    let mut paint = PaintContext::new(&mut list);
+    paint.fill_rect(rect(0.0, 0.0, 256.0, 192.0), Color::rgba8(24, 28, 36, 255));
+    paint.draw_image(test_image(), rect(image_x, 30.0, 64.0, 48.0));
+    paint.fill_rounded_rect(
+        rect(image_x + 40.0, 60.0, 60.0, 40.0),
+        8.0,
+        Color::rgba8(235, 235, 240, 255),
+    );
     list
 }
 
@@ -398,6 +442,80 @@ fn resize_and_suspend() {
     renderer.resize(128, 96);
     renderer.render(&list, 1.0, FrameDamage::Full).unwrap();
     assert_eq!(renderer.read_pixels(&mut ring).unwrap(), actual);
+}
+
+#[test]
+fn image_matches_software_reference() {
+    let _gpu = gpu_lock();
+    let Some(context) = context() else { return };
+    let mut renderer = VulkanRenderer::new(&context, WIDTH, HEIGHT).unwrap();
+    let mut ring = StagingRing::new(&context).unwrap();
+    let list = image_scene(20.0);
+    renderer.render(&list, 1.0, FrameDamage::Full).unwrap();
+    let actual = renderer.read_pixels(&mut ring).unwrap();
+    let mut reference = PixelBuffer::new(WIDTH, HEIGHT).unwrap();
+    SoftwareRenderer.render(&list, &mut reference).unwrap();
+    assert_parity(&reference, &actual, WIDTH, HEIGHT, "image");
+    // The opaque 64x48 image occupies its exact byte budget in the LRU.
+    assert_eq!(renderer.stats().raster_image_bytes, 64 * 48 * 4);
+}
+
+#[test]
+fn image_damage_repaint_matches_full_render() {
+    let _gpu = gpu_lock();
+    let Some(context) = context() else { return };
+    let mut renderer = VulkanRenderer::new(&context, WIDTH, HEIGHT).unwrap();
+    let mut ring = StagingRing::new(&context).unwrap();
+    let before = image_scene(20.0);
+    renderer.render(&before, 1.0, FrameDamage::Full).unwrap();
+    let retained = renderer.read_pixels(&mut ring).unwrap();
+    let after = image_scene(120.0);
+    // Covers the image's old (20..84) and new (120..184) placement and the
+    // card's old (60..120) and new (160..220) placement.
+    let damage = rect(16.0, 26.0, 208.0, 80.0);
+    renderer
+        .render(&after, 1.0, FrameDamage::Region(damage))
+        .unwrap();
+    let actual = renderer.read_pixels(&mut ring).unwrap();
+    let mut reference = PixelBuffer::new(WIDTH, HEIGHT).unwrap();
+    SoftwareRenderer.render(&after, &mut reference).unwrap();
+    assert_parity(&reference, &actual, WIDTH, HEIGHT, "image damage");
+    for y in 0..HEIGHT as usize {
+        for x in 0..WIDTH as usize {
+            let inside = (16..224).contains(&x) && (26..106).contains(&y);
+            if !inside {
+                let index = (y * WIDTH as usize + x) * 4;
+                assert_eq!(
+                    actual[index..index + 4],
+                    retained[index..index + 4],
+                    "pixel ({x},{y}) outside damage changed"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn image_respects_clip_and_transform() {
+    let _gpu = gpu_lock();
+    let Some(context) = context() else { return };
+    let mut renderer = VulkanRenderer::new(&context, WIDTH, HEIGHT).unwrap();
+    let mut ring = StagingRing::new(&context).unwrap();
+    let mut list = DisplayList::new();
+    let mut paint = PaintContext::new(&mut list);
+    paint.fill_rect(rect(0.0, 0.0, 256.0, 192.0), Color::rgba8(24, 28, 36, 255));
+    paint.with_clip(rect(40.0, 40.0, 32.0, 24.0), |paint| {
+        paint.draw_image(test_image(), rect(20.0, 30.0, 64.0, 48.0));
+    });
+    paint.with_save(|paint| {
+        paint.translate(Point::new(150.0, 100.0));
+        paint.draw_image(test_image(), rect(0.0, 0.0, 64.0, 48.0));
+    });
+    renderer.render(&list, 1.0, FrameDamage::Full).unwrap();
+    let actual = renderer.read_pixels(&mut ring).unwrap();
+    let mut reference = PixelBuffer::new(WIDTH, HEIGHT).unwrap();
+    SoftwareRenderer.render(&list, &mut reference).unwrap();
+    assert_parity(&reference, &actual, WIDTH, HEIGHT, "image clip+transform");
 }
 
 #[test]

@@ -1,15 +1,15 @@
 //! CPU preparation: display list → clip-space vertices and scissored draws.
 //!
-//! This is the shape-only port of drawen-wgpu's `PreparedFrame`. Geometry,
-//! validation, clipping, and damage culling follow the same rules so both
-//! executors rasterize identical pixels. Text, images, and scenes arrive in
-//! later milestones.
+//! This is the port of drawen-wgpu's `PreparedFrame`. Geometry, validation,
+//! clipping, and damage culling follow the same rules so both executors
+//! rasterize identical pixels. Shapes, text, and images interleave in display
+//! list order through [`PreparedOperation`]; scenes arrive in a later milestone.
 
 use std::ops::Range;
 use std::sync::Arc;
 
 use drawen_core::{Affine, Color, Point, Rect};
-use drawen_render::{DisplayCommand, DisplayList};
+use drawen_render::{DisplayCommand, DisplayList, RasterImage};
 
 use crate::error::{Error, Result};
 
@@ -31,6 +31,33 @@ pub(crate) struct ShapeVertex {
 pub(crate) struct ShapeDraw {
     pub vertices: Range<u32>,
     pub scissor: Scissor,
+}
+
+/// One textured-quad vertex, laid out exactly like the wgpu executor's
+/// `TextVertex` (shared by text, images, and external-texture quads).
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+pub(crate) struct QuadVertex {
+    pub position: [f32; 2],
+    pub uv: [f32; 2],
+}
+
+/// A raster image drawn as a textured quad, kept shared so repainting an
+/// unchanged image does not copy its pixels.
+#[derive(Clone)]
+pub(crate) struct PreparedImage {
+    pub image: Arc<RasterImage>,
+    pub vertices: [QuadVertex; 6],
+    pub scissor: Scissor,
+}
+
+/// One paint operation in display-list order. Shapes reference the shape
+/// vertex buffer; images index [`PreparedFrame::images`] and reference the
+/// shared quad vertex buffer.
+#[derive(Clone)]
+pub(crate) enum PreparedOperation {
+    Shape(ShapeDraw),
+    Image(usize),
 }
 
 #[derive(Clone)]
@@ -183,13 +210,15 @@ impl Scissor {
     }
 }
 
-/// Reusable per-frame CPU buffers: vertices, draws, and paint state.
+/// Reusable per-frame CPU buffers: vertices, operations, and paint state.
 pub(crate) struct PreparedFrame {
     width: u32,
     height: u32,
     scale_factor: f32,
     pub shape_vertices: Vec<ShapeVertex>,
-    pub draws: Vec<ShapeDraw>,
+    pub quad_vertices: Vec<QuadVertex>,
+    pub operations: Vec<PreparedOperation>,
+    pub images: Vec<PreparedImage>,
     state: RenderState,
     saved_states: Vec<RenderState>,
 }
@@ -201,7 +230,9 @@ impl PreparedFrame {
             height: 0,
             scale_factor: 1.0,
             shape_vertices: Vec::new(),
-            draws: Vec::new(),
+            quad_vertices: Vec::new(),
+            operations: Vec::new(),
+            images: Vec::new(),
             state: RenderState::default(),
             saved_states: Vec::new(),
         }
@@ -213,7 +244,9 @@ impl PreparedFrame {
         self.height = height;
         self.scale_factor = scale_factor;
         self.shape_vertices.clear();
-        self.draws.clear();
+        self.quad_vertices.clear();
+        self.operations.clear();
+        self.images.clear();
         self.state = RenderState::default();
         self.saved_states.clear();
     }
@@ -283,8 +316,8 @@ impl PreparedFrame {
                 DisplayCommand::DrawText { .. } => {
                     return Err(Error::UnsupportedCommand("text"));
                 }
-                DisplayCommand::DrawImage { .. } => {
-                    return Err(Error::UnsupportedCommand("image"));
+                DisplayCommand::DrawImage { image, destination } => {
+                    self.add_image(Arc::clone(image), *destination)?;
                 }
                 DisplayCommand::DrawTexture { .. } => {
                     return Err(Error::UnsupportedCommand("texture"));
@@ -374,7 +407,48 @@ impl PreparedFrame {
             });
         }
         let end = start.checked_add(6).ok_or(Error::NonFiniteGeometry)?;
-        self.push_draw(start..end, self.scissor());
+        self.push_shape_draw(start..end, self.scissor());
+        Ok(())
+    }
+
+    /// Records a raster image as a textured quad. The quad is built in logical
+    /// coordinates with unit UVs; the image's pixels are uploaded to a GPU
+    /// texture at batch time. Images never merge with neighbouring draws.
+    fn add_image(&mut self, image: Arc<RasterImage>, destination: Rect) -> Result<()> {
+        validate_rect(destination)?;
+        if image.width() == 0
+            || image.height() == 0
+            || destination.size.width() == 0.0
+            || destination.size.height() == 0.0
+        {
+            return Ok(());
+        }
+        let mut vertices = [QuadVertex {
+            position: [0.0; 2],
+            uv: [0.0; 2],
+        }; 6];
+        for (vertex, (x, y, uv)) in vertices.iter_mut().zip([
+            (0.0, 0.0, [0.0, 0.0]),
+            (1.0, 0.0, [1.0, 0.0]),
+            (0.0, 1.0, [0.0, 1.0]),
+            (0.0, 1.0, [0.0, 1.0]),
+            (1.0, 0.0, [1.0, 0.0]),
+            (1.0, 1.0, [1.0, 1.0]),
+        ]) {
+            let point = self.state.transform.transform_point(Point::new(
+                destination.origin.x + x * destination.size.width(),
+                destination.origin.y + y * destination.size.height(),
+            ));
+            vertex.position = self.ndc(point);
+            vertex.uv = uv;
+        }
+        let index = self.images.len();
+        self.images.push(PreparedImage {
+            image,
+            vertices,
+            scissor: self.scissor(),
+        });
+        self.operations.push(PreparedOperation::Image(index));
         Ok(())
     }
 
@@ -413,15 +487,16 @@ impl PreparedFrame {
         Ok(start..end)
     }
 
-    fn push_draw(&mut self, vertices: Range<u32>, scissor: Scissor) {
-        if let Some(previous) = self.draws.last_mut()
+    fn push_shape_draw(&mut self, vertices: Range<u32>, scissor: Scissor) {
+        if let Some(PreparedOperation::Shape(previous)) = self.operations.last_mut()
             && previous.scissor == scissor
             && previous.vertices.end == vertices.start
         {
             previous.vertices.end = vertices.end;
             return;
         }
-        self.draws.push(ShapeDraw { vertices, scissor });
+        self.operations
+            .push(PreparedOperation::Shape(ShapeDraw { vertices, scissor }));
     }
 
     fn ndc(&self, point: Point) -> [f32; 2] {

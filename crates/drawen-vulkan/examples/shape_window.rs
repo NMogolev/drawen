@@ -93,9 +93,9 @@ impl ApplicationHandler for App {
         if self.window.is_some() {
             return;
         }
-        let window = match event_loop.create_window(
-            WindowAttributes::default().with_title("drawen-vulkan — shapes"),
-        ) {
+        let window = match event_loop
+            .create_window(WindowAttributes::default().with_title("drawen-vulkan — shapes"))
+        {
             Ok(window) => Arc::new(window),
             Err(error) => {
                 eprintln!("window creation failed: {error}");

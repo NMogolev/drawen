@@ -7,27 +7,35 @@
 //! retained frame straight into the swapchain image — no blit shader.
 //!
 //! Milestone 3 executes shapes: fills, rounded fills, strokes, shadows,
-//! clips, transforms, and save/restore. Text and images arrive in M4;
-//! external textures and media in M5; `CubeX` stays off the road until it
-//! matures. Unsupported commands return [`Error::UnsupportedCommand`] rather
-//! than rendering something approximate.
+//! clips, transforms, and save/restore. Milestone 4 adds raster images (and
+//! text); external textures and media arrive in M5; `CubeX` stays off the road
+//! until it matures. Unsupported commands return [`Error::UnsupportedCommand`]
+//! rather than rendering something approximate.
 //!
 //! Like ember, the renderer is single-threaded: keep it on the UI thread.
 
 mod error;
+mod image_cache;
 mod pipeline;
 mod prepare;
+
+use std::collections::HashMap;
+use std::sync::Arc;
 
 use ash::vk::{self, Handle};
 use drawen_core::Affine;
 use drawen_render::{DisplayList, FrameDamage};
-use ember::{Buffer, BufferUsage, Context, Memory, StagingRing, Texture, TextureUsage};
+use ember::{
+    AddressMode, Buffer, BufferUsage, Context, Filter, Memory, MipmapMode, SamplerCache,
+    SamplerDesc, StagingRing, Texture, TextureUsage,
+};
 
 pub use ember::PresentStatus;
 pub use error::{Error, Result};
 
+use image_cache::ImageCache;
 use pipeline::Pipelines;
-use prepare::{PreparedFrame, Scissor};
+use prepare::{PreparedFrame, PreparedOperation, QuadVertex, Scissor};
 
 /// A snapshot of renderer activity and buffer occupancy.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -44,6 +52,12 @@ pub struct RendererStats {
     pub last_vertices: usize,
     /// Scissored draws issued by the most recent rasterized frame.
     pub last_draws: usize,
+    /// Live raster-image texture bytes in the LRU cache.
+    pub raster_image_bytes: u64,
+    /// Retired-texture pool bytes awaiting reuse or trimming.
+    pub texture_pool_bytes: u64,
+    /// Bytes held by the single oversized-image slot.
+    pub oversized_image_bytes: u64,
 }
 
 /// The retained offscreen frame: texture, framebuffer, and the two render
@@ -145,7 +159,17 @@ pub struct VulkanRenderer {
     fence: vk::Fence,
     fence_pending: bool,
     vertex_buffer: Option<Buffer>,
+    quad_buffer: Option<Buffer>,
     readback_buffer: Option<Buffer>,
+    upload_ring: Option<StagingRing>,
+    images: ImageCache,
+    // Owns the sampler handles the descriptor sets reference; dropping it would
+    // destroy them. Read again when the text atlas sampler lands.
+    #[allow(dead_code)]
+    samplers: SamplerCache,
+    image_sampler: vk::Sampler,
+    descriptor_pool: vk::DescriptorPool,
+    descriptor_pool_capacity: u32,
     prepared: PreparedFrame,
     retained: bool,
     stats: RendererStats,
@@ -179,6 +203,22 @@ impl VulkanRenderer {
         let buffer = unsafe { device.allocate_command_buffers(&allocate) }?[0];
         // SAFETY: a default unsignaled fence is valid.
         let fence = unsafe { device.create_fence(&vk::FenceCreateInfo::default(), None) }?;
+        // SAFETY: the physical device belongs to this instance.
+        let max_dim = unsafe {
+            context
+                .instance()
+                .get_physical_device_properties(context.physical_device())
+                .limits
+                .max_image_dimension2_d
+        };
+        let images = ImageCache::new(context, max_dim);
+        let mut samplers = SamplerCache::new(context);
+        let image_sampler = samplers.get(SamplerDesc {
+            filter: Filter::Linear,
+            address: AddressMode::ClampToEdge,
+            mipmap: MipmapMode::None,
+        })?;
+        let descriptor_pool = create_descriptor_pool(device, 64)?;
         Ok(Self {
             context: context.clone(),
             pipelines,
@@ -193,7 +233,14 @@ impl VulkanRenderer {
             fence,
             fence_pending: false,
             vertex_buffer: None,
+            quad_buffer: None,
             readback_buffer: None,
+            upload_ring: None,
+            images,
+            samplers,
+            image_sampler,
+            descriptor_pool,
+            descriptor_pool_capacity: 64,
             prepared: PreparedFrame::new(),
             retained: false,
             stats: RendererStats::default(),
@@ -225,6 +272,9 @@ impl VulkanRenderer {
         let mut stats = self.stats;
         stats.vertex_buffer_bytes = self.vertex_buffer.as_ref().map_or(0, Buffer::size);
         stats.readback_buffer_bytes = self.readback_buffer.as_ref().map_or(0, Buffer::size);
+        stats.raster_image_bytes = self.images.bytes();
+        stats.texture_pool_bytes = self.images.pool_bytes();
+        stats.oversized_image_bytes = self.images.oversized_bytes();
         stats
     }
 
@@ -365,9 +415,10 @@ impl VulkanRenderer {
                 FrameDamage::Full => {}
             }
         }
-        // The previous raster must be complete before its vertex buffer and
-        // recorder are reused.
+        // The previous raster must be complete before its vertex buffer,
+        // recorder, and cached textures are reused.
         self.drain()?;
+        self.images.begin_frame();
         self.prepared.reset(self.width, self.height, scale_factor);
         self.prepared
             .record(display_list, region.map(|(rect, _)| rect))?;
@@ -379,10 +430,19 @@ impl VulkanRenderer {
             // Draws intersecting the damage region are still recorded in full;
             // clip them to it so retained pixels outside are never repainted
             // (a translucent shape would otherwise composite twice).
-            for draw in &mut self.prepared.draws {
-                draw.scissor = draw.scissor.intersect(damage);
+            for operation in &mut self.prepared.operations {
+                match operation {
+                    PreparedOperation::Shape(draw) => {
+                        draw.scissor = draw.scissor.intersect(damage);
+                    }
+                    PreparedOperation::Image(index) => {
+                        let image = &mut self.prepared.images[*index];
+                        image.scissor = image.scissor.intersect(damage);
+                    }
+                }
             }
         }
+        // Upload shape vertices.
         let vertex_count = self.prepared.shape_vertices.len();
         self.ensure_vertex_buffer(vertex_count * core::mem::size_of::<prepare::ShapeVertex>())?;
         let bytes = bytemuck::cast_slice(&self.prepared.shape_vertices);
@@ -392,9 +452,60 @@ impl VulkanRenderer {
                 .expect("vertex buffer was just ensured")
                 .write(0, bytes)?;
         }
+        // Ensure every drawn image has a GPU texture, then assemble the shared
+        // quad vertex buffer and one descriptor set per distinct image.
+        let mut set_by_key: HashMap<usize, vk::DescriptorSet> = HashMap::new();
+        if !self.prepared.images.is_empty() {
+            if self.upload_ring.is_none() {
+                self.upload_ring = Some(StagingRing::new(&self.context)?);
+            }
+            let ring = self
+                .upload_ring
+                .as_mut()
+                .expect("upload ring was just ensured");
+            let mut views: Vec<(usize, vk::ImageView)> = Vec::new();
+            for image in &self.prepared.images {
+                let key = Arc::as_ptr(&image.image) as usize;
+                if set_by_key.contains_key(&key) || views.iter().any(|(k, _)| *k == key) {
+                    continue;
+                }
+                if let Some(view) = self.images.texture_for(&image.image, ring)? {
+                    views.push((key, view));
+                }
+            }
+            self.prepared.quad_vertices.clear();
+            for image in &self.prepared.images {
+                self.prepared
+                    .quad_vertices
+                    .extend_from_slice(&image.vertices);
+            }
+            let quad_bytes = self.prepared.quad_vertices.len() * core::mem::size_of::<QuadVertex>();
+            self.ensure_quad_buffer(quad_bytes)?;
+            if quad_bytes != 0 {
+                self.quad_buffer
+                    .as_mut()
+                    .expect("quad buffer was just ensured")
+                    .write(0, bytemuck::cast_slice(&self.prepared.quad_vertices))?;
+            }
+            self.prepare_descriptor_pool(u32::try_from(views.len()).unwrap_or(u32::MAX))?;
+            let sets = allocate_descriptor_sets(
+                self.context.device(),
+                self.descriptor_pool,
+                self.pipelines.descriptor_set_layout,
+                views.len(),
+            )?;
+            for ((key, view), set) in views.iter().zip(sets.iter()) {
+                write_descriptor_set(self.context.device(), *set, *view, self.image_sampler);
+                set_by_key.insert(*key, *set);
+            }
+        }
         let device = self.context.device();
         let vertex_buffer = self
             .vertex_buffer
+            .as_ref()
+            .map_or(vk::Buffer::null(), Buffer::handle);
+        let quad_buffer = self
+            .quad_buffer
             .as_ref()
             .map_or(vk::Buffer::null(), Buffer::handle);
         // SAFETY: the fence wait above made the recorder idle; every handle
@@ -444,11 +555,9 @@ impl VulkanRenderer {
                 },
             };
             device.cmd_set_scissor(self.buffer, 0, &[full_scissor]);
-            if !vertex_buffer.is_null() {
-                let bindings = [vertex_buffer];
-                let offsets = [0u64];
-                device.cmd_bind_vertex_buffers(self.buffer, 0, &bindings, &offsets);
-            }
+            let mut current_pipeline = vk::Pipeline::null();
+            let mut current_buffer = vk::Buffer::null();
+            let mut current_set = vk::DescriptorSet::null();
             if let (Some(range), Some((_, scissor))) = (clear_range, region) {
                 // Reset the damaged region to transparency before repainting
                 // it, so translucent content composites over a clean
@@ -458,26 +567,84 @@ impl VulkanRenderer {
                     vk::PipelineBindPoint::GRAPHICS,
                     self.pipelines.clear,
                 );
+                current_pipeline = self.pipelines.clear;
+                let bindings = [vertex_buffer];
+                let offsets = [0u64];
+                device.cmd_bind_vertex_buffers(self.buffer, 0, &bindings, &offsets);
+                current_buffer = vertex_buffer;
                 device.cmd_set_scissor(self.buffer, 0, &[scissor_rect(scissor)]);
                 device.cmd_draw(self.buffer, range.end - range.start, 1, range.start, 0);
             }
-            device.cmd_bind_pipeline(
-                self.buffer,
-                vk::PipelineBindPoint::GRAPHICS,
-                self.pipelines.shape,
-            );
-            for draw in &self.prepared.draws {
-                if draw.scissor.is_empty() {
-                    continue;
+            for operation in &self.prepared.operations {
+                match operation {
+                    PreparedOperation::Shape(draw) => {
+                        if draw.scissor.is_empty() {
+                            continue;
+                        }
+                        if current_pipeline != self.pipelines.shape {
+                            device.cmd_bind_pipeline(
+                                self.buffer,
+                                vk::PipelineBindPoint::GRAPHICS,
+                                self.pipelines.shape,
+                            );
+                            current_pipeline = self.pipelines.shape;
+                        }
+                        if current_buffer != vertex_buffer {
+                            let bindings = [vertex_buffer];
+                            let offsets = [0u64];
+                            device.cmd_bind_vertex_buffers(self.buffer, 0, &bindings, &offsets);
+                            current_buffer = vertex_buffer;
+                        }
+                        device.cmd_set_scissor(self.buffer, 0, &[scissor_rect(draw.scissor)]);
+                        device.cmd_draw(
+                            self.buffer,
+                            draw.vertices.end - draw.vertices.start,
+                            1,
+                            draw.vertices.start,
+                            0,
+                        );
+                    }
+                    PreparedOperation::Image(index) => {
+                        let image = &self.prepared.images[*index];
+                        if image.scissor.is_empty() {
+                            continue;
+                        }
+                        let key = Arc::as_ptr(&image.image) as usize;
+                        let Some(&set) = set_by_key.get(&key) else {
+                            // Exceeds the device texture limit; nothing to draw.
+                            continue;
+                        };
+                        if current_pipeline != self.pipelines.quad {
+                            device.cmd_bind_pipeline(
+                                self.buffer,
+                                vk::PipelineBindPoint::GRAPHICS,
+                                self.pipelines.quad,
+                            );
+                            current_pipeline = self.pipelines.quad;
+                        }
+                        if current_buffer != quad_buffer {
+                            let bindings = [quad_buffer];
+                            let offsets = [0u64];
+                            device.cmd_bind_vertex_buffers(self.buffer, 0, &bindings, &offsets);
+                            current_buffer = quad_buffer;
+                        }
+                        if current_set != set {
+                            let sets = [set];
+                            device.cmd_bind_descriptor_sets(
+                                self.buffer,
+                                vk::PipelineBindPoint::GRAPHICS,
+                                self.pipelines.quad_layout,
+                                0,
+                                &sets,
+                                &[],
+                            );
+                            current_set = set;
+                        }
+                        device.cmd_set_scissor(self.buffer, 0, &[scissor_rect(image.scissor)]);
+                        let start = u32::try_from(index * 6).unwrap_or(u32::MAX);
+                        device.cmd_draw(self.buffer, 6, 1, start, 0);
+                    }
                 }
-                device.cmd_set_scissor(self.buffer, 0, &[scissor_rect(draw.scissor)]);
-                device.cmd_draw(
-                    self.buffer,
-                    draw.vertices.end - draw.vertices.start,
-                    1,
-                    draw.vertices.start,
-                    0,
-                );
             }
             device.cmd_end_render_pass(self.buffer);
             device.end_command_buffer(self.buffer)?;
@@ -488,8 +655,9 @@ impl VulkanRenderer {
         self.fence_pending = true;
         self.retained = true;
         self.stats.rasterized_frames += 1;
-        self.stats.last_vertices = self.prepared.shape_vertices.len();
-        self.stats.last_draws = self.prepared.draws.len();
+        self.stats.last_vertices =
+            self.prepared.shape_vertices.len() + self.prepared.quad_vertices.len();
+        self.stats.last_draws = self.prepared.operations.len();
         Ok(())
     }
 
@@ -720,6 +888,50 @@ impl VulkanRenderer {
         Ok(())
     }
 
+    /// Grows the persistent textured-quad vertex buffer to hold `bytes`,
+    /// doubling capacity so a steady UI never reallocates.
+    fn ensure_quad_buffer(&mut self, bytes: usize) -> Result<()> {
+        if bytes == 0 {
+            return Ok(());
+        }
+        let needed = bytes as u64;
+        let previous = self.quad_buffer.as_ref().map_or(0, Buffer::size);
+        if previous >= needed {
+            return Ok(());
+        }
+        let buffer = Buffer::new(
+            &self.context,
+            needed.max(previous * 2),
+            BufferUsage::VERTEX,
+            Memory::Upload,
+        )?;
+        self.quad_buffer = Some(buffer);
+        Ok(())
+    }
+
+    /// Resets the descriptor pool for a new frame, growing it first if the frame
+    /// needs more sets than it holds. The previous frame was drained, so freeing
+    /// its sets is safe.
+    fn prepare_descriptor_pool(&mut self, needed: u32) -> Result<()> {
+        let device = self.context.device();
+        if needed > self.descriptor_pool_capacity {
+            // SAFETY: the previous frame was drained; no set is in flight.
+            unsafe { device.destroy_descriptor_pool(self.descriptor_pool, None) };
+            let capacity = needed.max(64);
+            self.descriptor_pool = create_descriptor_pool(device, capacity)?;
+            self.descriptor_pool_capacity = capacity;
+        } else {
+            // SAFETY: the pool belongs to this device and its sets are idle.
+            unsafe {
+                device.reset_descriptor_pool(
+                    self.descriptor_pool,
+                    vk::DescriptorPoolResetFlags::empty(),
+                )?;
+            }
+        }
+        Ok(())
+    }
+
     /// Waits for the previous raster submit, if any.
     fn drain(&mut self) -> Result<()> {
         if self.fence_pending {
@@ -745,6 +957,9 @@ impl Drop for VulkanRenderer {
             let _ = device.device_wait_idle();
             if !self.fence.is_null() {
                 device.destroy_fence(self.fence, None);
+            }
+            if !self.descriptor_pool.is_null() {
+                device.destroy_descriptor_pool(self.descriptor_pool, None);
             }
             if !self.pool.is_null() {
                 device.destroy_command_pool(self.pool, None);
@@ -843,6 +1058,71 @@ fn scissor_rect(scissor: Scissor) -> vk::Rect2D {
             height: scissor.height,
         },
     }
+}
+
+/// Creates a descriptor pool sized for `max_sets` textured-quad sets.
+fn create_descriptor_pool(device: &ash::Device, max_sets: u32) -> Result<vk::DescriptorPool> {
+    // Each set holds one sampled image and one sampler.
+    let pool_sizes = [
+        vk::DescriptorPoolSize::default()
+            .ty(vk::DescriptorType::SAMPLED_IMAGE)
+            .descriptor_count(max_sets),
+        vk::DescriptorPoolSize::default()
+            .ty(vk::DescriptorType::SAMPLER)
+            .descriptor_count(max_sets),
+    ];
+    let info = vk::DescriptorPoolCreateInfo::default()
+        .max_sets(max_sets)
+        .pool_sizes(&pool_sizes);
+    // SAFETY: the pool sizes slice is valid for the duration of the call.
+    Ok(unsafe { device.create_descriptor_pool(&info, None) }?)
+}
+
+/// Allocates `count` descriptor sets from the pool, one per distinct texture.
+fn allocate_descriptor_sets(
+    device: &ash::Device,
+    pool: vk::DescriptorPool,
+    layout: vk::DescriptorSetLayout,
+    count: usize,
+) -> Result<Vec<vk::DescriptorSet>> {
+    if count == 0 {
+        return Ok(Vec::new());
+    }
+    let layouts = vec![layout; count];
+    let info = vk::DescriptorSetAllocateInfo::default()
+        .descriptor_pool(pool)
+        .set_layouts(&layouts);
+    // SAFETY: the pool was reset or recreated for this frame and holds enough
+    // sets; the layouts slice is valid for the duration of the call.
+    Ok(unsafe { device.allocate_descriptor_sets(&info) }?)
+}
+
+/// Points a descriptor set at a shader-readable texture and a sampler.
+fn write_descriptor_set(
+    device: &ash::Device,
+    set: vk::DescriptorSet,
+    view: vk::ImageView,
+    sampler: vk::Sampler,
+) {
+    let image_info = [vk::DescriptorImageInfo::default()
+        .image_view(view)
+        .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)];
+    let sampler_info = [vk::DescriptorImageInfo::default().sampler(sampler)];
+    let writes = [
+        vk::WriteDescriptorSet::default()
+            .dst_set(set)
+            .dst_binding(0)
+            .descriptor_type(vk::DescriptorType::SAMPLED_IMAGE)
+            .image_info(&image_info),
+        vk::WriteDescriptorSet::default()
+            .dst_set(set)
+            .dst_binding(1)
+            .descriptor_type(vk::DescriptorType::SAMPLER)
+            .image_info(&sampler_info),
+    ];
+    // SAFETY: the set was allocated this frame; the view and sampler belong to
+    // this device and outlive the frame's draws.
+    unsafe { device.update_descriptor_sets(&writes, &[]) };
 }
 
 /// Records one image layout transition for a single-mip, single-layer image.

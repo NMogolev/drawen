@@ -1,94 +1,149 @@
-//! Raw Vulkan pipeline objects for the shape SDF shader.
+//! Raw Vulkan pipeline objects for the shape SDF and textured-quad shaders.
 //!
 //! Ember deliberately has no pipeline builder: the executor records its own
 //! few pipelines through the documented raw escape hatches, keeping the lean
-//! crate lean. The SPIR-V blob is precompiled from `shaders/shape.wgsl` (see
-//! the `compile_shaders` example) and embedded at build time.
+//! crate lean. The SPIR-V blobs are precompiled from `shaders/*.wgsl` (see the
+//! `compile_shaders` example) and embedded at build time.
 
 use ash::vk;
 
 use crate::error::{Error, Result};
-use crate::prepare::ShapeVertex;
+use crate::prepare::{QuadVertex, ShapeVertex};
 use ember::Context;
 
 /// The embedded shape shader, compiled with naga's Vulkan coordinate adjust.
 const SHAPE_SPIRV: &[u8] = include_bytes!("../shaders/shape.spv");
+/// The embedded textured-quad shader, shared by text and raster images.
+const QUAD_SPIRV: &[u8] = include_bytes!("../shaders/quad.spv");
 
-/// The two shape pipelines: premultiplied source-over paint, and an unblended
-/// variant that resets damaged regions to transparency.
+/// The executor's pipelines: premultiplied source-over shape paint, an unblended
+/// shape variant that resets damaged regions, and a textured-quad pipeline for
+/// text and images. Also owns the shared texture+sampler descriptor set layout.
 pub(crate) struct Pipelines {
     context: Context,
-    module: vk::ShaderModule,
-    layout: vk::PipelineLayout,
+    shape_module: vk::ShaderModule,
+    shape_layout: vk::PipelineLayout,
     pub shape: vk::Pipeline,
     pub clear: vk::Pipeline,
+    quad_module: vk::ShaderModule,
+    pub descriptor_set_layout: vk::DescriptorSetLayout,
+    pub quad_layout: vk::PipelineLayout,
+    pub quad: vk::Pipeline,
 }
 
 impl Pipelines {
-    /// Creates both pipelines against a compatible render pass.
+    /// Creates every pipeline against a compatible render pass.
     ///
     /// # Errors
     ///
-    /// Returns an error when the shader module, layout, or a pipeline cannot
-    /// be created.
+    /// Returns an error when a shader module, layout, or pipeline cannot be
+    /// created.
     pub fn new(context: &Context, render_pass: vk::RenderPass) -> Result<Self> {
         let device = context.device();
-        let words: Vec<u32>;
-        let code: &[u32] = if SHAPE_SPIRV.as_ptr().align_offset(4) == 0 {
-            // SAFETY: the blob is a whole number of 32-bit words (the compiler
-            // wrote it) and the pointer is 4-byte aligned, checked above.
-            #[allow(clippy::cast_ptr_alignment)]
-            unsafe {
-                core::slice::from_raw_parts(
-                    SHAPE_SPIRV.as_ptr().cast::<u32>(),
-                    SHAPE_SPIRV.len() / 4,
-                )
-            }
-        } else {
-            words = SHAPE_SPIRV
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .map(|word| u32::from_ne_bytes(*word))
-                .collect();
-            &words
-        };
-        let module_info = vk::ShaderModuleCreateInfo::default().code(code);
-        // SAFETY: the code slice is valid for the duration of the call.
-        let module = unsafe { device.create_shader_module(&module_info, None) }?;
+        let shape_words = shader_words(SHAPE_SPIRV);
+        let shape_module = create_module(device, &shape_words)?;
         // SAFETY: an empty layout is valid for a shader with no descriptors.
-        let layout = unsafe {
+        let shape_layout = unsafe {
             device.create_pipeline_layout(&vk::PipelineLayoutCreateInfo::default(), None)
         }?;
-        let shape = match create_pipeline(device, module, layout, render_pass, true) {
-            Ok(pipeline) => pipeline,
+        let shape =
+            match create_shape_pipeline(device, shape_module, shape_layout, render_pass, true) {
+                Ok(pipeline) => pipeline,
+                Err(error) => {
+                    // SAFETY: the layout and module are idle.
+                    unsafe {
+                        device.destroy_pipeline_layout(shape_layout, None);
+                        device.destroy_shader_module(shape_module, None);
+                    }
+                    return Err(error);
+                }
+            };
+        let clear =
+            match create_shape_pipeline(device, shape_module, shape_layout, render_pass, false) {
+                Ok(pipeline) => pipeline,
+                Err(error) => {
+                    // SAFETY: every object below is idle.
+                    unsafe {
+                        device.destroy_pipeline(shape, None);
+                        device.destroy_pipeline_layout(shape_layout, None);
+                        device.destroy_shader_module(shape_module, None);
+                    }
+                    return Err(error);
+                }
+            };
+
+        let quad_words = shader_words(QUAD_SPIRV);
+        let quad_module = match create_module(device, &quad_words) {
+            Ok(module) => module,
             Err(error) => {
-                // SAFETY: the layout and module are idle.
+                // SAFETY: the shape objects are idle.
                 unsafe {
-                    device.destroy_pipeline_layout(layout, None);
-                    device.destroy_shader_module(module, None);
+                    device.destroy_pipeline(clear, None);
+                    device.destroy_pipeline(shape, None);
+                    device.destroy_pipeline_layout(shape_layout, None);
+                    device.destroy_shader_module(shape_module, None);
                 }
                 return Err(error);
             }
         };
-        let clear = match create_pipeline(device, module, layout, render_pass, false) {
+        let descriptor_set_layout = match create_descriptor_set_layout(device) {
+            Ok(layout) => layout,
+            Err(error) => {
+                // SAFETY: the shape objects and quad module are idle.
+                unsafe {
+                    device.destroy_shader_module(quad_module, None);
+                    device.destroy_pipeline(clear, None);
+                    device.destroy_pipeline(shape, None);
+                    device.destroy_pipeline_layout(shape_layout, None);
+                    device.destroy_shader_module(shape_module, None);
+                }
+                return Err(error);
+            }
+        };
+        let set_layouts = [descriptor_set_layout];
+        let quad_layout_info = vk::PipelineLayoutCreateInfo::default().set_layouts(&set_layouts);
+        // SAFETY: the set layout is alive for the call.
+        let quad_layout = match unsafe { device.create_pipeline_layout(&quad_layout_info, None) } {
+            Ok(layout) => layout,
+            Err(error) => {
+                // SAFETY: every object below is idle.
+                unsafe {
+                    device.destroy_descriptor_set_layout(descriptor_set_layout, None);
+                    device.destroy_shader_module(quad_module, None);
+                    device.destroy_pipeline(clear, None);
+                    device.destroy_pipeline(shape, None);
+                    device.destroy_pipeline_layout(shape_layout, None);
+                    device.destroy_shader_module(shape_module, None);
+                }
+                return Err(error.into());
+            }
+        };
+        let quad = match create_quad_pipeline(device, quad_module, quad_layout, render_pass) {
             Ok(pipeline) => pipeline,
             Err(error) => {
                 // SAFETY: every object below is idle.
                 unsafe {
+                    device.destroy_pipeline_layout(quad_layout, None);
+                    device.destroy_descriptor_set_layout(descriptor_set_layout, None);
+                    device.destroy_shader_module(quad_module, None);
+                    device.destroy_pipeline(clear, None);
                     device.destroy_pipeline(shape, None);
-                    device.destroy_pipeline_layout(layout, None);
-                    device.destroy_shader_module(module, None);
+                    device.destroy_pipeline_layout(shape_layout, None);
+                    device.destroy_shader_module(shape_module, None);
                 }
                 return Err(error);
             }
         };
         Ok(Self {
             context: context.clone(),
-            module,
-            layout,
+            shape_module,
+            shape_layout,
             shape,
             clear,
+            quad_module,
+            descriptor_set_layout,
+            quad_layout,
+            quad,
         })
     }
 }
@@ -99,34 +154,62 @@ impl Drop for Pipelines {
         // in-flight work before dropping its pipelines.
         unsafe {
             let device = self.context.device();
+            device.destroy_pipeline(self.quad, None);
+            device.destroy_pipeline_layout(self.quad_layout, None);
+            device.destroy_descriptor_set_layout(self.descriptor_set_layout, None);
+            device.destroy_shader_module(self.quad_module, None);
             device.destroy_pipeline(self.shape, None);
             device.destroy_pipeline(self.clear, None);
-            device.destroy_pipeline_layout(self.layout, None);
-            device.destroy_shader_module(self.module, None);
+            device.destroy_pipeline_layout(self.shape_layout, None);
+            device.destroy_shader_module(self.shape_module, None);
         }
     }
 }
 
+/// Reinterprets a SPIR-V blob as 32-bit words. The compiler emits a whole number
+/// of words; copying avoids any alignment assumption about the embedded bytes.
+fn shader_words(blob: &[u8]) -> Vec<u32> {
+    blob.as_chunks::<4>()
+        .0
+        .iter()
+        .map(|word| u32::from_ne_bytes(*word))
+        .collect()
+}
+
+fn create_module(device: &ash::Device, code: &[u32]) -> Result<vk::ShaderModule> {
+    let info = vk::ShaderModuleCreateInfo::default().code(code);
+    // SAFETY: the code slice is valid for the duration of the call.
+    Ok(unsafe { device.create_shader_module(&info, None) }?)
+}
+
+/// One fragment-only descriptor set: a sampled texture at binding 0 and a
+/// sampler at binding 1, matching the wgpu texture bind group layout.
+fn create_descriptor_set_layout(device: &ash::Device) -> Result<vk::DescriptorSetLayout> {
+    let bindings = [
+        vk::DescriptorSetLayoutBinding::default()
+            .binding(0)
+            .descriptor_type(vk::DescriptorType::SAMPLED_IMAGE)
+            .descriptor_count(1)
+            .stage_flags(vk::ShaderStageFlags::FRAGMENT),
+        vk::DescriptorSetLayoutBinding::default()
+            .binding(1)
+            .descriptor_type(vk::DescriptorType::SAMPLER)
+            .descriptor_count(1)
+            .stage_flags(vk::ShaderStageFlags::FRAGMENT),
+    ];
+    let info = vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings);
+    // SAFETY: the bindings slice is valid for the duration of the call.
+    Ok(unsafe { device.create_descriptor_set_layout(&info, None) }?)
+}
+
 /// Builds one graphics pipeline for the shape shader.
-fn create_pipeline(
+fn create_shape_pipeline(
     device: &ash::Device,
     module: vk::ShaderModule,
     layout: vk::PipelineLayout,
     render_pass: vk::RenderPass,
     blend: bool,
 ) -> Result<vk::Pipeline> {
-    let vertex_entry = c"vertex";
-    let fragment_entry = c"fragment";
-    let stages = [
-        vk::PipelineShaderStageCreateInfo::default()
-            .stage(vk::ShaderStageFlags::VERTEX)
-            .module(module)
-            .name(vertex_entry),
-        vk::PipelineShaderStageCreateInfo::default()
-            .stage(vk::ShaderStageFlags::FRAGMENT)
-            .module(module)
-            .name(fragment_entry),
-    ];
     let binding = vk::VertexInputBindingDescription::default()
         .binding(0)
         .stride(u32::try_from(core::mem::size_of::<ShapeVertex>()).unwrap_or(u32::MAX))
@@ -168,10 +251,79 @@ fn create_pipeline(
             core::mem::offset_of!(ShapeVertex, blur),
         ),
     ];
-    let bindings = [binding];
+    create_pipeline(
+        device,
+        module,
+        layout,
+        render_pass,
+        blend,
+        &binding,
+        &attributes,
+    )
+}
+
+/// Builds the textured-quad pipeline (text and images).
+fn create_quad_pipeline(
+    device: &ash::Device,
+    module: vk::ShaderModule,
+    layout: vk::PipelineLayout,
+    render_pass: vk::RenderPass,
+) -> Result<vk::Pipeline> {
+    let binding = vk::VertexInputBindingDescription::default()
+        .binding(0)
+        .stride(u32::try_from(core::mem::size_of::<QuadVertex>()).unwrap_or(u32::MAX))
+        .input_rate(vk::VertexInputRate::VERTEX);
+    let attributes = [
+        attribute(
+            0,
+            vk::Format::R32G32_SFLOAT,
+            core::mem::offset_of!(QuadVertex, position),
+        ),
+        attribute(
+            1,
+            vk::Format::R32G32_SFLOAT,
+            core::mem::offset_of!(QuadVertex, uv),
+        ),
+    ];
+    create_pipeline(
+        device,
+        module,
+        layout,
+        render_pass,
+        true,
+        &binding,
+        &attributes,
+    )
+}
+
+/// Shared graphics-pipeline state: triangle list, no culling, dynamic viewport
+/// and scissor, and premultiplied source-over blending into the sRGB target.
+#[allow(clippy::too_many_arguments)]
+fn create_pipeline(
+    device: &ash::Device,
+    module: vk::ShaderModule,
+    layout: vk::PipelineLayout,
+    render_pass: vk::RenderPass,
+    blend: bool,
+    binding: &vk::VertexInputBindingDescription,
+    attributes: &[vk::VertexInputAttributeDescription],
+) -> Result<vk::Pipeline> {
+    let vertex_entry = c"vertex";
+    let fragment_entry = c"fragment";
+    let stages = [
+        vk::PipelineShaderStageCreateInfo::default()
+            .stage(vk::ShaderStageFlags::VERTEX)
+            .module(module)
+            .name(vertex_entry),
+        vk::PipelineShaderStageCreateInfo::default()
+            .stage(vk::ShaderStageFlags::FRAGMENT)
+            .module(module)
+            .name(fragment_entry),
+    ];
+    let bindings = [*binding];
     let vertex_input = vk::PipelineVertexInputStateCreateInfo::default()
         .vertex_binding_descriptions(&bindings)
-        .vertex_attribute_descriptions(&attributes);
+        .vertex_attribute_descriptions(attributes);
     let input_assembly = vk::PipelineInputAssemblyStateCreateInfo::default()
         .topology(vk::PrimitiveTopology::TRIANGLE_LIST);
     // Viewport and scissor are set per draw; nothing is baked into the
