@@ -16,7 +16,7 @@ workspace = true
 # `media` from its own default feature set so applications keep Video available.
 default = []
 # Enables CubeXView, the software 3D scene surface.
-cubex = ["dep:cubex"]
+cubex = ["dep:cubex", "drawen-render/cubex"]
 # Enables Video, AnimatedImage, PaleoSession, and the shared media contracts,
 # linking the Paleo player with its pure-Rust H.264, HEVC, VP9, and AV1
 # backends, plus the GIF decoder.

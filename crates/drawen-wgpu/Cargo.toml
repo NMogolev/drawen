@@ -11,10 +11,14 @@ readme.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Rasterizes `DrawScene` commands with the depth-tested 3D pipeline.
+cubex = ["dep:cubex", "drawen-render/cubex"]
+
 [dependencies]
 bytemuck = { version = "1.25.2", features = ["derive"] }
 pollster = "0.4.0"
-cubex = { version = "0.4", path = "../cubex" }
+cubex = { version = "0.4", path = "../cubex", optional = true }
 drawen-core = { version = "0.4", path = "../drawen-core" }
 drawen-render = { version = "0.4", path = "../drawen-render" }
 wgpu = "30.0.2"

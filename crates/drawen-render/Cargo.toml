@@ -11,9 +11,15 @@ readme.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Enables the `DrawScene` display command and its CubeX scene payload. Backends
+# that execute scenes enable this through their own `cubex` feature, so a
+# headless build without 3D content never links the scene engine.
+cubex = ["dep:cubex"]
+
 [dependencies]
 ab_glyph = "0.2"
-cubex = { version = "0.4", path = "../cubex" }
+cubex = { version = "0.4", path = "../cubex", optional = true }
 fontdue = "0.9.3"
 fontdb = { version = "0.24", default-features = false, features = ["std", "fs", "memmap"] }
 harfrust = "0.12"

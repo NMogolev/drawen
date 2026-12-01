@@ -11,7 +11,11 @@ readme.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Executes `DrawScene` commands with the deterministic CPU CubeX rasterizer.
+cubex = ["dep:cubex", "drawen-render/cubex"]
+
 [dependencies]
-cubex = { version = "0.4", path = "../cubex" }
+cubex = { version = "0.4", path = "../cubex", optional = true }
 drawen-core = { version = "0.4", path = "../drawen-core" }
 drawen-render = { version = "0.4", path = "../drawen-render" }

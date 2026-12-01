@@ -238,6 +238,7 @@ impl SoftwareRenderer {
                 DisplayCommand::DrawTexture { .. } => {
                     return Err(RenderError::UnsupportedExternalTexture);
                 }
+                #[cfg(feature = "cubex")]
                 DisplayCommand::DrawScene {
                     scene,
                     camera,
@@ -245,6 +246,12 @@ impl SoftwareRenderer {
                 } => {
                     Self::draw_scene(target, scene, *camera, *destination, &state, scale_factor)?;
                 }
+                // drawen-render may carry the scene variant while this build
+                // opted out of cubex; the wildcard keeps the executor
+                // exhaustive in every feature combination.
+                #[cfg(not(feature = "cubex"))]
+                #[allow(unreachable_patterns, clippy::match_wildcard_for_single_variants)]
+                _ => return Err(RenderError::UnsupportedScene),
             }
         }
 
@@ -517,6 +524,7 @@ impl SoftwareRenderer {
     ///
     /// The scene is rasterized at the destination's physical pixel size so the
     /// fallback matches the GPU backend's resolution.
+    #[cfg(feature = "cubex")]
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     fn draw_scene(
         target: &mut PixelBuffer,
@@ -666,7 +674,11 @@ pub enum RenderError {
     /// cannot sample.
     UnsupportedExternalTexture,
     /// A `CubeX` scene could not be allocated at the requested pixel size.
+    #[cfg(feature = "cubex")]
     SceneTooLarge,
+    /// The display list contained a 3D scene, but this build was compiled
+    /// without the `cubex` feature.
+    UnsupportedScene,
 }
 
 impl fmt::Display for RenderError {
@@ -681,7 +693,9 @@ impl fmt::Display for RenderError {
             Self::UnsupportedExternalTexture => {
                 "software renderer cannot sample GPU external textures"
             }
+            #[cfg(feature = "cubex")]
             Self::SceneTooLarge => "software renderer could not allocate the 3D scene frame",
+            Self::UnsupportedScene => "software renderer was built without cubex scene support",
         })
     }
 }
@@ -2409,6 +2423,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "cubex")]
     fn renders_a_cubex_scene_through_the_software_fallback() {
         let mut scene =
             cubex::Scene::new().with_background(cubex::Color::from_srgb8(10, 20, 30, 255));

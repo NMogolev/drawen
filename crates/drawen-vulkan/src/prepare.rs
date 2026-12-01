@@ -364,9 +364,16 @@ impl PreparedFrame {
                 } => {
                     self.add_texture(*texture, *destination)?;
                 }
+                #[cfg(feature = "cubex")]
                 DisplayCommand::DrawScene { .. } => {
                     return Err(Error::UnsupportedCommand("scene"));
                 }
+                // Without the `cubex` feature the scene variant may still exist
+                // in drawen-render (another crate enabled it); the wildcard
+                // keeps this executor exhaustive in every feature combination.
+                #[cfg(not(feature = "cubex"))]
+                #[allow(unreachable_patterns, clippy::match_wildcard_for_single_variants)]
+                _ => return Err(Error::UnsupportedCommand("scene")),
             }
         }
         if !self.saved_states.is_empty() {

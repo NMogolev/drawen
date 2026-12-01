@@ -263,6 +263,7 @@ impl<'a> PaintContext<'a> {
     /// The GPU renderer rasterizes the scene with a 3D pipeline. The software
     /// renderer renders the same scene on the CPU, so headless tests and the
     /// deterministic backend keep working without a GPU.
+    #[cfg(feature = "cubex")]
     pub fn draw_scene(
         &mut self,
         scene: impl Into<Arc<cubex::Scene>>,
@@ -364,6 +365,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "cubex")]
     fn records_scene_draws_with_a_shared_scene() {
         let rect = Rect::new(Point::new(1.0, 2.0), size(3.0, 4.0));
         let scene = std::sync::Arc::new(cubex::Scene::new());

@@ -50,10 +50,15 @@ const TEXT_BITMAP_CACHE_BYTES: usize = 16 * 1024 * 1024;
 // CubeX scenes keep their own mesh buffers and render targets. Meshes are
 // shared across frames by `Arc` identity, and the target pool reuses
 // destination-sized color and depth textures instead of allocating per frame.
+#[cfg(feature = "cubex")]
 const SCENE_MESH_CACHE_BYTES: usize = 64 * 1024 * 1024;
+#[cfg(feature = "cubex")]
 const SCENE_TARGET_BUDGET_BYTES: usize = 64 * 1024 * 1024;
+#[cfg(feature = "cubex")]
 const SCENE_MAX_LIGHTS: usize = 8;
+#[cfg(feature = "cubex")]
 const SCENE_TARGET_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+#[cfg(feature = "cubex")]
 const SCENE_DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
 const SHAPE_SHADER: &str = r"
@@ -292,6 +297,7 @@ fn fragment(input: VertexOutput) -> @location(0) vec4<f32> {
 // Rasterizes a CubeX scene into an offscreen sRGB target. The camera matrix is
 // shared by every instance; per-instance model and normal matrices and the
 // material arrive through a read-only storage buffer indexed by instance.
+#[cfg(feature = "cubex")]
 const SCENE_SHADER: &str = r"
 const MAX_LIGHTS: u32 = 8u;
 
@@ -386,6 +392,7 @@ fn fragment(input: VertexOutput, @builtin(front_facing) front_facing: bool) -> @
 // Composites the linear, straight-alpha scene target into the retained frame.
 // The target uses an sRGB format, so `textureSample` already returns linear
 // values; only premultiplication is needed.
+#[cfg(feature = "cubex")]
 const SCENE_COMPOSITE_SHADER: &str = r"
 struct VertexInput {
     @location(0) position: vec2<f32>,
@@ -485,7 +492,11 @@ pub enum GpuRendererError {
     /// Text for a frame does not fit in the largest supported glyph atlas.
     TextAtlasFull,
     /// A `CubeX` scene exceeded an addressable GPU resource limit.
+    #[cfg(feature = "cubex")]
     SceneTooLarge,
+    /// The display list contained a 3D scene, but this build was compiled
+    /// without the `cubex` feature.
+    UnsupportedScene,
 }
 
 impl fmt::Display for GpuRendererError {
@@ -500,7 +511,9 @@ impl fmt::Display for GpuRendererError {
             Self::TextAtlasFull => {
                 "text for this frame exceeds the maximum 2048 by 2048 glyph atlas"
             }
+            #[cfg(feature = "cubex")]
             Self::SceneTooLarge => "CubeX scene exceeds an addressable GPU resource limit",
+            Self::UnsupportedScene => "GPU renderer was built without cubex scene support",
         })
     }
 }
@@ -557,10 +570,13 @@ pub struct GpuCacheStats {
     /// Placements evicted to make room for new text.
     pub text_atlas_evictions: u64,
     /// Number of `CubeX` meshes currently cached as GPU buffers.
+    #[cfg(feature = "cubex")]
     pub scene_mesh_entries: usize,
     /// GPU bytes retained by the `CubeX` mesh cache.
+    #[cfg(feature = "cubex")]
     pub scene_mesh_bytes: usize,
     /// GPU bytes held by the `CubeX` render target pool.
+    #[cfg(feature = "cubex")]
     pub scene_target_bytes: usize,
 }
 
@@ -574,15 +590,25 @@ pub struct GpuRenderer {
     text_pipeline: wgpu::RenderPipeline,
     image_pipeline: wgpu::RenderPipeline,
     texture_pipeline: wgpu::RenderPipeline,
+    #[cfg(feature = "cubex")]
     scene_pipeline: wgpu::RenderPipeline,
+    #[cfg(feature = "cubex")]
     scene_composite_pipeline: wgpu::RenderPipeline,
+    #[cfg(feature = "cubex")]
     scene_bind_group_layout: wgpu::BindGroupLayout,
+    #[cfg(feature = "cubex")]
     scene_sampler: wgpu::Sampler,
+    #[cfg(feature = "cubex")]
     scene_targets: SceneTargetPool,
+    #[cfg(feature = "cubex")]
     scene_meshes: SceneMeshCache,
+    #[cfg(feature = "cubex")]
     scene_globals_buffer: Option<VertexUpload>,
+    #[cfg(feature = "cubex")]
     scene_instances_buffer: Option<VertexUpload>,
+    #[cfg(feature = "cubex")]
     scene_bind_group: Option<wgpu::BindGroup>,
+    #[cfg(feature = "cubex")]
     scene_globals_stride: u32,
     texture_bind_group_layout: wgpu::BindGroupLayout,
     text_atlas_texture: wgpu::Texture,
@@ -609,6 +635,7 @@ pub struct GpuRenderer {
     text_vertex_buffer: Option<VertexUpload>,
     image_vertex_buffer: Option<VertexUpload>,
     texture_vertex_buffer: Option<VertexUpload>,
+    #[cfg(feature = "cubex")]
     scene_vertex_buffer: Option<VertexUpload>,
     damage_clear_buffer: Option<VertexUpload>,
     // Persistent recording buffers for the frame being rasterized. Taking the
@@ -718,21 +745,26 @@ impl GpuRenderer {
             config.format,
             &texture_bind_group_layout,
         );
+        #[cfg(feature = "cubex")]
         let scene_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Drawen CubeX scene shader"),
             source: wgpu::ShaderSource::Wgsl(SCENE_SHADER.into()),
         });
+        #[cfg(feature = "cubex")]
         let scene_composite_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Drawen CubeX composite shader"),
             source: wgpu::ShaderSource::Wgsl(SCENE_COMPOSITE_SHADER.into()),
         });
+        #[cfg(feature = "cubex")]
         let scene_bind_group_layout = create_scene_bind_group_layout(&device);
+        #[cfg(feature = "cubex")]
         let scene_pipeline = create_scene_pipeline(
             &device,
             &scene_shader,
             &scene_bind_group_layout,
             SCENE_TARGET_FORMAT,
         );
+        #[cfg(feature = "cubex")]
         let scene_composite_pipeline = create_textured_pipeline(
             &device,
             &scene_composite_shader,
@@ -740,12 +772,14 @@ impl GpuRenderer {
             &texture_bind_group_layout,
             "CubeX scene",
         );
+        #[cfg(feature = "cubex")]
         let scene_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("Drawen CubeX scene sampler"),
             mag_filter: wgpu::FilterMode::Nearest,
             min_filter: wgpu::FilterMode::Nearest,
             ..Default::default()
         });
+        #[cfg(feature = "cubex")]
         let scene_globals_stride = align_up(
             u32::try_from(core::mem::size_of::<SceneGlobals>()).unwrap_or(u32::MAX),
             device.limits().min_uniform_buffer_offset_alignment,
@@ -772,15 +806,25 @@ impl GpuRenderer {
             text_pipeline,
             image_pipeline,
             texture_pipeline,
+            #[cfg(feature = "cubex")]
             scene_pipeline,
+            #[cfg(feature = "cubex")]
             scene_composite_pipeline,
+            #[cfg(feature = "cubex")]
             scene_bind_group_layout,
+            #[cfg(feature = "cubex")]
             scene_sampler,
+            #[cfg(feature = "cubex")]
             scene_targets: SceneTargetPool::new(SCENE_TARGET_BUDGET_BYTES),
+            #[cfg(feature = "cubex")]
             scene_meshes: SceneMeshCache::new(SCENE_MESH_CACHE_BYTES),
+            #[cfg(feature = "cubex")]
             scene_globals_buffer: None,
+            #[cfg(feature = "cubex")]
             scene_instances_buffer: None,
+            #[cfg(feature = "cubex")]
             scene_bind_group: None,
+            #[cfg(feature = "cubex")]
             scene_globals_stride,
             texture_bind_group_layout,
             text_atlas_texture,
@@ -799,6 +843,7 @@ impl GpuRenderer {
             text_vertex_buffer: None,
             image_vertex_buffer: None,
             texture_vertex_buffer: None,
+            #[cfg(feature = "cubex")]
             scene_vertex_buffer: None,
             damage_clear_buffer: None,
             prepared: PreparedFrame::default(),
@@ -922,8 +967,11 @@ impl GpuRenderer {
             text_atlas_uploads: self.text_atlas.uploads,
             text_atlas_hits: self.text_atlas.hits,
             text_atlas_evictions: self.text_atlas.evictions,
+            #[cfg(feature = "cubex")]
             scene_mesh_entries: self.scene_meshes.entries.len(),
+            #[cfg(feature = "cubex")]
             scene_mesh_bytes: self.scene_meshes.bytes,
+            #[cfg(feature = "cubex")]
             scene_target_bytes: self.scene_targets.bytes,
         }
     }
@@ -1107,6 +1155,7 @@ impl GpuRenderer {
                 &prepared.texture_vertices,
             );
         }
+        #[cfg(feature = "cubex")]
         if !prepared.scene_vertices.is_empty() {
             upload_vertices(
                 &self.device,
@@ -1133,6 +1182,7 @@ impl GpuRenderer {
         // Scenes are rasterized into their own targets first; the paint pass
         // below only composites the finished targets, so the 3D pipeline never
         // interrupts the ordered 2D operation stream.
+        #[cfg(feature = "cubex")]
         if let Err(error) = self.encode_scenes(&mut prepared, &mut encoder) {
             self.prepared = prepared;
             return Err(error);
@@ -1153,6 +1203,7 @@ impl GpuRenderer {
             .texture_vertex_buffer
             .as_ref()
             .map(|upload| &upload.buffer);
+        #[cfg(feature = "cubex")]
         let scene_buffer = self
             .scene_vertex_buffer
             .as_ref()
@@ -1293,6 +1344,7 @@ impl GpuRenderer {
                         set_scissor(&mut pass, &mut current_scissor, draw.scissor);
                         pass.draw(draw.vertices.clone(), 0..1);
                     }
+                    #[cfg(feature = "cubex")]
                     PreparedOperation::Scene(index) => {
                         let scene = &prepared.scenes[*index];
                         let target = &self.scene_targets.targets[scene.target];
@@ -1330,6 +1382,7 @@ impl GpuRenderer {
     /// never nests render passes. Per-scene globals and the shared instance
     /// list are uploaded once per frame; meshes come from the identity cache.
     #[allow(clippy::too_many_lines)]
+    #[cfg(feature = "cubex")]
     fn encode_scenes(
         &mut self,
         prepared: &mut PreparedFrame,
@@ -1466,6 +1519,7 @@ impl GpuRenderer {
         Ok(())
     }
 
+    #[cfg(feature = "cubex")]
     fn create_scene_bind_group(&self) -> wgpu::BindGroup {
         let globals = self
             .scene_globals_buffer
@@ -2005,6 +2059,7 @@ enum PreparedOperation {
     Text(usize),
     Image(usize),
     Texture(usize),
+    #[cfg(feature = "cubex")]
     Scene(usize),
 }
 
@@ -2014,6 +2069,7 @@ enum PaintPipeline {
     Text,
     Image,
     Texture,
+    #[cfg(feature = "cubex")]
     Scene,
 }
 
@@ -2023,6 +2079,7 @@ enum BindGroupId {
     // `Arc<RasterImage>` pointer, matching `ImageBatch::keys`.
     Image(usize),
     Texture(TextureId),
+    #[cfg(feature = "cubex")]
     Scene(usize),
 }
 
@@ -2032,6 +2089,7 @@ enum VertexBuffer {
     Text,
     Image,
     ExternalTexture,
+    #[cfg(feature = "cubex")]
     Scene,
 }
 
@@ -2618,6 +2676,7 @@ struct ImageBatch {
 
 /// One `CubeX` scene recorded for the frame, with the state the scene pre-pass
 /// fills in before the main paint pass composites it.
+#[cfg(feature = "cubex")]
 struct PreparedScene {
     scene: Arc<cubex::Scene>,
     camera: cubex::Camera,
@@ -2631,6 +2690,7 @@ struct PreparedScene {
 }
 
 /// One mesh draw inside a scene, with GPU buffers cloned from the mesh cache.
+#[cfg(feature = "cubex")]
 struct SceneDraw {
     vertex_buffer: wgpu::Buffer,
     index_buffer: wgpu::Buffer,
@@ -2640,6 +2700,7 @@ struct SceneDraw {
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
+#[cfg(feature = "cubex")]
 struct SceneVertex {
     position: [f32; 3],
     normal: [f32; 3],
@@ -2647,6 +2708,7 @@ struct SceneVertex {
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
+#[cfg(feature = "cubex")]
 struct SceneGlobals {
     view_projection: [[f32; 4]; 4],
     ambient: [f32; 4],
@@ -2656,6 +2718,7 @@ struct SceneGlobals {
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
+#[cfg(feature = "cubex")]
 struct SceneInstance {
     model: [[f32; 4]; 4],
     normal_x: [f32; 4],
@@ -2666,12 +2729,14 @@ struct SceneInstance {
 }
 
 #[derive(Clone)]
+#[cfg(feature = "cubex")]
 struct SceneMeshHandle {
     vertex_buffer: wgpu::Buffer,
     index_buffer: wgpu::Buffer,
     index_count: u32,
 }
 
+#[cfg(feature = "cubex")]
 struct CachedSceneMesh {
     // Keeping the Arc alive prevents allocator address reuse from associating a
     // different mesh with this entry's GPU buffers.
@@ -2681,6 +2746,7 @@ struct CachedSceneMesh {
     last_used: u64,
 }
 
+#[cfg(feature = "cubex")]
 struct SceneMeshCache {
     entries: HashMap<usize, CachedSceneMesh>,
     recency: BTreeSet<(u64, usize)>,
@@ -2689,6 +2755,7 @@ struct SceneMeshCache {
     next_access: u64,
 }
 
+#[cfg(feature = "cubex")]
 impl SceneMeshCache {
     fn new(budget: usize) -> Self {
         Self {
@@ -2792,6 +2859,7 @@ impl SceneMeshCache {
     }
 }
 
+#[cfg(feature = "cubex")]
 struct SceneTarget {
     _texture: wgpu::Texture,
     view: wgpu::TextureView,
@@ -2809,6 +2877,7 @@ struct SceneTarget {
 ///
 /// Each target owns a color texture and a depth texture. Targets are matched by
 /// exact size and are only recycled once a frame no longer references them.
+#[cfg(feature = "cubex")]
 struct SceneTargetPool {
     targets: Vec<SceneTarget>,
     bytes: usize,
@@ -2816,6 +2885,7 @@ struct SceneTargetPool {
     next_access: u64,
 }
 
+#[cfg(feature = "cubex")]
 impl SceneTargetPool {
     const fn new(budget: usize) -> Self {
         Self {
@@ -2881,6 +2951,7 @@ impl SceneTargetPool {
     }
 }
 
+#[cfg(feature = "cubex")]
 fn create_scene_target(
     device: &wgpu::Device,
     sampler: &wgpu::Sampler,
@@ -2957,8 +3028,11 @@ struct PreparedFrame {
     images: Vec<PreparedImage>,
     texture_vertices: Vec<TextVertex>,
     textures: Vec<PreparedTexture>,
+    #[cfg(feature = "cubex")]
     scene_vertices: Vec<TextVertex>,
+    #[cfg(feature = "cubex")]
     scenes: Vec<PreparedScene>,
+    #[cfg(feature = "cubex")]
     scene_draws: Vec<SceneDraw>,
     operations: Vec<PreparedOperation>,
     state: RenderState,
@@ -2997,8 +3071,11 @@ impl PreparedFrame {
             images: Vec::new(),
             texture_vertices: Vec::new(),
             textures: Vec::new(),
+            #[cfg(feature = "cubex")]
             scene_vertices: Vec::new(),
+            #[cfg(feature = "cubex")]
             scenes: Vec::new(),
+            #[cfg(feature = "cubex")]
             scene_draws: Vec::new(),
             operations: Vec::new(),
             state: RenderState::default(),
@@ -3021,8 +3098,11 @@ impl PreparedFrame {
         self.images.clear();
         self.texture_vertices.clear();
         self.textures.clear();
+        #[cfg(feature = "cubex")]
         self.scene_vertices.clear();
+        #[cfg(feature = "cubex")]
         self.scenes.clear();
+        #[cfg(feature = "cubex")]
         self.scene_draws.clear();
         self.operations.clear();
         self.state = RenderState::default();
@@ -3113,6 +3193,7 @@ impl PreparedFrame {
                 } => {
                     self.add_texture(*texture, *destination)?;
                 }
+                #[cfg(feature = "cubex")]
                 DisplayCommand::DrawScene {
                     scene,
                     camera,
@@ -3120,6 +3201,12 @@ impl PreparedFrame {
                 } => {
                     self.add_scene(Arc::clone(scene), *camera, *destination)?;
                 }
+                // drawen-render may carry the scene variant while this build
+                // opted out of cubex; the wildcard keeps the executor
+                // exhaustive in every feature combination.
+                #[cfg(not(feature = "cubex"))]
+                #[allow(unreachable_patterns, clippy::match_wildcard_for_single_variants)]
+                _ => return Err(GpuRendererError::UnsupportedScene),
             }
         }
         self.saved_states
@@ -3411,6 +3498,7 @@ impl PreparedFrame {
         Ok(())
     }
 
+    #[cfg(feature = "cubex")]
     fn add_scene(
         &mut self,
         scene: Arc<cubex::Scene>,
@@ -3611,6 +3699,7 @@ fn restrict_to_damage(
                 let draw = &mut prepared.textures[*index];
                 draw.scissor = draw.scissor.intersect(damage);
             }
+            #[cfg(feature = "cubex")]
             PreparedOperation::Scene(index) => {
                 let draw = &mut prepared.scenes[*index];
                 draw.scissor = draw.scissor.intersect(damage);
@@ -3740,6 +3829,7 @@ fn create_blit_pipeline(
     })
 }
 
+#[cfg(feature = "cubex")]
 fn create_scene_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("Drawen CubeX scene bind group layout"),
@@ -3770,6 +3860,7 @@ fn create_scene_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayou
     })
 }
 
+#[cfg(feature = "cubex")]
 fn create_scene_pipeline(
     device: &wgpu::Device,
     shader: &wgpu::ShaderModule,
@@ -4018,6 +4109,7 @@ fn vertex_buffer_capacity(needed: usize) -> usize {
 ///
 /// Returns whether the buffer was reallocated, so callers can rebuild any bind
 /// group that references it.
+#[cfg(feature = "cubex")]
 fn upload_bytes(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
@@ -4045,6 +4137,7 @@ fn upload_bytes(
     needs_growth
 }
 
+#[cfg(feature = "cubex")]
 fn scene_globals(
     scene: &cubex::Scene,
     camera: cubex::Camera,
@@ -4071,6 +4164,7 @@ fn scene_globals(
     }
 }
 
+#[cfg(feature = "cubex")]
 fn mat4_columns(matrix: cubex::Mat4) -> [[f32; 4]; 4] {
     core::array::from_fn(|index| {
         let column = matrix.col(index);
@@ -4078,10 +4172,12 @@ fn mat4_columns(matrix: cubex::Mat4) -> [[f32; 4]; 4] {
     })
 }
 
+#[cfg(feature = "cubex")]
 fn vec3_column(vector: cubex::Vec3) -> [f32; 4] {
     [vector.x, vector.y, vector.z, 0.0]
 }
 
+#[cfg(feature = "cubex")]
 fn align_up(value: u32, alignment: u32) -> u32 {
     if alignment == 0 {
         return value;
@@ -4293,6 +4389,7 @@ fn u32_to_f32(value: u32) -> f32 {
 mod tests {
     use std::sync::Arc;
 
+    #[cfg(feature = "cubex")]
     use cubex::{
         Camera, Color as CubeColor, DirectionalLight, Material, Scene, Transform, Vec3, primitives,
     };
@@ -4796,6 +4893,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "cubex")]
     fn records_a_scene_draw_with_destination_vertices() {
         let mut scene = Scene::new();
         scene.add(
@@ -4832,6 +4930,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "cubex")]
     fn restricts_scene_scissors_to_the_damage_region() {
         let destination = Rect::new(Point::ZERO, Size::new(40.0, 40.0).expect("valid size"));
         let mut list = DisplayList::new();
@@ -4995,6 +5094,7 @@ mod tests {
     /// result back. The test skips itself when no adapter is available, so
     /// headless CI without a GPU still passes.
     #[test]
+    #[cfg(feature = "cubex")]
     #[allow(clippy::too_many_lines, clippy::used_underscore_binding)]
     fn headless_scene_pipeline_renders_lit_geometry() {
         let instance = wgpu::Instance::default();

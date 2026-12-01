@@ -27,7 +27,7 @@ pub struct DisplayListStats {
     pub images: usize,
     /// Number of [`DisplayCommand::DrawTexture`] operations.
     pub textures: usize,
-    /// Number of [`DisplayCommand::DrawScene`] operations.
+    /// Number of 3D scene (`DrawScene`) operations.
     pub scenes: usize,
     /// Number of clipping regions pushed.
     pub clips: usize,
@@ -288,6 +288,7 @@ fn count_command(stats: &mut DisplayListStats, command: &DisplayCommand) {
         DisplayCommand::DrawText { .. } => stats.text_runs += 1,
         DisplayCommand::DrawImage { .. } => stats.images += 1,
         DisplayCommand::DrawTexture { .. } => stats.textures += 1,
+        #[cfg(feature = "cubex")]
         DisplayCommand::DrawScene { .. } => stats.scenes += 1,
         DisplayCommand::PushClip { .. } => stats.clips += 1,
         DisplayCommand::Save
@@ -323,8 +324,9 @@ fn command_bounds(command: &DisplayCommand) -> Option<Rect> {
         }
         | DisplayCommand::DrawTexture {
             destination: rect, ..
-        }
-        | DisplayCommand::DrawScene {
+        } => Some(*rect),
+        #[cfg(feature = "cubex")]
+        DisplayCommand::DrawScene {
             destination: rect, ..
         } => Some(*rect),
         DisplayCommand::StrokeRect { rect, width, .. }
@@ -456,6 +458,7 @@ pub enum DisplayCommand {
     ///
     /// The scene is shared with the caller, so animating a camera or repainting
     /// an unchanged scene never copies mesh data.
+    #[cfg(feature = "cubex")]
     DrawScene {
         /// Scene to render, shared with the caller.
         scene: Arc<cubex::Scene>,
@@ -495,9 +498,11 @@ impl DisplayCommand {
                 let margin = layout.size().height() * 0.5 + SHAPE_CULL_MARGIN;
                 (Rect::new(*origin, layout.size()), margin)
             }
-            Self::DrawImage { destination, .. }
-            | Self::DrawTexture { destination, .. }
-            | Self::DrawScene { destination, .. } => (*destination, SHAPE_CULL_MARGIN),
+            Self::DrawImage { destination, .. } | Self::DrawTexture { destination, .. } => {
+                (*destination, SHAPE_CULL_MARGIN)
+            }
+            #[cfg(feature = "cubex")]
+            Self::DrawScene { destination, .. } => (*destination, SHAPE_CULL_MARGIN),
             Self::Save
             | Self::Restore
             | Self::Transform { .. }

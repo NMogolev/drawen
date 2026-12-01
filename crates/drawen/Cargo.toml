@@ -28,8 +28,16 @@ gpu-vulkan = ["dep:drawen-vulkan"]
 # Enables Servo browser surfaces and `drawen::browser`. Requires the GPU
 # renderer because browser frames are composited through `wgpu`.
 browser = ["dep:drawen-browser", "gpu"]
-# Enables CubeXView and the `drawen::cubex` module.
-cubex = ["dep:cubex", "drawen-widgets/cubex"]
+# Enables CubeXView and the `drawen::cubex` module, plus scene support in every
+# renderer the build already includes. The weak (`?/`) forwards keep `cubex`
+# from pulling the optional GPU renderers on its own.
+cubex = [
+    "dep:cubex",
+    "drawen-widgets/cubex",
+    "drawen-software/cubex",
+    "drawen-wgpu?/cubex",
+    "drawen-vulkan?/cubex",
+]
 # Enables Video, AnimatedImage, PaleoSession, and the shared media contracts.
 media = ["drawen-widgets/media"]
 # Enables audio-mastered Paleo playback through the cpal output backend.

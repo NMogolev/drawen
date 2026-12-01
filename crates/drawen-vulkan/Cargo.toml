@@ -16,6 +16,11 @@ unsafe_code = "allow"
 all = { level = "warn", priority = -1 }
 pedantic = { level = "warn", priority = -1 }
 
+[features]
+# Mirrors drawen-render's `DrawScene` command so the executor stays exhaustive;
+# ember reports the command as unsupported, it never links the scene engine.
+cubex = ["drawen-render/cubex"]
+
 [dependencies]
 # Same pinned ash as ember so handles interoperate without conversion.
 ash = "=0.38.0"
