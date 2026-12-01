@@ -9,16 +9,23 @@
 //! synchronization, suballocated resources, and staged uploads. Raw Vulkan
 //! handles are available through documented escape hatches
 //! ([`Context::instance`], [`Context::device`], [`Frame::commands`],
-//! [`Buffer::handle`]) for code that needs to record its own commands.
+//! [`Buffer::handle`], [`Texture::handle`]) for code that needs to record its
+//! own commands.
 
 mod buffer;
 mod context;
 mod error;
+mod pipeline;
+mod sampler;
 mod staging;
 mod swapchain;
+mod texture;
 
 pub use buffer::{Buffer, BufferUsage, Memory};
 pub use context::{Context, ContextBuilder};
 pub use error::{Error, Result};
+pub use pipeline::{PipelineCache, ShaderModule};
+pub use sampler::{AddressMode, Filter, MipmapMode, SamplerCache, SamplerDesc, SamplerStats};
 pub use staging::{Staged, StagingRing, StagingStats};
 pub use swapchain::{Frame, PresentStatus, Swapchain};
+pub use texture::{Format, Texture, TextureUsage};
