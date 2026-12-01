@@ -8,8 +8,10 @@ in the headings because the version itself must stay valid semver; see
 
 ### Ember and the Vulkan renderer
 
-- Added `ember`, a lean Vulkan-only layer published on its own experimental
-  0.1 line rather than the Drawen family version: instance and device
+- Added `ember` (published as `drawen-ember` because the `ember` name is taken
+  on crates.io; the import name stays `ember`), a lean Vulkan-only layer on
+  its own experimental 0.1 line rather than the Drawen family version:
+  instance and device
   selection, a swapchain with two frames in flight, a lazily created
   suballocator, host-visible buffers, a fenced staging ring, texture
   upload/readback with content-preserving sub-region uploads, a budgeted LRU
@@ -189,7 +191,8 @@ in the headings because the version itself must stay valid semver; see
 ### Packaging
 
 - Two new crates join the published set: `drawen-vulkan` at the family
-  version and `ember` on its own experimental 0.1 line.
+  version and `drawen-ember` (import name `ember`) on its own experimental
+  0.1 line.
 - The facade and the winit adapter gain the opt-in `gpu-vulkan` feature;
   `cubex` becomes optional across the render chain while staying a facade
   default.
@@ -198,7 +201,7 @@ in the headings because the version itself must stay valid semver; see
 
 Verified with `cargo semver-checks check-release --baseline-rev v0.4.0
 --all-features --release-type patch` against every crate published in 0.4.0
-(`drawen-vulkan` and `ember` are first published in 0.5.0 and have no
+(`drawen-vulkan` and `drawen-ember` are first published in 0.5.0 and have no
 baseline):
 
 - `drawen-render`: `DisplayCommand` gained the `DrawScene` variant

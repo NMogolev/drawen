@@ -1,8 +1,10 @@
 [package]
-name = "ember"
+name = "drawen-ember"
 description = "Lean Vulkan context, swapchain, and frame lifecycle for Rust"
 # Ember starts its own experimental 0.x line: it is a young alternative to wgpu,
-# not a mature member of the Drawen 0.4 family yet.
+# not a mature member of the Drawen 0.5 family yet. The `ember` name is taken on
+# crates.io by an unrelated project, so the package publishes as `drawen-ember`
+# while the library keeps the `ember` import name.
 version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
@@ -11,6 +13,9 @@ repository.workspace = true
 readme.workspace = true
 keywords = ["vulkan", "graphics", "gpu", "rendering"]
 categories = ["rendering", "graphics"]
+
+[lib]
+name = "ember"
 
 [lints.rust]
 missing_docs = "warn"

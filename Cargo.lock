@@ -894,6 +894,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "drawen-ember"
+version = "0.1.0"
+dependencies = [
+ "ash",
+ "gpu-allocator",
+ "raw-window-handle",
+ "winit",
+]
+
+[[package]]
 name = "drawen-platform"
 version = "0.5.0"
 dependencies = [
@@ -1008,9 +1018,9 @@ dependencies = [
  "ash",
  "bytemuck",
  "drawen-core",
+ "drawen-ember",
  "drawen-render",
  "drawen-software",
- "ember",
  "naga",
  "raw-window-handle",
  "winit",
@@ -1048,16 +1058,6 @@ version = "0.5.0"
 dependencies = [
  "serde",
  "serde_json",
-]
-
-[[package]]
-name = "ember"
-version = "0.1.0"
-dependencies = [
- "ash",
- "gpu-allocator",
- "raw-window-handle",
- "winit",
 ]
 
 [[package]]

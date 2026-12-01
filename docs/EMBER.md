@@ -11,6 +11,10 @@ browser-grade validation; it trades those guarantees for a much smaller
 footprint. Styling is unaffected: in Drawen, DSS, widgets, and the display list
 stay exactly as they are — ember only replaces the execution layer.
 
+The crate publishes as `drawen-ember` — the `ember` package name is taken on
+crates.io by an unrelated project — and keeps the `ember` library import name,
+so `use ember::...` and `drawen::vulkan::ember` are unchanged.
+
 ## Positioning
 
 | wgpu | ember |

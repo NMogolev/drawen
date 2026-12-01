@@ -232,7 +232,7 @@ remain available for headless tests, custom backends, and smaller binaries.
 | [`drawen-agent`](https://crates.io/crates/drawen-agent) | Graphics-free observation and control of the UI for LLM agents |
 | [`drawen-wgpu`](https://crates.io/crates/drawen-wgpu) | GPU display-list renderer |
 | [`drawen-vulkan`](https://crates.io/crates/drawen-vulkan) | Experimental Vulkan display-list renderer built on ember |
-| [`ember`](https://crates.io/crates/ember) | Lean experimental Vulkan context, swapchain, and frame lifecycle |
+| [`drawen-ember`](https://crates.io/crates/drawen-ember) | Lean experimental Vulkan context, swapchain, and frame lifecycle; imports as `ember` |
 | [`cubex`](https://crates.io/crates/cubex) | Pure-Rust 3D math, meshes, cameras, and deterministic software rasterizer |
 | [`drawen-platform`](https://crates.io/crates/drawen-platform) | Platform-independent window and event contracts |
 | [`drawen-platform-winit`](https://crates.io/crates/drawen-platform-winit) | Native `winit` window adapter |

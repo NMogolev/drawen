@@ -11,9 +11,10 @@ version = "0.5.0"
 Every crate inherits it with `version.workspace = true`, and internal path
 dependencies use a caret requirement (`version = "0.5", path = "../drawen-core"`)
 so a patch release does not require editing twenty manifests. The one exception
-is `ember`: it starts its own experimental 0.x line (`version = "0.1.0"`) and
-does not follow the Drawen family version. `drawen-vulkan` depends on it with
-`version = "0.1"`.
+is `drawen-ember` (library import name `ember`; the `ember` package name is
+taken on crates.io by an unrelated project): it starts its own experimental
+0.x line (`version = "0.1.0"`) and does not follow the Drawen family version.
+`drawen-vulkan` depends on it with `version = "0.1"`.
 
 ## Why not calendar versioning
 
@@ -125,9 +126,9 @@ local machine.
    tag of the release being superseded. If no baseline tag exists yet (a crate
    first published in this release, such as `drawen-signals` and `cubex` in
    0.4.0 or `drawen-vulkan` in 0.5.0), skip the check for that crate or use
-   `--baseline-root` against an unpacked previous release instead. `ember`
-   follows its own 0.x line: check it against its own previous release, not
-   against the Drawen family tags.
+   `--baseline-root` against an unpacked previous release instead.
+   `drawen-ember` follows its own 0.x line: check it against its own previous
+   release, not against the Drawen family tags.
 
    When the release bumps the minor position under `0.x`, the tool treats the
    bump as incompatible and skips every lint (`260 skip`), because breaking
@@ -147,14 +148,14 @@ local machine.
    ```
 
 9. Publish in dependency order (core and render first, the facade last).
-   `ember` is published on its own 0.1 line and must reach the index before
-   `drawen-vulkan`, which depends on it:
+   `drawen-ember` is published on its own 0.1 line and must reach the index
+   before `drawen-vulkan`, which depends on it:
 
    ```text
    cargo publish -p drawen-core
    cargo publish -p drawen-render
    ...
-   cargo publish -p ember
+   cargo publish -p drawen-ember
    cargo publish -p drawen-vulkan
    ...
    cargo publish -p drawen
