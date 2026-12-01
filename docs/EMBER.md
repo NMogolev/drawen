@@ -69,6 +69,17 @@ Audit of `drawen-wgpu` (the reference executor) before writing ember:
   (M6 comparison). The headless `frame_benchmark` intentionally excludes GPU
   rasterization.
 
+Measured M6 pair on one tree (same application code, `ember_minimal_window`
+is a copy of `minimal_window` switched to `GpuBackend::Ember`):
+
+| binary | debug | release |
+| --- | --- | --- |
+| `minimal_window.exe` (wgpu) | 21,855,232 | 9,956,352 |
+| `ember_minimal_window.exe` (ember-only build) | 7,433,728 | 3,164,672 |
+
+The ember column is built with `--no-default-features --features gpu-vulkan`,
+so wgpu is not in its dependency graph at all.
+
 ## Roadmap
 
 - **M0 — audit and baseline.** This document. Done.
@@ -119,8 +130,8 @@ Audit of `drawen-wgpu` (the reference executor) before writing ember:
   a `vulkan` module. `ember_style_showcase` is a copy of `style_showcase` with
   the CubeX and Servo pages removed (12 pages), running the same styling,
   widgets, and display lists through ember — the end-to-end styling test.
-  Remaining: disk pipeline cache, best-effort device-loss recovery, and
-  before/after benchmarks.
+  The disk pipeline cache, best-effort device-loss recovery, and the
+  before/after benchmarks below are done. Done.
 
 CubeX stays off the road until it matures; its backend-neutral `DrawScene`
 contract is the natural entry point when ember is ready for meshes and depth.
@@ -133,6 +144,16 @@ surface-facing calls of `GpuRenderer` (`new` from window handles, `resize`,
 `render_with_damage`). It depends only on `raw-window-handle` traits, so it
 stays winit-free. Zero-sized windows suspend rasterization and report
 `PresentStatus::Skipped`, matching the wgpu executor's throttling.
+
+The retained target is created **in the swapchain's format**, so the first
+present is a plain copy. Surfaces do not all prefer the same format (this
+Windows stand's surface offers `R8G8B8A8_SRGB` first while the headless
+default prefers `B8G8R8A8_SRGB`); a mismatch used to retarget mid-present and
+show one cleared black frame, which an idle application never repainted. If
+the surface format ever changes later, `present` rebuilds the target and
+returns `PresentStatus::OutOfDate` without showing anything — the caller
+repaints in full and presents again, exactly as it does for an out-of-date
+swapchain.
 
 `drawen-platform-winit` selects the executor per window:
 
@@ -164,7 +185,8 @@ for default builds.
   and fences recycle, and oversized uploads use a dedicated staging buffer
   freed on completion.
 - The sampler cache holds at most 64 entries (LRU eviction); the pipeline
-  cache serializes to bytes for later disk persistence.
+  cache serializes to bytes and re-seeds from them (`from_data`), which
+  `WindowRenderer` persists to disk (M6).
 - `StagingStats` and `SamplerStats` expose occupancy, hits/misses, evictions,
   wraps, and stalls so budgets can be tuned from measurements.
 
@@ -256,11 +278,88 @@ linear-light blend computed in the test with the same piecewise sRGB curve
 once and match the reference; scaled solid-color frames keep exact interiors,
 so eviction and pool reuse are exercised without sampler disagreement.
 
+### Disk pipeline cache (M6)
+
+`ember::PipelineCache::from_data` seeds a cache from a blob serialized by
+`PipelineCache::data`; the driver validates the header (vendor, device,
+driver version, cache UUID) and rejects foreign data with
+`VK_ERROR_INVALID_PIPELINE_CACHE_DATA`. `VulkanRenderer::with_cache_data`
+treats any rejection as a cache miss and falls back to an empty cache, and
+`VulkanRenderer::pipeline_cache_data` serializes the complete blob — all
+pipelines are created up front, so it is ready as soon as the renderer exists.
+
+`WindowRenderer` persists it when a path is configured, explicitly through
+`with_pipeline_cache_path` or via the `EMBER_PIPELINE_CACHE` environment
+variable (the same opt-in pattern as `EMBER_VALIDATION`). The blob is loaded
+at creation and written back once the pipelines exist, atomically: a
+pid-suffixed temporary file is renamed over the destination, so a crash never
+leaves a half-written cache. Both directions are best-effort — a missing,
+unreadable, or foreign-driver blob falls back to an empty cache, and a failed
+write never fails the renderer. A driver update invalidates the blob by
+design; the next run simply recompiles and rewrites it.
+
+### Device-loss recovery (M6)
+
+`ember::Error::is_device_lost` and `drawen_vulkan::Error::is_device_lost`
+classify `VK_ERROR_DEVICE_LOST`. When a window render reports it,
+`WindowRenderer` rebuilds the context, swapchain, and renderer once against
+the same window (the raw handles are stored at creation) and repaints the
+frame in full; `device_recoveries()` counts the rebuilds. The old objects drop
+safely on a dead device: fence waits fail immediately and are ignored, and
+destroy calls are no-ops per the Vulkan spec. External texture registrations
+do not survive — their views belonged to the dead device — so producers must
+re-register before drawing them again. One recovery is attempted per call; if
+the rebuilt frame also fails, the error propagates to the caller.
+
+### Benchmarks (M6)
+
+Stand: Windows, AMD Radeon RX 9060 XT, release builds. Window numbers are
+medians of three cold starts of the identical minimal application (window
+found by title, memory sampled after four idle seconds); frame numbers come
+from `cargo run --release -p drawen-vulkan --example frame_benchmark`, which
+mirrors the software `frame_benchmark` scene and harness (240 measured frames
+after warmup, median/p99/worst). Each ember `render` waits the previous
+submit, so the times are the sustained CPU+GPU cost of one window redraw;
+presentation itself is excluded there and covered by the windowed A/B below.
+
+| metric | wgpu | ember |
+| --- | --- | --- |
+| cold start, release | 157 ms | 157 ms (135 ms with disk cache) |
+| cold start, debug | 202 ms | 202 ms |
+| working set, release (idle) | 169.2 MB | 134.1 MB |
+| private bytes, release (idle) | 488.5 MB | 194.9 MB |
+| working set, debug (idle) | 177.9 MB | 137.2 MB |
+| private bytes, debug (idle) | 488.8 MB | 194.9 MB |
+| video render mean, 1080p | 1.13 ms | 1.05 ms |
+| video render mean, 480p | 1.23 ms | 0.75 ms |
+
+Headless ember frame cost (software reference for the same 1080p grid:
+full repaint 21952 us, one region 135 us, unchanged 0 us):
+
+| scene | full repaint | one region | unchanged |
+| --- | --- | --- | --- |
+| 1080p grid, 2592 commands | 360.0 us (p99 595.0) | 95.8 us (p99 249.6) | 0.0 us |
+| 4K grid, 10368 commands | 1132.7 us (p99 1556.9) | 193.0 us (p99 389.6) | 0.0 us |
+| 1080p solid fill | 119.6 us (17.34 Gpixel/s) | — | — |
+| 4K solid fill | 267.2 us (31.04 Gpixel/s) | — | — |
+
+The full grid repaint is ~61x faster than the software executor and the
+damaged region ~1.4x; an unchanged frame costs nothing on both. Renderer
+creation at 256x192 measures 721.7 us cold and 689.5 us seeded from the
+27,460-byte cache blob: on this machine the driver's own shader cache is
+already warm, so the disk cache's win shows at cold start (157 → 135 ms) and
+on machines or driver versions without a warm driver cache. The video A/B
+rows come from the identical example and clip on both backends; the decode
+cost (~33 ms average per 1080p frame in Paleo) is backend-independent and
+tracked separately.
+
 ## Stability posture
 
 Validation layers are opt-in (`EMBER_VALIDATION=1` or
 `ContextBuilder::validation`): the Khronos layer adds hundreds of megabytes of
 host memory, so everyday debug runs stay lean. Golden-image tests
-against the wgpu and software executors are the real safety net. Corner-case
-hardening (device-loss recovery, disk pipeline cache) lands as pain appears,
-not as a gate on M1. The docs say plainly what is supported and what is not.
+against the wgpu and software executors are the real safety net, including a
+hidden-window test that reads the retained target back after the first
+present. Corner-case hardening landed with M6: the disk pipeline cache and
+best-effort device-loss recovery described above. The docs say plainly what
+is supported and what is not.

@@ -37,14 +37,19 @@ pub(crate) struct Pipelines {
 }
 
 impl Pipelines {
-    /// Creates every pipeline against a compatible render pass.
+    /// Creates every pipeline against a compatible render pass, recording
+    /// them into `cache` so a later run can seed the same cache from disk.
     ///
     /// # Errors
     ///
     /// Returns an error when a shader module, layout, or pipeline cannot be
     /// created.
     #[allow(clippy::too_many_lines)]
-    pub fn new(context: &Context, render_pass: vk::RenderPass) -> Result<Self> {
+    pub fn new(
+        context: &Context,
+        render_pass: vk::RenderPass,
+        cache: vk::PipelineCache,
+    ) -> Result<Self> {
         let device = context.device();
         let shape_words = shader_words(SHAPE_SPIRV);
         let shape_module = create_module(device, &shape_words)?;
@@ -52,31 +57,43 @@ impl Pipelines {
         let shape_layout = unsafe {
             device.create_pipeline_layout(&vk::PipelineLayoutCreateInfo::default(), None)
         }?;
-        let shape =
-            match create_shape_pipeline(device, shape_module, shape_layout, render_pass, true) {
-                Ok(pipeline) => pipeline,
-                Err(error) => {
-                    // SAFETY: the layout and module are idle.
-                    unsafe {
-                        device.destroy_pipeline_layout(shape_layout, None);
-                        device.destroy_shader_module(shape_module, None);
-                    }
-                    return Err(error);
+        let shape = match create_shape_pipeline(
+            device,
+            shape_module,
+            shape_layout,
+            render_pass,
+            true,
+            cache,
+        ) {
+            Ok(pipeline) => pipeline,
+            Err(error) => {
+                // SAFETY: the layout and module are idle.
+                unsafe {
+                    device.destroy_pipeline_layout(shape_layout, None);
+                    device.destroy_shader_module(shape_module, None);
                 }
-            };
-        let clear =
-            match create_shape_pipeline(device, shape_module, shape_layout, render_pass, false) {
-                Ok(pipeline) => pipeline,
-                Err(error) => {
-                    // SAFETY: every object below is idle.
-                    unsafe {
-                        device.destroy_pipeline(shape, None);
-                        device.destroy_pipeline_layout(shape_layout, None);
-                        device.destroy_shader_module(shape_module, None);
-                    }
-                    return Err(error);
+                return Err(error);
+            }
+        };
+        let clear = match create_shape_pipeline(
+            device,
+            shape_module,
+            shape_layout,
+            render_pass,
+            false,
+            cache,
+        ) {
+            Ok(pipeline) => pipeline,
+            Err(error) => {
+                // SAFETY: every object below is idle.
+                unsafe {
+                    device.destroy_pipeline(shape, None);
+                    device.destroy_pipeline_layout(shape_layout, None);
+                    device.destroy_shader_module(shape_module, None);
                 }
-            };
+                return Err(error);
+            }
+        };
 
         let quad_words = shader_words(QUAD_SPIRV);
         let quad_module = match create_module(device, &quad_words) {
@@ -124,7 +141,8 @@ impl Pipelines {
                 return Err(error.into());
             }
         };
-        let quad = match create_quad_pipeline(device, quad_module, quad_layout, render_pass) {
+        let quad = match create_quad_pipeline(device, quad_module, quad_layout, render_pass, cache)
+        {
             Ok(pipeline) => pipeline,
             Err(error) => {
                 // SAFETY: every object below is idle.
@@ -160,25 +178,25 @@ impl Pipelines {
         };
         // The external variant shares the quad vertex input and pipeline layout;
         // only the fragment stage differs (premultiplied sRGB input).
-        let external = match create_quad_pipeline(device, external_module, quad_layout, render_pass)
-        {
-            Ok(pipeline) => pipeline,
-            Err(error) => {
-                // SAFETY: every object below is idle.
-                unsafe {
-                    device.destroy_shader_module(external_module, None);
-                    device.destroy_pipeline(quad, None);
-                    device.destroy_pipeline_layout(quad_layout, None);
-                    device.destroy_descriptor_set_layout(descriptor_set_layout, None);
-                    device.destroy_shader_module(quad_module, None);
-                    device.destroy_pipeline(clear, None);
-                    device.destroy_pipeline(shape, None);
-                    device.destroy_pipeline_layout(shape_layout, None);
-                    device.destroy_shader_module(shape_module, None);
+        let external =
+            match create_quad_pipeline(device, external_module, quad_layout, render_pass, cache) {
+                Ok(pipeline) => pipeline,
+                Err(error) => {
+                    // SAFETY: every object below is idle.
+                    unsafe {
+                        device.destroy_shader_module(external_module, None);
+                        device.destroy_pipeline(quad, None);
+                        device.destroy_pipeline_layout(quad_layout, None);
+                        device.destroy_descriptor_set_layout(descriptor_set_layout, None);
+                        device.destroy_shader_module(quad_module, None);
+                        device.destroy_pipeline(clear, None);
+                        device.destroy_pipeline(shape, None);
+                        device.destroy_pipeline_layout(shape_layout, None);
+                        device.destroy_shader_module(shape_module, None);
+                    }
+                    return Err(error);
                 }
-                return Err(error);
-            }
-        };
+            };
         Ok(Self {
             context: context.clone(),
             shape_module,
@@ -258,6 +276,7 @@ fn create_shape_pipeline(
     layout: vk::PipelineLayout,
     render_pass: vk::RenderPass,
     blend: bool,
+    cache: vk::PipelineCache,
 ) -> Result<vk::Pipeline> {
     let binding = vk::VertexInputBindingDescription::default()
         .binding(0)
@@ -308,6 +327,7 @@ fn create_shape_pipeline(
         blend,
         &binding,
         &attributes,
+        cache,
     )
 }
 
@@ -318,6 +338,7 @@ fn create_quad_pipeline(
     module: vk::ShaderModule,
     layout: vk::PipelineLayout,
     render_pass: vk::RenderPass,
+    cache: vk::PipelineCache,
 ) -> Result<vk::Pipeline> {
     let binding = vk::VertexInputBindingDescription::default()
         .binding(0)
@@ -343,6 +364,7 @@ fn create_quad_pipeline(
         true,
         &binding,
         &attributes,
+        cache,
     )
 }
 
@@ -357,6 +379,7 @@ fn create_pipeline(
     blend: bool,
     binding: &vk::VertexInputBindingDescription,
     attributes: &[vk::VertexInputAttributeDescription],
+    cache: vk::PipelineCache,
 ) -> Result<vk::Pipeline> {
     let vertex_entry = c"vertex";
     let fragment_entry = c"fragment";
@@ -419,10 +442,10 @@ fn create_pipeline(
         .subpass(0);
     let create_infos = [create_info];
     // SAFETY: every referenced slice is alive for the call; the render pass is
-    // compatible with the attachment format the executor renders into.
-    let pipelines =
-        unsafe { device.create_graphics_pipelines(vk::PipelineCache::null(), &create_infos, None) }
-            .map_err(|(_, error)| Error::from(error))?;
+    // compatible with the attachment format the executor renders into, and
+    // the cache (when non-null) belongs to this device.
+    let pipelines = unsafe { device.create_graphics_pipelines(cache, &create_infos, None) }
+        .map_err(|(_, error)| Error::from(error))?;
     Ok(pipelines[0])
 }
 

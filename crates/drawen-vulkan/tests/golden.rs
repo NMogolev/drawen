@@ -15,7 +15,7 @@ use drawen_render::{
     DisplayList, FontdueTextShaper, FrameDamage, PaintContext, RasterImage, TextStyle, TextureId,
 };
 use drawen_software::{PixelBuffer, SoftwareRenderer};
-use drawen_vulkan::{Error, VulkanRenderer};
+use drawen_vulkan::{Error, PresentStatus, VulkanRenderer, WindowRenderer};
 use ember::{Context, Format, StagingRing, Texture, TextureUsage};
 
 const WIDTH: u32 = 256;
@@ -1120,4 +1120,124 @@ fn unsupported_and_unbalanced_lists_report_errors() {
         renderer.render(&DisplayList::new(), 0.0, FrameDamage::Full),
         Err(Error::InvalidScaleFactor)
     ));
+}
+
+#[test]
+fn pipeline_cache_round_trips_through_serialized_data() {
+    let _gpu = gpu_lock();
+    let Some(context) = context() else { return };
+    let list = scene(12.0);
+    let mut reference = PixelBuffer::new(WIDTH, HEIGHT).unwrap();
+    SoftwareRenderer.render(&list, &mut reference).unwrap();
+    // Cold renderer: its pipelines compile into the cache, which serializes
+    // to a blob with at least the Vulkan cache header.
+    let data = {
+        let mut cold = VulkanRenderer::new(&context, WIDTH, HEIGHT).unwrap();
+        cold.render(&list, 1.0, FrameDamage::Full).unwrap();
+        let data = cold.pipeline_cache_data().unwrap();
+        assert!(data.len() >= 32, "cache blob must contain the header");
+        data
+    };
+    // Warm renderer: seeded from the blob, it must render identically.
+    let mut ring = StagingRing::new(&context).unwrap();
+    let mut warm = VulkanRenderer::with_cache_data(&context, WIDTH, HEIGHT, &data).unwrap();
+    warm.render(&list, 1.0, FrameDamage::Full).unwrap();
+    let actual = warm.read_pixels(&mut ring).unwrap();
+    assert_parity(&reference, &actual, WIDTH, HEIGHT, "warm pipeline cache");
+}
+
+#[test]
+fn foreign_pipeline_cache_data_falls_back_to_empty() {
+    let _gpu = gpu_lock();
+    let Some(context) = context() else { return };
+    // Garbage bytes are not a valid cache blob for this device; the
+    // constructor must fall back to an empty cache instead of failing.
+    let mut renderer =
+        VulkanRenderer::with_cache_data(&context, WIDTH, HEIGHT, &[0xAB; 128]).unwrap();
+    let mut ring = StagingRing::new(&context).unwrap();
+    let list = scene(12.0);
+    renderer.render(&list, 1.0, FrameDamage::Full).unwrap();
+    let actual = renderer.read_pixels(&mut ring).unwrap();
+    let mut reference = PixelBuffer::new(WIDTH, HEIGHT).unwrap();
+    SoftwareRenderer.render(&list, &mut reference).unwrap();
+    assert_parity(&reference, &actual, WIDTH, HEIGHT, "foreign cache fallback");
+    // Empty data is the same as a fresh cache.
+    let mut empty = VulkanRenderer::with_cache_data(&context, WIDTH, HEIGHT, &[]).unwrap();
+    empty.render(&list, 1.0, FrameDamage::Full).unwrap();
+    let actual = empty.read_pixels(&mut ring).unwrap();
+    assert_parity(&reference, &actual, WIDTH, HEIGHT, "empty cache data");
+}
+
+#[test]
+fn window_renderer_first_present_shows_rendered_pixels() {
+    #[cfg(windows)]
+    use winit::platform::windows::EventLoopBuilderExtWindows;
+    use winit::{
+        application::ApplicationHandler,
+        dpi::PhysicalSize,
+        event_loop::{ActiveEventLoop, EventLoop},
+        window::WindowAttributes,
+    };
+
+    /// Renders one frame into a hidden window and reads the retained target
+    /// back, all inside the event loop so the window handles stay alive.
+    struct Probe {
+        status: Option<PresentStatus>,
+        pixels: Option<Vec<u8>>,
+    }
+    impl ApplicationHandler for Probe {
+        fn window_event(
+            &mut self,
+            _event_loop: &ActiveEventLoop,
+            _window_id: winit::window::WindowId,
+            _event: winit::event::WindowEvent,
+        ) {
+        }
+
+        fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+            let attributes = WindowAttributes::default()
+                .with_visible(false)
+                .with_inner_size(PhysicalSize::new(WIDTH, HEIGHT));
+            let window = event_loop.create_window(attributes).unwrap();
+            let mut renderer = WindowRenderer::new(&window, &window, WIDTH, HEIGHT).unwrap();
+            self.status = Some(
+                renderer
+                    .render_with_damage(&scene(12.0), 1.0, FrameDamage::Full)
+                    .unwrap(),
+            );
+            let context = renderer.renderer().context().clone();
+            let mut ring = StagingRing::new(&context).unwrap();
+            self.pixels = Some(renderer.renderer_mut().read_pixels(&mut ring).unwrap());
+            event_loop.exit();
+        }
+    }
+
+    let _gpu = gpu_lock();
+    let Some(_context) = context() else { return };
+
+    let mut probe = Probe {
+        status: None,
+        pixels: None,
+    };
+    // Cargo runs tests off the main thread; Windows winit allows that opt-in.
+    #[cfg(windows)]
+    let event_loop = EventLoop::builder().with_any_thread(true).build().unwrap();
+    #[cfg(not(windows))]
+    let event_loop = EventLoop::new().unwrap();
+    event_loop.run_app(&mut probe).unwrap();
+    // The target is created in the swapchain's format, so the very first
+    // present copies the rendered frame; a format retarget here would report
+    // OutOfDate and (before the fix) show one cleared black frame instead.
+    assert!(matches!(probe.status, Some(PresentStatus::Presented)));
+    let mut reference = PixelBuffer::new(WIDTH, HEIGHT).unwrap();
+    SoftwareRenderer
+        .render(&scene(12.0), &mut reference)
+        .unwrap();
+    assert_parity(
+        &reference,
+        &probe.pixels.unwrap(),
+        WIDTH,
+        HEIGHT,
+        "window first present",
+    );
 }

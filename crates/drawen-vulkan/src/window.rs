@@ -5,10 +5,28 @@
 //! platform adapter can drive either executor through the same calls. The
 //! retained offscreen frame is copied into the swapchain image on present;
 //! there is no blit shader.
+//!
+//! Two best-effort hardening mechanisms live here:
+//!
+//! - **Disk pipeline cache.** With a cache path configured (explicitly through
+//!   [`WindowRenderer::with_pipeline_cache_path`] or via the
+//!   `EMBER_PIPELINE_CACHE` environment variable), the serialized pipeline
+//!   cache is loaded at creation and written back once the pipelines exist,
+//!   so later runs skip driver pipeline compilation. A blob from another
+//!   device or driver is rejected by Vulkan and silently ignored.
+//! - **Device-loss recovery.** When a render reports `VK_ERROR_DEVICE_LOST`,
+//!   the context, swapchain, and renderer are rebuilt once against the same
+//!   window and the frame is repainted in full. External texture
+//!   registrations die with the old device; producers must re-register.
+
+use std::path::{Path, PathBuf};
 
 use drawen_render::{DisplayList, FrameDamage};
-use ember::{Context, Swapchain};
-use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
+use ember::{Context, PipelineCache, Swapchain};
+use raw_window_handle::{
+    DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, RawDisplayHandle,
+    RawWindowHandle, WindowHandle,
+};
 
 use crate::{PresentStatus, RendererStats, Result, VulkanRenderer};
 
@@ -19,6 +37,14 @@ use crate::{PresentStatus, RendererStats, Result, VulkanRenderer};
 pub struct WindowRenderer {
     swapchain: Swapchain,
     renderer: VulkanRenderer,
+    /// The window's raw handles, kept so a lost device can be rebuilt against
+    /// the same window without borrowing it again.
+    handles: StoredHandles,
+    /// The last size passed to creation or [`Self::resize`]; recovery rebuilds
+    /// at this size, including the suspended zero size.
+    desired: (u32, u32),
+    cache_path: Option<PathBuf>,
+    device_recoveries: u64,
 }
 
 impl WindowRenderer {
@@ -28,6 +54,9 @@ impl WindowRenderer {
     /// A zero size creates a suspended executor: renders skip rasterization
     /// and presents report [`PresentStatus::Skipped`] until a non-zero
     /// [`Self::resize`] arrives.
+    ///
+    /// When `EMBER_PIPELINE_CACHE` names a file path, the disk pipeline cache
+    /// is loaded from it (best-effort) and written back after creation.
     ///
     /// # Errors
     ///
@@ -39,23 +68,71 @@ impl WindowRenderer {
         width: u32,
         height: u32,
     ) -> Result<Self> {
+        let cache_path = std::env::var_os("EMBER_PIPELINE_CACHE").map(PathBuf::from);
+        Self::build(display, window, width, height, cache_path)
+    }
+
+    /// Creates a window renderer that persists its pipeline cache at `path`.
+    ///
+    /// The cache blob is loaded at creation when the file exists and written
+    /// back once the pipelines are created, atomically (a temporary file is
+    /// renamed over the destination). Both directions are best-effort: a
+    /// missing, unreadable, or foreign-driver blob falls back to an empty
+    /// cache, and a failed write never fails the renderer.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same errors as [`Self::new`].
+    pub fn with_pipeline_cache_path(
+        display: &impl HasDisplayHandle,
+        window: &impl HasWindowHandle,
+        width: u32,
+        height: u32,
+        path: impl Into<PathBuf>,
+    ) -> Result<Self> {
+        Self::build(display, window, width, height, Some(path.into()))
+    }
+
+    fn build(
+        display: &impl HasDisplayHandle,
+        window: &impl HasWindowHandle,
+        width: u32,
+        height: u32,
+        cache_path: Option<PathBuf>,
+    ) -> Result<Self> {
+        let handles = StoredHandles {
+            display: display
+                .display_handle()
+                .map_err(ember::Error::from)?
+                .as_raw(),
+            window: window.window_handle().map_err(ember::Error::from)?.as_raw(),
+        };
         let context = Context::new()?;
-        let swapchain = Swapchain::new(&context, display, window, width, height)?;
-        // The retained target rejects zero extents; start at 1x1 and suspend
-        // through resize so a minimized window costs no rasterization.
-        let mut renderer = VulkanRenderer::new(&context, width.max(1), height.max(1))?;
-        if width == 0 || height == 0 {
-            renderer.resize(0, 0);
+        let swapchain = Swapchain::new(&context, &handles, &handles, width, height)?;
+        let renderer = build_renderer(
+            &context,
+            width,
+            height,
+            swapchain.format(),
+            cache_path.as_deref(),
+        )?;
+        if let Some(path) = &cache_path {
+            persist_cache(&renderer, path);
         }
         Ok(Self {
             swapchain,
             renderer,
+            handles,
+            desired: (width, height),
+            cache_path,
+            device_recoveries: 0,
         })
     }
 
     /// Records a new physical size for both the swapchain and the retained
     /// target. A zero size suspends presentation.
     pub fn resize(&mut self, width: u32, height: u32) {
+        self.desired = (width, height);
         self.renderer.resize(width, height);
         self.swapchain.resize(width, height);
     }
@@ -65,6 +142,13 @@ impl WindowRenderer {
     /// [`FrameDamage::Region`] repaints only the damaged rectangle over the
     /// retained frame; [`FrameDamage::Unchanged`] presents it without
     /// rasterizing. The first frame after creation or resize is always full.
+    ///
+    /// A lost device is recovered best-effort: the context, swapchain, and
+    /// renderer are rebuilt once against the same window and the frame is
+    /// repainted in full. External texture registrations do not survive
+    /// recovery — their views belonged to the dead device — so producers must
+    /// re-register before drawing them again. One recovery is attempted per
+    /// call; if the rebuilt frame also fails, the error propagates.
     ///
     /// # Errors
     ///
@@ -76,8 +160,16 @@ impl WindowRenderer {
         scale_factor: f32,
         damage: FrameDamage,
     ) -> Result<PresentStatus> {
-        self.renderer.render(display_list, scale_factor, damage)?;
-        self.renderer.present(&mut self.swapchain)
+        match self.render_once(display_list, scale_factor, damage) {
+            Err(error) if error.is_device_lost() => self.recover(display_list, scale_factor),
+            result => result,
+        }
+    }
+
+    /// How many times a lost device was rebuilt since creation.
+    #[must_use]
+    pub const fn device_recoveries(&self) -> u64 {
+        self.device_recoveries
     }
 
     /// The underlying display-list executor, for texture registration and
@@ -96,5 +188,104 @@ impl WindowRenderer {
     #[must_use]
     pub fn stats(&self) -> RendererStats {
         self.renderer.stats()
+    }
+
+    fn render_once(
+        &mut self,
+        display_list: &DisplayList,
+        scale_factor: f32,
+        damage: FrameDamage,
+    ) -> Result<PresentStatus> {
+        self.renderer.render(display_list, scale_factor, damage)?;
+        self.renderer.present(&mut self.swapchain)
+    }
+
+    /// Rebuilds every device-owned object after `VK_ERROR_DEVICE_LOST` and
+    /// repaints the frame in full. The old renderer and swapchain drop on
+    /// assignment; their destructors tolerate a dead device (fence waits fail
+    /// and are ignored, destroys are no-ops per the Vulkan spec).
+    fn recover(&mut self, display_list: &DisplayList, scale_factor: f32) -> Result<PresentStatus> {
+        let context = Context::new()?;
+        let (width, height) = self.desired;
+        let swapchain = Swapchain::new(&context, &self.handles, &self.handles, width, height)?;
+        let renderer = build_renderer(
+            &context,
+            width,
+            height,
+            swapchain.format(),
+            self.cache_path.as_deref(),
+        )?;
+        self.swapchain = swapchain;
+        self.renderer = renderer;
+        self.device_recoveries += 1;
+        if let Some(path) = &self.cache_path {
+            persist_cache(&self.renderer, path);
+        }
+        // The retained frame died with the device; only a full repaint is
+        // meaningful on the fresh target.
+        self.render_once(display_list, scale_factor, FrameDamage::Full)
+    }
+}
+
+/// Creates the retained renderer in the swapchain's format — so the first
+/// present is a plain copy, never a retarget — seeding its pipeline cache from
+/// `cache_path` when the file exists. The retained target rejects zero extents,
+/// so a zero-sized window starts at 1x1 and suspends through resize.
+fn build_renderer(
+    context: &Context,
+    width: u32,
+    height: u32,
+    format: ash::vk::Format,
+    cache_path: Option<&Path>,
+) -> Result<VulkanRenderer> {
+    let data = cache_path.and_then(|path| std::fs::read(path).ok());
+    let cache = match data {
+        Some(data) => {
+            PipelineCache::from_data(context, &data).or_else(|_| PipelineCache::new(context))?
+        }
+        None => PipelineCache::new(context)?,
+    };
+    let mut renderer = VulkanRenderer::build(context, width.max(1), height.max(1), cache, format)?;
+    if width == 0 || height == 0 {
+        renderer.resize(0, 0);
+    }
+    Ok(renderer)
+}
+
+/// Writes the serialized pipeline cache beside its destination and renames it
+/// over the destination, so a crash never leaves a half-written blob. The pid
+/// suffix keeps concurrent processes from sharing a temporary file. Entirely
+/// best-effort: persistence must never fail a renderer.
+fn persist_cache(renderer: &VulkanRenderer, path: &Path) {
+    let Ok(data) = renderer.pipeline_cache_data() else {
+        return;
+    };
+    let tmp = path.with_extension(format!("tmp{}", std::process::id()));
+    if std::fs::write(&tmp, data).is_ok() && std::fs::rename(&tmp, path).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+}
+
+/// The window's raw handles, implementing the handle traits so recovery can
+/// recreate the surface without borrowing the window again.
+#[derive(Clone, Copy)]
+struct StoredHandles {
+    display: RawDisplayHandle,
+    window: RawWindowHandle,
+}
+
+impl HasDisplayHandle for StoredHandles {
+    fn display_handle(&self) -> std::result::Result<DisplayHandle<'_>, HandleError> {
+        // SAFETY: the handle was obtained from a live window at creation, and
+        // the window outlives this renderer: the platform adapter drops the
+        // renderer before the window it borrowed the handle from.
+        Ok(unsafe { DisplayHandle::borrow_raw(self.display) })
+    }
+}
+
+impl HasWindowHandle for StoredHandles {
+    fn window_handle(&self) -> std::result::Result<WindowHandle<'_>, HandleError> {
+        // SAFETY: same contract as `display_handle` above.
+        Ok(unsafe { WindowHandle::borrow_raw(self.window) })
     }
 }

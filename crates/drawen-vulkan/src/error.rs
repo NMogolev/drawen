@@ -31,6 +31,21 @@ pub enum Error {
     Ember(ember::Error),
 }
 
+impl Error {
+    /// Whether the underlying Vulkan device was lost.
+    ///
+    /// A lost device can execute no further work. [`crate::WindowRenderer`]
+    /// treats this as the one recoverable failure: it rebuilds the context,
+    /// swapchain, and renderer once and repaints in full.
+    #[must_use]
+    pub fn is_device_lost(&self) -> bool {
+        match self {
+            Self::Ember(error) => error.is_device_lost(),
+            _ => false,
+        }
+    }
+}
+
 impl fmt::Display for Error {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -93,3 +108,16 @@ impl From<ash::vk::Result> for Error {
 
 /// Convenience result for renderer operations.
 pub type Result<T> = core::result::Result<T, Error>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn device_loss_is_classified() {
+        assert!(Error::from(ash::vk::Result::ERROR_DEVICE_LOST).is_device_lost());
+        assert!(!Error::from(ash::vk::Result::ERROR_OUT_OF_DATE_KHR).is_device_lost());
+        assert!(!Error::from(ash::vk::Result::ERROR_OUT_OF_HOST_MEMORY).is_device_lost());
+        assert!(!Error::InvalidSize.is_device_lost());
+    }
+}

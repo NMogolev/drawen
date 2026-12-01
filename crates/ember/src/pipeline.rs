@@ -72,7 +72,10 @@ impl Drop for ShaderModule {
 /// A pipeline cache shared by pipeline creation.
 ///
 /// [`PipelineCache::data`] serializes the cache so applications can persist
-/// it between runs; feeding it back at creation is future work.
+/// it between runs; [`PipelineCache::from_data`] seeds a new cache from the
+/// saved blob. The driver validates the blob header (vendor, device, driver
+/// version, cache UUID) and rejects data from another device or driver, so
+/// disk persistence is best-effort: treat a rejected blob as a cache miss.
 pub struct PipelineCache {
     context: Context,
     handle: vk::PipelineCache,
@@ -91,6 +94,32 @@ impl PipelineCache {
                 .device()
                 .create_pipeline_cache(&vk::PipelineCacheCreateInfo::default(), None)
         }?;
+        Ok(Self {
+            context: context.clone(),
+            handle,
+        })
+    }
+
+    /// Creates a cache seeded with data serialized by [`Self::data`].
+    ///
+    /// Empty data creates an empty cache. The driver validates the blob
+    /// header before consuming it; data written by a different device or
+    /// driver version is rejected with `VK_ERROR_INVALID_PIPELINE_CACHE_DATA`.
+    /// Callers persisting caches to disk should fall back to [`Self::new`]
+    /// on any error instead of failing.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the blob is not a valid cache for this device
+    /// or the cache cannot be created.
+    pub fn from_data(context: &Context, data: &[u8]) -> Result<Self> {
+        if data.is_empty() {
+            return Self::new(context);
+        }
+        let create_info = vk::PipelineCacheCreateInfo::default().initial_data(data);
+        // SAFETY: the data slice is valid for the duration of the call; the
+        // driver validates the header before reading the entries.
+        let handle = unsafe { context.device().create_pipeline_cache(&create_info, None) }?;
         Ok(Self {
             context: context.clone(),
             handle,

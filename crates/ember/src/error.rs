@@ -44,6 +44,18 @@ pub enum Error {
     InvalidSpirv,
 }
 
+impl Error {
+    /// Whether this error reports `VK_ERROR_DEVICE_LOST`.
+    ///
+    /// A lost device can execute no further work and every object created
+    /// from it is dead. Best-effort recovery means building a fresh context
+    /// and resources, not retrying on the same device.
+    #[must_use]
+    pub fn is_device_lost(&self) -> bool {
+        matches!(self, Self::Vulkan(ash::vk::Result::ERROR_DEVICE_LOST))
+    }
+}
+
 impl fmt::Display for Error {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -115,5 +127,17 @@ impl From<ash::vk::Result> for Error {
 impl From<raw_window_handle::HandleError> for Error {
     fn from(error: raw_window_handle::HandleError) -> Self {
         Self::Handle(error)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn device_loss_is_classified() {
+        assert!(Error::from(ash::vk::Result::ERROR_DEVICE_LOST).is_device_lost());
+        assert!(!Error::from(ash::vk::Result::ERROR_OUT_OF_DATE_KHR).is_device_lost());
+        assert!(!Error::InvalidSize.is_device_lost());
     }
 }

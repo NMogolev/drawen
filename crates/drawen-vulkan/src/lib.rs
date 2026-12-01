@@ -33,8 +33,8 @@ use ash::vk::{self, Handle};
 use drawen_core::Affine;
 use drawen_render::{DisplayList, FrameDamage, TextureId};
 use ember::{
-    AddressMode, Buffer, BufferUsage, Context, Filter, Memory, MipmapMode, SamplerCache,
-    SamplerDesc, StagingRing, Texture, TextureUsage,
+    AddressMode, Buffer, BufferUsage, Context, Filter, Memory, MipmapMode, PipelineCache,
+    SamplerCache, SamplerDesc, StagingRing, Texture, TextureUsage,
 };
 
 pub use ember::PresentStatus;
@@ -186,6 +186,7 @@ impl Drop for Target {
 pub struct VulkanRenderer {
     context: Context,
     pipelines: Pipelines,
+    pipeline_cache: PipelineCache,
     target: Target,
     width: u32,
     height: u32,
@@ -225,12 +226,76 @@ impl VulkanRenderer {
     /// Returns [`Error::InvalidSize`] for a zero size, or an error when the
     /// target, pipelines, or command resources cannot be created.
     pub fn new(context: &Context, width: u32, height: u32) -> Result<Self> {
+        Self::build(
+            context,
+            width,
+            height,
+            PipelineCache::new(context)?,
+            choose_target_format(context)?,
+        )
+    }
+
+    /// Creates a renderer whose pipelines are seeded from a serialized
+    /// pipeline cache (see [`Self::pipeline_cache_data`]).
+    ///
+    /// The blob is best-effort: data written by another device or driver
+    /// version is rejected by Vulkan, and this constructor silently falls
+    /// back to an empty cache instead of failing. Every other error matches
+    /// [`Self::new`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidSize`] for a zero size, or an error when the
+    /// target, pipelines, or command resources cannot be created.
+    pub fn with_cache_data(
+        context: &Context,
+        width: u32,
+        height: u32,
+        data: &[u8],
+    ) -> Result<Self> {
+        let cache =
+            PipelineCache::from_data(context, data).or_else(|_| PipelineCache::new(context))?;
+        Self::build(
+            context,
+            width,
+            height,
+            cache,
+            choose_target_format(context)?,
+        )
+    }
+
+    /// Serializes the pipeline cache for disk persistence.
+    ///
+    /// All pipelines are created up front, so the blob is complete once the
+    /// renderer exists. Feed it back through [`Self::with_cache_data`] on the
+    /// next run to skip driver pipeline compilation; a blob from a different
+    /// device or driver is rejected there and falls back to an empty cache.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the cache data cannot be read.
+    pub fn pipeline_cache_data(&self) -> Result<Vec<u8>> {
+        Ok(self.pipeline_cache.data()?)
+    }
+
+    /// Shared construction: target in `format`, pipelines (recorded into
+    /// `pipeline_cache`), and the recycled command resources. Window-bound
+    /// callers pass the swapchain format so presentation stays a plain copy.
+    fn build(
+        context: &Context,
+        width: u32,
+        height: u32,
+        pipeline_cache: PipelineCache,
+        format: vk::Format,
+    ) -> Result<Self> {
         if width == 0 || height == 0 {
             return Err(Error::InvalidSize);
         }
-        let format = choose_target_format(context)?;
+        if !format_supported(context, format) {
+            return Err(Error::UnsupportedFormat);
+        }
         let target = Target::new(context, format, width, height)?;
-        let pipelines = Pipelines::new(context, target.clear_pass)?;
+        let pipelines = Pipelines::new(context, target.clear_pass, pipeline_cache.handle())?;
         let device = context.device();
         let pool_info = vk::CommandPoolCreateInfo::default()
             .queue_family_index(context.queue_family())
@@ -272,6 +337,7 @@ impl VulkanRenderer {
         Ok(Self {
             context: context.clone(),
             pipelines,
+            pipeline_cache,
             target,
             width,
             height,
@@ -355,6 +421,16 @@ impl VulkanRenderer {
     /// referenced by a later frame.
     pub fn unregister_texture(&mut self, id: TextureId) -> bool {
         self.external_textures.remove(&id).is_some()
+    }
+
+    /// The Vulkan context this renderer was created from.
+    ///
+    /// Readback rings and external textures must belong to this same context.
+    /// Window-bound renderers own their context, so this is the way to reach
+    /// it for [`Self::read_pixels`] and texture registration.
+    #[must_use]
+    pub const fn context(&self) -> &Context {
+        &self.context
     }
 
     /// A snapshot of activity and buffer occupancy.
@@ -962,6 +1038,13 @@ impl VulkanRenderer {
     /// extents; resize the renderer together with the swapchain to keep them
     /// equal.
     ///
+    /// If the surface switched to a format the target cannot copy into, the
+    /// target is rebuilt in the surface format and [`PresentStatus::OutOfDate`]
+    /// is returned without showing anything: the retained frame died with the
+    /// old target, so the caller must render again (in full) and present once
+    /// more. Window-bound callers avoid this entirely by constructing the
+    /// renderer in the swapchain's format.
+    ///
     /// # Errors
     ///
     /// Returns [`Error::NoRetainedFrame`] when nothing was rasterized yet, or
@@ -975,9 +1058,12 @@ impl VulkanRenderer {
         }
         if swapchain.format() != self.target.format {
             // Rare: the surface switched to a format the target cannot copy
-            // into. Rebuild in the surface format and show one transparent
-            // frame; the next render repaints in full.
+            // into. Rebuild in the surface format and report the frame as not
+            // shown; the caller repaints in full (the retained frame died with
+            // the old target) and presents again. Copying the freshly cleared
+            // target here would show one black frame.
             self.retarget(swapchain.format())?;
+            return Ok(PresentStatus::OutOfDate);
         }
         let Some(frame) = swapchain.acquire()? else {
             return Ok(PresentStatus::Skipped);
@@ -1265,19 +1351,23 @@ impl Drop for VulkanRenderer {
 
 /// Prefers the swapchain's usual BGRA order so presentation is a plain copy.
 fn choose_target_format(context: &Context) -> Result<vk::Format> {
-    let instance = context.instance();
-    let physical = context.physical_device();
     for format in [vk::Format::B8G8R8A8_SRGB, vk::Format::R8G8B8A8_SRGB] {
-        // SAFETY: the physical device belongs to this instance.
-        let properties =
-            unsafe { instance.get_physical_device_format_properties(physical, format) };
-        let needed =
-            vk::FormatFeatureFlags::COLOR_ATTACHMENT | vk::FormatFeatureFlags::TRANSFER_SRC;
-        if properties.optimal_tiling_features.contains(needed) {
+        if format_supported(context, format) {
             return Ok(format);
         }
     }
     Err(Error::UnsupportedFormat)
+}
+
+/// Whether the device can render into and copy from `format` with optimal
+/// tiling — the two uses a retained target needs.
+fn format_supported(context: &Context, format: vk::Format) -> bool {
+    let instance = context.instance();
+    let physical = context.physical_device();
+    // SAFETY: the physical device belongs to this instance.
+    let properties = unsafe { instance.get_physical_device_format_properties(physical, format) };
+    let needed = vk::FormatFeatureFlags::COLOR_ATTACHMENT | vk::FormatFeatureFlags::TRANSFER_SRC;
+    properties.optimal_tiling_features.contains(needed)
 }
 
 /// One color attachment pass ending shader-readable, so readback copies and
