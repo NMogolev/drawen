@@ -12,9 +12,7 @@ fn context() -> Option<Context> {
     // to double as a validation-layer audit of every resource path.
     match Context::new() {
         Ok(context) => Some(context),
-        Err(
-            ember::Error::Loading(_) | ember::Error::ApiVersion | ember::Error::NoSuitableDevice,
-        ) => {
+        Err(error) if error.is_missing_vulkan() => {
             eprintln!("no Vulkan available on this machine; skipping");
             None
         }

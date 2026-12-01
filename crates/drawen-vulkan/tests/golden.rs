@@ -34,9 +34,7 @@ fn gpu_lock() -> std::sync::MutexGuard<'static, ()> {
 fn context() -> Option<Context> {
     match Context::builder().build() {
         Ok(context) => Some(context),
-        Err(
-            ember::Error::Loading(_) | ember::Error::ApiVersion | ember::Error::NoSuitableDevice,
-        ) => {
+        Err(error) if error.is_missing_vulkan() => {
             eprintln!("no Vulkan available on this machine; skipping");
             None
         }

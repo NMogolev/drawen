@@ -25,9 +25,7 @@ const SAMPLES: usize = 240;
 fn main() {
     let context = match Context::new() {
         Ok(context) => context,
-        Err(
-            ember::Error::Loading(_) | ember::Error::ApiVersion | ember::Error::NoSuitableDevice,
-        ) => {
+        Err(error) if error.is_missing_vulkan() => {
             eprintln!("no Vulkan available on this machine; skipping");
             return;
         }

@@ -54,6 +54,25 @@ impl Error {
     pub fn is_device_lost(&self) -> bool {
         matches!(self, Self::Vulkan(ash::vk::Result::ERROR_DEVICE_LOST))
     }
+
+    /// Whether this error reports that no usable Vulkan exists on this machine.
+    ///
+    /// Besides a missing loader, an old API version, or no suitable device,
+    /// this covers `VK_ERROR_INCOMPATIBLE_DRIVER` from instance creation: the
+    /// loader is present but no installed driver supports Vulkan 1.1, as on
+    /// CI runners and machines without GPU drivers. That is an environment
+    /// condition, not a bug: tests and benchmarks skip, and applications fall
+    /// back to another renderer.
+    #[must_use]
+    pub fn is_missing_vulkan(&self) -> bool {
+        matches!(
+            self,
+            Self::Loading(_)
+                | Self::ApiVersion
+                | Self::NoSuitableDevice
+                | Self::Vulkan(ash::vk::Result::ERROR_INCOMPATIBLE_DRIVER)
+        )
+    }
 }
 
 impl fmt::Display for Error {
@@ -139,5 +158,15 @@ mod tests {
         assert!(Error::from(ash::vk::Result::ERROR_DEVICE_LOST).is_device_lost());
         assert!(!Error::from(ash::vk::Result::ERROR_OUT_OF_DATE_KHR).is_device_lost());
         assert!(!Error::InvalidSize.is_device_lost());
+    }
+
+    #[test]
+    fn missing_vulkan_is_classified() {
+        assert!(Error::from(ash::vk::Result::ERROR_INCOMPATIBLE_DRIVER).is_missing_vulkan());
+        assert!(Error::ApiVersion.is_missing_vulkan());
+        assert!(Error::NoSuitableDevice.is_missing_vulkan());
+        assert!(!Error::from(ash::vk::Result::ERROR_DEVICE_LOST).is_missing_vulkan());
+        assert!(!Error::from(ash::vk::Result::ERROR_OUT_OF_HOST_MEMORY).is_missing_vulkan());
+        assert!(!Error::InvalidSize.is_missing_vulkan());
     }
 }
