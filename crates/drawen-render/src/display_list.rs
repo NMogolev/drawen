@@ -63,6 +63,9 @@ impl DisplayListStats {
 #[derive(Clone, Debug, Default)]
 pub struct DisplayList {
     commands: CommandBuffer,
+    /// Conservative union of command bounds, accumulated as commands are
+    /// recorded so damage tracking never rescans the whole list.
+    bounds: Option<Rect>,
 }
 
 /// Owned recording buffer, or frozen commands shared between lists.
@@ -119,6 +122,7 @@ impl DisplayList {
     pub const fn new() -> Self {
         Self {
             commands: CommandBuffer::Owned(Vec::new()),
+            bounds: None,
         }
     }
 
@@ -130,6 +134,7 @@ impl DisplayList {
     pub fn with_capacity(capacity: usize) -> Self {
         Self {
             commands: CommandBuffer::Owned(Vec::with_capacity(capacity)),
+            bounds: None,
         }
     }
 
@@ -143,6 +148,7 @@ impl DisplayList {
             CommandBuffer::Owned(commands) => commands.clear(),
             CommandBuffer::Shared(_) => self.commands = CommandBuffer::Owned(Vec::new()),
         }
+        self.bounds = None;
     }
 
     /// Reserves capacity for at least `additional` more commands.
@@ -203,10 +209,7 @@ impl DisplayList {
     /// tracking and diagnostics, not for exact culling.
     #[must_use]
     pub fn bounds(&self) -> Option<Rect> {
-        self.commands()
-            .iter()
-            .filter_map(command_bounds)
-            .reduce(Rect::union)
+        self.bounds
     }
 
     /// Appends all commands from `other` in recording order.
@@ -220,9 +223,15 @@ impl DisplayList {
             && let CommandBuffer::Shared(shared) = &other.commands
         {
             self.commands = CommandBuffer::Shared(Arc::clone(shared));
+            self.bounds = other.bounds;
             return;
         }
         self.owned_commands().extend_from_slice(other.commands());
+        self.bounds = match (self.bounds, other.bounds) {
+            (Some(existing), Some(other)) => Some(existing.union(other)),
+            (Some(existing), None) => Some(existing),
+            (None, other) => other,
+        };
     }
 
     /// Freezes the recorded commands into shared storage.
@@ -240,6 +249,12 @@ impl DisplayList {
     }
 
     pub(crate) fn push(&mut self, command: DisplayCommand) {
+        if let Some(rect) = command_bounds(&command) {
+            self.bounds = Some(match self.bounds {
+                Some(existing) => existing.union(rect),
+                None => rect,
+            });
+        }
         self.owned_commands().push(command);
     }
 
@@ -624,6 +639,50 @@ mod tests {
 
         assert!(frame.is_empty());
         assert_eq!(std::sync::Arc::strong_count(&handle), 2);
+    }
+
+    #[test]
+    fn bounds_accumulate_incrementally_across_record_share_and_clear() {
+        let a = Rect::new(Point::ZERO, Size::new(10.0, 10.0).expect("valid size"));
+        let b = Rect::new(
+            Point::new(20.0, 5.0),
+            Size::new(10.0, 10.0).expect("valid size"),
+        );
+        let mut list = DisplayList::new();
+        assert_eq!(list.bounds(), None);
+        list.push(DisplayCommand::FillRect {
+            rect: a,
+            color: Color::BLACK,
+        });
+        assert_eq!(list.bounds(), Some(a));
+        // A state command contributes no region.
+        list.push(DisplayCommand::Save);
+        list.push(DisplayCommand::FillRect {
+            rect: b,
+            color: Color::WHITE,
+        });
+        let union = a.union(b);
+        assert_eq!(list.bounds(), Some(union));
+
+        // Freezing and sharing into an empty frame preserves the region.
+        list.freeze();
+        let mut frame = DisplayList::new();
+        frame.extend_from(&list);
+        assert_eq!(frame.bounds(), Some(union));
+
+        // Recording into the shared frame copies on write and unions the new rect.
+        let c = Rect::new(
+            Point::new(-5.0, 30.0),
+            Size::new(4.0, 4.0).expect("valid size"),
+        );
+        frame.push(DisplayCommand::FillRect {
+            rect: c,
+            color: Color::BLACK,
+        });
+        assert_eq!(frame.bounds(), Some(union.union(c)));
+
+        frame.clear();
+        assert_eq!(frame.bounds(), None);
     }
 
     #[test]
