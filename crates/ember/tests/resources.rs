@@ -91,6 +91,46 @@ fn texture_upload_and_readback() {
 }
 
 #[test]
+fn texture_region_upload_preserves_surroundings() {
+    let Some(context) = context() else { return };
+    let mut ring = StagingRing::new(&context).expect("ring");
+    let mut texture = Texture::new(
+        &context,
+        4,
+        4,
+        Format::Rgba8Unorm,
+        TextureUsage::SAMPLED | TextureUsage::TRANSFER_SRC | TextureUsage::TRANSFER_DST,
+    )
+    .expect("texture");
+    let pixels: Vec<u8> = (0..64).collect();
+    texture.upload(&mut ring, &pixels).expect("full upload");
+    // Overwrite the 2x2 region at (1,1) with 0xFF; the other 12 texels stay.
+    let patch = [0xFFu8; 16];
+    texture
+        .upload_region(&mut ring, 1, 1, 2, 2, &patch)
+        .expect("region upload");
+    assert!(matches!(
+        texture.upload_region(&mut ring, 3, 3, 2, 2, &patch),
+        Err(ember::Error::InvalidSize)
+    ));
+    let readback =
+        Buffer::new(&context, 64, BufferUsage::TRANSFER_DST, Memory::Readback).expect("readback");
+    ring.copy_image_to_buffer(texture.handle(), 4, 4, readback.handle())
+        .expect("readback copy");
+    ring.wait_idle().expect("wait");
+    let mut out = [0u8; 64];
+    readback.read(0, &mut out).expect("read");
+    let mut expected = pixels.clone();
+    for y in 1..3 {
+        for x in 1..3 {
+            let offset = (y * 4 + x) * 4;
+            expected[offset..offset + 4].copy_from_slice(&[0xFF; 4]);
+        }
+    }
+    assert_eq!(out.as_slice(), expected.as_slice());
+}
+
+#[test]
 fn ring_wraps_and_recycles() {
     let Some(context) = context() else { return };
     let mut ring = StagingRing::with_capacity(&context, 1024).expect("ring");

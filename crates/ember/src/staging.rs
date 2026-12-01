@@ -312,6 +312,65 @@ impl StagingRing {
         )
     }
 
+    /// Uploads tightly packed rows into a sub-rectangle of a 2D image, leaving
+    /// it shader-readable and preserving the surrounding texels.
+    ///
+    /// The image must already be shader-readable (for example after a full
+    /// [`Self::upload_image`]); a fresh undefined image must be initialized with
+    /// a full upload first. This is the incremental path for glyph atlases.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when staging, recording, or submission fails.
+    pub fn upload_image_region(
+        &mut self,
+        dst: vk::Image,
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+        data: &[u8],
+    ) -> Result<()> {
+        if data.len() as u64 <= self.capacity {
+            let staged = self.stage(data)?;
+            return self.copy_to_image_region(staged, dst, x, y, width, height);
+        }
+        let (buffer, allocation, staged) = self.stage_dedicated(data)?;
+        let (command_buffer, fence) = self.begin_batch()?;
+        if let Err(error) =
+            self.record_copy_to_image_region(command_buffer, staged, dst, x, y, width, height)
+        {
+            self.abort_batch(command_buffer, fence, buffer, allocation);
+            return Err(error);
+        }
+        self.submit(
+            command_buffer,
+            fence,
+            Some((buffer, allocation)),
+            staged.size,
+        )
+    }
+
+    /// Copies a staged region into a sub-rectangle of a shader-readable 2D
+    /// image, preserving the surrounding texels.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the copy cannot be recorded or submitted.
+    pub fn copy_to_image_region(
+        &mut self,
+        staged: Staged,
+        dst: vk::Image,
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+    ) -> Result<()> {
+        let (command_buffer, fence) = self.begin_batch()?;
+        self.record_copy_to_image_region(command_buffer, staged, dst, x, y, width, height)?;
+        self.submit(command_buffer, fence, None, staged.size)
+    }
+
     /// Copies a shader-readable 2D image into `dst` for CPU readback.
     ///
     /// The image is returned to `SHADER_READ_ONLY_OPTIMAL` afterwards, so a
@@ -511,6 +570,74 @@ impl StagingRing {
             let region = vk::BufferImageCopy::default()
                 .buffer_offset(staged.offset)
                 .image_subresource(color_subresource())
+                .image_extent(vk::Extent3D {
+                    width,
+                    height,
+                    depth: 1,
+                });
+            device.cmd_copy_buffer_to_image(
+                command_buffer,
+                staged.buffer,
+                dst,
+                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                &[region],
+            );
+            image_barrier(
+                device,
+                command_buffer,
+                dst,
+                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                vk::PipelineStageFlags::TRANSFER,
+                vk::PipelineStageFlags::FRAGMENT_SHADER,
+                vk::AccessFlags::TRANSFER_WRITE,
+                vk::AccessFlags::SHADER_READ,
+            );
+            device.end_command_buffer(command_buffer)?;
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn record_copy_to_image_region(
+        &self,
+        command_buffer: vk::CommandBuffer,
+        staged: Staged,
+        dst: vk::Image,
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+    ) -> Result<()> {
+        let device = self.context.device();
+        // SAFETY: the command buffer is idle; the image belongs to this device
+        // and is shader-readable per the method contract. The barriers preserve
+        // the surrounding texels and publish the copied region to sampling.
+        unsafe {
+            device.begin_command_buffer(
+                command_buffer,
+                &vk::CommandBufferBeginInfo::default()
+                    .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
+            )?;
+            image_barrier(
+                device,
+                command_buffer,
+                dst,
+                vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                vk::PipelineStageFlags::FRAGMENT_SHADER,
+                vk::PipelineStageFlags::TRANSFER,
+                vk::AccessFlags::SHADER_READ,
+                vk::AccessFlags::TRANSFER_WRITE,
+            );
+            let region = vk::BufferImageCopy::default()
+                .buffer_offset(staged.offset)
+                .image_subresource(color_subresource())
+                .image_offset(vk::Offset3D {
+                    x: i32::try_from(x).unwrap_or(i32::MAX),
+                    y: i32::try_from(y).unwrap_or(i32::MAX),
+                    z: 0,
+                })
                 .image_extent(vk::Extent3D {
                     width,
                     height,

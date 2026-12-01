@@ -201,6 +201,34 @@ impl Texture {
         ring.upload_image(self.handle, self.width, self.height, data)
     }
 
+    /// Uploads tightly packed rows into a sub-rectangle, preserving the rest.
+    ///
+    /// The texture must already be shader-readable (after a full [`Self::upload`]).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::SizeMismatch`] when `data` does not match the region's
+    /// dimensions and format, [`Error::InvalidSize`] when the region falls
+    /// outside the texture, or a staging error.
+    pub fn upload_region(
+        &mut self,
+        ring: &mut StagingRing,
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+        data: &[u8],
+    ) -> Result<()> {
+        if x.saturating_add(width) > self.width || y.saturating_add(height) > self.height {
+            return Err(Error::InvalidSize);
+        }
+        let expected = u64::from(width) * u64::from(height) * self.format.bytes_per_texel();
+        if data.len() as u64 != expected {
+            return Err(Error::SizeMismatch);
+        }
+        ring.upload_image_region(self.handle, x, y, width, height, data)
+    }
+
     /// The texture's width in texels.
     #[must_use]
     pub fn width(&self) -> u32 {
