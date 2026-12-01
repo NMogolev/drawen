@@ -74,10 +74,12 @@ Audit of `drawen-wgpu` (the reference executor) before writing ember:
 - **M0 — audit and baseline.** This document. Done.
 - **M1 — core.** Instance, device/queue selection, swapchain, two frames in
   flight, binary-semaphore sync, dev validation toggle, raw escape hatches,
-  cleared-window example, headless test.
-- **M2 — memory and resources.** Suballocation, staging ring, texture upload,
-  sampler cache, pipeline cache; every cache gets a byte budget, eviction, and
-  a stats accessor.
+  cleared-window example, headless test. Done.
+- **M2 — memory and resources.** Suballocation (gpu-allocator, Vulkan-only),
+  host-visible buffers, a fenced staging ring with bump allocation and
+  recycling, texture upload/readback, budgeted LRU sampler cache, shader
+  modules from precompiled SPIR-V, and a serializable pipeline cache. Every
+  cache has a budget, eviction, and a stats accessor. Done.
 - **M3 — display-list executor (`drawen-vulkan`).** Rect/rounded/clip/transform
   plus damage rendering; golden-image parity with wgpu and software.
 - **M4 — text and images.** Glyph atlas and `TextLayout`/`RasterImage`
@@ -89,6 +91,18 @@ Audit of `drawen-wgpu` (the reference executor) before writing ember:
 
 CubeX stays off the road until it matures; its backend-neutral `DrawScene`
 contract is the natural entry point when ember is ready for meshes and depth.
+
+### Frugal defaults (M2)
+
+- Allocator blocks start at 4 MiB and grow on demand to 64 MiB (device) /
+  16 MiB (host); nothing is reserved before the first allocation.
+- The staging ring is one persistently mapped 4 MiB buffer; command buffers
+  and fences recycle, and oversized uploads use a dedicated staging buffer
+  freed on completion.
+- The sampler cache holds at most 64 entries (LRU eviction); the pipeline
+  cache serializes to bytes for later disk persistence.
+- `StagingStats` and `SamplerStats` expose occupancy, hits/misses, evictions,
+  wraps, and stalls so budgets can be tuned from measurements.
 
 ## Stability posture
 
