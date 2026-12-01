@@ -36,6 +36,21 @@ pub struct DisplayListStats {
 }
 
 impl DisplayListStats {
+    /// Every counter zeroed; usable in `const` contexts.
+    const EMPTY: Self = Self {
+        fills: 0,
+        rounded_fills: 0,
+        strokes: 0,
+        rounded_strokes: 0,
+        shadows: 0,
+        text_runs: 0,
+        images: 0,
+        textures: 0,
+        scenes: 0,
+        clips: 0,
+        state_changes: 0,
+    };
+
     /// Returns the total number of recorded commands.
     #[must_use]
     pub const fn commands(self) -> usize {
@@ -66,6 +81,9 @@ pub struct DisplayList {
     /// Conservative union of command bounds, accumulated as commands are
     /// recorded so damage tracking never rescans the whole list.
     bounds: Option<Rect>,
+    /// Per-command counters, accumulated as commands are recorded so frame
+    /// diagnostics stay O(1) even when the cached list is reused unchanged.
+    stats: DisplayListStats,
 }
 
 /// Owned recording buffer, or frozen commands shared between lists.
@@ -123,6 +141,7 @@ impl DisplayList {
         Self {
             commands: CommandBuffer::Owned(Vec::new()),
             bounds: None,
+            stats: DisplayListStats::EMPTY,
         }
     }
 
@@ -135,6 +154,7 @@ impl DisplayList {
         Self {
             commands: CommandBuffer::Owned(Vec::with_capacity(capacity)),
             bounds: None,
+            stats: DisplayListStats::EMPTY,
         }
     }
 
@@ -149,6 +169,7 @@ impl DisplayList {
             CommandBuffer::Shared(_) => self.commands = CommandBuffer::Owned(Vec::new()),
         }
         self.bounds = None;
+        self.stats = DisplayListStats::EMPTY;
     }
 
     /// Reserves capacity for at least `additional` more commands.
@@ -180,26 +201,7 @@ impl DisplayList {
     /// Returns per-command counters for profiling.
     #[must_use]
     pub fn stats(&self) -> DisplayListStats {
-        let mut stats = DisplayListStats::default();
-        for command in self.commands() {
-            match command {
-                DisplayCommand::FillRect { .. } => stats.fills += 1,
-                DisplayCommand::FillRoundedRect { .. } => stats.rounded_fills += 1,
-                DisplayCommand::StrokeRect { .. } => stats.strokes += 1,
-                DisplayCommand::StrokeRoundedRect { .. } => stats.rounded_strokes += 1,
-                DisplayCommand::Shadow { .. } => stats.shadows += 1,
-                DisplayCommand::DrawText { .. } => stats.text_runs += 1,
-                DisplayCommand::DrawImage { .. } => stats.images += 1,
-                DisplayCommand::DrawTexture { .. } => stats.textures += 1,
-                DisplayCommand::DrawScene { .. } => stats.scenes += 1,
-                DisplayCommand::PushClip { .. } => stats.clips += 1,
-                DisplayCommand::Save
-                | DisplayCommand::Restore
-                | DisplayCommand::Transform { .. }
-                | DisplayCommand::PopClip => stats.state_changes += 1,
-            }
-        }
-        stats
+        self.stats
     }
 
     /// Returns a conservative bounding rectangle for all recorded paint.
@@ -224,6 +226,7 @@ impl DisplayList {
         {
             self.commands = CommandBuffer::Shared(Arc::clone(shared));
             self.bounds = other.bounds;
+            self.stats = other.stats;
             return;
         }
         self.owned_commands().extend_from_slice(other.commands());
@@ -232,6 +235,7 @@ impl DisplayList {
             (Some(existing), None) => Some(existing),
             (None, other) => other,
         };
+        self.stats = merge_stats(self.stats, other.stats);
     }
 
     /// Freezes the recorded commands into shared storage.
@@ -249,6 +253,7 @@ impl DisplayList {
     }
 
     pub(crate) fn push(&mut self, command: DisplayCommand) {
+        count_command(&mut self.stats, &command);
         if let Some(rect) = command_bounds(&command) {
             self.bounds = Some(match self.bounds {
                 Some(existing) => existing.union(rect),
@@ -270,6 +275,41 @@ impl DisplayList {
                 unreachable!("shared commands were just copied to an owned buffer")
             }
         }
+    }
+}
+
+fn count_command(stats: &mut DisplayListStats, command: &DisplayCommand) {
+    match command {
+        DisplayCommand::FillRect { .. } => stats.fills += 1,
+        DisplayCommand::FillRoundedRect { .. } => stats.rounded_fills += 1,
+        DisplayCommand::StrokeRect { .. } => stats.strokes += 1,
+        DisplayCommand::StrokeRoundedRect { .. } => stats.rounded_strokes += 1,
+        DisplayCommand::Shadow { .. } => stats.shadows += 1,
+        DisplayCommand::DrawText { .. } => stats.text_runs += 1,
+        DisplayCommand::DrawImage { .. } => stats.images += 1,
+        DisplayCommand::DrawTexture { .. } => stats.textures += 1,
+        DisplayCommand::DrawScene { .. } => stats.scenes += 1,
+        DisplayCommand::PushClip { .. } => stats.clips += 1,
+        DisplayCommand::Save
+        | DisplayCommand::Restore
+        | DisplayCommand::Transform { .. }
+        | DisplayCommand::PopClip => stats.state_changes += 1,
+    }
+}
+
+fn merge_stats(a: DisplayListStats, b: DisplayListStats) -> DisplayListStats {
+    DisplayListStats {
+        fills: a.fills + b.fills,
+        rounded_fills: a.rounded_fills + b.rounded_fills,
+        strokes: a.strokes + b.strokes,
+        rounded_strokes: a.rounded_strokes + b.rounded_strokes,
+        shadows: a.shadows + b.shadows,
+        text_runs: a.text_runs + b.text_runs,
+        images: a.images + b.images,
+        textures: a.textures + b.textures,
+        scenes: a.scenes + b.scenes,
+        clips: a.clips + b.clips,
+        state_changes: a.state_changes + b.state_changes,
     }
 }
 
@@ -524,7 +564,7 @@ impl TextureId {
 mod tests {
     use drawen_core::{Color, Point, Rect, Size};
 
-    use super::{CommandBuffer, DisplayCommand, DisplayList};
+    use super::{CommandBuffer, DisplayCommand, DisplayList, DisplayListStats};
 
     fn rect() -> Rect {
         Rect::new(Point::ZERO, Size::new(1.0, 1.0).expect("valid test size"))
@@ -683,6 +723,39 @@ mod tests {
 
         frame.clear();
         assert_eq!(frame.bounds(), None);
+    }
+
+    #[test]
+    fn stats_accumulate_incrementally_and_merge_on_append() {
+        let mut list = DisplayList::new();
+        assert_eq!(list.stats(), DisplayListStats::default());
+        list.push(DisplayCommand::FillRect {
+            rect: rect(),
+            color: Color::BLACK,
+        });
+        list.push(DisplayCommand::Save);
+        list.push(DisplayCommand::PushClip { rect: rect() });
+        let stats = list.stats();
+        assert_eq!(stats.fills, 1);
+        assert_eq!(stats.state_changes, 1);
+        assert_eq!(stats.clips, 1);
+        assert_eq!(stats.commands(), list.len());
+
+        // Sharing a frozen frame carries its counters without a rescan.
+        list.freeze();
+        let mut frame = DisplayList::new();
+        frame.extend_from(&list);
+        assert_eq!(frame.stats(), stats);
+
+        frame.push(DisplayCommand::FillRect {
+            rect: rect(),
+            color: Color::WHITE,
+        });
+        assert_eq!(frame.stats().fills, 2);
+        assert_eq!(frame.stats().commands(), frame.len());
+
+        frame.clear();
+        assert_eq!(frame.stats(), DisplayListStats::default());
     }
 
     #[test]
