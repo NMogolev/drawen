@@ -4,7 +4,101 @@ Drawen follows [Semantic Versioning](https://semver.org/). Calendar dates appear
 in the headings because the version itself must stay valid semver; see
 [`docs/RELEASING.md`](docs/RELEASING.md) for the full policy.
 
-## Unreleased
+## 0.5.0 - 2026-12-01
+
+### Ember and the Vulkan renderer
+
+- Added `ember`, a lean Vulkan-only layer published on its own experimental
+  0.1 line rather than the Drawen family version: instance and device
+  selection, a swapchain with two frames in flight, a lazily created
+  suballocator, host-visible buffers, a fenced staging ring, texture
+  upload/readback with content-preserving sub-region uploads, a budgeted LRU
+  sampler cache, shader modules from precompiled SPIR-V, and a serializable
+  pipeline cache. Validation is opt-in (`EMBER_VALIDATION=1`), every cache has
+  a budget, eviction, and a stats accessor, and raw escape hatches are
+  documented.
+- Added `drawen-vulkan`, a display-list executor on ember. The shape SDF
+  shader is ported byte-for-byte from `drawen-wgpu` and precompiled to SPIR-V
+  with naga; shapes, text, raster images, and registered external textures
+  execute in display-list order into a retained offscreen target with
+  damage-limited repaints, and presentation copies that frame straight into
+  the swapchain image. Golden-image tests prove parity against the software
+  reference for shapes, text, images, clips, transforms, scale factors,
+  damage repaints, video-frame churn, and the hidden-window first present.
+  Machines without a usable Vulkan driver skip instead of failing, including
+  loaders that report `VK_ERROR_INCOMPATIBLE_DRIVER`.
+- Text composes on the CPU into a 16 MiB bitmap LRU keyed by layout identity,
+  color, and scale, and packs into a persistent glyph atlas that starts at
+  512×512 and doubles to 2048×2048 with shelf + free-list allocation and
+  frame-protected LRU eviction. Raster images use a 64 MiB LRU keyed by the
+  shared `Arc<RasterImage>` plus one oversized slot; evicted textures recycle
+  through a 32 MiB pool that becomes reusable at the frame boundary.
+- External textures are registered views, not copies: `register_texture`
+  accepts an ember texture and `register_raw_texture` a shader-readable view
+  created on the same device — the pattern `drawen-servo-linux` uses for
+  dmabuf producers. Paleo video needs no new path: frames arrive as shared
+  `RasterImage`s and the cache uploads each fresh frame once.
+- `WindowRenderer` binds the executor to a native window through
+  `raw-window-handle` traits only (winit-free). The retained target is created
+  in the swapchain's format, so the first present shows rendered pixels
+  instead of one cleared black frame; a later format switch retargets and
+  reports `PresentStatus::OutOfDate`. Zero-sized windows suspend
+  rasterization.
+- The pipeline cache persists to disk: `PipelineCache::from_data` re-seeds
+  from a serialized blob, `VulkanRenderer::with_cache_data` falls back to an
+  empty cache on foreign or corrupt data, and `WindowRenderer` loads and
+  atomically writes the blob when `with_pipeline_cache_path` or
+  `EMBER_PIPELINE_CACHE` names a file.
+- Device loss is recoverable once: `is_device_lost` classifies
+  `VK_ERROR_DEVICE_LOST` on both error types, and `WindowRenderer` rebuilds
+  the context, swapchain, and renderer against the stored window handles,
+  repaints in full, and counts recoveries through `device_recoveries()`.
+  External texture registrations die with the old device and must be
+  re-registered.
+- The facade gains the opt-in `gpu-vulkan` feature exposing `drawen::vulkan`
+  (and `drawen::vulkan::ember`); `drawen-platform-winit` gains a `gpu-vulkan`
+  feature and `run_with(app, GpuBackend::Ember)` beside the default `run`,
+  which keeps wgpu. An ember-only build
+  (`--no-default-features --features gpu-vulkan`) drops wgpu from the
+  dependency graph entirely.
+- Measured on the reference stand (Windows, Radeon RX 9060 XT, release
+  builds): the minimal-window binary is 3.1x smaller (3.16 MB vs 9.96 MB),
+  idle private bytes drop from 488.5 MB to 194.9 MB, cold start is equal
+  (157 ms, 135 ms with the disk cache), and the headless 1080p grid repaints
+  in 360 us versus 21952 us software (~61x), one damaged region in 95.8 us,
+  and an unchanged frame in 0 us. `docs/EMBER.md` records the audit,
+  milestones, frugal defaults, parity posture, and benchmarks.
+
+### CubeX
+
+- `CubeXView::with_gpu(true)` records the backend-neutral
+  `DisplayCommand::DrawScene` instead of a cached `RasterImage`: the wgpu
+  executor rasterizes the scene with a depth-tested 3D pipeline while the
+  software executor renders the same scene on the CPU. CPU mode stays the
+  default. `drawen-vulkan` reports the command as unsupported until ember
+  matures.
+- `cubex` is now an optional feature across the render chain
+  (`drawen-render`, `drawen-software`, `drawen-wgpu`, `drawen-vulkan`,
+  `drawen-widgets`), so a build without 3D content never links the scene
+  engine. The facade's default `cubex` feature forwards it through weak
+  (`?/`) dependencies and stays enabled by default.
+
+### Text rendering
+
+- Glyphs no longer bounce on the pixel grid. Shaping keeps the true
+  fractional bearing, and all three executors resample glyph coverage by
+  pixel-area overlap instead of snapping to integer pixels or double-counting
+  the rasterizer's subpixel fraction. At scale 1 the result is an exact 1:1
+  copy of the rasterizer's subpixel antialiasing; at fractional scales the
+  area weights spread smoothly. The GPU compose paths fold the fractional
+  destination origin into the bitmap and place the text quad on the integer
+  grid, so the composed bitmap is sampled 1:1 instead of antialiased twice.
+- System fallback faces rasterize lazily through `ab_glyph` instead of
+  fontdue's eager outline parsing, which pinned 50-150 MB per CJK face. The
+  fallback face cache keeps a 32 MiB byte budget with LRU eviction; layouts
+  that reference fallback faces bypass the text layout cache but keep a
+  content-hash identity so renderer bitmap caches still hit. Registered
+  faces keep fontdue, so the golden images are unchanged.
 
 ### Performance
 
@@ -36,6 +130,104 @@ in the headings because the version itself must stay valid semver; see
 - `style_showcase` mounts pages lazily on first activation and its media
   animation plays once, so an idle showcase schedules no frames; a regression
   test asserts every page goes idle without input.
+- The UI runtime resolves styles by stored child index without cloning
+  targets or child lists, shares resolved styles and style-target ancestor
+  chains behind `Arc`, evicts the style cache by recency, and resolves cache
+  misses under a single mutable borrow. Hover resolves through the reverse
+  node index with an indexed hovered-node set, hit testing runs once per
+  pointer event over a reused dispatch route buffer, and modality resolves
+  once per animation pass instead of per node.
+- Layout application and subtree moves no longer clone child lists, subtree
+  deallocation sweeps the interaction indexes once, the sequential focus
+  order is cached until the tree changes, and semantic snapshots are cached
+  and published only to active assistive technology. Animation frames are
+  scheduled and ticked from a maintained animating-widget set instead of the
+  whole arena.
+- Display lists accumulate bounds and stats incrementally on push, frozen
+  lists are shared instead of copied per frame, saved render states share
+  clip stacks, and deferred text layouts share static empty arrays. Text
+  cache hits resolve by hash without copying the query, and the layout cache
+  evicts least-recently-used entries.
+- The wgpu executor reuses one prepared frame across rasterized frames and
+  keeps text atlas placements resident, uploading only new bitmaps.
+- Virtual lists share row layouts when colors match, write row text into a
+  reusable buffer, sync variable row heights incrementally instead of
+  rebuilding, and bound the measured-height map; virtual tables cache header
+  layouts across paints. Editor undo history is stored as bounded interval
+  edits, and virtual selections are announced by borrowing the live row set.
+- The docking workspace shares unchanged dock subtrees across transactions.
+
+### Fixed
+
+- Overlay placement re-resolves after the layout tree settles.
+- The autocomplete field floors at a full line height.
+- Virtual list rows clip to the widget bounds.
+- Consumed wheel events no longer bubble to ancestor scrollers.
+- Collapsed wrap widths are treated as unconstrained text.
+
+### Examples
+
+- Added `ember_style_showcase`: the component laboratory minus the CubeX and
+  Servo pages (twelve pages), presented through ember; `--page N` captures a
+  single page for visual A/B comparison. Added `ember_minimal_window`, the
+  wgpu-free counterpart of `minimal_window`, and a headless `drawen-vulkan`
+  `frame_benchmark` mirroring the software harness.
+- The style showcase shows a looping `AnimatedImage` beside the plays-once
+  demo, unmounts inactive pages unless pinned keep-alive, memoizes text
+  layouts against unchanged geometry, shares one texture across pages, and
+  reports font-fallback telemetry.
+
+### Documentation
+
+- Added `docs/EMBER.md`: positioning against wgpu, the executor audit,
+  milestones M0-M6, frugal defaults, the parity posture, the disk pipeline
+  cache, device-loss recovery, and the before/after benchmarks.
+- `docs/PERFORMANCE.md` codifies the frugal-by-default rules for new
+  mechanisms, and `AGENTS.md` repeats them.
+- The ready-made model prompt in `AI_GUIDE.md` now names Drawen 0.5.
+
+### Packaging
+
+- Two new crates join the published set: `drawen-vulkan` at the family
+  version and `ember` on its own experimental 0.1 line.
+- The facade and the winit adapter gain the opt-in `gpu-vulkan` feature;
+  `cubex` becomes optional across the render chain while staying a facade
+  default.
+
+### Breaking changes
+
+Verified with `cargo semver-checks check-release --baseline-rev v0.4.0
+--all-features --release-type patch` against every crate published in 0.4.0
+(`drawen-vulkan` and `ember` are first published in 0.5.0 and have no
+baseline):
+
+- `drawen-render`: `DisplayCommand` gained the `DrawScene` variant
+  (`enum_variant_added`); the enum is not `#[non_exhaustive]`, so exhaustive
+  matches must add the new arm. Executors that do not rasterize scenes report
+  the command as unsupported.
+- `drawen-render`: `DisplayListStats` gained the public `scenes` field and
+  `TextLayoutCacheStats` gained `retained_bytes`
+  (`constructible_struct_adds_field`), so exhaustive struct literals must add
+  them or switch to `Default` plus field assignment.
+- `drawen-ui`: `UiRuntime::dirty_flags` and the `DirtyFlags` struct were
+  removed (`inherent_method_missing`, `struct_missing`) together with the
+  unread per-node dirty flags. Paint damage is tracked through
+  `invalidate_paint_for`, `invalidate_rect`, and `frame_damage` instead.
+- `drawen-widgets`: `VirtualDataSource::row_text` now takes
+  `(&self, row: usize, buffer: &mut String)` and returns `()` instead of
+  returning a `String` (`trait_method_parameter_count_changed`,
+  `trait_method_now_returns_unit`). The control clears and reuses one buffer
+  across rows and frames; implementations should overwrite it (`clone_from`,
+  `push_str`, `write!`) instead of allocating a new string.
+- `drawen-widgets`: `CubeXView::scene` is no longer `const`
+  (`inherent_method_const_removed`).
+- `drawen-wgpu`: `GpuRendererError` gained the `SceneTooLarge` and
+  `UnsupportedScene` variants (`enum_variant_added`), so exhaustive matches
+  must add the new arms.
+- `drawen-software`: `RenderError` gained the `SceneTooLarge` and
+  `UnsupportedScene` variants (`enum_variant_added`).
+- `drawen-platform-winit`: `RunError` gained the `Render` and `Ember` variants
+  (`enum_variant_added`).
 
 ## 0.4.0 - 2026-11-28
 

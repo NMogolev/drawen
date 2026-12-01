@@ -224,12 +224,15 @@ remain available for headless tests, custom backends, and smaller binaries.
 | [`drawen`](https://crates.io/crates/drawen) | Public facade: runtime, widgets, renderers, platform contracts |
 | [`drawen-core`](https://crates.io/crates/drawen-core) | Geometry, constraints, colors, input data, and IDs |
 | [`drawen-render`](https://crates.io/crates/drawen-render) | Display lists, paint contracts, fonts, and text shaping |
+| [`drawen-signals`](https://crates.io/crates/drawen-signals) | UI-thread signals, subscriptions, and `Property<T>` value cells |
 | [`drawen-ui`](https://crates.io/crates/drawen-ui) | Retained tree, layout lifecycle, event routing, themes, DSS |
 | [`drawen-widgets`](https://crates.io/crates/drawen-widgets) | Standard layout and control widgets |
 | [`drawen-software`](https://crates.io/crates/drawen-software) | Deterministic software renderer and test support |
 | [`drawen-tasks`](https://crates.io/crates/drawen-tasks) | Worker pool, cancellation, progress, and the UI-thread dispatcher |
 | [`drawen-agent`](https://crates.io/crates/drawen-agent) | Graphics-free observation and control of the UI for LLM agents |
 | [`drawen-wgpu`](https://crates.io/crates/drawen-wgpu) | GPU display-list renderer |
+| [`drawen-vulkan`](https://crates.io/crates/drawen-vulkan) | Experimental Vulkan display-list renderer built on ember |
+| [`ember`](https://crates.io/crates/ember) | Lean experimental Vulkan context, swapchain, and frame lifecycle |
 | [`cubex`](https://crates.io/crates/cubex) | Pure-Rust 3D math, meshes, cameras, and deterministic software rasterizer |
 | [`drawen-platform`](https://crates.io/crates/drawen-platform) | Platform-independent window and event contracts |
 | [`drawen-platform-winit`](https://crates.io/crates/drawen-platform-winit) | Native `winit` window adapter |
@@ -257,6 +260,7 @@ stacks:
 | Feature | Default | Enables |
 | --- | --- | --- |
 | `gpu` | yes | `drawen::gpu` and the `wgpu` renderer |
+| `gpu-vulkan` | no | `drawen::vulkan` and the experimental ember Vulkan renderer; does not imply `gpu`, so `--no-default-features --features gpu-vulkan` builds without wgpu |
 | `browser` | yes | `drawen::browser` and Servo shared-texture surfaces; implies `gpu` |
 | `cubex` | yes | `drawen::cubex` and `CubeXView`, the CPU/GPU 3D scene surface |
 | `media` | yes | `Video`, `AudioPlayer`, `AnimatedImage`, `PaleoSession`, and the media contracts |
