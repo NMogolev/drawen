@@ -44,7 +44,8 @@ struct HeightIndex {
 impl HeightIndex {
     fn build(&mut self, heights: &[f64]) {
         self.len = heights.len();
-        self.tree = vec![0.0; self.len + 1];
+        self.tree.clear();
+        self.tree.resize(self.len + 1, 0.0);
         for (index, height) in heights.iter().enumerate() {
             self.tree[index + 1] = *height;
         }
@@ -53,6 +54,22 @@ impl HeightIndex {
             if parent <= self.len {
                 self.tree[parent] += self.tree[index];
             }
+        }
+    }
+
+    /// Appends `extra` zero-height rows, keeping existing partial sums valid.
+    ///
+    /// A new Fenwick node's range may reach back into the existing rows, so
+    /// it starts from the sum of that overlap instead of zero; callers then
+    /// [`Self::add`] each new row's height.
+    fn extend(&mut self, extra: usize) {
+        let old_len = self.len;
+        self.tree.resize(old_len + extra + 1, 0.0);
+        self.len = old_len + extra;
+        for index in (old_len + 1)..=self.len {
+            let lowbit = index & index.wrapping_neg();
+            self.tree[index] =
+                self.prefix(index.min(old_len)) - self.prefix((index - lowbit).min(old_len));
         }
     }
 
@@ -374,6 +391,12 @@ pub struct VirtualList<D> {
     variable: bool,
     measured: HashMap<u64, f32>,
     heights: HeightIndex,
+    /// Row keys currently reflected in `heights`, so a refresh can tell an
+    /// append or a value-only change from a structural shift.
+    height_keys: Vec<u64>,
+    /// Per-row heights currently reflected in `heights`; the Fenwick tree
+    /// cannot read a single row cheaply, so deltas are computed against this.
+    height_values: Vec<f64>,
     heights_dirty: bool,
     heights_snapshot: (usize, Option<u64>, Option<u64>),
     wrap_width: f32,
@@ -421,6 +444,8 @@ impl<D: VirtualDataSource> VirtualList<D> {
             variable: false,
             measured: HashMap::new(),
             heights: HeightIndex::default(),
+            height_keys: Vec::new(),
+            height_values: Vec::new(),
             heights_dirty: true,
             heights_snapshot: (0, None, None),
             wrap_width: 0.0,
@@ -563,7 +588,15 @@ impl<D: VirtualDataSource> VirtualList<D> {
         (self.content_height() - self.viewport.height()).max(0.0)
     }
 
-    /// Rebuilds the height index when the data changed since the last pass.
+    /// Refreshes the height index when the data changed since the last pass.
+    ///
+    /// Unchanged rows keep their tree entries: a value-only refresh applies
+    /// per-row deltas, an append extends the tree, and only a structural
+    /// shift (prepend, insert, removal) rebuilds it. All paths reuse the
+    /// retained key/value buffers instead of allocating per sync.
+    // Heights are exact f64 copies of f32 measurements; equality detects
+    // change, not approximate equivalence.
+    #[allow(clippy::float_cmp)]
     fn sync_heights(&mut self) {
         if !self.variable {
             return;
@@ -582,15 +615,70 @@ impl<D: VirtualDataSource> VirtualList<D> {
             return;
         }
         let estimate = f64::from(self.row_height);
-        let heights: Vec<f64> = (0..count)
-            .map(|row| {
-                self.measured
-                    .get(&self.data.row_key(row))
-                    .map_or(estimate, |height| f64::from(*height))
-            })
-            .collect();
-        self.heights.build(&heights);
+        let indexed = self.heights.len;
+        let same_rows = count == indexed
+            && (0..count).all(|row| self.height_keys[row] == self.data.row_key(row));
+        if same_rows {
+            // Count the changed rows first: one O(n) build beats many
+            // O(log n) tree walks when most heights changed (for example a
+            // width change dropped every measurement).
+            let mut changed = 0usize;
+            for row in 0..count {
+                let desired = self.measured_or_estimate(self.height_keys[row], estimate);
+                if desired != self.height_values[row] {
+                    changed += 1;
+                }
+            }
+            if changed.saturating_mul(8) > count {
+                for row in 0..count {
+                    self.height_values[row] =
+                        self.measured_or_estimate(self.height_keys[row], estimate);
+                }
+                self.heights.build(&self.height_values);
+            } else {
+                for row in 0..count {
+                    let desired = self.measured_or_estimate(self.height_keys[row], estimate);
+                    let delta = desired - self.height_values[row];
+                    if delta != 0.0 {
+                        self.heights.add(row, delta);
+                        self.height_values[row] = desired;
+                    }
+                }
+            }
+        } else if count > indexed
+            && indexed > 0
+            && (0..indexed).all(|row| self.height_keys[row] == self.data.row_key(row))
+        {
+            // Appended rows: extend the tree and add only the new rows.
+            self.heights.extend(count - indexed);
+            for row in indexed..count {
+                let key = self.data.row_key(row);
+                let value = self.measured_or_estimate(key, estimate);
+                self.heights.add(row, value);
+                self.height_keys.push(key);
+                self.height_values.push(value);
+            }
+        } else {
+            // Structural change (or first build): rebuild in place.
+            self.height_keys.clear();
+            self.height_values.clear();
+            self.height_keys.reserve(count);
+            self.height_values.reserve(count);
+            for row in 0..count {
+                let key = self.data.row_key(row);
+                self.height_keys.push(key);
+                self.height_values
+                    .push(self.measured_or_estimate(key, estimate));
+            }
+            self.heights.build(&self.height_values);
+        }
         self.heights_dirty = false;
+    }
+
+    fn measured_or_estimate(&self, key: u64, estimate: f64) -> f64 {
+        self.measured
+            .get(&key)
+            .map_or(estimate, |height| f64::from(*height))
     }
 
     #[allow(clippy::cast_possible_truncation)]
@@ -850,12 +938,15 @@ impl<D: VirtualDataSource> Widget for VirtualList<D> {
             let mut row_height = self.row_height;
             if self.variable {
                 let measured = layout.size().height() + ROW_VERTICAL_PADDING * 2.0;
-                let previous = self
-                    .measured
-                    .insert(key, measured)
-                    .unwrap_or(self.row_height);
+                self.measured.insert(key, measured);
+                // The tree-tracked height is authoritative: after eviction the
+                // measured map may have forgotten this row while the index
+                // still holds its previous height.
+                #[allow(clippy::cast_possible_truncation)]
+                let previous = self.height_values[row] as f32;
                 if (measured - previous).abs() > f32::EPSILON {
                     self.heights.add(row, f64::from(measured - previous));
+                    self.height_values[row] = f64::from(measured);
                     // Scroll anchoring: a re-measured row fully above the
                     // viewport must not push the visible content around.
                     if self.row_offset(row) + measured <= self.offset.get() {
@@ -2043,6 +2134,76 @@ mod tests {
         assert_eq!(index.row_at(14.9), 0);
         assert_eq!(index.row_at(15.0), 1);
         assert_eq!(index.prefix(1), 15.0);
+    }
+
+    #[test]
+    fn height_index_extend_matches_a_full_rebuild() {
+        for base in 1..9usize {
+            let heights: Vec<f64> = (1..=base)
+                .map(|value| f64::from(u32::try_from(value).expect("small base")))
+                .collect();
+            for extra in 1..5usize {
+                let mut index = HeightIndex::default();
+                index.build(&heights);
+                index.extend(extra);
+                let mut all = heights.clone();
+                for row in base..base + extra {
+                    let value = f64::from(u32::try_from(row).expect("small row")) * 1.5;
+                    index.add(row, value);
+                    all.push(value);
+                }
+                let mut rebuilt = HeightIndex::default();
+                rebuilt.build(&all);
+                for end in 0..=all.len() {
+                    assert!(
+                        (index.prefix(end) - rebuilt.prefix(end)).abs() < 1e-9,
+                        "base={base} extra={extra} end={end}"
+                    );
+                }
+                let middle = index.total() / 2.0;
+                assert_eq!(index.row_at(middle), rebuilt.row_at(middle));
+            }
+        }
+    }
+
+    #[test]
+    #[allow(clippy::float_cmp)]
+    fn appending_rows_extends_the_height_index() {
+        let mut list = VirtualList::new(messages(100..110), 20.0).with_variable_heights(true);
+        list.measured.insert(100, 60.0);
+        list.sync_heights();
+        assert_eq!(list.heights.total(), 60.0 + 9.0 * 20.0);
+
+        list.data_mut().0.borrow_mut().extend([
+            (110, "Message 110".to_owned()),
+            (111, "Message 111".to_owned()),
+        ]);
+        list.measured.insert(111, 40.0);
+        list.sync_heights();
+        // The old rows keep their entries; only the two new rows are added.
+        assert_eq!(list.heights.total(), 300.0);
+        assert_eq!(list.heights.prefix(10), 240.0);
+        assert_eq!(list.heights.len, 12);
+        assert_eq!(list.height_values.len(), 12);
+        assert_eq!(list.row_at(Point::new(5.0, 260.0)), Some(11));
+    }
+
+    #[test]
+    #[allow(clippy::float_cmp)]
+    fn value_only_refresh_updates_just_the_changed_rows() {
+        let mut list = VirtualList::new(messages(100..110), 20.0).with_variable_heights(true);
+        list.sync_heights();
+        assert_eq!(list.heights.total(), 200.0);
+
+        // Same keys, one measured height changed: the delta path keeps the
+        // other nine tree entries untouched.
+        list.measured.insert(105, 50.0);
+        list.heights_dirty = true;
+        list.sync_heights();
+        assert_eq!(list.heights.total(), 230.0);
+        assert_eq!(list.heights.prefix(5), 100.0);
+        assert_eq!(list.heights.prefix(6), 150.0);
+        assert_eq!(list.height_values[5], 50.0);
     }
 
     #[test]
