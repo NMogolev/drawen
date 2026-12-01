@@ -1,7 +1,9 @@
 //! Interactive component laboratory for Drawen on the experimental ember
 //! (Vulkan-only) executor.
 //!
-//! Run with `cargo run -p drawen --example ember_style_showcase`.
+//! Run ember-only (no wgpu in the dependency graph):
+//! `cargo run -p drawen --example ember_style_showcase --no-default-features --features gpu-vulkan`.
+//! A default-feature build also works; `run_with` still selects ember.
 //!
 //! This is a copy of `style_showcase` with the pages ember does not execute
 //! yet removed: software 3D (`CubeX` scenes) and the Servo browser interop.

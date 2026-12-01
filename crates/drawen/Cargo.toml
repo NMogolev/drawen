@@ -18,8 +18,9 @@ workspace = true
 # only need the headless core can use `--no-default-features` to drop `wgpu`,
 # Servo interop, and the Paleo media stack from the dependency graph.
 default = ["gpu", "browser", "media", "cubex"]
-# Enables the `wgpu` display-list renderer and `drawen::gpu`.
-gpu = ["dep:drawen-wgpu"]
+# Enables the `wgpu` display-list renderer and `drawen::gpu`. Also forwards
+# to the winit adapter's `gpu` feature so examples that call `run` keep wgpu.
+gpu = ["dep:drawen-wgpu", "drawen-platform-winit/gpu"]
 # Enables the experimental Vulkan-only ember renderer and `drawen::vulkan`.
 # Does not imply `gpu`; applications can drop wgpu entirely with
 # `--no-default-features --features gpu-vulkan`.
@@ -57,9 +58,53 @@ drawen-widgets = { version = "0.4", path = "../drawen-widgets", default-features
 drawen-workspace = { version = "0.4", path = "../drawen-workspace" }
 
 [dev-dependencies]
-drawen-platform-winit = { version = "0.4", path = "../drawen-platform-winit", features = ["gpu-vulkan"] }
+# Default features are off so an ember-only example build
+# (`--no-default-features --features gpu-vulkan`) drops wgpu from the graph;
+# the facade's `gpu` feature forwards `drawen-platform-winit/gpu` for the
+# wgpu examples, which declare `required-features = ["gpu"]`.
+drawen-platform-winit = { version = "0.4", path = "../drawen-platform-winit", default-features = false, features = ["gpu-vulkan"] }
 rfd = "0.15"
 
 [[example]]
 name = "cubex_showcase"
-required-features = ["cubex"]
+required-features = ["cubex", "gpu"]
+
+[[example]]
+name = "background_tasks"
+required-features = ["gpu"]
+
+[[example]]
+name = "bound_app"
+required-features = ["gpu"]
+
+[[example]]
+name = "calculator"
+required-features = ["gpu"]
+
+[[example]]
+name = "custom_titlebar"
+required-features = ["gpu"]
+
+[[example]]
+name = "hello_drawen"
+required-features = ["gpu"]
+
+[[example]]
+name = "minimal_window"
+required-features = ["gpu"]
+
+[[example]]
+name = "overlays"
+required-features = ["gpu"]
+
+[[example]]
+name = "stateful_app"
+required-features = ["gpu"]
+
+[[example]]
+name = "style_showcase"
+required-features = ["gpu"]
+
+[[example]]
+name = "workspace"
+required-features = ["gpu"]

@@ -17,7 +17,7 @@ stay exactly as they are — ember only replaces the execution layer.
 | --- | --- |
 | WGSL + naga, translated to four backends | Precompiled SPIR-V, Vulkan only |
 | hal abstraction over Vulkan/DX12/Metal/GL | One implementation, no internal backend trait |
-| Browser-grade validation of every call | Trust the developer; validation layers in dev builds |
+| Browser-grade validation of every call | Trust the developer; opt-in validation layers (`EMBER_VALIDATION=1`) |
 | Universal render graph | A fixed set of passes for the task at hand |
 
 Non-goals for the first line: compute shaders, WGSL, multiple backends,
@@ -73,7 +73,7 @@ Audit of `drawen-wgpu` (the reference executor) before writing ember:
 
 - **M0 — audit and baseline.** This document. Done.
 - **M1 — core.** Instance, device/queue selection, swapchain, two frames in
-  flight, binary-semaphore sync, dev validation toggle, raw escape hatches,
+  flight, binary-semaphore sync, opt-in validation toggle, raw escape hatches,
   cleared-window example, headless test. Done.
 - **M2 — memory and resources.** Suballocation (gpu-allocator, Vulkan-only),
   host-visible buffers, a fenced staging ring with bump allocation and
@@ -143,11 +143,18 @@ drawen_platform_winit::run(app)?;
 drawen_platform_winit::run_with(app, drawen_platform_winit::GpuBackend::Ember)?;
 ```
 
-Both backends can coexist in one build; `run` keeps wgpu. An ember-only app
-drops wgpu entirely with `--no-default-features --features gpu-vulkan` on the
-adapter and the facade. The end-to-end styling test is
-`cargo run -p drawen --example ember_style_showcase` — the full component
-laboratory minus the CubeX and Servo pages, presented by ember.
+Both backends can coexist in one build; `run` keeps wgpu. The end-to-end
+styling test is the full component laboratory minus the CubeX and Servo
+pages, presented by ember. To keep wgpu out of its dependency graph entirely,
+build it ember-only:
+
+```text
+cargo run -p drawen --example ember_style_showcase --no-default-features --features gpu-vulkan
+```
+
+The wgpu examples declare `required-features = ["gpu"]`, so they are skipped
+in that mode; the facade's `gpu` feature forwards `drawen-platform-winit/gpu`
+for default builds.
 
 ### Frugal defaults (M2)
 
@@ -251,8 +258,9 @@ so eviction and pool reuse are exercised without sampler disagreement.
 
 ## Stability posture
 
-Validation layers are on by default in dev builds (override with
-`EMBER_VALIDATION=0/1` or `ContextBuilder::validation`). Golden-image tests
+Validation layers are opt-in (`EMBER_VALIDATION=1` or
+`ContextBuilder::validation`): the Khronos layer adds hundreds of megabytes of
+host memory, so everyday debug runs stay lean. Golden-image tests
 against the wgpu and software executors are the real safety net. Corner-case
 hardening (device-loss recovery, disk pipeline cache) lands as pain appears,
 not as a gate on M1. The docs say plainly what is supported and what is not.
