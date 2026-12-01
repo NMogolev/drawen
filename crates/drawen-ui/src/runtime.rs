@@ -2314,7 +2314,7 @@ impl UiRuntime {
         if let Some(parent) = node.parent.and_then(|parent| self.node(parent)) {
             target = target.with_child_position(node.child_index, parent.children.len());
         }
-        if self.hovered.values().any(|hovered| *hovered == id) {
+        if self.hovered_nodes.contains(&id) {
             target = target.with_state(PseudoClass::Hover);
         }
         if self.focused == Some(id) {
