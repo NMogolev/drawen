@@ -29,6 +29,8 @@ pub enum PresentStatus {
     /// The surface changed before presentation; the frame was not shown and
     /// the swapchain will be recreated on the next acquire.
     OutOfDate,
+    /// The surface is zero-sized; nothing was shown and no work was submitted.
+    Skipped,
 }
 
 /// A presentable Vulkan surface owned by one [`Context`].
@@ -45,6 +47,7 @@ pub struct Swapchain {
     format: vk::Format,
     color_space: vk::ColorSpaceKHR,
     extent: vk::Extent2D,
+    images: Vec<vk::Image>,
     views: Vec<vk::ImageView>,
     framebuffers: Vec<vk::Framebuffer>,
     present_semaphores: Vec<vk::Semaphore>,
@@ -108,6 +111,7 @@ impl Swapchain {
             format: vk::Format::UNDEFINED,
             color_space: vk::ColorSpaceKHR::SRGB_NONLINEAR,
             extent: vk::Extent2D::default(),
+            images: Vec::new(),
             views: Vec::new(),
             framebuffers: Vec::new(),
             present_semaphores: Vec::new(),
@@ -343,7 +347,9 @@ impl Swapchain {
             .image_color_space(self.color_space)
             .image_extent(extent)
             .image_array_layers(1)
-            .image_usage(vk::ImageUsageFlags::COLOR_ATTACHMENT)
+            // TRANSFER_DST lets executors copy a retained offscreen frame
+            // straight into the swapchain image instead of drawing a blit.
+            .image_usage(vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::TRANSFER_DST)
             .image_sharing_mode(vk::SharingMode::EXCLUSIVE)
             .pre_transform(pre_transform)
             .composite_alpha(composite_alpha)
@@ -378,9 +384,11 @@ impl Swapchain {
             }
         }
         self.framebuffers.clear();
+        self.images.clear();
         self.views.clear();
         self.present_semaphores.clear();
         self.extent = extent;
+        self.images = images.clone();
 
         for &image in &images {
             let view_info = vk::ImageViewCreateInfo::default()
@@ -492,6 +500,12 @@ impl Frame<'_> {
         self.swapchain.format
     }
 
+    /// Raw escape hatch: the frame's swapchain image, for copies and blits.
+    #[must_use]
+    pub fn image(&self) -> vk::Image {
+        self.swapchain.images[self.image_index as usize]
+    }
+
     /// Raw escape hatch: the image view of the frame's swapchain image.
     #[must_use]
     pub fn image_view(&self) -> vk::ImageView {
@@ -581,7 +595,10 @@ impl Frame<'_> {
         unsafe { device.end_command_buffer(frame.buffer) }?;
 
         let present_semaphore = swapchain.present_semaphores[image_index as usize];
-        let wait_stage = vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT;
+        // TRANSFER covers executors that copy into the image instead of
+        // rendering a pass; COLOR_ATTACHMENT_OUTPUT covers the safe path.
+        let wait_stage =
+            vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT | vk::PipelineStageFlags::TRANSFER;
         let wait_semaphores = [frame.acquire];
         let wait_stages = [wait_stage];
         let command_buffers = [frame.buffer];
@@ -643,7 +660,8 @@ impl Drop for Frame<'_> {
         let frame = swapchain.frames[self.slot];
         let device = swapchain.context.device();
         let present_semaphore = swapchain.present_semaphores[self.image_index as usize];
-        let wait_stage = vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT;
+        let wait_stage =
+            vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT | vk::PipelineStageFlags::TRANSFER;
         let wait_semaphores = [frame.acquire];
         let wait_stages = [wait_stage];
         let command_buffers = [frame.buffer];
