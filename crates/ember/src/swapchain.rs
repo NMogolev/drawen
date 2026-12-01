@@ -1,0 +1,803 @@
+//! Swapchain ownership, frame synchronization, and presentation.
+//!
+//! Two frames are kept in flight. Each frame owns a command pool, a command
+//! buffer, an acquire semaphore, and a fence; each swapchain image owns a
+//! present semaphore. [`Swapchain::acquire`] waits for the frame's previous
+//! submit, resets its recorder, and acquires the next image; [`Frame::present`]
+//! submits and presents. Out-of-date and suboptimal surfaces are recreated
+//! transparently, and a zero-sized surface suspends presentation instead of
+//! failing.
+
+use ash::vk::{self, Handle};
+use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
+
+use crate::context::Context;
+use crate::error::{Error, Result};
+
+/// Frames recorded ahead of the GPU. Two keeps the pipeline fed without
+/// letting a stalled frame queue unbounded work.
+const FRAMES_IN_FLIGHT: usize = 2;
+
+/// What happened to a presented frame.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PresentStatus {
+    /// The frame was queued for presentation.
+    Presented,
+    /// The frame was presented, but the swapchain no longer matches the
+    /// surface well and will be recreated before the next frame.
+    Suboptimal,
+    /// The surface changed before presentation; the frame was not shown and
+    /// the swapchain will be recreated on the next acquire.
+    OutOfDate,
+}
+
+/// A presentable Vulkan surface owned by one [`Context`].
+///
+/// Create it once per window, feed it new sizes with [`Swapchain::resize`],
+/// and drive frames with [`Swapchain::acquire`] and [`Frame::present`]. Like
+/// the context, a swapchain belongs to one thread.
+pub struct Swapchain {
+    context: Context,
+    surface_loader: ash::khr::surface::Instance,
+    surface: vk::SurfaceKHR,
+    loader: ash::khr::swapchain::Device,
+    handle: vk::SwapchainKHR,
+    format: vk::Format,
+    color_space: vk::ColorSpaceKHR,
+    extent: vk::Extent2D,
+    views: Vec<vk::ImageView>,
+    framebuffers: Vec<vk::Framebuffer>,
+    present_semaphores: Vec<vk::Semaphore>,
+    render_pass: vk::RenderPass,
+    frames: [FrameResources; FRAMES_IN_FLIGHT],
+    current: usize,
+    desired: vk::Extent2D,
+    suspended: bool,
+    dirty: bool,
+    suboptimal: bool,
+}
+
+/// Per-frame recorder and synchronization objects.
+#[derive(Clone, Copy)]
+struct FrameResources {
+    pool: vk::CommandPool,
+    buffer: vk::CommandBuffer,
+    acquire: vk::Semaphore,
+    fence: vk::Fence,
+    /// A previous acquire consumed this frame's semaphore, so its fence must
+    /// be waited on before the semaphore and recorder are reused.
+    fence_pending: bool,
+}
+
+impl Default for FrameResources {
+    fn default() -> Self {
+        Self {
+            pool: vk::CommandPool::null(),
+            buffer: vk::CommandBuffer::null(),
+            acquire: vk::Semaphore::null(),
+            fence: vk::Fence::null(),
+            fence_pending: false,
+        }
+    }
+}
+
+impl Swapchain {
+    /// Creates a swapchain for a native window at the given physical size.
+    ///
+    /// A zero size creates a suspended swapchain: [`Swapchain::acquire`]
+    /// returns `None` until a non-zero [`Swapchain::resize`] arrives.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the surface cannot be created, the graphics
+    /// queue cannot present to it, or the swapchain cannot be configured.
+    pub fn new(
+        context: &Context,
+        display: &impl HasDisplayHandle,
+        window: &impl HasWindowHandle,
+        width: u32,
+        height: u32,
+    ) -> Result<Self> {
+        let (surface_loader, surface) = create_surface(context, display, window)?;
+        let mut swapchain = Self {
+            context: context.clone(),
+            surface_loader,
+            surface,
+            loader: ash::khr::swapchain::Device::new(context.instance(), context.device()),
+            handle: vk::SwapchainKHR::null(),
+            format: vk::Format::UNDEFINED,
+            color_space: vk::ColorSpaceKHR::SRGB_NONLINEAR,
+            extent: vk::Extent2D::default(),
+            views: Vec::new(),
+            framebuffers: Vec::new(),
+            present_semaphores: Vec::new(),
+            render_pass: vk::RenderPass::null(),
+            frames: [FrameResources::default(); FRAMES_IN_FLIGHT],
+            current: 0,
+            desired: vk::Extent2D { width, height },
+            suspended: true,
+            dirty: false,
+            suboptimal: false,
+        };
+        // From here on, `Drop` cleans up any partially built state on error.
+        swapchain.init()?;
+        Ok(swapchain)
+    }
+
+    /// Records a new desired physical size.
+    ///
+    /// The swapchain is rebuilt lazily on the next acquire, so a burst of
+    /// resize events costs one rebuild. A zero size suspends presentation.
+    pub fn resize(&mut self, width: u32, height: u32) {
+        self.desired = vk::Extent2D { width, height };
+        self.suspended = width == 0 || height == 0;
+        self.dirty = true;
+    }
+
+    /// The current physical width of the swapchain images.
+    #[must_use]
+    pub fn width(&self) -> u32 {
+        self.extent.width
+    }
+
+    /// The current physical height of the swapchain images.
+    #[must_use]
+    pub fn height(&self) -> u32 {
+        self.extent.height
+    }
+
+    /// Begins the next frame, or returns `None` while the surface is
+    /// zero-sized.
+    ///
+    /// The returned frame's command buffer is already begun; record into it
+    /// through the safe helpers or [`Frame::commands`], then call
+    /// [`Frame::present`]. Dropping a frame without presenting submits its
+    /// recorded work without showing it, keeping synchronization consistent.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the previous frame's fence, the image acquire,
+    /// or a required swapchain rebuild fails.
+    pub fn acquire(&mut self) -> Result<Option<Frame<'_>>> {
+        if self.suspended {
+            return Ok(None);
+        }
+        if self.dirty {
+            self.recreate()?;
+            if self.suspended {
+                return Ok(None);
+            }
+        }
+
+        let index = self.current;
+        let frame = self.frames[index];
+        // SAFETY: the fence and pool belong to this frame; waiting drains the
+        // previous submit before its semaphore and recorder are reused.
+        unsafe {
+            let device = self.context.device();
+            if frame.fence_pending {
+                device.wait_for_fences(&[frame.fence], true, u64::MAX)?;
+            }
+            device.reset_fences(&[frame.fence])?;
+            device.reset_command_pool(frame.pool, vk::CommandPoolResetFlags::empty())?;
+        }
+        self.frames[index].fence_pending = false;
+
+        let (image_index, suboptimal) = loop {
+            // SAFETY: the acquire semaphore belongs to this frame and is not
+            // in use; the swapchain handle is current.
+            let acquired = unsafe {
+                self.loader.acquire_next_image(
+                    self.handle,
+                    u64::MAX,
+                    frame.acquire,
+                    vk::Fence::null(),
+                )
+            };
+            match acquired {
+                Ok(acquired) => break acquired,
+                Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => {
+                    self.recreate()?;
+                    if self.suspended {
+                        return Ok(None);
+                    }
+                }
+                Err(error) => return Err(error.into()),
+            }
+        };
+
+        // SAFETY: the pool was just reset, so the buffer is reusable.
+        unsafe {
+            self.context.device().begin_command_buffer(
+                frame.buffer,
+                &vk::CommandBufferBeginInfo::default()
+                    .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
+            )?;
+        }
+        self.frames[index].fence_pending = true;
+        self.suboptimal = suboptimal;
+        self.current = (self.current + 1) % FRAMES_IN_FLIGHT;
+        Ok(Some(Frame {
+            swapchain: self,
+            image_index,
+            slot: index,
+            in_pass: false,
+            presented: false,
+        }))
+    }
+
+    /// Verifies present support and builds the render pass, frame resources,
+    /// and (unless suspended) the initial swapchain.
+    fn init(&mut self) -> Result<()> {
+        let physical = self.context.physical_device();
+        // SAFETY: the surface and physical device belong to this context.
+        let supported = unsafe {
+            self.surface_loader.get_physical_device_surface_support(
+                physical,
+                self.context.queue_family(),
+                self.surface,
+            )
+        }?;
+        if !supported {
+            return Err(Error::PresentUnsupported);
+        }
+
+        let (format, color_space) = choose_format(
+            &self.surface_loader,
+            self.context.physical_device(),
+            self.surface,
+        )?;
+        self.format = format;
+        self.color_space = color_space;
+        self.render_pass = create_render_pass(self.context.device(), format)?;
+
+        let device = self.context.device();
+        for frame in &mut self.frames {
+            let pool_info = vk::CommandPoolCreateInfo::default()
+                .queue_family_index(self.context.queue_family())
+                .flags(vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER);
+            // SAFETY: the queue family index was advertised by the device.
+            frame.pool = unsafe { device.create_command_pool(&pool_info, None) }?;
+            let allocate = vk::CommandBufferAllocateInfo::default()
+                .command_pool(frame.pool)
+                .level(vk::CommandBufferLevel::PRIMARY)
+                .command_buffer_count(1);
+            // SAFETY: the pool belongs to this device and frame.
+            frame.buffer = unsafe { device.allocate_command_buffers(&allocate) }?[0];
+            // SAFETY: default semaphore and signaled-fence create infos are valid.
+            frame.acquire =
+                unsafe { device.create_semaphore(&vk::SemaphoreCreateInfo::default(), None) }?;
+            frame.fence = unsafe {
+                device.create_fence(
+                    &vk::FenceCreateInfo::default().flags(vk::FenceCreateFlags::SIGNALED),
+                    None,
+                )
+            }?;
+        }
+
+        if self.desired.width != 0 && self.desired.height != 0 {
+            self.recreate()?;
+        }
+        Ok(())
+    }
+
+    /// Rebuilds the swapchain for the desired size, reusing the old one as
+    /// `old_swapchain` so the driver can transition cleanly.
+    #[allow(clippy::too_many_lines)]
+    fn recreate(&mut self) -> Result<()> {
+        let device = self.context.device();
+        // SAFETY: drains in-flight work before per-image resources are freed.
+        unsafe { device.device_wait_idle() }?;
+
+        let physical = self.context.physical_device();
+        // SAFETY: the surface belongs to this context.
+        let capabilities = unsafe {
+            self.surface_loader
+                .get_physical_device_surface_capabilities(physical, self.surface)
+        }?;
+        let extent = choose_extent(&capabilities, self.desired);
+        if extent.width == 0 || extent.height == 0 {
+            self.suspended = true;
+            return Ok(());
+        }
+
+        let (format, color_space) = choose_format(
+            &self.surface_loader,
+            self.context.physical_device(),
+            self.surface,
+        )?;
+        if format != self.format {
+            let render_pass = create_render_pass(device, format)?;
+            // SAFETY: the old pass is idle after the wait above.
+            unsafe { device.destroy_render_pass(self.render_pass, None) };
+            self.render_pass = render_pass;
+            self.format = format;
+        }
+        self.color_space = color_space;
+
+        let mut image_count = capabilities.min_image_count + 1;
+        if capabilities.max_image_count > 0 {
+            image_count = image_count.min(capabilities.max_image_count);
+        }
+        let pre_transform = if capabilities
+            .supported_transforms
+            .contains(vk::SurfaceTransformFlagsKHR::IDENTITY)
+        {
+            vk::SurfaceTransformFlagsKHR::IDENTITY
+        } else {
+            capabilities.current_transform
+        };
+        let composite_alpha = [
+            vk::CompositeAlphaFlagsKHR::OPAQUE,
+            vk::CompositeAlphaFlagsKHR::PRE_MULTIPLIED,
+            vk::CompositeAlphaFlagsKHR::POST_MULTIPLIED,
+            vk::CompositeAlphaFlagsKHR::INHERIT,
+        ]
+        .into_iter()
+        .find(|mode| capabilities.supported_composite_alpha.contains(*mode))
+        .unwrap_or(vk::CompositeAlphaFlagsKHR::OPAQUE);
+        let create_info = vk::SwapchainCreateInfoKHR::default()
+            .surface(self.surface)
+            .min_image_count(image_count)
+            .image_format(self.format)
+            .image_color_space(self.color_space)
+            .image_extent(extent)
+            .image_array_layers(1)
+            .image_usage(vk::ImageUsageFlags::COLOR_ATTACHMENT)
+            .image_sharing_mode(vk::SharingMode::EXCLUSIVE)
+            .pre_transform(pre_transform)
+            .composite_alpha(composite_alpha)
+            // FIFO is the only present mode every surface must support; it
+            // also keeps a quiet UI from burning frames ahead of the display.
+            .present_mode(vk::PresentModeKHR::FIFO)
+            .clipped(true)
+            .old_swapchain(self.handle);
+        // SAFETY: the surface, format, and capabilities were queried above.
+        let old = self.handle;
+        let handle = unsafe { self.loader.create_swapchain(&create_info, None) }?;
+        // Assign before anything else can fail so `Drop` owns the new
+        // swapchain even if image enumeration or view creation fails.
+        self.handle = handle;
+        // SAFETY: the new swapchain belongs to this device.
+        let images = unsafe { self.loader.get_swapchain_images(handle) }?;
+
+        // SAFETY: the device is idle, so the old per-image resources and the
+        // old swapchain (already handed to the new one) are safe to destroy.
+        unsafe {
+            for &framebuffer in &self.framebuffers {
+                device.destroy_framebuffer(framebuffer, None);
+            }
+            for &view in &self.views {
+                device.destroy_image_view(view, None);
+            }
+            for &semaphore in &self.present_semaphores {
+                device.destroy_semaphore(semaphore, None);
+            }
+            if !old.is_null() {
+                self.loader.destroy_swapchain(old, None);
+            }
+        }
+        self.framebuffers.clear();
+        self.views.clear();
+        self.present_semaphores.clear();
+        self.extent = extent;
+
+        for &image in &images {
+            let view_info = vk::ImageViewCreateInfo::default()
+                .image(image)
+                .view_type(vk::ImageViewType::TYPE_2D)
+                .format(self.format)
+                .subresource_range(
+                    vk::ImageSubresourceRange::default()
+                        .aspect_mask(vk::ImageAspectFlags::COLOR)
+                        .base_mip_level(0)
+                        .level_count(1)
+                        .base_array_layer(0)
+                        .layer_count(1),
+                );
+            // SAFETY: the image came from this swapchain.
+            let view = unsafe { device.create_image_view(&view_info, None) }?;
+            self.views.push(view);
+            let framebuffer_attachments = [view];
+            let framebuffer_info = vk::FramebufferCreateInfo::default()
+                .render_pass(self.render_pass)
+                .attachments(&framebuffer_attachments)
+                .width(extent.width)
+                .height(extent.height)
+                .layers(1);
+            // SAFETY: the view and render pass belong to this device.
+            let framebuffer = unsafe { device.create_framebuffer(&framebuffer_info, None) }?;
+            self.framebuffers.push(framebuffer);
+            // SAFETY: a default binary semaphore is valid.
+            let semaphore =
+                unsafe { device.create_semaphore(&vk::SemaphoreCreateInfo::default(), None) }?;
+            self.present_semaphores.push(semaphore);
+        }
+
+        self.suspended = false;
+        self.dirty = false;
+        self.suboptimal = false;
+        Ok(())
+    }
+}
+
+impl Drop for Swapchain {
+    fn drop(&mut self) {
+        let device = self.context.device();
+        // SAFETY: every handle below was created from this device (or is
+        // null); waiting first drains any work still in flight.
+        unsafe {
+            let _ = device.device_wait_idle();
+            for &framebuffer in &self.framebuffers {
+                device.destroy_framebuffer(framebuffer, None);
+            }
+            for &view in &self.views {
+                device.destroy_image_view(view, None);
+            }
+            for &semaphore in &self.present_semaphores {
+                device.destroy_semaphore(semaphore, None);
+            }
+            if !self.render_pass.is_null() {
+                device.destroy_render_pass(self.render_pass, None);
+            }
+            if !self.handle.is_null() {
+                self.loader.destroy_swapchain(self.handle, None);
+            }
+            for frame in &self.frames {
+                if !frame.fence.is_null() {
+                    device.destroy_fence(frame.fence, None);
+                }
+                if !frame.acquire.is_null() {
+                    device.destroy_semaphore(frame.acquire, None);
+                }
+                if !frame.pool.is_null() {
+                    device.destroy_command_pool(frame.pool, None);
+                }
+            }
+            self.surface_loader.destroy_surface(self.surface, None);
+        }
+    }
+}
+
+/// One acquired frame, recorded and presented through the swapchain.
+///
+/// The command buffer is already begun. Use [`Frame::begin_render_pass`] and
+/// [`Frame::end_render_pass`] for the safe path, or [`Frame::commands`] to
+/// record raw Vulkan commands; [`Frame::present`] ends the buffer, submits,
+/// and presents.
+pub struct Frame<'a> {
+    swapchain: &'a mut Swapchain,
+    image_index: u32,
+    slot: usize,
+    in_pass: bool,
+    presented: bool,
+}
+
+impl Frame<'_> {
+    /// The physical width of the frame's image.
+    #[must_use]
+    pub fn width(&self) -> u32 {
+        self.swapchain.extent.width
+    }
+
+    /// The physical height of the frame's image.
+    #[must_use]
+    pub fn height(&self) -> u32 {
+        self.swapchain.extent.height
+    }
+
+    /// Raw escape hatch: the format of the frame's image.
+    #[must_use]
+    pub fn format(&self) -> vk::Format {
+        self.swapchain.format
+    }
+
+    /// Raw escape hatch: the image view of the frame's swapchain image.
+    #[must_use]
+    pub fn image_view(&self) -> vk::ImageView {
+        self.swapchain.views[self.image_index as usize]
+    }
+
+    /// Raw escape hatch: the frame's command buffer, already begun.
+    ///
+    /// Record freely, but leave ending the buffer to [`Frame::present`].
+    #[must_use]
+    pub fn commands(&self) -> vk::CommandBuffer {
+        self.swapchain.frames[self.slot].buffer
+    }
+
+    /// Begins a render pass that clears the whole image to `clear_color`.
+    ///
+    /// An already-open pass is ended first.
+    pub fn begin_render_pass(&mut self, clear_color: [f32; 4]) {
+        if self.in_pass {
+            self.end_render_pass();
+        }
+        let swapchain = &*self.swapchain;
+        let clear = vk::ClearValue {
+            color: vk::ClearColorValue {
+                float32: clear_color,
+            },
+        };
+        let begin = vk::RenderPassBeginInfo::default()
+            .render_pass(swapchain.render_pass)
+            .framebuffer(swapchain.framebuffers[self.image_index as usize])
+            .render_area(vk::Rect2D {
+                offset: vk::Offset2D::default(),
+                extent: swapchain.extent,
+            })
+            .clear_values(core::slice::from_ref(&clear));
+        // SAFETY: the buffer is recording and the framebuffer matches the
+        // render pass and image extent.
+        unsafe {
+            swapchain.context.device().cmd_begin_render_pass(
+                swapchain.frames[self.slot].buffer,
+                &begin,
+                vk::SubpassContents::INLINE,
+            );
+        }
+        self.in_pass = true;
+    }
+
+    /// Ends the open render pass, if any.
+    pub fn end_render_pass(&mut self) {
+        if !self.in_pass {
+            return;
+        }
+        let swapchain = &*self.swapchain;
+        // SAFETY: a pass is open on this recording buffer.
+        unsafe {
+            swapchain
+                .context
+                .device()
+                .cmd_end_render_pass(swapchain.frames[self.slot].buffer);
+        }
+        self.in_pass = false;
+    }
+
+    /// Clears the whole image to `color` without drawing anything.
+    pub fn clear(&mut self, color: [f32; 4]) {
+        self.begin_render_pass(color);
+        self.end_render_pass();
+    }
+
+    /// Ends recording, submits the frame, and presents it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when ending the command buffer or submitting fails.
+    /// A surface that became out of date is reported as
+    /// [`PresentStatus::OutOfDate`] instead of an error.
+    pub fn present(mut self) -> Result<PresentStatus> {
+        if self.in_pass {
+            self.end_render_pass();
+        }
+        let image_index = self.image_index;
+        let slot = self.slot;
+        let swapchain = &mut *self.swapchain;
+        let frame = swapchain.frames[slot];
+        let device = swapchain.context.device();
+        // SAFETY: the buffer is recording and no pass is open.
+        unsafe { device.end_command_buffer(frame.buffer) }?;
+
+        let present_semaphore = swapchain.present_semaphores[image_index as usize];
+        let wait_stage = vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT;
+        let wait_semaphores = [frame.acquire];
+        let wait_stages = [wait_stage];
+        let command_buffers = [frame.buffer];
+        let signal_semaphores = [present_semaphore];
+        let submit = vk::SubmitInfo::default()
+            .wait_semaphores(&wait_semaphores)
+            .wait_dst_stage_mask(&wait_stages)
+            .command_buffers(&command_buffers)
+            .signal_semaphores(&signal_semaphores);
+        // SAFETY: the acquire semaphore was signaled by this frame's acquire;
+        // the fence was reset before it.
+        unsafe { device.queue_submit(swapchain.context.queue(), &[submit], frame.fence) }?;
+
+        let present_wait = [present_semaphore];
+        let present_swapchains = [swapchain.handle];
+        let present_indices = [image_index];
+        let present = vk::PresentInfoKHR::default()
+            .wait_semaphores(&present_wait)
+            .swapchains(&present_swapchains)
+            .image_indices(&present_indices);
+        // SAFETY: the present semaphore was signaled by the submit above.
+        let presented = unsafe {
+            swapchain
+                .loader
+                .queue_present(swapchain.context.queue(), &present)
+        };
+        let status = match presented {
+            Ok(suboptimal_present) => {
+                if suboptimal_present || swapchain.suboptimal {
+                    swapchain.dirty = true;
+                    PresentStatus::Suboptimal
+                } else {
+                    PresentStatus::Presented
+                }
+            }
+            Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => {
+                swapchain.dirty = true;
+                PresentStatus::OutOfDate
+            }
+            Err(error) => return Err(error.into()),
+        };
+        self.presented = true;
+        Ok(status)
+    }
+}
+
+impl Drop for Frame<'_> {
+    fn drop(&mut self) {
+        if self.presented {
+            return;
+        }
+        // A frame dropped without presenting still consumed its acquire
+        // semaphore. Submit the recorded work without presenting so the
+        // semaphore and fence stay consistent for the next acquire.
+        if self.in_pass {
+            self.end_render_pass();
+        }
+        let swapchain = &mut *self.swapchain;
+        let frame = swapchain.frames[self.slot];
+        let device = swapchain.context.device();
+        let present_semaphore = swapchain.present_semaphores[self.image_index as usize];
+        let wait_stage = vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT;
+        let wait_semaphores = [frame.acquire];
+        let wait_stages = [wait_stage];
+        let command_buffers = [frame.buffer];
+        let signal_semaphores = [present_semaphore];
+        let submit = vk::SubmitInfo::default()
+            .wait_semaphores(&wait_semaphores)
+            .wait_dst_stage_mask(&wait_stages)
+            .command_buffers(&command_buffers)
+            .signal_semaphores(&signal_semaphores);
+        // SAFETY: same submit contract as `present`; failures are ignored
+        // because a drop cannot report them.
+        unsafe {
+            if device.end_command_buffer(frame.buffer).is_ok() {
+                let _ = device.queue_submit(swapchain.context.queue(), &[submit], frame.fence);
+            }
+        }
+    }
+}
+
+/// Prefers an sRGB format so shader output matches the wgpu executor's color
+/// pipeline; falls back to the first advertised format.
+fn choose_format(
+    loader: &ash::khr::surface::Instance,
+    physical: vk::PhysicalDevice,
+    surface: vk::SurfaceKHR,
+) -> Result<(vk::Format, vk::ColorSpaceKHR)> {
+    // SAFETY: the surface belongs to the physical device's instance.
+    let formats = unsafe { loader.get_physical_device_surface_formats(physical, surface) }?;
+    let preferred = formats.iter().find(|format| {
+        matches!(
+            format.format,
+            vk::Format::B8G8R8A8_SRGB | vk::Format::R8G8B8A8_SRGB
+        ) && format.color_space == vk::ColorSpaceKHR::SRGB_NONLINEAR
+    });
+    let chosen = preferred
+        .or_else(|| formats.first())
+        .ok_or(Error::NoSurfaceFormat)?;
+    Ok((chosen.format, chosen.color_space))
+}
+
+/// Creates the platform surface for a native window.
+fn create_surface(
+    context: &Context,
+    display: &impl HasDisplayHandle,
+    window: &impl HasWindowHandle,
+) -> Result<(ash::khr::surface::Instance, vk::SurfaceKHR)> {
+    if !context.surface_supported() {
+        return Err(Error::Vulkan(vk::Result::ERROR_EXTENSION_NOT_PRESENT));
+    }
+    let entry = context.entry();
+    let instance = context.instance();
+    let display_handle = display.display_handle()?.as_raw();
+    let window_handle = window.window_handle()?.as_raw();
+    // SAFETY: each create info is built from live native handles of the
+    // matching window system; the instance enabled the surface extensions.
+    let surface = match (display_handle, window_handle) {
+        (RawDisplayHandle::Windows(_), RawWindowHandle::Win32(handle)) => {
+            let hinstance = handle.hinstance.ok_or(Error::UnsupportedWindow(
+                "Win32 handle is missing HINSTANCE",
+            ))?;
+            let info = vk::Win32SurfaceCreateInfoKHR::default()
+                .hinstance(hinstance.get())
+                .hwnd(handle.hwnd.get());
+            let loader = ash::khr::win32_surface::Instance::new(entry, instance);
+            unsafe { loader.create_win32_surface(&info, None) }?
+        }
+        (RawDisplayHandle::Xcb(display), RawWindowHandle::Xcb(handle)) => {
+            let connection = display.connection.ok_or(Error::UnsupportedWindow(
+                "Xcb display is missing a connection",
+            ))?;
+            let info = vk::XcbSurfaceCreateInfoKHR::default()
+                .connection(connection.as_ptr())
+                .window(handle.window.get());
+            let loader = ash::khr::xcb_surface::Instance::new(entry, instance);
+            unsafe { loader.create_xcb_surface(&info, None) }?
+        }
+        (RawDisplayHandle::Xlib(display), RawWindowHandle::Xlib(handle)) => {
+            let connection = display.display.ok_or(Error::UnsupportedWindow(
+                "Xlib display is missing a connection",
+            ))?;
+            let info = vk::XlibSurfaceCreateInfoKHR::default()
+                .dpy(connection.as_ptr())
+                .window(handle.window);
+            let loader = ash::khr::xlib_surface::Instance::new(entry, instance);
+            unsafe { loader.create_xlib_surface(&info, None) }?
+        }
+        (RawDisplayHandle::Wayland(display), RawWindowHandle::Wayland(handle)) => {
+            let info = vk::WaylandSurfaceCreateInfoKHR::default()
+                .display(display.display.as_ptr())
+                .surface(handle.surface.as_ptr());
+            let loader = ash::khr::wayland_surface::Instance::new(entry, instance);
+            unsafe { loader.create_wayland_surface(&info, None) }?
+        }
+        _ => {
+            return Err(Error::UnsupportedWindow(
+                "this window system is not supported yet",
+            ));
+        }
+    };
+    Ok((ash::khr::surface::Instance::new(entry, instance), surface))
+}
+
+/// One clear-only render pass: color attachment, `UNDEFINED` →
+/// `PRESENT_SRC_KHR`, with the acquire semaphore's wait covering the layout
+/// transition.
+fn create_render_pass(device: &ash::Device, format: vk::Format) -> Result<vk::RenderPass> {
+    let attachment = vk::AttachmentDescription::default()
+        .format(format)
+        .samples(vk::SampleCountFlags::TYPE_1)
+        .load_op(vk::AttachmentLoadOp::CLEAR)
+        .store_op(vk::AttachmentStoreOp::STORE)
+        .stencil_load_op(vk::AttachmentLoadOp::DONT_CARE)
+        .stencil_store_op(vk::AttachmentStoreOp::DONT_CARE)
+        .initial_layout(vk::ImageLayout::UNDEFINED)
+        .final_layout(vk::ImageLayout::PRESENT_SRC_KHR);
+    let color_reference = vk::AttachmentReference::default()
+        .attachment(0)
+        .layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL);
+    let subpass = vk::SubpassDescription::default()
+        .pipeline_bind_point(vk::PipelineBindPoint::GRAPHICS)
+        .color_attachments(core::slice::from_ref(&color_reference));
+    let dependency = vk::SubpassDependency::default()
+        .src_subpass(vk::SUBPASS_EXTERNAL)
+        .dst_subpass(0)
+        .src_stage_mask(vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT)
+        .src_access_mask(vk::AccessFlags::empty())
+        .dst_stage_mask(vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT)
+        .dst_access_mask(vk::AccessFlags::COLOR_ATTACHMENT_WRITE);
+    let attachments = [attachment];
+    let subpasses = [subpass];
+    let dependencies = [dependency];
+    let create_info = vk::RenderPassCreateInfo::default()
+        .attachments(&attachments)
+        .subpasses(&subpasses)
+        .dependencies(&dependencies);
+    // SAFETY: the attachment, subpass, and dependency slices are valid for
+    // the duration of the call.
+    unsafe { device.create_render_pass(&create_info, None) }.map_err(Into::into)
+}
+
+/// Uses the surface's fixed extent when it has one (Win32, X11), otherwise
+/// clamps the desired size to the surface's limits (Wayland).
+fn choose_extent(capabilities: &vk::SurfaceCapabilitiesKHR, desired: vk::Extent2D) -> vk::Extent2D {
+    if capabilities.current_extent.width != u32::MAX {
+        return capabilities.current_extent;
+    }
+    vk::Extent2D {
+        width: desired.width.clamp(
+            capabilities.min_image_extent.width,
+            capabilities.max_image_extent.width,
+        ),
+        height: desired.height.clamp(
+            capabilities.min_image_extent.height,
+            capabilities.max_image_extent.height,
+        ),
+    }
+}

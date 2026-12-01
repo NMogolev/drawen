@@ -1,0 +1,30 @@
+[package]
+name = "ember"
+description = "Lean Vulkan context, swapchain, and frame lifecycle for Rust"
+# Ember starts its own experimental 0.x line: it is a young alternative to wgpu,
+# not a mature member of the Drawen 0.4 family yet.
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords = ["vulkan", "graphics", "gpu", "rendering"]
+categories = ["rendering", "graphics"]
+
+[lints.rust]
+missing_docs = "warn"
+unsafe_code = "allow"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+
+[dependencies]
+# Pinned to the same ash as drawen-servo-linux so both share one Vulkan loader
+# and can later share instance/device handles for dmabuf interop.
+ash = "=0.38.0"
+raw-window-handle = "0.6"
+
+[dev-dependencies]
+winit = { version = "0.30.13", features = ["rwh_06"] }

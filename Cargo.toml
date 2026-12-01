@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "crates/cubex",
+    "crates/ember",
     "crates/paleo",
     "crates/paleo-audio",
     "crates/paleo-av1",
