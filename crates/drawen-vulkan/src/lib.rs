@@ -1,0 +1,921 @@
+//! Vulkan display-list renderer for Drawen, built on [`ember`].
+//!
+//! This is the experimental Vulkan counterpart of `drawen-wgpu`: it executes
+//! the same backend-neutral [`DisplayList`] with the same shape SDF shader,
+//! the same premultiplied-linear color pipeline, and the same retained
+//! offscreen frame with damage-limited repaints. Presentation copies the
+//! retained frame straight into the swapchain image — no blit shader.
+//!
+//! Milestone 3 executes shapes: fills, rounded fills, strokes, shadows,
+//! clips, transforms, and save/restore. Text and images arrive in M4;
+//! external textures and media in M5; `CubeX` stays off the road until it
+//! matures. Unsupported commands return [`Error::UnsupportedCommand`] rather
+//! than rendering something approximate.
+//!
+//! Like ember, the renderer is single-threaded: keep it on the UI thread.
+
+mod error;
+mod pipeline;
+mod prepare;
+
+use ash::vk::{self, Handle};
+use drawen_core::Affine;
+use drawen_render::{DisplayList, FrameDamage};
+use ember::{Buffer, BufferUsage, Context, Memory, StagingRing, Texture, TextureUsage};
+
+pub use ember::PresentStatus;
+pub use error::{Error, Result};
+
+use pipeline::Pipelines;
+use prepare::{PreparedFrame, Scissor};
+
+/// A snapshot of renderer activity and buffer occupancy.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct RendererStats {
+    /// Frames rasterized into the retained target.
+    pub rasterized_frames: u64,
+    /// Frames skipped because damage was empty or unchanged.
+    pub skipped_frames: u64,
+    /// Capacity of the persistent vertex buffer in bytes.
+    pub vertex_buffer_bytes: u64,
+    /// Capacity of the persistent readback buffer in bytes.
+    pub readback_buffer_bytes: u64,
+    /// Vertices recorded by the most recent rasterized frame.
+    pub last_vertices: usize,
+    /// Scissored draws issued by the most recent rasterized frame.
+    pub last_draws: usize,
+}
+
+/// The retained offscreen frame: texture, framebuffer, and the two render
+/// passes (clear for full repaints, load for damage repaints).
+struct Target {
+    context: Context,
+    texture: Texture,
+    framebuffer: vk::Framebuffer,
+    clear_pass: vk::RenderPass,
+    load_pass: vk::RenderPass,
+    format: vk::Format,
+}
+
+impl Target {
+    fn new(context: &Context, format: vk::Format, width: u32, height: u32) -> Result<Self> {
+        let ember_format = match format {
+            vk::Format::B8G8R8A8_SRGB => ember::Format::Bgra8Srgb,
+            _ => ember::Format::Rgba8Srgb,
+        };
+        let texture = Texture::new(
+            context,
+            width,
+            height,
+            ember_format,
+            TextureUsage::RENDER_TARGET | TextureUsage::TRANSFER_SRC,
+        )?;
+        let device = context.device();
+        let clear_pass = create_render_pass(device, format, false)?;
+        let load_pass = match create_render_pass(device, format, true) {
+            Ok(pass) => pass,
+            Err(error) => {
+                // SAFETY: the clear pass is idle.
+                unsafe { device.destroy_render_pass(clear_pass, None) };
+                return Err(error);
+            }
+        };
+        let attachments = [texture.view()];
+        let framebuffer_info = vk::FramebufferCreateInfo::default()
+            .render_pass(clear_pass)
+            .attachments(&attachments)
+            .width(width)
+            .height(height)
+            .layers(1);
+        // SAFETY: the view matches the render pass format and extent.
+        let framebuffer = match unsafe { device.create_framebuffer(&framebuffer_info, None) } {
+            Ok(framebuffer) => framebuffer,
+            Err(error) => {
+                // SAFETY: both passes are idle.
+                unsafe {
+                    device.destroy_render_pass(clear_pass, None);
+                    device.destroy_render_pass(load_pass, None);
+                }
+                return Err(error.into());
+            }
+        };
+        Ok(Self {
+            context: context.clone(),
+            texture,
+            framebuffer,
+            clear_pass,
+            load_pass,
+            format,
+        })
+    }
+}
+
+impl Drop for Target {
+    fn drop(&mut self) {
+        // SAFETY: the renderer drains in-flight work before releasing a
+        // target; the texture is destroyed by its own Drop afterwards.
+        unsafe {
+            let device = self.context.device();
+            device.destroy_framebuffer(self.framebuffer, None);
+            device.destroy_render_pass(self.clear_pass, None);
+            device.destroy_render_pass(self.load_pass, None);
+        }
+    }
+}
+
+/// Executes Drawen display lists on Vulkan through ember.
+///
+/// Rasterization lands in a retained offscreen frame; [`Self::present`] copies
+/// it into a swapchain image. [`Self::render`] alone is headless-capable, which
+/// is how golden-image tests compare against the software executor.
+// The lifecycle flags are independent one-bit states; an enum would obscure
+// them without saving anything.
+#[allow(clippy::struct_excessive_bools)]
+pub struct VulkanRenderer {
+    context: Context,
+    pipelines: Pipelines,
+    target: Target,
+    width: u32,
+    height: u32,
+    desired: (u32, u32),
+    dirty: bool,
+    suspended: bool,
+    pool: vk::CommandPool,
+    buffer: vk::CommandBuffer,
+    fence: vk::Fence,
+    fence_pending: bool,
+    vertex_buffer: Option<Buffer>,
+    readback_buffer: Option<Buffer>,
+    prepared: PreparedFrame,
+    retained: bool,
+    stats: RendererStats,
+}
+
+impl VulkanRenderer {
+    /// Creates a renderer with a retained target of the given physical size.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidSize`] for a zero size, or an error when the
+    /// target, pipelines, or command resources cannot be created.
+    pub fn new(context: &Context, width: u32, height: u32) -> Result<Self> {
+        if width == 0 || height == 0 {
+            return Err(Error::InvalidSize);
+        }
+        let format = choose_target_format(context)?;
+        let target = Target::new(context, format, width, height)?;
+        let pipelines = Pipelines::new(context, target.clear_pass)?;
+        let device = context.device();
+        let pool_info = vk::CommandPoolCreateInfo::default()
+            .queue_family_index(context.queue_family())
+            .flags(vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER);
+        // SAFETY: the queue family index was advertised by the device.
+        let pool = unsafe { device.create_command_pool(&pool_info, None) }?;
+        let allocate = vk::CommandBufferAllocateInfo::default()
+            .command_pool(pool)
+            .level(vk::CommandBufferLevel::PRIMARY)
+            .command_buffer_count(1);
+        // SAFETY: the pool belongs to this device.
+        let buffer = unsafe { device.allocate_command_buffers(&allocate) }?[0];
+        // SAFETY: a default unsignaled fence is valid.
+        let fence = unsafe { device.create_fence(&vk::FenceCreateInfo::default(), None) }?;
+        Ok(Self {
+            context: context.clone(),
+            pipelines,
+            target,
+            width,
+            height,
+            desired: (width, height),
+            dirty: false,
+            suspended: false,
+            pool,
+            buffer,
+            fence,
+            fence_pending: false,
+            vertex_buffer: None,
+            readback_buffer: None,
+            prepared: PreparedFrame::new(),
+            retained: false,
+            stats: RendererStats::default(),
+        })
+    }
+
+    /// Records a new physical size; the target is rebuilt lazily on the next
+    /// render. A zero size suspends rasterization until a non-zero resize.
+    pub fn resize(&mut self, width: u32, height: u32) {
+        self.desired = (width, height);
+        self.dirty = true;
+    }
+
+    /// The current physical width of the retained target.
+    #[must_use]
+    pub fn width(&self) -> u32 {
+        self.width
+    }
+
+    /// The current physical height of the retained target.
+    #[must_use]
+    pub fn height(&self) -> u32 {
+        self.height
+    }
+
+    /// A snapshot of activity and buffer occupancy.
+    #[must_use]
+    pub fn stats(&self) -> RendererStats {
+        let mut stats = self.stats;
+        stats.vertex_buffer_bytes = self.vertex_buffer.as_ref().map_or(0, Buffer::size);
+        stats.readback_buffer_bytes = self.readback_buffer.as_ref().map_or(0, Buffer::size);
+        stats
+    }
+
+    /// Raw escape hatch: the retained offscreen texture.
+    ///
+    /// After [`Self::render`] it is shader-readable, so a
+    /// [`ember::StagingRing`] can copy it into a readback buffer for
+    /// golden-image tests or screenshots.
+    #[must_use]
+    pub fn target_texture(&self) -> &Texture {
+        &self.target.texture
+    }
+
+    /// Reads the retained frame back as straight sRGBA8 pixels, row-major.
+    ///
+    /// Waits for the raster to finish, copies the target through `ring` into
+    /// a persistent readback buffer, and unpremultiplies the result. This is
+    /// the headless path for golden-image tests and screenshots; the target
+    /// stays shader-readable, so damage repaints may follow a readback.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NoRetainedFrame`] when nothing was rasterized yet, or
+    /// an error when the copy or readback fails.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the readback buffer is missing, which cannot happen because
+    /// it is ensured directly above.
+    pub fn read_pixels(&mut self, ring: &mut StagingRing) -> Result<Vec<u8>> {
+        if !self.retained {
+            return Err(Error::NoRetainedFrame);
+        }
+        self.drain()?;
+        let bytes = u64::from(self.width) * u64::from(self.height) * 4;
+        let previous = self.readback_buffer.as_ref().map_or(0, Buffer::size);
+        if previous < bytes {
+            let buffer = Buffer::new(
+                &self.context,
+                bytes.max(previous * 2),
+                BufferUsage::TRANSFER_DST,
+                Memory::Readback,
+            )?;
+            self.readback_buffer = Some(buffer);
+        }
+        let readback = self
+            .readback_buffer
+            .as_ref()
+            .expect("readback buffer was just ensured");
+        ring.copy_image_to_buffer(
+            self.target.texture.handle(),
+            self.width,
+            self.height,
+            readback.handle(),
+        )?;
+        ring.wait_idle()?;
+        let len = usize::try_from(bytes).map_err(|_| Error::InvalidSize)?;
+        let mut pixels = vec![0u8; len];
+        readback.read(0, &mut pixels)?;
+        // The target stores premultiplied LINEAR color encoded as sRGB, while
+        // the software reference stores straight sRGBA. Recovering straight
+        // color means decoding, dividing by alpha, and re-encoding — dividing
+        // in sRGB space would distort translucent pixels.
+        let bgra = self.target.format == vk::Format::B8G8R8A8_SRGB;
+        for pixel in pixels.as_chunks_mut::<4>().0 {
+            if bgra {
+                pixel.swap(0, 2);
+            }
+            let alpha = pixel[3];
+            if alpha == 0 || alpha == 255 {
+                continue;
+            }
+            let alpha = f32::from(alpha) / 255.0;
+            for channel in &mut pixel[..3] {
+                let premultiplied = srgb_to_linear(f32::from(*channel) / 255.0);
+                let straight = (premultiplied / alpha).min(1.0);
+                *channel = float_to_byte(linear_to_srgb(straight));
+            }
+        }
+        Ok(pixels)
+    }
+
+    /// Rasterizes `display_list` into the retained offscreen frame.
+    ///
+    /// [`FrameDamage::Region`] repaints only the supplied logical rectangle
+    /// over the previous frame; [`FrameDamage::Unchanged`] skips rasterization
+    /// entirely. The first frame after creation or [`Self::resize`] is always
+    /// rasterized in full regardless of `damage`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for invalid geometry, unbalanced paint state, or
+    /// commands this milestone does not execute yet.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the vertex buffer is missing, which cannot happen because it
+    /// is ensured directly above.
+    #[allow(clippy::too_many_lines)]
+    pub fn render(
+        &mut self,
+        display_list: &DisplayList,
+        scale_factor: f32,
+        damage: FrameDamage,
+    ) -> Result<()> {
+        if !scale_factor.is_finite() || scale_factor <= 0.0 {
+            return Err(Error::InvalidScaleFactor);
+        }
+        if self.dirty {
+            self.rebuild()?;
+        }
+        if self.suspended {
+            self.stats.skipped_frames += 1;
+            return Ok(());
+        }
+        // Partial damage is only meaningful once a complete frame is retained.
+        let mut region = None;
+        if self.retained {
+            match damage {
+                FrameDamage::Unchanged => {
+                    self.stats.skipped_frames += 1;
+                    return Ok(());
+                }
+                FrameDamage::Region(rect) => {
+                    let scissor = Scissor::from_rect(
+                        rect,
+                        Affine::IDENTITY,
+                        scale_factor,
+                        self.width,
+                        self.height,
+                    );
+                    if scissor.is_empty() {
+                        self.stats.skipped_frames += 1;
+                        return Ok(());
+                    }
+                    region = Some((rect, scissor));
+                }
+                FrameDamage::Full => {}
+            }
+        }
+        // The previous raster must be complete before its vertex buffer and
+        // recorder are reused.
+        self.drain()?;
+        self.prepared.reset(self.width, self.height, scale_factor);
+        self.prepared
+            .record(display_list, region.map(|(rect, _)| rect))?;
+        let clear_range = match region {
+            Some((_, scissor)) => Some(self.prepared.push_damage_clear(scissor)?),
+            None => None,
+        };
+        if let Some((_, damage)) = region {
+            // Draws intersecting the damage region are still recorded in full;
+            // clip them to it so retained pixels outside are never repainted
+            // (a translucent shape would otherwise composite twice).
+            for draw in &mut self.prepared.draws {
+                draw.scissor = draw.scissor.intersect(damage);
+            }
+        }
+        let vertex_count = self.prepared.shape_vertices.len();
+        self.ensure_vertex_buffer(vertex_count * core::mem::size_of::<prepare::ShapeVertex>())?;
+        let bytes = bytemuck::cast_slice(&self.prepared.shape_vertices);
+        if !bytes.is_empty() {
+            self.vertex_buffer
+                .as_mut()
+                .expect("vertex buffer was just ensured")
+                .write(0, bytes)?;
+        }
+        let device = self.context.device();
+        let vertex_buffer = self
+            .vertex_buffer
+            .as_ref()
+            .map_or(vk::Buffer::null(), Buffer::handle);
+        // SAFETY: the fence wait above made the recorder idle; every handle
+        // belongs to this device and the framebuffer matches the pass.
+        unsafe {
+            device.reset_command_buffer(self.buffer, vk::CommandBufferResetFlags::empty())?;
+            device.begin_command_buffer(
+                self.buffer,
+                &vk::CommandBufferBeginInfo::default()
+                    .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
+            )?;
+            let clear_values = [vk::ClearValue {
+                color: vk::ClearColorValue {
+                    float32: [0.0, 0.0, 0.0, 0.0],
+                },
+            }];
+            let begin = vk::RenderPassBeginInfo::default()
+                .render_pass(if region.is_some() {
+                    self.target.load_pass
+                } else {
+                    self.target.clear_pass
+                })
+                .framebuffer(self.target.framebuffer)
+                .render_area(vk::Rect2D {
+                    offset: vk::Offset2D::default(),
+                    extent: vk::Extent2D {
+                        width: self.width,
+                        height: self.height,
+                    },
+                })
+                .clear_values(&clear_values);
+            device.cmd_begin_render_pass(self.buffer, &begin, vk::SubpassContents::INLINE);
+            let viewport = vk::Viewport {
+                x: 0.0,
+                y: 0.0,
+                width: u32_to_f32(self.width),
+                height: u32_to_f32(self.height),
+                min_depth: 0.0,
+                max_depth: 1.0,
+            };
+            device.cmd_set_viewport(self.buffer, 0, &[viewport]);
+            let full_scissor = vk::Rect2D {
+                offset: vk::Offset2D::default(),
+                extent: vk::Extent2D {
+                    width: self.width,
+                    height: self.height,
+                },
+            };
+            device.cmd_set_scissor(self.buffer, 0, &[full_scissor]);
+            if !vertex_buffer.is_null() {
+                let bindings = [vertex_buffer];
+                let offsets = [0u64];
+                device.cmd_bind_vertex_buffers(self.buffer, 0, &bindings, &offsets);
+            }
+            if let (Some(range), Some((_, scissor))) = (clear_range, region) {
+                // Reset the damaged region to transparency before repainting
+                // it, so translucent content composites over a clean
+                // background instead of accumulating over retained pixels.
+                device.cmd_bind_pipeline(
+                    self.buffer,
+                    vk::PipelineBindPoint::GRAPHICS,
+                    self.pipelines.clear,
+                );
+                device.cmd_set_scissor(self.buffer, 0, &[scissor_rect(scissor)]);
+                device.cmd_draw(self.buffer, range.end - range.start, 1, range.start, 0);
+            }
+            device.cmd_bind_pipeline(
+                self.buffer,
+                vk::PipelineBindPoint::GRAPHICS,
+                self.pipelines.shape,
+            );
+            for draw in &self.prepared.draws {
+                if draw.scissor.is_empty() {
+                    continue;
+                }
+                device.cmd_set_scissor(self.buffer, 0, &[scissor_rect(draw.scissor)]);
+                device.cmd_draw(
+                    self.buffer,
+                    draw.vertices.end - draw.vertices.start,
+                    1,
+                    draw.vertices.start,
+                    0,
+                );
+            }
+            device.cmd_end_render_pass(self.buffer);
+            device.end_command_buffer(self.buffer)?;
+            let command_buffers = [self.buffer];
+            let submits = [vk::SubmitInfo::default().command_buffers(&command_buffers)];
+            device.queue_submit(self.context.queue(), &submits, self.fence)?;
+        }
+        self.fence_pending = true;
+        self.retained = true;
+        self.stats.rasterized_frames += 1;
+        self.stats.last_vertices = self.prepared.shape_vertices.len();
+        self.stats.last_draws = self.prepared.draws.len();
+        Ok(())
+    }
+
+    /// Copies the retained frame into a swapchain image and presents it.
+    ///
+    /// Call [`Self::render`] first. The copy covers the smaller of the two
+    /// extents; resize the renderer together with the swapchain to keep them
+    /// equal.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NoRetainedFrame`] when nothing was rasterized yet, or
+    /// an error when acquisition, recording, or submission fails.
+    pub fn present(&mut self, swapchain: &mut ember::Swapchain) -> Result<PresentStatus> {
+        if self.suspended {
+            return Ok(PresentStatus::Skipped);
+        }
+        if !self.retained {
+            return Err(Error::NoRetainedFrame);
+        }
+        if swapchain.format() != self.target.format {
+            // Rare: the surface switched to a format the target cannot copy
+            // into. Rebuild in the surface format and show one transparent
+            // frame; the next render repaints in full.
+            self.retarget(swapchain.format())?;
+        }
+        let Some(frame) = swapchain.acquire()? else {
+            return Ok(PresentStatus::Skipped);
+        };
+        let copy_width = self.width.min(frame.width());
+        let copy_height = self.height.min(frame.height());
+        let device = self.context.device();
+        let commands = frame.commands();
+        let subresource = vk::ImageSubresourceLayers::default()
+            .aspect_mask(vk::ImageAspectFlags::COLOR)
+            .mip_level(0)
+            .base_array_layer(0)
+            .layer_count(1);
+        let region = vk::ImageCopy::default()
+            .src_subresource(subresource)
+            .dst_subresource(subresource)
+            .extent(vk::Extent3D {
+                width: copy_width,
+                height: copy_height,
+                depth: 1,
+            });
+        // SAFETY: the render submit precedes this frame on the same queue; the
+        // barriers below transition both images for the copy and presentation.
+        unsafe {
+            image_barrier(
+                device,
+                commands,
+                self.target.texture.handle(),
+                vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+                vk::PipelineStageFlags::TRANSFER,
+                vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
+                vk::AccessFlags::TRANSFER_READ,
+            );
+            image_barrier(
+                device,
+                commands,
+                frame.image(),
+                vk::ImageLayout::UNDEFINED,
+                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                vk::PipelineStageFlags::TOP_OF_PIPE,
+                vk::PipelineStageFlags::TRANSFER,
+                vk::AccessFlags::empty(),
+                vk::AccessFlags::TRANSFER_WRITE,
+            );
+            let regions = [region];
+            device.cmd_copy_image(
+                commands,
+                self.target.texture.handle(),
+                vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                frame.image(),
+                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                &regions,
+            );
+            // Return the target to shader-readable so the next damage render
+            // (load pass) and any readback find it in the layout they expect.
+            image_barrier(
+                device,
+                commands,
+                self.target.texture.handle(),
+                vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                vk::PipelineStageFlags::TRANSFER,
+                vk::PipelineStageFlags::FRAGMENT_SHADER,
+                vk::AccessFlags::TRANSFER_READ,
+                vk::AccessFlags::SHADER_READ,
+            );
+            image_barrier(
+                device,
+                commands,
+                frame.image(),
+                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                vk::ImageLayout::PRESENT_SRC_KHR,
+                vk::PipelineStageFlags::TRANSFER,
+                vk::PipelineStageFlags::BOTTOM_OF_PIPE,
+                vk::AccessFlags::TRANSFER_WRITE,
+                vk::AccessFlags::empty(),
+            );
+        }
+        Ok(frame.present()?)
+    }
+
+    /// Renders and presents in one call, the shape of a window redraw.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same errors as [`Self::render`] and [`Self::present`].
+    pub fn render_to_swapchain(
+        &mut self,
+        display_list: &DisplayList,
+        scale_factor: f32,
+        damage: FrameDamage,
+        swapchain: &mut ember::Swapchain,
+    ) -> Result<PresentStatus> {
+        if self.dirty {
+            self.rebuild()?;
+        }
+        if !self.suspended && swapchain.format() != self.target.format {
+            self.retarget(swapchain.format())?;
+        }
+        self.render(display_list, scale_factor, damage)?;
+        if self.suspended {
+            return Ok(PresentStatus::Skipped);
+        }
+        self.present(swapchain)
+    }
+
+    /// Rebuilds the target at the desired size, keeping the pipelines (the
+    /// new render passes stay compatible).
+    fn rebuild(&mut self) -> Result<()> {
+        self.dirty = false;
+        let (width, height) = self.desired;
+        if width == 0 || height == 0 {
+            self.suspended = true;
+            self.retained = false;
+            return Ok(());
+        }
+        self.drain()?;
+        let device = self.context.device();
+        // SAFETY: readback copies submitted by other owners may still reference
+        // the old target; waiting drains them before it is freed.
+        unsafe { device.device_wait_idle() }?;
+        let target = Target::new(&self.context, self.target.format, width, height)?;
+        self.target = target;
+        self.width = width;
+        self.height = height;
+        self.suspended = false;
+        self.retained = false;
+        Ok(())
+    }
+
+    /// Rebuilds the target in a different format and clears it, so a present
+    /// immediately afterwards copies defined (transparent) pixels.
+    fn retarget(&mut self, format: vk::Format) -> Result<()> {
+        self.drain()?;
+        let device = self.context.device();
+        // SAFETY: same drain contract as `rebuild`.
+        unsafe { device.device_wait_idle() }?;
+        let target = Target::new(&self.context, format, self.width, self.height)?;
+        self.target = target;
+        self.retained = false;
+        self.clear_target()
+    }
+
+    /// Records and submits a clear-only pass over the whole target.
+    fn clear_target(&mut self) -> Result<()> {
+        let device = self.context.device();
+        // SAFETY: `drain` made the recorder idle; the framebuffer matches.
+        unsafe {
+            device.reset_command_buffer(self.buffer, vk::CommandBufferResetFlags::empty())?;
+            device.begin_command_buffer(
+                self.buffer,
+                &vk::CommandBufferBeginInfo::default()
+                    .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
+            )?;
+            let clear_values = [vk::ClearValue {
+                color: vk::ClearColorValue {
+                    float32: [0.0, 0.0, 0.0, 0.0],
+                },
+            }];
+            let begin = vk::RenderPassBeginInfo::default()
+                .render_pass(self.target.clear_pass)
+                .framebuffer(self.target.framebuffer)
+                .render_area(vk::Rect2D {
+                    offset: vk::Offset2D::default(),
+                    extent: vk::Extent2D {
+                        width: self.width,
+                        height: self.height,
+                    },
+                })
+                .clear_values(&clear_values);
+            device.cmd_begin_render_pass(self.buffer, &begin, vk::SubpassContents::INLINE);
+            device.cmd_end_render_pass(self.buffer);
+            device.end_command_buffer(self.buffer)?;
+            let command_buffers = [self.buffer];
+            let submits = [vk::SubmitInfo::default().command_buffers(&command_buffers)];
+            device.queue_submit(self.context.queue(), &submits, self.fence)?;
+        }
+        self.fence_pending = true;
+        Ok(())
+    }
+
+    /// Grows the persistent vertex buffer to hold `bytes`, doubling capacity
+    /// so a steady UI never reallocates. Called after the previous frame's
+    /// fence was waited, so replacing the old buffer is safe.
+    fn ensure_vertex_buffer(&mut self, bytes: usize) -> Result<()> {
+        if bytes == 0 {
+            return Ok(());
+        }
+        let needed = bytes as u64;
+        let previous = self.vertex_buffer.as_ref().map_or(0, Buffer::size);
+        if previous >= needed {
+            return Ok(());
+        }
+        let buffer = Buffer::new(
+            &self.context,
+            needed.max(previous * 2),
+            BufferUsage::VERTEX,
+            Memory::Upload,
+        )?;
+        self.vertex_buffer = Some(buffer);
+        Ok(())
+    }
+
+    /// Waits for the previous raster submit, if any.
+    fn drain(&mut self) -> Result<()> {
+        if self.fence_pending {
+            let device = self.context.device();
+            // SAFETY: the fence belongs to this device and was submitted.
+            unsafe {
+                device.wait_for_fences(&[self.fence], true, u64::MAX)?;
+                device.reset_fences(&[self.fence])?;
+            }
+            self.fence_pending = false;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for VulkanRenderer {
+    fn drop(&mut self) {
+        let _ = self.drain();
+        let device = self.context.device();
+        // SAFETY: draining plus the idle wait makes every handle below safe to
+        // destroy; the target and pipelines drop afterwards via their Drops.
+        unsafe {
+            let _ = device.device_wait_idle();
+            if !self.fence.is_null() {
+                device.destroy_fence(self.fence, None);
+            }
+            if !self.pool.is_null() {
+                device.destroy_command_pool(self.pool, None);
+            }
+        }
+    }
+}
+
+/// Prefers the swapchain's usual BGRA order so presentation is a plain copy.
+fn choose_target_format(context: &Context) -> Result<vk::Format> {
+    let instance = context.instance();
+    let physical = context.physical_device();
+    for format in [vk::Format::B8G8R8A8_SRGB, vk::Format::R8G8B8A8_SRGB] {
+        // SAFETY: the physical device belongs to this instance.
+        let properties =
+            unsafe { instance.get_physical_device_format_properties(physical, format) };
+        let needed =
+            vk::FormatFeatureFlags::COLOR_ATTACHMENT | vk::FormatFeatureFlags::TRANSFER_SRC;
+        if properties.optimal_tiling_features.contains(needed) {
+            return Ok(format);
+        }
+    }
+    Err(Error::UnsupportedFormat)
+}
+
+/// One color attachment pass ending shader-readable, so readback copies and
+/// presentation find the target in a known layout. `load` selects between a
+/// full clear and a damage repaint over retained pixels.
+fn create_render_pass(
+    device: &ash::Device,
+    format: vk::Format,
+    load: bool,
+) -> Result<vk::RenderPass> {
+    let attachment = vk::AttachmentDescription::default()
+        .format(format)
+        .samples(vk::SampleCountFlags::TYPE_1)
+        .load_op(if load {
+            vk::AttachmentLoadOp::LOAD
+        } else {
+            vk::AttachmentLoadOp::CLEAR
+        })
+        .store_op(vk::AttachmentStoreOp::STORE)
+        .stencil_load_op(vk::AttachmentLoadOp::DONT_CARE)
+        .stencil_store_op(vk::AttachmentStoreOp::DONT_CARE)
+        .initial_layout(if load {
+            vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL
+        } else {
+            vk::ImageLayout::UNDEFINED
+        })
+        .final_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL);
+    let color_reference = vk::AttachmentReference::default()
+        .attachment(0)
+        .layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL);
+    let subpass = vk::SubpassDescription::default()
+        .pipeline_bind_point(vk::PipelineBindPoint::GRAPHICS)
+        .color_attachments(core::slice::from_ref(&color_reference));
+    // The load pass repaints over retained pixels whose last use may be a
+    // previous paint (color attachment), a present copy (transfer read), or
+    // the shader-read barrier that follows a present. Wait on all of them.
+    let dependency = vk::SubpassDependency::default()
+        .src_subpass(vk::SUBPASS_EXTERNAL)
+        .dst_subpass(0)
+        .src_stage_mask(
+            vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT
+                | vk::PipelineStageFlags::TRANSFER
+                | vk::PipelineStageFlags::FRAGMENT_SHADER,
+        )
+        .src_access_mask(
+            vk::AccessFlags::COLOR_ATTACHMENT_WRITE
+                | vk::AccessFlags::TRANSFER_READ
+                | vk::AccessFlags::SHADER_READ,
+        )
+        .dst_stage_mask(vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT)
+        .dst_access_mask(
+            vk::AccessFlags::COLOR_ATTACHMENT_READ | vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
+        );
+    let attachments = [attachment];
+    let subpasses = [subpass];
+    let dependencies = [dependency];
+    let create_info = vk::RenderPassCreateInfo::default()
+        .attachments(&attachments)
+        .subpasses(&subpasses)
+        .dependencies(&dependencies);
+    // SAFETY: the slices are valid for the duration of the call.
+    unsafe { device.create_render_pass(&create_info, None) }.map_err(Into::into)
+}
+
+fn scissor_rect(scissor: Scissor) -> vk::Rect2D {
+    vk::Rect2D {
+        offset: vk::Offset2D {
+            x: i32::try_from(scissor.x).unwrap_or(i32::MAX),
+            y: i32::try_from(scissor.y).unwrap_or(i32::MAX),
+        },
+        extent: vk::Extent2D {
+            width: scissor.width,
+            height: scissor.height,
+        },
+    }
+}
+
+/// Records one image layout transition for a single-mip, single-layer image.
+#[allow(clippy::too_many_arguments)]
+unsafe fn image_barrier(
+    device: &ash::Device,
+    commands: vk::CommandBuffer,
+    image: vk::Image,
+    old_layout: vk::ImageLayout,
+    new_layout: vk::ImageLayout,
+    src_stage: vk::PipelineStageFlags,
+    dst_stage: vk::PipelineStageFlags,
+    src_access: vk::AccessFlags,
+    dst_access: vk::AccessFlags,
+) {
+    let barrier = vk::ImageMemoryBarrier::default()
+        .image(image)
+        .old_layout(old_layout)
+        .new_layout(new_layout)
+        .src_access_mask(src_access)
+        .dst_access_mask(dst_access)
+        .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+        .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+        .subresource_range(
+            vk::ImageSubresourceRange::default()
+                .aspect_mask(vk::ImageAspectFlags::COLOR)
+                .base_mip_level(0)
+                .level_count(1)
+                .base_array_layer(0)
+                .layer_count(1),
+        );
+    let barriers = [barrier];
+    // SAFETY: the caller guarantees the buffer is recording and the image
+    // belongs to this device.
+    unsafe {
+        device.cmd_pipeline_barrier(
+            commands,
+            src_stage,
+            dst_stage,
+            vk::DependencyFlags::empty(),
+            &[],
+            &[],
+            &barriers,
+        );
+    }
+}
+
+fn u32_to_f32(value: u32) -> f32 {
+    #[allow(clippy::cast_precision_loss)]
+    {
+        value as f32
+    }
+}
+
+fn srgb_to_linear(value: f32) -> f32 {
+    if value <= 0.04045 {
+        value / 12.92
+    } else {
+        ((value + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn linear_to_srgb(value: f32) -> f32 {
+    if value <= 0.003_130_8 {
+        value * 12.92
+    } else {
+        1.055 * value.powf(1.0 / 2.4) - 0.055
+    }
+}
+
+fn float_to_byte(value: f32) -> u8 {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    {
+        (value.clamp(0.0, 1.0) * 255.0).round() as u8
+    }
+}

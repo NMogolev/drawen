@@ -1,0 +1,31 @@
+[package]
+name = "drawen-vulkan"
+description = "Vulkan display-list renderer for Drawen, built on ember"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+
+[lints.rust]
+missing_docs = "warn"
+unsafe_code = "allow"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+
+[dependencies]
+# Same pinned ash as ember so handles interoperate without conversion.
+ash = "=0.38.0"
+bytemuck = { version = "1.25.2", features = ["derive"] }
+drawen-core = { version = "0.4", path = "../drawen-core" }
+drawen-render = { version = "0.4", path = "../drawen-render" }
+ember = { version = "0.1", path = "../ember" }
+
+[dev-dependencies]
+drawen-software = { version = "0.4", path = "../drawen-software" }
+# Offline shader compiler only: the runtime consumes precompiled SPIR-V.
+naga = { version = "30.0.2", features = ["wgsl-in", "spv-out"] }
+winit = { version = "0.30.13", features = ["rwh_06"] }

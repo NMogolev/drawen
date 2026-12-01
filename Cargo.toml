@@ -19,6 +19,7 @@ members = [
     "crates/drawen-agent",
     "crates/drawen-software",
     "crates/drawen-wgpu",
+    "crates/drawen-vulkan",
     "crates/drawen-platform",
     "crates/drawen-platform-winit",
     "crates/drawen-workspace",

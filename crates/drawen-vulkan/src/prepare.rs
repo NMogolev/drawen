@@ -1,0 +1,503 @@
+//! CPU preparation: display list → clip-space vertices and scissored draws.
+//!
+//! This is the shape-only port of drawen-wgpu's `PreparedFrame`. Geometry,
+//! validation, clipping, and damage culling follow the same rules so both
+//! executors rasterize identical pixels. Text, images, and scenes arrive in
+//! later milestones.
+
+use std::ops::Range;
+use std::sync::Arc;
+
+use drawen_core::{Affine, Color, Point, Rect};
+use drawen_render::{DisplayCommand, DisplayList};
+
+use crate::error::{Error, Result};
+
+/// One shape vertex, laid out exactly like the wgpu executor's `ShapeVertex`.
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+pub(crate) struct ShapeVertex {
+    pub position: [f32; 2],
+    pub local_position: [f32; 2],
+    pub size: [f32; 2],
+    pub radius: f32,
+    pub stroke_width: f32,
+    pub color: [f32; 4],
+    pub blur: f32,
+}
+
+/// A scissored range of shape vertices, merged with neighbours when possible.
+#[derive(Clone)]
+pub(crate) struct ShapeDraw {
+    pub vertices: Range<u32>,
+    pub scissor: Scissor,
+}
+
+#[derive(Clone)]
+struct RenderState {
+    transform: Affine,
+    clips: ClipStack,
+}
+
+impl Default for RenderState {
+    fn default() -> Self {
+        Self {
+            transform: Affine::IDENTITY,
+            clips: ClipStack::default(),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Clip {
+    rect: Rect,
+    transform: Affine,
+}
+
+/// Persistent clip stack shared between saved states.
+///
+/// `Save` snapshots the whole render state, so a copying clip vector made
+/// nested saves quadratic in clip depth. Here a snapshot only clones one
+/// `Arc`, matching the wgpu executor.
+#[derive(Clone, Default)]
+struct ClipStack {
+    top: Option<Arc<ClipNode>>,
+}
+
+struct ClipNode {
+    clip: Clip,
+    parent: Option<Arc<ClipNode>>,
+}
+
+impl ClipStack {
+    fn push(&mut self, clip: Clip) {
+        self.top = Some(Arc::new(ClipNode {
+            clip,
+            parent: self.top.take(),
+        }));
+    }
+
+    fn pop(&mut self) -> Option<Clip> {
+        let top = self.top.take()?;
+        self.top.clone_from(&top.parent);
+        Some(top.clip)
+    }
+
+    /// Iterates clips from the innermost to the outermost.
+    fn iter(&self) -> impl Iterator<Item = &Clip> {
+        let mut next = self.top.as_deref();
+        std::iter::from_fn(move || {
+            let node = next?;
+            next = node.parent.as_deref();
+            Some(&node.clip)
+        })
+    }
+}
+
+/// A device-pixel rectangle used for scissoring and damage.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct Scissor {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl Scissor {
+    pub const fn full(width: u32, height: u32) -> Self {
+        Self {
+            x: 0,
+            y: 0,
+            width,
+            height,
+        }
+    }
+
+    pub fn from_rect(
+        rect: Rect,
+        transform: Affine,
+        scale_factor: f32,
+        width: u32,
+        height: u32,
+    ) -> Self {
+        let points = [
+            rect.origin,
+            Point::new(rect.right(), rect.origin.y),
+            Point::new(rect.origin.x, rect.bottom()),
+            Point::new(rect.right(), rect.bottom()),
+        ]
+        .map(|point| transform.transform_point(point));
+        let min_x = points
+            .iter()
+            .map(|point| point.x)
+            .fold(f32::INFINITY, f32::min)
+            * scale_factor;
+        let min_y = points
+            .iter()
+            .map(|point| point.y)
+            .fold(f32::INFINITY, f32::min)
+            * scale_factor;
+        let max_x = points
+            .iter()
+            .map(|point| point.x)
+            .fold(f32::NEG_INFINITY, f32::max)
+            * scale_factor;
+        let max_y = points
+            .iter()
+            .map(|point| point.y)
+            .fold(f32::NEG_INFINITY, f32::max)
+            * scale_factor;
+        let left = clamp_pixel(min_x.floor(), width);
+        let top = clamp_pixel(min_y.floor(), height);
+        let right = clamp_pixel(max_x.ceil(), width);
+        let bottom = clamp_pixel(max_y.ceil(), height);
+        Self {
+            x: left,
+            y: top,
+            width: right.saturating_sub(left),
+            height: bottom.saturating_sub(top),
+        }
+    }
+
+    pub fn intersect(self, other: Self) -> Self {
+        let left = self.x.max(other.x);
+        let top = self.y.max(other.y);
+        let right = self
+            .x
+            .saturating_add(self.width)
+            .min(other.x.saturating_add(other.width));
+        let bottom = self
+            .y
+            .saturating_add(self.height)
+            .min(other.y.saturating_add(other.height));
+        Self {
+            x: left,
+            y: top,
+            width: right.saturating_sub(left),
+            height: bottom.saturating_sub(top),
+        }
+    }
+
+    pub const fn is_empty(self) -> bool {
+        self.width == 0 || self.height == 0
+    }
+}
+
+/// Reusable per-frame CPU buffers: vertices, draws, and paint state.
+pub(crate) struct PreparedFrame {
+    width: u32,
+    height: u32,
+    scale_factor: f32,
+    pub shape_vertices: Vec<ShapeVertex>,
+    pub draws: Vec<ShapeDraw>,
+    state: RenderState,
+    saved_states: Vec<RenderState>,
+}
+
+impl PreparedFrame {
+    pub fn new() -> Self {
+        Self {
+            width: 0,
+            height: 0,
+            scale_factor: 1.0,
+            shape_vertices: Vec::new(),
+            draws: Vec::new(),
+            state: RenderState::default(),
+            saved_states: Vec::new(),
+        }
+    }
+
+    /// Clears the frame for reuse at a new size, keeping every allocation.
+    pub fn reset(&mut self, width: u32, height: u32, scale_factor: f32) {
+        self.width = width;
+        self.height = height;
+        self.scale_factor = scale_factor;
+        self.shape_vertices.clear();
+        self.draws.clear();
+        self.state = RenderState::default();
+        self.saved_states.clear();
+    }
+
+    /// Records the display list, culling draws outside `damage` when given.
+    pub fn record(&mut self, display_list: &DisplayList, damage: Option<Rect>) -> Result<()> {
+        for command in display_list.commands() {
+            // Commands whose conservative bounds miss the damage region cannot
+            // change any repainted pixel, so skip their vertex generation.
+            // State commands always run.
+            if let Some(damage) = damage
+                && let Some(bounds) = command.conservative_bounds(self.state.transform)
+                && bounds.intersection(damage).is_empty()
+            {
+                continue;
+            }
+            match command {
+                DisplayCommand::Save => self.saved_states.push(self.state.clone()),
+                DisplayCommand::Restore => {
+                    self.state = self.saved_states.pop().ok_or(Error::UnmatchedRestore)?;
+                }
+                DisplayCommand::PopClip => {
+                    self.state.clips.pop().ok_or(Error::UnmatchedClipPop)?;
+                }
+                DisplayCommand::Transform { transform } => {
+                    if !transform.is_finite() {
+                        return Err(Error::NonFiniteGeometry);
+                    }
+                    self.state.transform = self.state.transform.then(*transform);
+                }
+                DisplayCommand::PushClip { rect } => {
+                    validate_rect(*rect)?;
+                    self.state.clips.push(Clip {
+                        rect: *rect,
+                        transform: self.state.transform,
+                    });
+                }
+                DisplayCommand::FillRect { rect, color } => {
+                    self.add_shape(*rect, 0.0, 0.0, 0.0, *color)?;
+                }
+                DisplayCommand::FillRoundedRect {
+                    rect,
+                    radius,
+                    color,
+                } => {
+                    self.add_shape(*rect, *radius, 0.0, 0.0, *color)?;
+                }
+                DisplayCommand::Shadow {
+                    rect,
+                    radius,
+                    blur,
+                    color,
+                } => {
+                    self.add_shape(*rect, *radius, 0.0, *blur, *color)?;
+                }
+                DisplayCommand::StrokeRect { rect, width, color } => {
+                    self.add_shape(*rect, 0.0, *width, 0.0, *color)?;
+                }
+                DisplayCommand::StrokeRoundedRect {
+                    rect,
+                    radius,
+                    width,
+                    color,
+                } => {
+                    self.add_shape(*rect, *radius, *width, 0.0, *color)?;
+                }
+                DisplayCommand::DrawText { .. } => {
+                    return Err(Error::UnsupportedCommand("text"));
+                }
+                DisplayCommand::DrawImage { .. } => {
+                    return Err(Error::UnsupportedCommand("image"));
+                }
+                DisplayCommand::DrawTexture { .. } => {
+                    return Err(Error::UnsupportedCommand("texture"));
+                }
+                DisplayCommand::DrawScene { .. } => {
+                    return Err(Error::UnsupportedCommand("scene"));
+                }
+            }
+        }
+        if !self.saved_states.is_empty() {
+            return Err(Error::UnmatchedSave);
+        }
+        Ok(())
+    }
+
+    fn add_shape(
+        &mut self,
+        rect: Rect,
+        radius: f32,
+        stroke_width: f32,
+        blur: f32,
+        color: Color,
+    ) -> Result<()> {
+        validate_rect(rect)?;
+        validate_radius(radius)?;
+        validate_stroke_width(stroke_width)?;
+        validate_blur(blur)?;
+        validate_color(color)?;
+        if rect.size.width() == 0.0
+            || rect.size.height() == 0.0
+            || stroke_width == 0.0 && color.alpha <= 0.0
+        {
+            return Ok(());
+        }
+        let (rect, radius) = if stroke_width > 0.0 {
+            let half = stroke_width * 0.5;
+            (
+                Rect::new(
+                    Point::new(rect.origin.x - half, rect.origin.y - half),
+                    drawen_core::Size::new(
+                        rect.size.width() + stroke_width,
+                        rect.size.height() + stroke_width,
+                    )
+                    .expect("validated finite stroke expansion"),
+                ),
+                (radius + half).min(
+                    (rect.size.width() + stroke_width).min(rect.size.height() + stroke_width) * 0.5,
+                ),
+            )
+        } else {
+            (
+                rect,
+                radius.min(rect.size.width().min(rect.size.height()) * 0.5),
+            )
+        };
+        let start =
+            u32::try_from(self.shape_vertices.len()).map_err(|_| Error::NonFiniteGeometry)?;
+        let size = [rect.size.width(), rect.size.height()];
+        // The quad grows by `blur` on every side, while `local_position` stays
+        // relative to the original shape so the fragment shader evaluates the
+        // same rounded box and only the falloff changes.
+        let quad_size = [
+            rect.size.width() + blur * 2.0,
+            rect.size.height() + blur * 2.0,
+        ];
+        for (x, y) in [
+            (0.0, 0.0),
+            (1.0, 0.0),
+            (0.0, 1.0),
+            (0.0, 1.0),
+            (1.0, 0.0),
+            (1.0, 1.0),
+        ] {
+            let local = Point::new(x * quad_size[0] - blur, y * quad_size[1] - blur);
+            let point = self
+                .state
+                .transform
+                .transform_point(Point::new(rect.origin.x + local.x, rect.origin.y + local.y));
+            self.shape_vertices.push(ShapeVertex {
+                position: self.ndc(point),
+                local_position: [local.x, local.y],
+                size,
+                radius,
+                stroke_width,
+                color: [color.red, color.green, color.blue, color.alpha],
+                blur,
+            });
+        }
+        let end = start.checked_add(6).ok_or(Error::NonFiniteGeometry)?;
+        self.push_draw(start..end, self.scissor());
+        Ok(())
+    }
+
+    /// Appends a transparent solid quad covering `scissor`, drawn without
+    /// blending to reset the damaged region before it is repainted.
+    pub fn push_damage_clear(&mut self, scissor: Scissor) -> Result<Range<u32>> {
+        let start =
+            u32::try_from(self.shape_vertices.len()).map_err(|_| Error::NonFiniteGeometry)?;
+        let width = u32_to_f32(self.width);
+        let height = u32_to_f32(self.height);
+        let left = u32_to_f32(scissor.x);
+        let top = u32_to_f32(scissor.y);
+        let right = u32_to_f32(scissor.x.saturating_add(scissor.width));
+        let bottom = u32_to_f32(scissor.y.saturating_add(scissor.height));
+        let size = [right - left, bottom - top];
+        let ndc = |x: f32, y: f32| [x / width * 2.0 - 1.0, 1.0 - y / height * 2.0];
+        for (x, y, local) in [
+            (left, top, [0.0, 0.0]),
+            (right, top, [size[0], 0.0]),
+            (left, bottom, [0.0, size[1]]),
+            (left, bottom, [0.0, size[1]]),
+            (right, top, [size[0], 0.0]),
+            (right, bottom, size),
+        ] {
+            self.shape_vertices.push(ShapeVertex {
+                position: ndc(x, y),
+                local_position: local,
+                size,
+                radius: 0.0,
+                stroke_width: 0.0,
+                color: [0.0; 4],
+                blur: 0.0,
+            });
+        }
+        let end = start.checked_add(6).ok_or(Error::NonFiniteGeometry)?;
+        Ok(start..end)
+    }
+
+    fn push_draw(&mut self, vertices: Range<u32>, scissor: Scissor) {
+        if let Some(previous) = self.draws.last_mut()
+            && previous.scissor == scissor
+            && previous.vertices.end == vertices.start
+        {
+            previous.vertices.end = vertices.end;
+            return;
+        }
+        self.draws.push(ShapeDraw { vertices, scissor });
+    }
+
+    fn ndc(&self, point: Point) -> [f32; 2] {
+        let width = u32_to_f32(self.width);
+        let height = u32_to_f32(self.height);
+        [
+            point.x * self.scale_factor / width * 2.0 - 1.0,
+            1.0 - point.y * self.scale_factor / height * 2.0,
+        ]
+    }
+
+    fn scissor(&self) -> Scissor {
+        self.state
+            .clips
+            .iter()
+            .fold(Scissor::full(self.width, self.height), |current, clip| {
+                current.intersect(Scissor::from_rect(
+                    clip.rect,
+                    clip.transform,
+                    self.scale_factor,
+                    self.width,
+                    self.height,
+                ))
+            })
+    }
+}
+
+fn validate_rect(rect: Rect) -> Result<()> {
+    if rect.origin.x.is_finite()
+        && rect.origin.y.is_finite()
+        && rect.size.width().is_finite()
+        && rect.size.height().is_finite()
+    {
+        Ok(())
+    } else {
+        Err(Error::NonFiniteGeometry)
+    }
+}
+
+fn validate_radius(radius: f32) -> Result<()> {
+    (radius.is_finite() && radius >= 0.0)
+        .then_some(())
+        .ok_or(Error::NonFiniteGeometry)
+}
+
+fn validate_stroke_width(width: f32) -> Result<()> {
+    (width.is_finite() && width >= 0.0)
+        .then_some(())
+        .ok_or(Error::NonFiniteGeometry)
+}
+
+fn validate_blur(blur: f32) -> Result<()> {
+    (blur.is_finite() && blur >= 0.0)
+        .then_some(())
+        .ok_or(Error::NonFiniteGeometry)
+}
+
+fn validate_color(color: Color) -> Result<()> {
+    (color.red.is_finite()
+        && color.green.is_finite()
+        && color.blue.is_finite()
+        && color.alpha.is_finite())
+    .then_some(())
+    .ok_or(Error::NonFiniteGeometry)
+}
+
+fn clamp_pixel(value: f32, limit: u32) -> u32 {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    {
+        value.clamp(0.0, u32_to_f32(limit)) as u32
+    }
+}
+
+fn u32_to_f32(value: u32) -> f32 {
+    #[allow(clippy::cast_precision_loss)]
+    {
+        value as f32
+    }
+}

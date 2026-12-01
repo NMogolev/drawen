@@ -998,6 +998,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "drawen-vulkan"
+version = "0.4.0"
+dependencies = [
+ "ash",
+ "bytemuck",
+ "drawen-core",
+ "drawen-render",
+ "drawen-software",
+ "ember",
+ "naga",
+ "winit",
+]
+
+[[package]]
 name = "drawen-wgpu"
 version = "0.4.0"
 dependencies = [
