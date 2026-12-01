@@ -1,8 +1,10 @@
 //! Cross-platform `winit` adapter for [`drawen_platform::WindowApplication`].
 //!
 //! `winit` uses Win32 on Windows and X11 or Wayland on Linux. The adapter keeps
-//! Drawen's coordinate system logical and renders display lists directly with
-//! `wgpu` to the native surface.
+//! Drawen's coordinate system logical and renders display lists directly to
+//! the native surface with the `wgpu` executor by default, or with the
+//! experimental Vulkan-only `ember` executor when [`run_with`] selects
+//! [`GpuBackend::Ember`].
 
 use std::{
     error::Error,
@@ -19,7 +21,11 @@ use drawen_platform::{
     BACKGROUND_FRAME_INTERVAL, WindowAction, WindowApplication, WindowEvent, WindowOptions,
     WindowPresentation, WindowResizeDirection, WindowWaker,
 };
-use drawen_wgpu::{GpuError, GpuRenderer, RenderStatus};
+use drawen_render::{DisplayList, FrameDamage};
+#[cfg(feature = "gpu-vulkan")]
+use drawen_vulkan::WindowRenderer;
+#[cfg(feature = "gpu")]
+use drawen_wgpu::{GpuError, GpuRenderer};
 use winit::{
     application::ApplicationHandler,
     dpi::{LogicalPosition, LogicalSize, PhysicalSize},
@@ -32,6 +38,23 @@ use winit::{
     window::{Fullscreen, ResizeDirection, Window, WindowId},
 };
 
+#[cfg(not(any(feature = "gpu", feature = "gpu-vulkan")))]
+compile_error!("drawen-platform-winit requires the `gpu` or `gpu-vulkan` feature");
+
+/// Which GPU executor renders the window's display lists.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum GpuBackend {
+    /// The mature `wgpu` executor. The default when the `gpu` feature is on.
+    #[cfg(feature = "gpu")]
+    #[cfg_attr(feature = "gpu", default)]
+    Wgpu,
+    /// The experimental Vulkan-only `ember` executor (`gpu-vulkan` feature).
+    /// The default in ember-only builds without `gpu`.
+    #[cfg(feature = "gpu-vulkan")]
+    #[cfg_attr(not(feature = "gpu"), default)]
+    Ember,
+}
+
 /// Why [`run`] could not start or continue a native event loop.
 #[derive(Debug)]
 pub enum RunError {
@@ -39,8 +62,16 @@ pub enum RunError {
     EventLoop(winit::error::EventLoopError),
     /// Creating the native window failed.
     Window(winit::error::OsError),
-    /// Initializing or presenting the GPU surface failed.
+    /// Initializing or presenting the wgpu surface failed.
+    #[cfg(feature = "gpu")]
     Gpu(GpuError),
+    /// The wgpu executor could not run the display list.
+    #[cfg(feature = "gpu")]
+    Render(drawen_wgpu::GpuRendererError),
+    /// Initializing or presenting the ember surface failed, or its executor
+    /// could not run the display list.
+    #[cfg(feature = "gpu-vulkan")]
+    Ember(drawen_vulkan::Error),
     /// A requested logical size could not be represented as a Drawen [`Size`].
     InvalidSize,
 }
@@ -50,7 +81,12 @@ impl fmt::Display for RunError {
         match self {
             Self::EventLoop(error) => write!(formatter, "native event loop failed: {error}"),
             Self::Window(error) => write!(formatter, "could not create native window: {error}"),
+            #[cfg(feature = "gpu")]
             Self::Gpu(error) => write!(formatter, "GPU renderer failed: {error}"),
+            #[cfg(feature = "gpu")]
+            Self::Render(error) => write!(formatter, "display list failed: {error}"),
+            #[cfg(feature = "gpu-vulkan")]
+            Self::Ember(error) => write!(formatter, "ember renderer failed: {error}"),
             Self::InvalidSize => {
                 formatter.write_str("native window reported an invalid logical size")
             }
@@ -116,6 +152,23 @@ impl Clipboard for ArboardClipboard {
 /// presentation failures close the event loop because `winit` callbacks cannot
 /// return errors directly.
 pub fn run(application: impl WindowApplication + 'static) -> Result<(), RunError> {
+    run_with(application, GpuBackend::default())
+}
+
+/// Runs `application` in a native event loop with an explicit GPU backend.
+///
+/// [`GpuBackend::Ember`] selects the experimental Vulkan-only executor; it is
+/// available when the adapter is built with the `gpu-vulkan` feature.
+///
+/// # Errors
+///
+/// Returns an error when the event loop cannot be created. Later platform and
+/// presentation failures close the event loop because `winit` callbacks cannot
+/// return errors directly.
+pub fn run_with(
+    application: impl WindowApplication + 'static,
+    backend: GpuBackend,
+) -> Result<(), RunError> {
     let event_loop = EventLoop::<UserEvent>::with_user_event()
         .build()
         .map_err(RunError::EventLoop)?;
@@ -129,7 +182,7 @@ pub fn run(application: impl WindowApplication + 'static) -> Result<(), RunError
     let mut application = application;
     application.attach_waker(waker);
     application.attach_clipboard(Box::new(ArboardClipboard::new()));
-    let mut adapter = Adapter::new(Box::new(application), proxy);
+    let mut adapter = Adapter::new(Box::new(application), proxy, backend);
     event_loop
         .run_app(&mut adapter)
         .map_err(RunError::EventLoop)
@@ -150,11 +203,98 @@ impl From<accesskit_winit::Event> for UserEvent {
     }
 }
 
+/// The normalized outcome of one rendered frame, shared by both executors.
+enum RenderStatus {
+    /// The frame was shown.
+    Presented,
+    /// Nothing was shown (zero-sized or throttled surface); no action needed.
+    Skipped,
+    /// The surface no longer matches the window; resize and retry.
+    Reconfigure,
+}
+
+/// The active GPU executor behind one native window.
+// Exactly one variant is live per window; boxing the smaller one would add a
+// heap allocation per frame path for no benefit.
+#[allow(clippy::large_enum_variant)]
+enum Renderer {
+    #[cfg(feature = "gpu")]
+    Wgpu(GpuRenderer),
+    #[cfg(feature = "gpu-vulkan")]
+    Ember(WindowRenderer),
+}
+
+impl Renderer {
+    fn new(
+        backend: GpuBackend,
+        window: &Arc<Window>,
+        width: u32,
+        height: u32,
+    ) -> Result<Self, RunError> {
+        match backend {
+            #[cfg(feature = "gpu")]
+            GpuBackend::Wgpu => Ok(Self::Wgpu(
+                GpuRenderer::new(Arc::clone(window), width, height).map_err(RunError::Gpu)?,
+            )),
+            #[cfg(feature = "gpu-vulkan")]
+            GpuBackend::Ember => Ok(Self::Ember(
+                WindowRenderer::new(window.as_ref(), window.as_ref(), width, height)
+                    .map_err(RunError::Ember)?,
+            )),
+        }
+    }
+
+    // The Result exists for the wgpu path; ember resizes infallibly.
+    #[cfg_attr(not(feature = "gpu"), allow(clippy::unnecessary_wraps))]
+    fn resize(&mut self, width: u32, height: u32) -> Result<(), RunError> {
+        match self {
+            #[cfg(feature = "gpu")]
+            Self::Wgpu(renderer) => renderer.resize(width, height).map_err(RunError::Gpu),
+            #[cfg(feature = "gpu-vulkan")]
+            Self::Ember(renderer) => {
+                renderer.resize(width, height);
+                Ok(())
+            }
+        }
+    }
+
+    fn render_with_damage(
+        &mut self,
+        display_list: &DisplayList,
+        scale_factor: f32,
+        damage: FrameDamage,
+    ) -> Result<RenderStatus, RunError> {
+        match self {
+            #[cfg(feature = "gpu")]
+            Self::Wgpu(renderer) => renderer
+                .render_with_damage(display_list, scale_factor, damage)
+                .map(|status| match status {
+                    drawen_wgpu::RenderStatus::Presented => RenderStatus::Presented,
+                    drawen_wgpu::RenderStatus::Skipped => RenderStatus::Skipped,
+                    drawen_wgpu::RenderStatus::Suboptimal
+                    | drawen_wgpu::RenderStatus::Reconfigure => RenderStatus::Reconfigure,
+                })
+                .map_err(RunError::Render),
+            #[cfg(feature = "gpu-vulkan")]
+            Self::Ember(renderer) => renderer
+                .render_with_damage(display_list, scale_factor, damage)
+                .map(|status| match status {
+                    drawen_vulkan::PresentStatus::Presented => RenderStatus::Presented,
+                    drawen_vulkan::PresentStatus::Skipped => RenderStatus::Skipped,
+                    drawen_vulkan::PresentStatus::Suboptimal
+                    | drawen_vulkan::PresentStatus::OutOfDate => RenderStatus::Reconfigure,
+                })
+                .map_err(RunError::Ember),
+        }
+    }
+}
+
 struct Adapter {
     application: Box<dyn WindowApplication>,
     options: WindowOptions,
+    backend: GpuBackend,
     window: Option<Arc<Window>>,
-    renderer: Option<GpuRenderer>,
+    renderer: Option<Renderer>,
     accessibility: Option<accesskit_winit::Adapter>,
     /// Whether an assistive technology has requested the tree and not yet
     /// deactivated. Semantic snapshots are built only while this is true.
@@ -207,12 +347,14 @@ impl Adapter {
     fn new(
         application: Box<dyn WindowApplication>,
         event_loop_proxy: EventLoopProxy<UserEvent>,
+        backend: GpuBackend,
     ) -> Self {
         let options = application.window_options();
         let state = WindowState::new(options.maximized, options.fullscreen);
         Self {
             application,
             options,
+            backend,
             window: None,
             renderer: None,
             accessibility: None,
@@ -395,10 +537,12 @@ impl Adapter {
                 .as_ref()
                 .expect("window exists before surface creation"),
         );
-        self.renderer = Some(
-            GpuRenderer::new(window, physical_size.width, physical_size.height)
-                .map_err(RunError::Gpu)?,
-        );
+        self.renderer = Some(Renderer::new(
+            self.backend,
+            &window,
+            physical_size.width,
+            physical_size.height,
+        )?);
         self.logical_size = Some(logical_size);
         Ok(())
     }
@@ -416,9 +560,7 @@ impl Adapter {
             .renderer
             .as_mut()
             .expect("surface exists after window creation");
-        renderer
-            .resize(physical_size.width, physical_size.height)
-            .map_err(RunError::Gpu)?;
+        renderer.resize(physical_size.width, physical_size.height)?;
         self.logical_size = Some(logical_size);
         Ok(())
     }
@@ -568,7 +710,7 @@ impl Adapter {
         self.needs_render = false;
         match self.render_display_list() {
             Ok(RenderStatus::Presented | RenderStatus::Skipped) => {}
-            Ok(RenderStatus::Suboptimal | RenderStatus::Reconfigure) => {
+            Ok(RenderStatus::Reconfigure) => {
                 let physical_size = self.window.as_ref().expect("window exists").inner_size();
                 if self.resize_surface(physical_size, scale_factor).is_ok() {
                     self.request_render();
@@ -592,7 +734,6 @@ impl Adapter {
             .as_mut()
             .expect("surface exists while rendering")
             .render_with_damage(&display_list, scale_factor, damage)
-            .map_err(|_| RunError::InvalidSize)
     }
 
     /// Positions the IME candidate window at the focused caret, if reported.

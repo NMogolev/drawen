@@ -48,6 +48,8 @@
 //! # Features
 //!
 //! - `gpu` enables the `wgpu` display-list renderer and [`gpu`].
+//! - `gpu-vulkan` enables the experimental Vulkan-only ember renderer and
+//!   [`vulkan`]. It does not imply `gpu`.
 //! - `browser` enables Servo shared-texture surfaces and [`browser`]. It implies
 //!   `gpu`.
 //! - `cubex` enables the software 3D engine and [`cubex`].
@@ -219,6 +221,21 @@ pub mod gpu {
     pub use drawen_wgpu::{
         GpuCacheBudgets, GpuCacheStats, GpuError, GpuRenderer, GpuRendererError, RenderStatus,
     };
+}
+
+/// Experimental Vulkan-only display-list rendering powered by `ember`.
+///
+/// This is the lean alternative to [`gpu`]: same display lists, same styling,
+/// Vulkan only. It is young 0.x code — honest about what it does not execute
+/// yet (scenes return an unsupported-command error). Native windows select it
+/// through `drawen_platform_winit::run_with(app, GpuBackend::Ember)` when the
+/// adapter is built with its `gpu-vulkan` feature.
+#[cfg(feature = "gpu-vulkan")]
+pub mod vulkan {
+    /// The `ember` crate the renderer is built on, re-exported so applications
+    /// can create textures and samplers on the same device.
+    pub use drawen_vulkan::ember;
+    pub use drawen_vulkan::{Error, PresentStatus, RendererStats, VulkanRenderer, WindowRenderer};
 }
 
 /// The `CubeX` software 3D engine and its Drawen view.

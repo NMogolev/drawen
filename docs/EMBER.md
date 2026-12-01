@@ -111,13 +111,43 @@ Audit of `drawen-wgpu` (the reference executor) before writing ember:
   `RasterImage`s through `draw_image`, and the M4 cache uploads each fresh
   frame once, evicts under budget, and reuses retired textures; golden tests
   prove the churn, the oversized slot, and pool reuse. Done.
-- **M6 — polish and publication.** Disk pipeline cache, best-effort device-loss
-  recovery, docs, examples, before/after benchmarks. Facade wiring lands here
-  too: a `gpu-vulkan` feature plus an ember copy of `style_showcase` with the
-  3D pages removed, as the end-to-end styling test.
+- **M6 — polish and publication.** Facade wiring is done: `drawen-vulkan`
+  exposes a `WindowRenderer` (ember swapchain + retained renderer) shaped like
+  `drawen-wgpu`'s `GpuRenderer`; `drawen-platform-winit` gains a `gpu-vulkan`
+  feature and `run_with(app, GpuBackend::Ember)` alongside the default `run`
+  (wgpu stays the default); the `drawen` facade adds a `gpu-vulkan` feature and
+  a `vulkan` module. `ember_style_showcase` is a copy of `style_showcase` with
+  the CubeX and Servo pages removed (12 pages), running the same styling,
+  widgets, and display lists through ember — the end-to-end styling test.
+  Remaining: disk pipeline cache, best-effort device-loss recovery, and
+  before/after benchmarks.
 
 CubeX stays off the road until it matures; its backend-neutral `DrawScene`
 contract is the natural entry point when ember is ready for meshes and depth.
+
+### Window presentation (M6)
+
+`drawen_vulkan::WindowRenderer` binds the executor to a native window: it owns
+an ember `Swapchain` and the retained `VulkanRenderer`, and mirrors the
+surface-facing calls of `GpuRenderer` (`new` from window handles, `resize`,
+`render_with_damage`). It depends only on `raw-window-handle` traits, so it
+stays winit-free. Zero-sized windows suspend rasterization and report
+`PresentStatus::Skipped`, matching the wgpu executor's throttling.
+
+`drawen-platform-winit` selects the executor per window:
+
+```rust,ignore
+// wgpu — the default, unchanged:
+drawen_platform_winit::run(app)?;
+// ember — experimental, Vulkan only (adapter built with `gpu-vulkan`):
+drawen_platform_winit::run_with(app, drawen_platform_winit::GpuBackend::Ember)?;
+```
+
+Both backends can coexist in one build; `run` keeps wgpu. An ember-only app
+drops wgpu entirely with `--no-default-features --features gpu-vulkan` on the
+adapter and the facade. The end-to-end styling test is
+`cargo run -p drawen --example ember_style_showcase` — the full component
+laboratory minus the CubeX and Servo pages, presented by ember.
 
 ### Frugal defaults (M2)
 

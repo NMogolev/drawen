@@ -11,6 +11,8 @@
 //! text through a shared textured-quad pipeline. Milestone 5 adds registered
 //! external textures (the zero-copy interop seam for browser surfaces and
 //! other GPU producers); media frames already arrive as raster images.
+//! [`WindowRenderer`] binds the executor to a native window through an ember
+//! swapchain, mirroring the surface-facing shape of `drawen-wgpu`.
 //! `CubeX` stays off the road until it matures. Unsupported commands return
 //! [`Error::UnsupportedCommand`] rather than rendering something approximate.
 //!
@@ -22,6 +24,7 @@ mod pipeline;
 mod prepare;
 mod text_atlas;
 mod text_bitmap;
+mod window;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -36,6 +39,11 @@ use ember::{
 
 pub use ember::PresentStatus;
 pub use error::{Error, Result};
+pub use window::WindowRenderer;
+
+/// The ember crate this renderer is built on, re-exported so applications can
+/// create textures and samplers on the same device without a direct dependency.
+pub use ember;
 
 use image_cache::ImageCache;
 use pipeline::Pipelines;

@@ -20,6 +20,10 @@ workspace = true
 default = ["gpu", "browser", "media", "cubex"]
 # Enables the `wgpu` display-list renderer and `drawen::gpu`.
 gpu = ["dep:drawen-wgpu"]
+# Enables the experimental Vulkan-only ember renderer and `drawen::vulkan`.
+# Does not imply `gpu`; applications can drop wgpu entirely with
+# `--no-default-features --features gpu-vulkan`.
+gpu-vulkan = ["dep:drawen-vulkan"]
 # Enables Servo browser surfaces and `drawen::browser`. Requires the GPU
 # renderer because browser frames are composited through `wgpu`.
 browser = ["dep:drawen-browser", "gpu"]
@@ -44,6 +48,7 @@ drawen-core = { version = "0.4", path = "../drawen-core" }
 drawen-director = { version = "0.4", path = "../drawen-director", optional = true }
 drawen-render = { version = "0.4", path = "../drawen-render" }
 drawen-software = { version = "0.4", path = "../drawen-software" }
+drawen-vulkan = { version = "0.4", path = "../drawen-vulkan", optional = true }
 drawen-wgpu = { version = "0.4", path = "../drawen-wgpu", optional = true }
 drawen-platform = { version = "0.4", path = "../drawen-platform" }
 drawen-tasks = { version = "0.4", path = "../drawen-tasks" }
@@ -52,7 +57,7 @@ drawen-widgets = { version = "0.4", path = "../drawen-widgets", default-features
 drawen-workspace = { version = "0.4", path = "../drawen-workspace" }
 
 [dev-dependencies]
-drawen-platform-winit = { version = "0.4", path = "../drawen-platform-winit" }
+drawen-platform-winit = { version = "0.4", path = "../drawen-platform-winit", features = ["gpu-vulkan"] }
 rfd = "0.15"
 
 [[example]]
