@@ -88,8 +88,18 @@ Audit of `drawen-wgpu` (the reference executor) before writing ember:
   that frame straight into the swapchain image (no blit shader). Headless
   readback drives golden-image parity against the software executor. Text,
   images, textures, and scenes return `UnsupportedCommand` until M4/M5. Done.
-- **M4 — text and images.** Glyph atlas and `TextLayout`/`RasterImage`
-  integration inside the budgets.
+- **M4 — text and images (`drawen-vulkan`).** Raster images and `TextLayout`
+  runs draw through one shared textured-quad pipeline (the wgpu `TEXT_SHADER`
+  and `IMAGE_SHADER` are identical apart from a transparent early-out): the
+  fragment linearizes the sampled sRGB color and premultiplies by alpha, then
+  blends source-over into the sRGB target. Images use a budgeted LRU texture
+  cache with a recycled pool; text composes glyph bitmaps on the CPU (cached by
+  layout identity, color, and scale) and packs them into a persistent glyph
+  atlas with shelf + free-list allocation, frame-protected LRU eviction, and
+  grow/compact retry. Atlas sub-regions upload through ember's content-preserving
+  `upload_image_region`. Shapes, text, and images interleave in display-list
+  order. External textures and scenes still return `UnsupportedCommand` until
+  M5. Done.
 - **M5 — interop and media.** dmabuf import reusing `drawen-servo-linux` work;
   Paleo video frames without copies.
 - **M6 — polish and publication.** Disk pipeline cache, best-effort device-loss
@@ -125,6 +135,27 @@ contract is the natural entry point when ember is ready for meshes and depth.
 - `RendererStats` reports rasterized/skipped frames, vertex and readback buffer
   occupancy, and the last frame's vertex/draw counts.
 
+### Frugal defaults (M4)
+
+- The textured-quad pipeline, its descriptor set layout, and both samplers
+  (linear for images, nearest for the atlas) are created once. The descriptor
+  pool resets each frame and grows only when a frame needs more sets.
+- A second persistent host-visible vertex buffer holds textured-quad vertices,
+  doubled on demand; shapes keep their own buffer. Each draw references an
+  explicit vertex range, so buffer order need not match draw order.
+- Raster-image textures live in a 64 MiB LRU keyed by the shared image pointer
+  (the `Arc` is held so a freed address is never reused as a different key),
+  plus one oversized slot for video-sized frames. Evicted textures retire to a
+  32 MiB pool that becomes reusable only at the frame boundary, so a draw
+  recorded earlier in the same frame still samples valid pixels.
+- Composed text bitmaps live in a 16 MiB CPU LRU; an unchanged run is neither
+  recomposed nor re-uploaded. The glyph atlas starts at 512² and doubles to at
+  most 2048², tracking up to 4096 placements and 512 free rectangles; the GPU
+  texture is allocated lazily on the first text frame. A quiet frame uploads
+  nothing.
+- `RendererStats` adds quad-buffer occupancy, image-cache/pool/oversized bytes,
+  text-bitmap bytes/entries, and atlas bytes/entries/uploads/hits/evictions.
+
 ### Parity posture (M3)
 
 The shape shader and CPU vertex generation are byte-for-byte the wgpu
@@ -136,6 +167,22 @@ therefore demand near-exact equality on fully covered pixels and, on edges, a
 coverage tolerance plus a local-gamut check (a blended color must stay within
 the range of its reference neighbors). This catches color, transform, clip,
 and damage regressions without pretending the two rasterizers antialias alike.
+
+### Parity posture (M4)
+
+Images and text reuse the M3 model: fully covered pixels match the software
+reference within sRGB rounding, and edges carry a coverage tolerance plus the
+local-gamut check. An opaque image drawn 1:1 at integer alignment samples exact
+texel centers, so linear and nearest sampling agree pixel-for-pixel. Text adds
+one wrinkle: the GPU composes glyphs into a bitmap and nearest-samples it, while
+the software reference samples coverage directly at each pixel center. For
+fractional glyph bearings those grids can land a pixel apart, shifting a glyph
+edge by one whole pixel — a full text-versus-background difference, not just a
+blend-space one. The text golden tests therefore relax the per-pixel edge cap to
+the full byte range and double the mean-edge bound, while keeping interiors
+exact and the local-gamut check (a shifted edge still stays within its inputs'
+color range). This matches the wgpu executor's own atlas behavior; it is a
+property of bitmap-atlas text, not a regression.
 
 ## Stability posture
 

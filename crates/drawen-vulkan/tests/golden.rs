@@ -9,7 +9,9 @@
 //! Machines without a Vulkan loader or device skip instead of failing.
 
 use drawen_core::{Affine, Color, Point, Rect, Size};
-use drawen_render::{DisplayList, FrameDamage, PaintContext, RasterImage, TextureId};
+use drawen_render::{
+    DisplayList, FontdueTextShaper, FrameDamage, PaintContext, RasterImage, TextStyle, TextureId,
+};
 use drawen_software::{PixelBuffer, SoftwareRenderer};
 use drawen_vulkan::{Error, VulkanRenderer};
 use ember::{Context, StagingRing};
@@ -167,6 +169,29 @@ fn image_scene(image_x: f32) -> DisplayList {
     list
 }
 
+/// A large light text run on the dark background. The font is big enough that
+/// glyph strokes have full-coverage interiors (which match the reference
+/// exactly); only the antialiased glyph edges differ, within the same gamma
+/// tolerance the shape tests use. `text_x` slides the run for the damage test.
+fn text_scene(text_x: f32) -> DisplayList {
+    let layout = FontdueTextShaper::ubuntu_light().layout(
+        "Drawen",
+        &TextStyle::new(42.0, Color::rgba8(235, 235, 240, 255)),
+        None,
+    );
+    let mut list = DisplayList::new();
+    let mut paint = PaintContext::new(&mut list);
+    paint.fill_rect(rect(0.0, 0.0, 256.0, 192.0), Color::rgba8(24, 28, 36, 255));
+    paint.draw_text(layout, Point::new(text_x, 40.0));
+    // A card painted over part of the text exercises shape/text interleaving.
+    paint.fill_rounded_rect(
+        rect(text_x + 130.0, 96.0, 80.0, 40.0),
+        8.0,
+        Color::rgba8(60, 160, 220, 255),
+    );
+    list
+}
+
 /// Compares straight sRGBA bytes against the software reference.
 ///
 /// The software renderer rasterizes hard edges (pixel-center containment, no
@@ -177,6 +202,32 @@ fn image_scene(image_x: f32) -> DisplayList {
 /// saturated stroke corner over a dark background — but their color must stay
 /// inside the component-wise range of the surrounding reference pixels, since
 /// blending cannot produce a color outside the gamut of its inputs.
+fn assert_parity(reference: &PixelBuffer, actual: &[u8], width: u32, height: u32, label: &str) {
+    assert_parity_impl(reference, actual, width, height, label, 160, 20.0);
+}
+
+/// Text parity with a full-coverage edge allowance.
+///
+/// The GPU composes glyphs into a bitmap and nearest-samples it, while the
+/// software reference samples coverage directly at each pixel center. For
+/// fractional glyph bearings those two grids can land a pixel apart, so a glyph
+/// edge may shift by one whole pixel — a full text-versus-background difference,
+/// not just a blend-space one. The local-gamut constraint still bounds every
+/// edge pixel (a shifted edge stays within its inputs' color range) and
+/// interiors stay exact, so the per-pixel edge cap is relaxed to the full byte
+/// range. The mean-edge bound is doubled because a one-pixel coverage shift on
+/// dense glyph edges legitimately raises the mean above the shape calibration;
+/// a gross sampling or positioning error would push it far higher still.
+fn assert_text_parity(
+    reference: &PixelBuffer,
+    actual: &[u8],
+    width: u32,
+    height: u32,
+    label: &str,
+) {
+    assert_parity_impl(reference, actual, width, height, label, 255, 40.0);
+}
+
 #[allow(
     clippy::too_many_lines,
     clippy::cast_possible_truncation,
@@ -184,7 +235,15 @@ fn image_scene(image_x: f32) -> DisplayList {
     clippy::cast_sign_loss,
     clippy::cast_precision_loss
 )]
-fn assert_parity(reference: &PixelBuffer, actual: &[u8], width: u32, height: u32, label: &str) {
+fn assert_parity_impl(
+    reference: &PixelBuffer,
+    actual: &[u8],
+    width: u32,
+    height: u32,
+    label: &str,
+    edge_tolerance: u8,
+    mean_limit: f64,
+) {
     let w = width as usize;
     let h = height as usize;
     assert_eq!(actual.len(), w * h * 4, "{label}: readback size");
@@ -263,7 +322,7 @@ fn assert_parity(reference: &PixelBuffer, actual: &[u8], width: u32, height: u32
                 .map(|(a, b)| a.abs_diff(*b))
                 .max()
                 .unwrap();
-            let tolerance = if near_edge[index] { 160 } else { 2 };
+            let tolerance = if near_edge[index] { edge_tolerance } else { 2 };
             if near_edge[index] {
                 max_edge_diff = max_edge_diff.max(diff);
                 edge_diff_sum += u64::from(diff);
@@ -318,8 +377,8 @@ fn assert_parity(reference: &PixelBuffer, actual: &[u8], width: u32, height: u32
     );
     let mean_edge_diff = edge_diff_sum as f64 / edge_count.max(1) as f64;
     assert!(
-        mean_edge_diff <= 20.0,
-        "{label}: mean edge diff {mean_edge_diff:.2} exceeds 20 (systematic edge shift?)"
+        mean_edge_diff <= mean_limit,
+        "{label}: mean edge diff {mean_edge_diff:.2} exceeds {mean_limit} (systematic edge shift?)"
     );
     assert!(
         failures.is_empty(),
@@ -516,6 +575,110 @@ fn image_respects_clip_and_transform() {
     let mut reference = PixelBuffer::new(WIDTH, HEIGHT).unwrap();
     SoftwareRenderer.render(&list, &mut reference).unwrap();
     assert_parity(&reference, &actual, WIDTH, HEIGHT, "image clip+transform");
+}
+
+#[test]
+fn text_matches_software_reference() {
+    let _gpu = gpu_lock();
+    let Some(context) = context() else { return };
+    let mut renderer = VulkanRenderer::new(&context, WIDTH, HEIGHT).unwrap();
+    let mut ring = StagingRing::new(&context).unwrap();
+    let list = text_scene(20.0);
+    renderer.render(&list, 1.0, FrameDamage::Full).unwrap();
+    let actual = renderer.read_pixels(&mut ring).unwrap();
+    let mut reference = PixelBuffer::new(WIDTH, HEIGHT).unwrap();
+    SoftwareRenderer.render(&list, &mut reference).unwrap();
+    assert_text_parity(&reference, &actual, WIDTH, HEIGHT, "text");
+    let stats = renderer.stats();
+    assert!(stats.text_atlas_bytes > 0, "glyph atlas was allocated");
+    assert!(stats.text_atlas_uploads > 0, "glyphs were uploaded");
+    assert!(stats.text_bitmap_entries > 0, "composed bitmap was cached");
+}
+
+#[test]
+fn text_damage_repaint_matches_full_render() {
+    let _gpu = gpu_lock();
+    let Some(context) = context() else { return };
+    let mut renderer = VulkanRenderer::new(&context, WIDTH, HEIGHT).unwrap();
+    let mut ring = StagingRing::new(&context).unwrap();
+    let before = text_scene(20.0);
+    renderer.render(&before, 1.0, FrameDamage::Full).unwrap();
+    let retained = renderer.read_pixels(&mut ring).unwrap();
+    let after = text_scene(60.0);
+    // Covers the run's old (20..) and new (60..) placement and both cards.
+    let damage = rect(16.0, 36.0, 240.0, 110.0);
+    renderer
+        .render(&after, 1.0, FrameDamage::Region(damage))
+        .unwrap();
+    let actual = renderer.read_pixels(&mut ring).unwrap();
+    let mut reference = PixelBuffer::new(WIDTH, HEIGHT).unwrap();
+    SoftwareRenderer.render(&after, &mut reference).unwrap();
+    assert_text_parity(&reference, &actual, WIDTH, HEIGHT, "text damage");
+    for y in 0..HEIGHT as usize {
+        for x in 0..WIDTH as usize {
+            let inside = (16..256).contains(&x) && (36..146).contains(&y);
+            if !inside {
+                let index = (y * WIDTH as usize + x) * 4;
+                assert_eq!(
+                    actual[index..index + 4],
+                    retained[index..index + 4],
+                    "pixel ({x},{y}) outside damage changed"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn text_cache_reuses_unchanged_run() {
+    let _gpu = gpu_lock();
+    let Some(context) = context() else { return };
+    let mut renderer = VulkanRenderer::new(&context, WIDTH, HEIGHT).unwrap();
+    let list = text_scene(20.0);
+    renderer.render(&list, 1.0, FrameDamage::Full).unwrap();
+    let first = renderer.stats();
+    // An unchanged run keeps its layout identity, so the second frame hits both
+    // the bitmap cache and the atlas placement: no recompose, no re-upload.
+    renderer.render(&list, 1.0, FrameDamage::Full).unwrap();
+    let second = renderer.stats();
+    assert_eq!(second.rasterized_frames, 2);
+    assert_eq!(
+        second.text_atlas_uploads, first.text_atlas_uploads,
+        "unchanged text must not re-upload"
+    );
+    assert!(
+        second.text_atlas_hits > first.text_atlas_hits,
+        "unchanged text must hit the atlas"
+    );
+    assert_eq!(second.text_bitmap_entries, first.text_bitmap_entries);
+}
+
+#[test]
+fn text_respects_clip_and_transform() {
+    let _gpu = gpu_lock();
+    let Some(context) = context() else { return };
+    let mut renderer = VulkanRenderer::new(&context, WIDTH, HEIGHT).unwrap();
+    let mut ring = StagingRing::new(&context).unwrap();
+    let layout = FontdueTextShaper::ubuntu_light().layout(
+        "Vk",
+        &TextStyle::new(40.0, Color::rgba8(235, 235, 240, 255)),
+        None,
+    );
+    let mut list = DisplayList::new();
+    let mut paint = PaintContext::new(&mut list);
+    paint.fill_rect(rect(0.0, 0.0, 256.0, 192.0), Color::rgba8(24, 28, 36, 255));
+    paint.with_clip(rect(40.0, 40.0, 60.0, 60.0), |paint| {
+        paint.draw_text(layout.clone(), Point::new(20.0, 40.0));
+    });
+    paint.with_save(|paint| {
+        paint.translate(Point::new(160.0, 110.0));
+        paint.draw_text(layout, Point::new(0.0, 0.0));
+    });
+    renderer.render(&list, 1.0, FrameDamage::Full).unwrap();
+    let actual = renderer.read_pixels(&mut ring).unwrap();
+    let mut reference = PixelBuffer::new(WIDTH, HEIGHT).unwrap();
+    SoftwareRenderer.render(&list, &mut reference).unwrap();
+    assert_text_parity(&reference, &actual, WIDTH, HEIGHT, "text clip+transform");
 }
 
 #[test]

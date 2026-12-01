@@ -9,9 +9,10 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use drawen_core::{Affine, Color, Point, Rect};
-use drawen_render::{DisplayCommand, DisplayList, RasterImage};
+use drawen_render::{DisplayCommand, DisplayList, RasterImage, TextLayout};
 
 use crate::error::{Error, Result};
+use crate::text_bitmap::{TextBitmapCache, TextBitmapKey, compose_text_bitmap};
 
 /// One shape vertex, laid out exactly like the wgpu executor's `ShapeVertex`.
 #[repr(C)]
@@ -51,12 +52,27 @@ pub(crate) struct PreparedImage {
     pub scissor: Scissor,
 }
 
+/// A text run drawn as a textured quad sampling the glyph atlas. The composed
+/// bitmap is shared so an unchanged run is neither recomposed nor re-uploaded.
+#[derive(Clone)]
+pub(crate) struct PreparedText {
+    /// Layout identity, color, and scale — the atlas placement key. Equal keys
+    /// mean identical pixels, so an atlas hit never re-uploads.
+    pub key: TextBitmapKey,
+    pub width: u32,
+    pub height: u32,
+    pub pixels: Arc<[u8]>,
+    pub vertices: [QuadVertex; 6],
+    pub scissor: Scissor,
+}
+
 /// One paint operation in display-list order. Shapes reference the shape
-/// vertex buffer; images index [`PreparedFrame::images`] and reference the
-/// shared quad vertex buffer.
+/// vertex buffer; text and images index [`PreparedFrame::texts`] /
+/// [`PreparedFrame::images`] and reference the shared quad vertex buffer.
 #[derive(Clone)]
 pub(crate) enum PreparedOperation {
     Shape(ShapeDraw),
+    Text(usize),
     Image(usize),
 }
 
@@ -218,6 +234,7 @@ pub(crate) struct PreparedFrame {
     pub shape_vertices: Vec<ShapeVertex>,
     pub quad_vertices: Vec<QuadVertex>,
     pub operations: Vec<PreparedOperation>,
+    pub texts: Vec<PreparedText>,
     pub images: Vec<PreparedImage>,
     state: RenderState,
     saved_states: Vec<RenderState>,
@@ -232,6 +249,7 @@ impl PreparedFrame {
             shape_vertices: Vec::new(),
             quad_vertices: Vec::new(),
             operations: Vec::new(),
+            texts: Vec::new(),
             images: Vec::new(),
             state: RenderState::default(),
             saved_states: Vec::new(),
@@ -246,13 +264,19 @@ impl PreparedFrame {
         self.shape_vertices.clear();
         self.quad_vertices.clear();
         self.operations.clear();
+        self.texts.clear();
         self.images.clear();
         self.state = RenderState::default();
         self.saved_states.clear();
     }
 
     /// Records the display list, culling draws outside `damage` when given.
-    pub fn record(&mut self, display_list: &DisplayList, damage: Option<Rect>) -> Result<()> {
+    pub fn record(
+        &mut self,
+        display_list: &DisplayList,
+        damage: Option<Rect>,
+        text_bitmaps: &mut TextBitmapCache,
+    ) -> Result<()> {
         for command in display_list.commands() {
             // Commands whose conservative bounds miss the damage region cannot
             // change any repainted pixel, so skip their vertex generation.
@@ -313,8 +337,8 @@ impl PreparedFrame {
                 } => {
                     self.add_shape(*rect, *radius, *width, 0.0, *color)?;
                 }
-                DisplayCommand::DrawText { .. } => {
-                    return Err(Error::UnsupportedCommand("text"));
+                DisplayCommand::DrawText { layout, origin } => {
+                    self.add_text(layout, *origin, text_bitmaps)?;
                 }
                 DisplayCommand::DrawImage { image, destination } => {
                     self.add_image(Arc::clone(image), *destination)?;
@@ -408,6 +432,89 @@ impl PreparedFrame {
         }
         let end = start.checked_add(6).ok_or(Error::NonFiniteGeometry)?;
         self.push_shape_draw(start..end, self.scissor());
+        Ok(())
+    }
+
+    /// Records a text run as a textured quad. The composed bitmap is cached by
+    /// layout identity, color, and scale; the quad's UVs are unit placeholders
+    /// rewritten to atlas coordinates at batch time. Text never merges with a
+    /// neighbouring shape or image, only with adjacent text.
+    fn add_text(
+        &mut self,
+        layout: &Arc<TextLayout>,
+        origin: Point,
+        text_bitmaps: &mut TextBitmapCache,
+    ) -> Result<()> {
+        if !origin.x.is_finite() || !origin.y.is_finite() {
+            return Err(Error::NonFiniteGeometry);
+        }
+        validate_color(layout.color())?;
+        let width = logical_to_pixel(layout.size().width(), self.scale_factor)?;
+        let height = logical_to_pixel(layout.size().height(), self.scale_factor)?;
+        if width == 0 || height == 0 || layout.color().alpha <= 0.0 {
+            return Ok(());
+        }
+        // Unchanged text keeps the same layout identity across frames, so a
+        // composed bitmap keyed by identity, color, and scale is reusable.
+        let color = layout.color();
+        let key = (
+            layout.identity(),
+            [
+                color.red.to_bits(),
+                color.green.to_bits(),
+                color.blue.to_bits(),
+                color.alpha.to_bits(),
+            ],
+            self.scale_factor.to_bits(),
+        );
+        let pixels = if let Some(pixels) = text_bitmaps.get(key) {
+            pixels
+        } else {
+            let composed: Arc<[u8]> =
+                compose_text_bitmap(layout, self.scale_factor, width, height)?.into();
+            text_bitmaps.insert(key, Arc::clone(&composed));
+            composed
+        };
+        let logical_size = Point::new(
+            usize_to_f32(usize::try_from(width).unwrap_or(usize::MAX)) / self.scale_factor,
+            usize_to_f32(usize::try_from(height).unwrap_or(usize::MAX)) / self.scale_factor,
+        );
+        let positions = [
+            Point::new(origin.x, origin.y),
+            Point::new(origin.x + logical_size.x, origin.y),
+            Point::new(origin.x, origin.y + logical_size.y),
+            Point::new(origin.x, origin.y + logical_size.y),
+            Point::new(origin.x + logical_size.x, origin.y),
+            Point::new(origin.x + logical_size.x, origin.y + logical_size.y),
+        ];
+        let uvs = [
+            [0.0, 0.0],
+            [1.0, 0.0],
+            [0.0, 1.0],
+            [0.0, 1.0],
+            [1.0, 0.0],
+            [1.0, 1.0],
+        ];
+        let mut vertices = [QuadVertex {
+            position: [0.0; 2],
+            uv: [0.0; 2],
+        }; 6];
+        for (vertex, (position, uv)) in vertices.iter_mut().zip(positions.into_iter().zip(uvs)) {
+            *vertex = QuadVertex {
+                position: self.ndc(self.state.transform.transform_point(position)),
+                uv,
+            };
+        }
+        let index = self.texts.len();
+        self.texts.push(PreparedText {
+            key,
+            width,
+            height,
+            pixels,
+            vertices,
+            scissor: self.scissor(),
+        });
+        self.operations.push(PreparedOperation::Text(index));
         Ok(())
     }
 
@@ -575,4 +682,24 @@ fn u32_to_f32(value: u32) -> f32 {
     {
         value as f32
     }
+}
+
+fn usize_to_f32(value: usize) -> f32 {
+    #[allow(clippy::cast_precision_loss)]
+    {
+        value as f32
+    }
+}
+
+/// Converts a logical length to a whole device-pixel count, rounding up.
+fn logical_to_pixel(value: f32, scale_factor: f32) -> Result<u32> {
+    if !value.is_finite() || value < 0.0 {
+        return Err(Error::NonFiniteGeometry);
+    }
+    let value = (value * scale_factor).ceil();
+    if !value.is_finite() || value >= 4_294_967_296.0 {
+        return Err(Error::NonFiniteGeometry);
+    }
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    Ok(value as u32)
 }

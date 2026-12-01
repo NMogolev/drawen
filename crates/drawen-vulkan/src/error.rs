@@ -23,6 +23,8 @@ pub enum Error {
     UnsupportedFormat,
     /// Presentation was requested before any frame was rasterized.
     NoRetainedFrame,
+    /// The glyph atlas overflowed even at maximum size after compaction.
+    TextAtlasFull,
     /// The underlying Vulkan layer failed.
     Ember(ember::Error),
 }
@@ -54,6 +56,9 @@ impl fmt::Display for Error {
             }
             Self::NoRetainedFrame => {
                 formatter.write_str("no frame was rasterized before presentation")
+            }
+            Self::TextAtlasFull => {
+                formatter.write_str("glyph atlas overflowed at maximum size after compaction")
             }
             Self::Ember(error) => write!(formatter, "Vulkan error: {error}"),
         }

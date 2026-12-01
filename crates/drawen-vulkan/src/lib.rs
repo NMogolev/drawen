@@ -7,10 +7,11 @@
 //! retained frame straight into the swapchain image — no blit shader.
 //!
 //! Milestone 3 executes shapes: fills, rounded fills, strokes, shadows,
-//! clips, transforms, and save/restore. Milestone 4 adds raster images (and
-//! text); external textures and media arrive in M5; `CubeX` stays off the road
-//! until it matures. Unsupported commands return [`Error::UnsupportedCommand`]
-//! rather than rendering something approximate.
+//! clips, transforms, and save/restore. Milestone 4 adds raster images and
+//! text through a shared textured-quad pipeline; external textures and media
+//! arrive in M5; `CubeX` stays off the road until it matures. Unsupported
+//! commands return [`Error::UnsupportedCommand`] rather than rendering
+//! something approximate.
 //!
 //! Like ember, the renderer is single-threaded: keep it on the UI thread.
 
@@ -18,6 +19,8 @@ mod error;
 mod image_cache;
 mod pipeline;
 mod prepare;
+mod text_atlas;
+mod text_bitmap;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -36,6 +39,8 @@ pub use error::{Error, Result};
 use image_cache::ImageCache;
 use pipeline::Pipelines;
 use prepare::{PreparedFrame, PreparedOperation, QuadVertex, Scissor};
+use text_atlas::TextAtlasCache;
+use text_bitmap::TextBitmapCache;
 
 /// A snapshot of renderer activity and buffer occupancy.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -58,6 +63,22 @@ pub struct RendererStats {
     pub texture_pool_bytes: u64,
     /// Bytes held by the single oversized-image slot.
     pub oversized_image_bytes: u64,
+    /// Capacity of the persistent textured-quad vertex buffer in bytes.
+    pub quad_buffer_bytes: u64,
+    /// CPU-composed text bitmap bytes retained by the LRU cache.
+    pub text_bitmap_bytes: u64,
+    /// Distinct text bitmaps currently cached.
+    pub text_bitmap_entries: usize,
+    /// GPU glyph atlas bytes (zero until the first text frame).
+    pub text_atlas_bytes: u64,
+    /// Distinct glyph placements resident in the atlas.
+    pub text_atlas_entries: usize,
+    /// Cumulative atlas region uploads, hits, and evictions.
+    pub text_atlas_uploads: u64,
+    /// Cumulative atlas placement hits (no re-upload).
+    pub text_atlas_hits: u64,
+    /// Cumulative atlas evictions of cold placements.
+    pub text_atlas_evictions: u64,
 }
 
 /// The retained offscreen frame: texture, framebuffer, and the two render
@@ -163,11 +184,14 @@ pub struct VulkanRenderer {
     readback_buffer: Option<Buffer>,
     upload_ring: Option<StagingRing>,
     images: ImageCache,
+    text_atlas: TextAtlasCache,
+    text_bitmaps: TextBitmapCache,
     // Owns the sampler handles the descriptor sets reference; dropping it would
-    // destroy them. Read again when the text atlas sampler lands.
+    // destroy them. The handles themselves are cached below.
     #[allow(dead_code)]
     samplers: SamplerCache,
     image_sampler: vk::Sampler,
+    text_sampler: vk::Sampler,
     descriptor_pool: vk::DescriptorPool,
     descriptor_pool_capacity: u32,
     prepared: PreparedFrame,
@@ -212,9 +236,17 @@ impl VulkanRenderer {
                 .max_image_dimension2_d
         };
         let images = ImageCache::new(context, max_dim);
+        let text_atlas = TextAtlasCache::new(context);
         let mut samplers = SamplerCache::new(context);
         let image_sampler = samplers.get(SamplerDesc {
             filter: Filter::Linear,
+            address: AddressMode::ClampToEdge,
+            mipmap: MipmapMode::None,
+        })?;
+        // The glyph atlas stores hard coverage edges; nearest sampling keeps
+        // texel centers exact, matching the software reference's glyph blit.
+        let text_sampler = samplers.get(SamplerDesc {
+            filter: Filter::Nearest,
             address: AddressMode::ClampToEdge,
             mipmap: MipmapMode::None,
         })?;
@@ -237,8 +269,11 @@ impl VulkanRenderer {
             readback_buffer: None,
             upload_ring: None,
             images,
+            text_atlas,
+            text_bitmaps: TextBitmapCache::default(),
             samplers,
             image_sampler,
+            text_sampler,
             descriptor_pool,
             descriptor_pool_capacity: 64,
             prepared: PreparedFrame::new(),
@@ -272,9 +307,17 @@ impl VulkanRenderer {
         let mut stats = self.stats;
         stats.vertex_buffer_bytes = self.vertex_buffer.as_ref().map_or(0, Buffer::size);
         stats.readback_buffer_bytes = self.readback_buffer.as_ref().map_or(0, Buffer::size);
+        stats.quad_buffer_bytes = self.quad_buffer.as_ref().map_or(0, Buffer::size);
         stats.raster_image_bytes = self.images.bytes();
         stats.texture_pool_bytes = self.images.pool_bytes();
         stats.oversized_image_bytes = self.images.oversized_bytes();
+        stats.text_bitmap_bytes = self.text_bitmaps.bytes() as u64;
+        stats.text_bitmap_entries = self.text_bitmaps.entries();
+        stats.text_atlas_bytes = self.text_atlas.bytes();
+        stats.text_atlas_entries = self.text_atlas.entries();
+        stats.text_atlas_uploads = self.text_atlas.uploads();
+        stats.text_atlas_hits = self.text_atlas.hits();
+        stats.text_atlas_evictions = self.text_atlas.evictions();
         stats
     }
 
@@ -420,8 +463,11 @@ impl VulkanRenderer {
         self.drain()?;
         self.images.begin_frame();
         self.prepared.reset(self.width, self.height, scale_factor);
-        self.prepared
-            .record(display_list, region.map(|(rect, _)| rect))?;
+        self.prepared.record(
+            display_list,
+            region.map(|(rect, _)| rect),
+            &mut self.text_bitmaps,
+        )?;
         let clear_range = match region {
             Some((_, scissor)) => Some(self.prepared.push_damage_clear(scissor)?),
             None => None,
@@ -434,6 +480,10 @@ impl VulkanRenderer {
                 match operation {
                     PreparedOperation::Shape(draw) => {
                         draw.scissor = draw.scissor.intersect(damage);
+                    }
+                    PreparedOperation::Text(index) => {
+                        let text = &mut self.prepared.texts[*index];
+                        text.scissor = text.scissor.intersect(damage);
                     }
                     PreparedOperation::Image(index) => {
                         let image = &mut self.prepared.images[*index];
@@ -452,10 +502,13 @@ impl VulkanRenderer {
                 .expect("vertex buffer was just ensured")
                 .write(0, bytes)?;
         }
-        // Ensure every drawn image has a GPU texture, then assemble the shared
-        // quad vertex buffer and one descriptor set per distinct image.
+        // Ensure every drawn image has a GPU texture and every text run has an
+        // atlas placement, then assemble the shared quad vertex buffer and one
+        // descriptor set per distinct image plus one for the glyph atlas.
+        let has_text = !self.prepared.texts.is_empty();
         let mut set_by_key: HashMap<usize, vk::DescriptorSet> = HashMap::new();
-        if !self.prepared.images.is_empty() {
+        let mut atlas_set = vk::DescriptorSet::null();
+        if !self.prepared.images.is_empty() || has_text {
             if self.upload_ring.is_none() {
                 self.upload_ring = Some(StagingRing::new(&self.context)?);
             }
@@ -466,18 +519,49 @@ impl VulkanRenderer {
             let mut views: Vec<(usize, vk::ImageView)> = Vec::new();
             for image in &self.prepared.images {
                 let key = Arc::as_ptr(&image.image) as usize;
-                if set_by_key.contains_key(&key) || views.iter().any(|(k, _)| *k == key) {
+                if views.iter().any(|(k, _)| *k == key) {
                     continue;
                 }
                 if let Some(view) = self.images.texture_for(&image.image, ring)? {
                     views.push((key, view));
                 }
             }
+            // Placing text may grow or compact the atlas, re-uploading the whole
+            // frame; the returned origins index the final atlas texture.
+            let placements = if has_text {
+                self.text_atlas
+                    .place_and_upload(&self.prepared.texts, ring)?
+            } else {
+                Vec::new()
+            };
+            // Images keep their unit UVs; text UVs map into the atlas. The quad
+            // buffer lists images first, then text, but each draw references an
+            // explicit vertex range so buffer order need not match draw order.
             self.prepared.quad_vertices.clear();
             for image in &self.prepared.images {
                 self.prepared
                     .quad_vertices
                     .extend_from_slice(&image.vertices);
+            }
+            let atlas_extent = u32_to_f32(self.text_atlas.size());
+            for (text, &(x, y)) in self.prepared.texts.iter().zip(placements.iter()) {
+                let u0 = u32_to_f32(x) / atlas_extent;
+                let v0 = u32_to_f32(y) / atlas_extent;
+                let u1 = u32_to_f32(x + text.width) / atlas_extent;
+                let v1 = u32_to_f32(y + text.height) / atlas_extent;
+                for (vertex, uv) in text.vertices.iter().zip([
+                    [u0, v0],
+                    [u1, v0],
+                    [u0, v1],
+                    [u0, v1],
+                    [u1, v0],
+                    [u1, v1],
+                ]) {
+                    self.prepared.quad_vertices.push(QuadVertex {
+                        position: vertex.position,
+                        uv,
+                    });
+                }
             }
             let quad_bytes = self.prepared.quad_vertices.len() * core::mem::size_of::<QuadVertex>();
             self.ensure_quad_buffer(quad_bytes)?;
@@ -487,16 +571,26 @@ impl VulkanRenderer {
                     .expect("quad buffer was just ensured")
                     .write(0, bytemuck::cast_slice(&self.prepared.quad_vertices))?;
             }
-            self.prepare_descriptor_pool(u32::try_from(views.len()).unwrap_or(u32::MAX))?;
+            let total_sets = views.len() + usize::from(has_text);
+            self.prepare_descriptor_pool(u32::try_from(total_sets).unwrap_or(u32::MAX))?;
             let sets = allocate_descriptor_sets(
                 self.context.device(),
                 self.descriptor_pool,
                 self.pipelines.descriptor_set_layout,
-                views.len(),
+                total_sets,
             )?;
             for ((key, view), set) in views.iter().zip(sets.iter()) {
                 write_descriptor_set(self.context.device(), *set, *view, self.image_sampler);
                 set_by_key.insert(*key, *set);
+            }
+            if has_text {
+                let set = sets[views.len()];
+                let view = self
+                    .text_atlas
+                    .view()
+                    .expect("atlas texture exists after placement");
+                write_descriptor_set(self.context.device(), set, view, self.text_sampler);
+                atlas_set = set;
             }
         }
         let device = self.context.device();
@@ -575,9 +669,13 @@ impl VulkanRenderer {
                 device.cmd_set_scissor(self.buffer, 0, &[scissor_rect(scissor)]);
                 device.cmd_draw(self.buffer, range.end - range.start, 1, range.start, 0);
             }
-            for operation in &self.prepared.operations {
-                match operation {
+            let image_count = self.prepared.images.len();
+            let operations = &self.prepared.operations;
+            let mut op_index = 0;
+            while op_index < operations.len() {
+                match &operations[op_index] {
                     PreparedOperation::Shape(draw) => {
+                        op_index += 1;
                         if draw.scissor.is_empty() {
                             continue;
                         }
@@ -605,6 +703,7 @@ impl VulkanRenderer {
                         );
                     }
                     PreparedOperation::Image(index) => {
+                        op_index += 1;
                         let image = &self.prepared.images[*index];
                         if image.scissor.is_empty() {
                             continue;
@@ -643,6 +742,59 @@ impl VulkanRenderer {
                         device.cmd_set_scissor(self.buffer, 0, &[scissor_rect(image.scissor)]);
                         let start = u32::try_from(index * 6).unwrap_or(u32::MAX);
                         device.cmd_draw(self.buffer, 6, 1, start, 0);
+                    }
+                    PreparedOperation::Text(first) => {
+                        let scissor = self.prepared.texts[*first].scissor;
+                        if scissor.is_empty() {
+                            op_index += 1;
+                            continue;
+                        }
+                        // Coalesce adjacent text operations sharing this scissor
+                        // into one draw, matching the wgpu text batch merge.
+                        let mut last = *first;
+                        let mut next = op_index + 1;
+                        while next < operations.len() {
+                            if let PreparedOperation::Text(text) = &operations[next]
+                                && *text == last + 1
+                                && self.prepared.texts[*text].scissor == scissor
+                            {
+                                last = *text;
+                                next += 1;
+                            } else {
+                                break;
+                            }
+                        }
+                        op_index = next;
+                        if current_pipeline != self.pipelines.quad {
+                            device.cmd_bind_pipeline(
+                                self.buffer,
+                                vk::PipelineBindPoint::GRAPHICS,
+                                self.pipelines.quad,
+                            );
+                            current_pipeline = self.pipelines.quad;
+                        }
+                        if current_buffer != quad_buffer {
+                            let bindings = [quad_buffer];
+                            let offsets = [0u64];
+                            device.cmd_bind_vertex_buffers(self.buffer, 0, &bindings, &offsets);
+                            current_buffer = quad_buffer;
+                        }
+                        if current_set != atlas_set {
+                            let sets = [atlas_set];
+                            device.cmd_bind_descriptor_sets(
+                                self.buffer,
+                                vk::PipelineBindPoint::GRAPHICS,
+                                self.pipelines.quad_layout,
+                                0,
+                                &sets,
+                                &[],
+                            );
+                            current_set = atlas_set;
+                        }
+                        device.cmd_set_scissor(self.buffer, 0, &[scissor_rect(scissor)]);
+                        let start = u32::try_from((image_count + first) * 6).unwrap_or(u32::MAX);
+                        let count = u32::try_from((last - first + 1) * 6).unwrap_or(u32::MAX);
+                        device.cmd_draw(self.buffer, count, 1, start, 0);
                     }
                 }
             }
