@@ -1015,10 +1015,11 @@ impl UiRuntime {
                 .then_some(BACKGROUND_FRAME_INTERVAL);
         }
         let widget_animating = self.widget_animating_for_frame();
+        let modal = self.modal_overlay();
         let transition_animating = self.transition_active.iter().any(|id| {
             self.node(*id).is_some_and(|node| {
                 node.transition.is_animating(self.transition_targets(*id))
-                    && self.animation_visible(*id)
+                    && self.animation_visible(*id, modal)
             })
         });
         if !widget_animating && !transition_animating {
@@ -1043,6 +1044,7 @@ impl UiRuntime {
     /// arena scan so a shared handle that started an animation without
     /// invalidating is still discovered.
     fn widget_animating_for_frame(&self) -> bool {
+        let modal = self.modal_overlay();
         if self.animating_widgets.is_empty() || self.animation_discovery_pending.get() {
             return self.nodes.iter().enumerate().any(|(index, slot)| {
                 let Some(node) = &slot.node else {
@@ -1056,7 +1058,7 @@ impl UiRuntime {
                     return false;
                 };
                 widget.is_animating()
-                    && (widget.advances_while_hidden() || self.animation_visible(id))
+                    && (widget.advances_while_hidden() || self.animation_visible(id, modal))
             });
         }
         self.animating_widgets.iter().any(|id| {
@@ -1064,7 +1066,7 @@ impl UiRuntime {
                 .and_then(|node| node.widget.as_deref())
                 .is_some_and(|widget| {
                     widget.is_animating()
-                        && (widget.advances_while_hidden() || self.animation_visible(*id))
+                        && (widget.advances_while_hidden() || self.animation_visible(*id, modal))
                 })
         })
     }
@@ -1187,6 +1189,7 @@ impl UiRuntime {
         }
         let focused = self.focused;
         let pressed = self.pressed;
+        let modal = self.modal_overlay();
         let active = std::mem::take(&mut self.transition_active);
         for id in active {
             if self.node(id).is_none() {
@@ -1199,7 +1202,7 @@ impl UiRuntime {
             };
             let press = if pressed == Some(id) { 1.0 } else { 0.0 };
             let focus = if focused == Some(id) { 1.0 } else { 0.0 };
-            if !settle && !self.animation_visible(id) {
+            if !settle && !self.animation_visible(id, modal) {
                 // Frozen offscreen: keep it pending until it is revealed.
                 self.transition_active.push(id);
                 continue;
@@ -1262,6 +1265,7 @@ impl UiRuntime {
         let mut damage = AnimationDamage::default();
         let mut widgets_animating = false;
         let presented = self.presented;
+        let modal = self.modal_overlay();
         let active = std::mem::take(&mut self.animating_widgets);
         let mut kept = Vec::with_capacity(active.len());
         for id in active {
@@ -1278,7 +1282,7 @@ impl UiRuntime {
             let advances_hidden = widget.advances_while_hidden();
             let local = widget.local_animation_damage();
             let bounds = node.bounds;
-            if !advances_hidden && (!presented || !self.animation_visible(id)) {
+            if !advances_hidden && (!presented || !self.animation_visible(id, modal)) {
                 // Frozen offscreen: keep it pending until it is revealed.
                 kept.push(id);
                 continue;
@@ -1315,6 +1319,7 @@ impl UiRuntime {
         let mut damage = AnimationDamage::default();
         let mut widgets_animating = false;
         let presented = self.presented;
+        let modal = self.modal_overlay();
         for slot_index in 0..self.nodes.len() {
             let Ok(index) = u32::try_from(slot_index) else {
                 continue;
@@ -1337,7 +1342,7 @@ impl UiRuntime {
             // Freeze purely visual animation when the window cannot present or
             // the widget contributes no pixels. Media and state clocks opt back
             // in through `advances_while_hidden`; `settle` completes everything.
-            if !settle && !advances_hidden && (!presented || !self.animation_visible(id)) {
+            if !settle && !advances_hidden && (!presented || !self.animation_visible(id, modal)) {
                 continue;
             }
             let Some(node) = self.node_mut(id) else {
@@ -2866,7 +2871,11 @@ impl UiRuntime {
     /// where its owner sits. Purely visual animations freeze while this is
     /// `false`; widgets that opt in through [`Widget::advances_while_hidden`]
     /// keep their state or media clock running regardless.
-    fn animation_visible(&self, id: WidgetId) -> bool {
+    ///
+    /// The caller resolves the topmost modal once per pass and passes it in,
+    /// so a whole animation pass shares one modality lookup instead of
+    /// repeating it per node.
+    fn animation_visible(&self, id: WidgetId, modal: Option<WidgetId>) -> bool {
         if !self.is_visible(id) {
             return false;
         }
@@ -2877,7 +2886,7 @@ impl UiRuntime {
         if bounds.is_empty() {
             return false;
         }
-        if self.under_scrim(id) {
+        if self.under_scrim(id, modal) {
             return false;
         }
         match self.visible_clip(id) {
@@ -2929,8 +2938,8 @@ impl UiRuntime {
     /// before the topmost modal — the normal tree and surfaces opened earlier
     /// — is visually blocked. The modal itself and surfaces opened after it
     /// paint above the scrim and stay animation-visible.
-    fn under_scrim(&self, id: WidgetId) -> bool {
-        let Some(modal) = self.modal_overlay() else {
+    fn under_scrim(&self, id: WidgetId, modal: Option<WidgetId>) -> bool {
+        let Some(modal) = modal else {
             return false;
         };
         let Some(modal_position) = self.overlay_roots.iter().position(|root| *root == modal) else {
