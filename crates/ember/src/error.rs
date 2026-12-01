@@ -30,6 +30,18 @@ pub enum Error {
     UnsupportedWindow(&'static str),
     /// Validation was explicitly requested but the Khronos layer is missing.
     ValidationUnavailable,
+    /// GPU memory could not be allocated or freed.
+    Allocation(gpu_allocator::AllocationError),
+    /// A host-visible operation was attempted on device-only memory.
+    NotHostVisible,
+    /// A read or write exceeds the resource's size.
+    OutOfBounds,
+    /// A size was zero or otherwise invalid for the resource.
+    InvalidSize,
+    /// Uploaded bytes do not match the destination's dimensions.
+    SizeMismatch,
+    /// A SPIR-V blob is not a whole number of 32-bit words.
+    InvalidSpirv,
 }
 
 impl fmt::Display for Error {
@@ -52,6 +64,16 @@ impl fmt::Display for Error {
             Self::ValidationUnavailable => {
                 formatter.write_str("VK_LAYER_KHRONOS_validation is not installed")
             }
+            Self::Allocation(error) => write!(formatter, "GPU memory allocation failed: {error}"),
+            Self::NotHostVisible => formatter.write_str("resource memory is not host-visible"),
+            Self::OutOfBounds => formatter.write_str("read or write exceeds the resource size"),
+            Self::InvalidSize => formatter.write_str("resource size is zero or invalid"),
+            Self::SizeMismatch => {
+                formatter.write_str("uploaded bytes do not match the destination dimensions")
+            }
+            Self::InvalidSpirv => {
+                formatter.write_str("SPIR-V blob is not a whole number of 32-bit words")
+            }
         }
     }
 }
@@ -60,6 +82,7 @@ impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Loading(error) => Some(error),
+            Self::Allocation(error) => Some(error),
             Self::Vulkan(_)
             | Self::Handle(_)
             | Self::ApiVersion
@@ -67,7 +90,12 @@ impl std::error::Error for Error {
             | Self::PresentUnsupported
             | Self::NoSurfaceFormat
             | Self::UnsupportedWindow(_)
-            | Self::ValidationUnavailable => None,
+            | Self::ValidationUnavailable
+            | Self::NotHostVisible
+            | Self::OutOfBounds
+            | Self::InvalidSize
+            | Self::SizeMismatch
+            | Self::InvalidSpirv => None,
         }
     }
 }

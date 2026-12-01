@@ -1,9 +1,13 @@
 //! Vulkan instance, device selection, and the shared graphics queue.
 
 use core::ffi::{CStr, c_void};
-use std::sync::Arc;
+use std::{cell::RefCell, sync::Arc};
 
 use ash::{Entry, vk};
+use gpu_allocator::{
+    AllocationSizes, AllocatorDebugSettings,
+    vulkan::{Allocator, AllocatorCreateDesc},
+};
 
 use crate::error::{Error, Result};
 
@@ -149,6 +153,9 @@ impl ContextBuilder {
         let queue = unsafe { device.get_device_queue(queue_family, 0) };
 
         Ok(Context {
+            // The allocator's RefCell makes the context intentionally
+            // single-threaded, matching Drawen's UI-thread-only rule.
+            #[allow(clippy::arc_with_non_send_sync)]
             inner: Arc::new(Inner {
                 entry,
                 instance,
@@ -159,6 +166,7 @@ impl ContextBuilder {
                 queue_family,
                 device_name,
                 surface_supported,
+                allocator: RefCell::new(None),
             }),
         })
     }
@@ -186,6 +194,9 @@ struct Inner {
     queue_family: u32,
     device_name: String,
     surface_supported: bool,
+    /// Created on the first allocation; small blocks that grow on demand keep
+    /// a quiet application from reserving hundreds of megabytes up front.
+    allocator: RefCell<Option<Allocator>>,
 }
 
 impl Drop for Inner {
@@ -195,6 +206,9 @@ impl Drop for Inner {
         // drains any work still in flight.
         unsafe {
             let _ = self.device.device_wait_idle();
+            // Free suballocated memory while the device is still alive; any
+            // resource still held by the application is reported as a leak.
+            drop(self.allocator.borrow_mut().take());
             if let Some((loader, messenger)) = self.debug_messenger.take() {
                 loader.destroy_debug_utils_messenger(messenger, None);
             }
@@ -240,6 +254,35 @@ impl Context {
     /// The loader entry, for constructing instance-level extension wrappers.
     pub(crate) fn entry(&self) -> &Entry {
         &self.inner.entry
+    }
+
+    /// Runs `f` with the shared suballocator, creating it on first use.
+    ///
+    /// Blocks start at 4 MiB and double on demand up to 64 MiB (device) and
+    /// 16 MiB (host), so memory scales with what the application actually
+    /// allocates instead of a fixed reservation.
+    pub(crate) fn with_allocator<R>(
+        &self,
+        f: impl FnOnce(&mut Allocator) -> Result<R>,
+    ) -> Result<R> {
+        let mut slot = self.inner.allocator.borrow_mut();
+        if slot.is_none() {
+            const MIB: u64 = 1024 * 1024;
+            let mut debug_settings = AllocatorDebugSettings::default();
+            debug_settings.log_leaks_on_shutdown = cfg!(debug_assertions);
+            let desc = AllocatorCreateDesc {
+                instance: self.inner.instance.clone(),
+                device: self.inner.device.clone(),
+                physical_device: self.inner.physical_device,
+                debug_settings,
+                buffer_device_address: false,
+                allocation_sizes: AllocationSizes::new(4 * MIB, 4 * MIB)
+                    .with_max_device_memblock_size(64 * MIB)
+                    .with_max_host_memblock_size(16 * MIB),
+            };
+            *slot = Some(Allocator::new(&desc).map_err(Error::Allocation)?);
+        }
+        f(slot.as_mut().expect("allocator was just created"))
     }
 
     /// Raw escape hatch: the Vulkan instance.

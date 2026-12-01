@@ -1036,6 +1036,7 @@ name = "ember"
 version = "0.1.0"
 dependencies = [
  "ash",
+ "gpu-allocator",
  "raw-window-handle",
  "winit",
 ]

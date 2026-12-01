@@ -24,6 +24,8 @@ pedantic = { level = "warn", priority = -1 }
 # Pinned to the same ash as drawen-servo-linux so both share one Vulkan loader
 # and can later share instance/device handles for dmabuf interop.
 ash = "=0.38.0"
+# Vulkan-only: no D3D12/Metal tails. Already in the workspace tree via wgpu.
+gpu-allocator = { version = "0.28", default-features = false, features = ["std", "vulkan"] }
 raw-window-handle = "0.6"
 
 [dev-dependencies]
