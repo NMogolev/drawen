@@ -903,13 +903,21 @@ impl<D: VirtualDataSource> Widget for VirtualList<D> {
                 } else if self.selection.focused() == Some(row.index) && self.keyboard_focus {
                     context.stroke_rect(row_bounds, 1.0, accent);
                 }
-                let layout = (*row.layout).clone().with_color(foreground);
+                // The layout was shaped with this same foreground in the common
+                // case; share it instead of cloning the whole shaped text just
+                // to reapply an identical color.
+                let layout = if row.layout.color() == foreground {
+                    Arc::clone(&row.layout)
+                } else {
+                    Arc::new((*row.layout).clone().with_color(foreground))
+                };
+                let text_height = row.layout.size().height();
                 context.with_clip(row_bounds.inset(default_insets()), |context| {
                     context.draw_text(
                         layout,
                         Point::new(
                             row_bounds.origin.x + HORIZONTAL_PADDING,
-                            row_bounds.origin.y + (row.height - row.layout.size().height()) / 2.0,
+                            row_bounds.origin.y + (row.height - text_height) / 2.0,
                         ),
                     );
                 });
@@ -1505,11 +1513,17 @@ impl<D: VirtualTableSource> Widget for VirtualTable<D> {
                         size(column_widths[column], self.row_height),
                     );
                     context.with_clip(cell.inset(default_insets()), |context| {
+                        let layout = if layout.color() == foreground {
+                            Arc::clone(layout)
+                        } else {
+                            Arc::new((**layout).clone().with_color(foreground))
+                        };
+                        let text_height = layout.size().height();
                         context.draw_text(
-                            (**layout).clone().with_color(foreground),
+                            layout,
                             Point::new(
                                 cell.origin.x + HORIZONTAL_PADDING,
-                                cell.origin.y + (self.row_height - layout.size().height()) / 2.0,
+                                cell.origin.y + (self.row_height - text_height) / 2.0,
                             ),
                         );
                     });
