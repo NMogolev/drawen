@@ -30,9 +30,11 @@ Non-negotiables:
   `Video::open` (external FFmpeg, no audio). Background playback after the
   last window closes requires `MediaDirector::with_background_playback(true)`.
 - 3D content goes through `drawen::cubex`: build a `Scene` from indexed meshes
-  and a `Camera`, then present it with `CubeXView`. The rasterizer is
-  deterministic and headless; the view caches a `RasterImage` and stays on the
-  UI thread. Do not add a game loop or a second scene model inside a widget.
+  and a `Camera`, then present it with `CubeXView`. By default the view caches a
+  `RasterImage`; `.with_gpu(true)` records a backend-neutral `DrawScene` instead,
+  which the wgpu backend rasterizes and software still renders on the CPU. The
+  scene model, signals, and widget stay on the UI thread. Do not add a game loop
+  or a second scene model inside a widget.
 - Forward `WindowPresentation` to `UiRuntime::set_presented` from
   `presentation_changed` and implement `tick` with `UiRuntime::tick`, so a
   hidden window advances media clocks without painting. Purely visual

@@ -86,6 +86,21 @@ can pass it to the backend.
   Commands outside the region are skipped entirely. This is the backend the
   headless benchmark uses, so its numbers isolate rasterization cost.
 
+`DrawScene` stays backend neutral. The GPU backend rasterizes each scene into a
+pooled `Rgba8UnormSrgb` target with a depth buffer in a pre-pass, then
+composites the finished target into the retained frame, so a 3D view costs one
+scene pass plus one 2D draw rather than CPU pixel work. Scene targets are reused
+by exact pixel size, meshes are cached by `Arc<cubex::Mesh>` identity with a
+64 MiB LRU, and camera/light globals share one dynamic uniform buffer.
+`cache_stats` reports mesh entries, mesh bytes, and render-target bytes.
+
+The software backend renders `DrawScene` with `cubex::Renderer` at the
+destination's physical size. That CPU path encodes shaded colors through a
+4096-entry sRGB table (built once with the exact transfer function) instead of
+three `powf` calls per pixel, and normalizes scene lights once per frame
+instead of once per pixel. Both changes preserve the previous frame output for
+8-bit colors while roughly halving CPU frame time.
+
 Command culling is conservative: bounds include stroke width, shadow falloff,
 antialiasing slack, glyph overhang proportional to line height, and the active
 transform. A command is skipped only when its bounds cannot touch the region.

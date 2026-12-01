@@ -51,6 +51,9 @@ impl CubeXShowcase {
             Camera::orbiting(Vec3::new(0.0, 0.0, 0.0), 5.5, 0.0, 0.28),
         )
         .with_resolution(960, 540)
+        // The native wgpu backend rasterizes the scene on the GPU; software
+        // backends fall back to the same CPU scene renderer.
+        .with_gpu(true)
         .with_auto_rotate(0.35)
         .with_label("Rotating 3D scene");
 

@@ -172,7 +172,8 @@ timing; `stateful_app` adds application state.
 - **Accessibility.** Semantic roles, states, actions, and an AccessKit bridge.
 - **Media, browser, and 3D surfaces.** In-process Paleo playback for H.264, HEVC,
   VP9, AV1, and audio, an optional FFmpeg command-line backend, Servo
-  shared-texture embedding, and the pure-Rust CubeX software 3D layer.
+  shared-texture embedding, and the pure-Rust CubeX 3D layer with CPU and GPU
+  backends.
 
 ## Common recipes
 
@@ -195,7 +196,9 @@ Start there instead of inventing a second architecture:
   `open_paleo_audio`, and the FFmpeg command-line path select the backend.
 - **3D scene** — `CubeXView` presents a `cubex::Scene` from a `cubex::Camera`.
   Build the scene from `primitives::cube`, `plane`, or `sphere`, or from an
-  indexed `Mesh`; pointer drags orbit and the wheel zooms.
+  indexed `Mesh`; pointer drags orbit and the wheel zooms. The default path
+  caches a CPU-rendered image; `with_gpu(true)` records a backend-neutral
+  `DrawScene` so the `wgpu` backend rasterizes it on the GPU.
 
 ### Why `Button::new()` takes no text
 
@@ -255,15 +258,15 @@ stacks:
 | --- | --- | --- |
 | `gpu` | yes | `drawen::gpu` and the `wgpu` renderer |
 | `browser` | yes | `drawen::browser` and Servo shared-texture surfaces; implies `gpu` |
-| `cubex` | yes | `drawen::cubex` and `CubeXView`, the software 3D scene surface |
+| `cubex` | yes | `drawen::cubex` and `CubeXView`, the CPU/GPU 3D scene surface |
 | `media` | yes | `Video`, `AudioPlayer`, `AnimatedImage`, `PaleoSession`, and the media contracts |
 | `audio` | no | `AudioPaleoSession` and the `cpal` output device; implies `media` |
 | `director` | no | `MediaDirector` playback policy; implies `media` |
 | `agent` | no | `drawen::agent`, the LLM agent bridge over the semantic tree |
 | `agent-serve` | no | The bridge's loopback JSON-lines TCP endpoint; implies `agent` |
 
-A headless application can drop the GPU, Servo, Paleo, and CubeX dependency
-graphs:
+A headless application can drop the GPU, Servo, Paleo, and CubeX widget
+features:
 
 ```text
 cargo add drawen --no-default-features
@@ -379,17 +382,18 @@ player. The limits that surprise new applications most often:
 
 **3D**
 
-- CubeX renders opaque triangles on the CPU with a depth buffer, near/far
-  clipping, back-face culling, and Lambert directional lighting. Textures,
-  transparency, shadows, skeletal animation, and a hierarchical scene graph are
-  not implemented.
+- CubeX renders opaque triangles with a depth buffer, near/far clipping,
+  back-face culling, and Lambert directional lighting. The software backend
+  rasterizes on the CPU; the `wgpu` backend uses a depth-tested 3D pipeline when
+  a view opts in with `with_gpu(true)`. Textures, transparency, shadows,
+  skeletal animation, and a hierarchical scene graph are not implemented.
 - The software rasterizer targets correctness and small interactive scenes, not
-  large scenes or high frame rates. `CubeXView` renders at a fixed offscreen
-  resolution and scales the cached image into its bounds.
+  large scenes or high frame rates. CPU-mode `CubeXView` renders at a fixed
+  offscreen resolution and scales the cached image into its bounds; GPU mode
+  renders at the destination's live size.
 - The 3D layer is still an early experiment in quality: flat Lambert shading
-  without antialiasing, CPU-only speed, and none of the polish of the 2D stack.
-  Treat CubeX as a deterministic preview and test surface, not a production
-  renderer.
+  without antialiasing and none of the polish of the 2D stack. Treat CubeX as a
+  deterministic preview and test surface, not a production renderer.
 
 **Platforms**
 

@@ -119,6 +119,32 @@ fn srgb_to_linear(channel: u8) -> f32 {
 }
 
 fn linear_to_srgb(value: f32) -> u8 {
+    // Encoding every shaded pixel with `powf` dominates the rasterizer's frame
+    // time. A small table sampled on the unit interval reproduces the exact
+    // 8-bit round trip for every `from_srgb8` color while turning three
+    // transcendental calls per pixel into three lookups.
+    const LUT_SIZE: usize = 4096;
+
+    static LUT: std::sync::OnceLock<[u8; LUT_SIZE]> = std::sync::OnceLock::new();
+    let table = LUT.get_or_init(|| {
+        core::array::from_fn(|index| {
+            #[allow(clippy::cast_precision_loss)]
+            let linear = index as f32 / (LUT_SIZE - 1) as f32;
+            linear_to_srgb_exact(linear)
+        })
+    });
+
+    let value = value.clamp(0.0, 1.0);
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_precision_loss
+    )]
+    let index = (value * (LUT_SIZE - 1) as f32).round() as usize;
+    table[index.min(LUT_SIZE - 1)]
+}
+
+fn linear_to_srgb_exact(value: f32) -> u8 {
     let value = value.clamp(0.0, 1.0);
     let encoded = if value <= 0.003_130_8 {
         value * 12.92
@@ -480,9 +506,15 @@ mod tests {
 
     #[test]
     fn srgb_round_trips_through_linear_space() {
-        for channel in [0_u8, 32, 64, 128, 200, 255] {
+        // `to_srgb8` uses a sampled encoder table, so every 8-bit value must
+        // survive the round trip, not just a few samples.
+        for channel in 0..=255_u8 {
             let color = Color::from_srgb8(channel, channel, channel, channel);
-            assert_eq!(color.to_srgb8(), [channel, channel, channel, channel]);
+            assert_eq!(
+                color.to_srgb8(),
+                [channel, channel, channel, channel],
+                "channel {channel}"
+            );
         }
     }
 

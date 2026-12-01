@@ -918,6 +918,7 @@ dependencies = [
 name = "drawen-render"
 version = "0.4.0"
 dependencies = [
+ "cubex",
  "drawen-core",
  "fontdb",
  "fontdue",
@@ -977,6 +978,7 @@ version = "0.4.0"
 name = "drawen-software"
 version = "0.4.0"
 dependencies = [
+ "cubex",
  "drawen-core",
  "drawen-render",
 ]
@@ -1000,6 +1002,7 @@ name = "drawen-wgpu"
 version = "0.4.0"
 dependencies = [
  "bytemuck",
+ "cubex",
  "drawen-core",
  "drawen-render",
  "pollster",

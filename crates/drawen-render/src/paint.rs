@@ -253,6 +253,28 @@ impl<'a> PaintContext<'a> {
             destination,
         });
     }
+
+    /// Records a `CubeX` scene rendered into `destination`.
+    ///
+    /// Accepts either an owned [`cubex::Scene`] or an [`Arc<cubex::Scene>`];
+    /// pass a shared scene when the camera animates across frames so the mesh
+    /// data is never copied into the display list.
+    ///
+    /// The GPU renderer rasterizes the scene with a 3D pipeline. The software
+    /// renderer renders the same scene on the CPU, so headless tests and the
+    /// deterministic backend keep working without a GPU.
+    pub fn draw_scene(
+        &mut self,
+        scene: impl Into<Arc<cubex::Scene>>,
+        camera: cubex::Camera,
+        destination: Rect,
+    ) {
+        self.display_list.push(DisplayCommand::DrawScene {
+            scene: scene.into(),
+            camera,
+            destination,
+        });
+    }
 }
 
 #[cfg(test)]
@@ -339,6 +361,31 @@ mod tests {
                 destination: rect,
             }]
         );
+    }
+
+    #[test]
+    fn records_scene_draws_with_a_shared_scene() {
+        let rect = Rect::new(Point::new(1.0, 2.0), size(3.0, 4.0));
+        let scene = std::sync::Arc::new(cubex::Scene::new());
+        let camera = cubex::Camera::default();
+        let mut display_list = DisplayList::new();
+
+        PaintContext::new(&mut display_list).draw_scene(scene.clone(), camera, rect);
+
+        let [
+            DisplayCommand::DrawScene {
+                scene: recorded,
+                camera: recorded_camera,
+                destination,
+            },
+        ] = display_list.commands()
+        else {
+            panic!("expected one scene command");
+        };
+        assert!(std::sync::Arc::ptr_eq(recorded, &scene));
+        assert_eq!(*recorded_camera, camera);
+        assert_eq!(*destination, rect);
+        assert_eq!(display_list.stats().scenes, 1);
     }
 
     #[test]

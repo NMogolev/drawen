@@ -47,6 +47,14 @@ const IMAGE_TEXTURE_POOL_BYTES: usize = 32 * 1024 * 1024;
 // Composed text bitmaps are small but numerous; 16 MiB holds a full window of
 // labels several times over while staying far below the raster image budget.
 const TEXT_BITMAP_CACHE_BYTES: usize = 16 * 1024 * 1024;
+// CubeX scenes keep their own mesh buffers and render targets. Meshes are
+// shared across frames by `Arc` identity, and the target pool reuses
+// destination-sized color and depth textures instead of allocating per frame.
+const SCENE_MESH_CACHE_BYTES: usize = 64 * 1024 * 1024;
+const SCENE_TARGET_BUDGET_BYTES: usize = 64 * 1024 * 1024;
+const SCENE_MAX_LIGHTS: usize = 8;
+const SCENE_TARGET_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+const SCENE_DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
 const SHAPE_SHADER: &str = r"
 struct VertexInput {
@@ -281,6 +289,136 @@ fn fragment(input: VertexOutput) -> @location(0) vec4<f32> {
 }
 ";
 
+// Rasterizes a CubeX scene into an offscreen sRGB target. The camera matrix is
+// shared by every instance; per-instance model and normal matrices and the
+// material arrive through a read-only storage buffer indexed by instance.
+const SCENE_SHADER: &str = r"
+const MAX_LIGHTS: u32 = 8u;
+
+struct Light {
+    direction: vec4<f32>,
+    color: vec4<f32>,
+};
+
+struct Globals {
+    view_projection: mat4x4<f32>,
+    ambient: vec4<f32>,
+    counts: vec4<f32>,
+    lights: array<Light, 8>,
+};
+
+struct Instance {
+    model: mat4x4<f32>,
+    normal_x: vec4<f32>,
+    normal_y: vec4<f32>,
+    normal_z: vec4<f32>,
+    base_color: vec4<f32>,
+    flags: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> globals: Globals;
+@group(0) @binding(1) var<storage, read> instances: array<Instance>;
+
+struct VertexInput {
+    @location(0) position: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+};
+
+struct VertexOutput {
+    @builtin(position) position: vec4<f32>,
+    @location(0) normal: vec3<f32>,
+    @location(1) color: vec4<f32>,
+    @location(2) flags: vec2<f32>,
+};
+
+@vertex
+fn vertex(input: VertexInput, @builtin(instance_index) instance_index: u32) -> VertexOutput {
+    let instance = instances[instance_index];
+    let world = instance.model * vec4(input.position, 1.0);
+    let normal_matrix = mat3x3<f32>(
+        instance.normal_x.xyz,
+        instance.normal_y.xyz,
+        instance.normal_z.xyz,
+    );
+    var output: VertexOutput;
+    output.position = globals.view_projection * world;
+    output.normal = normal_matrix * input.normal;
+    output.color = instance.base_color;
+    output.flags = instance.flags.xy;
+    return output;
+}
+
+@fragment
+fn fragment(input: VertexOutput, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
+    // Back faces are discarded unless the material is double sided. Rendering
+    // with culling disabled keeps a single pipeline for both cases and lets the
+    // fragment shader flip the normal for the visible back side.
+    let double_sided = input.flags.y > 0.5;
+    if (!front_facing && !double_sided) {
+        discard;
+    }
+    var normal = input.normal;
+    if (!front_facing) {
+        normal = -normal;
+    }
+    let normal_length_squared = dot(normal, normal);
+    if (normal_length_squared > 0.0) {
+        normal = normal * inverseSqrt(normal_length_squared);
+    } else {
+        normal = vec3(0.0);
+    }
+    let base = input.color;
+    if (input.flags.x > 0.5) {
+        return base;
+    }
+    var illumination = globals.ambient.rgb;
+    let light_count = min(u32(globals.counts.x), MAX_LIGHTS);
+    for (var index = 0u; index < light_count; index = index + 1u) {
+        let light = globals.lights[index];
+        let direction = normalize(light.direction.xyz);
+        let lambert = max(dot(normal, direction), 0.0);
+        illumination = illumination + light.color.rgb * (light.direction.w * lambert);
+    }
+    return vec4(base.rgb * illumination, base.a);
+}
+";
+
+// Composites the linear, straight-alpha scene target into the retained frame.
+// The target uses an sRGB format, so `textureSample` already returns linear
+// values; only premultiplication is needed.
+const SCENE_COMPOSITE_SHADER: &str = r"
+struct VertexInput {
+    @location(0) position: vec2<f32>,
+    @location(1) uv: vec2<f32>,
+};
+
+struct VertexOutput {
+    @builtin(position) position: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vertex(input: VertexInput) -> VertexOutput {
+    var output: VertexOutput;
+    output.position = vec4(input.position, 0.0, 1.0);
+    output.uv = input.uv;
+    return output;
+}
+
+@group(0) @binding(0) var source_texture: texture_2d<f32>;
+@group(0) @binding(1) var source_sampler: sampler;
+
+@fragment
+fn fragment(input: VertexOutput) -> @location(0) vec4<f32> {
+    let sample = textureSample(source_texture, source_sampler, input.uv);
+    let alpha = clamp(sample.a, 0.0, 1.0);
+    if (alpha <= 0.0) {
+        return vec4(0.0);
+    }
+    return vec4(sample.rgb * alpha, alpha);
+}
+";
+
 /// GPU presentation or initialization failure.
 #[derive(Debug)]
 pub enum GpuError {
@@ -346,6 +484,8 @@ pub enum GpuRendererError {
     UnknownTexture,
     /// Text for a frame does not fit in the largest supported glyph atlas.
     TextAtlasFull,
+    /// A `CubeX` scene exceeded an addressable GPU resource limit.
+    SceneTooLarge,
 }
 
 impl fmt::Display for GpuRendererError {
@@ -360,6 +500,7 @@ impl fmt::Display for GpuRendererError {
             Self::TextAtlasFull => {
                 "text for this frame exceeds the maximum 2048 by 2048 glyph atlas"
             }
+            Self::SceneTooLarge => "CubeX scene exceeds an addressable GPU resource limit",
         })
     }
 }
@@ -415,6 +556,12 @@ pub struct GpuCacheStats {
     pub text_atlas_hits: u64,
     /// Placements evicted to make room for new text.
     pub text_atlas_evictions: u64,
+    /// Number of `CubeX` meshes currently cached as GPU buffers.
+    pub scene_mesh_entries: usize,
+    /// GPU bytes retained by the `CubeX` mesh cache.
+    pub scene_mesh_bytes: usize,
+    /// GPU bytes held by the `CubeX` render target pool.
+    pub scene_target_bytes: usize,
 }
 
 /// A `wgpu` display-list renderer attached to one native surface.
@@ -427,6 +574,16 @@ pub struct GpuRenderer {
     text_pipeline: wgpu::RenderPipeline,
     image_pipeline: wgpu::RenderPipeline,
     texture_pipeline: wgpu::RenderPipeline,
+    scene_pipeline: wgpu::RenderPipeline,
+    scene_composite_pipeline: wgpu::RenderPipeline,
+    scene_bind_group_layout: wgpu::BindGroupLayout,
+    scene_sampler: wgpu::Sampler,
+    scene_targets: SceneTargetPool,
+    scene_meshes: SceneMeshCache,
+    scene_globals_buffer: Option<VertexUpload>,
+    scene_instances_buffer: Option<VertexUpload>,
+    scene_bind_group: Option<wgpu::BindGroup>,
+    scene_globals_stride: u32,
     texture_bind_group_layout: wgpu::BindGroupLayout,
     text_atlas_texture: wgpu::Texture,
     text_atlas_bind_group: wgpu::BindGroup,
@@ -452,6 +609,7 @@ pub struct GpuRenderer {
     text_vertex_buffer: Option<VertexUpload>,
     image_vertex_buffer: Option<VertexUpload>,
     texture_vertex_buffer: Option<VertexUpload>,
+    scene_vertex_buffer: Option<VertexUpload>,
     damage_clear_buffer: Option<VertexUpload>,
     // Persistent recording buffers for the frame being rasterized. Taking the
     // frame out and putting it back keeps every Vec's capacity across frames,
@@ -560,6 +718,38 @@ impl GpuRenderer {
             config.format,
             &texture_bind_group_layout,
         );
+        let scene_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("Drawen CubeX scene shader"),
+            source: wgpu::ShaderSource::Wgsl(SCENE_SHADER.into()),
+        });
+        let scene_composite_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("Drawen CubeX composite shader"),
+            source: wgpu::ShaderSource::Wgsl(SCENE_COMPOSITE_SHADER.into()),
+        });
+        let scene_bind_group_layout = create_scene_bind_group_layout(&device);
+        let scene_pipeline = create_scene_pipeline(
+            &device,
+            &scene_shader,
+            &scene_bind_group_layout,
+            SCENE_TARGET_FORMAT,
+        );
+        let scene_composite_pipeline = create_textured_pipeline(
+            &device,
+            &scene_composite_shader,
+            config.format,
+            &texture_bind_group_layout,
+            "CubeX scene",
+        );
+        let scene_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("Drawen CubeX scene sampler"),
+            mag_filter: wgpu::FilterMode::Nearest,
+            min_filter: wgpu::FilterMode::Nearest,
+            ..Default::default()
+        });
+        let scene_globals_stride = align_up(
+            u32::try_from(core::mem::size_of::<SceneGlobals>()).unwrap_or(u32::MAX),
+            device.limits().min_uniform_buffer_offset_alignment,
+        );
         let blit_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Drawen frame blit shader"),
             source: wgpu::ShaderSource::Wgsl(BLIT_SHADER.into()),
@@ -582,6 +772,16 @@ impl GpuRenderer {
             text_pipeline,
             image_pipeline,
             texture_pipeline,
+            scene_pipeline,
+            scene_composite_pipeline,
+            scene_bind_group_layout,
+            scene_sampler,
+            scene_targets: SceneTargetPool::new(SCENE_TARGET_BUDGET_BYTES),
+            scene_meshes: SceneMeshCache::new(SCENE_MESH_CACHE_BYTES),
+            scene_globals_buffer: None,
+            scene_instances_buffer: None,
+            scene_bind_group: None,
+            scene_globals_stride,
             texture_bind_group_layout,
             text_atlas_texture,
             text_atlas_bind_group,
@@ -599,6 +799,7 @@ impl GpuRenderer {
             text_vertex_buffer: None,
             image_vertex_buffer: None,
             texture_vertex_buffer: None,
+            scene_vertex_buffer: None,
             damage_clear_buffer: None,
             prepared: PreparedFrame::default(),
         })
@@ -721,6 +922,9 @@ impl GpuRenderer {
             text_atlas_uploads: self.text_atlas.uploads,
             text_atlas_hits: self.text_atlas.hits,
             text_atlas_evictions: self.text_atlas.evictions,
+            scene_mesh_entries: self.scene_meshes.entries.len(),
+            scene_mesh_bytes: self.scene_meshes.bytes,
+            scene_target_bytes: self.scene_targets.bytes,
         }
     }
 
@@ -829,6 +1033,7 @@ impl GpuRenderer {
         // path so a steady UI never reallocates its per-frame lists.
         let mut prepared = std::mem::take(&mut self.prepared);
         prepared.reset(width, height, scale_factor);
+        prepared.max_texture_dimension_2d = self.max_texture_dimension_2d;
         if let Err(error) = prepared.record(
             display_list,
             region.map(|(rect, _)| rect),
@@ -902,6 +1107,15 @@ impl GpuRenderer {
                 &prepared.texture_vertices,
             );
         }
+        if !prepared.scene_vertices.is_empty() {
+            upload_vertices(
+                &self.device,
+                &self.queue,
+                &mut self.scene_vertex_buffer,
+                "Drawen CubeX composite vertices",
+                &prepared.scene_vertices,
+            );
+        }
         if let Some(clear_vertices) = &clear_vertices {
             upload_vertices(
                 &self.device,
@@ -910,6 +1124,18 @@ impl GpuRenderer {
                 "Drawen damage clear",
                 clear_vertices,
             );
+        }
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("Drawen GPU frame"),
+            });
+        // Scenes are rasterized into their own targets first; the paint pass
+        // below only composites the finished targets, so the 3D pipeline never
+        // interrupts the ordered 2D operation stream.
+        if let Err(error) = self.encode_scenes(&mut prepared, &mut encoder) {
+            self.prepared = prepared;
+            return Err(error);
         }
         let shape_buffer = self
             .shape_vertex_buffer
@@ -927,11 +1153,10 @@ impl GpuRenderer {
             .texture_vertex_buffer
             .as_ref()
             .map(|upload| &upload.buffer);
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("Drawen GPU frame"),
-            });
+        let scene_buffer = self
+            .scene_vertex_buffer
+            .as_ref()
+            .map(|upload| &upload.buffer);
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Drawen GPU paint pass"),
@@ -1068,6 +1293,27 @@ impl GpuRenderer {
                         set_scissor(&mut pass, &mut current_scissor, draw.scissor);
                         pass.draw(draw.vertices.clone(), 0..1);
                     }
+                    PreparedOperation::Scene(index) => {
+                        let scene = &prepared.scenes[*index];
+                        let target = &self.scene_targets.targets[scene.target];
+                        let buffer =
+                            scene_buffer.expect("scene operation has a scene vertex buffer");
+                        if current_pipeline != Some(PaintPipeline::Scene) {
+                            pass.set_pipeline(&self.scene_composite_pipeline);
+                            current_pipeline = Some(PaintPipeline::Scene);
+                        }
+                        if current_vertex_buffer != Some(VertexBuffer::Scene) {
+                            pass.set_vertex_buffer(0, buffer.slice(..));
+                            current_vertex_buffer = Some(VertexBuffer::Scene);
+                        }
+                        let bind_group_id = BindGroupId::Scene(scene.target);
+                        if current_bind_group != Some(bind_group_id) {
+                            pass.set_bind_group(0, &target.bind_group, &[]);
+                            current_bind_group = Some(bind_group_id);
+                        }
+                        set_scissor(&mut pass, &mut current_scissor, scene.scissor);
+                        pass.draw(scene.vertices.clone(), 0..1);
+                    }
                 }
             }
         }
@@ -1076,6 +1322,177 @@ impl GpuRenderer {
         self.queue.present(frame);
         self.prepared = prepared;
         Ok(())
+    }
+
+    /// Rasterizes every prepared `CubeX` scene into its pooled target.
+    ///
+    /// Scenes are encoded before the 2D paint pass so the main operation stream
+    /// never nests render passes. Per-scene globals and the shared instance
+    /// list are uploaded once per frame; meshes come from the identity cache.
+    #[allow(clippy::too_many_lines)]
+    fn encode_scenes(
+        &mut self,
+        prepared: &mut PreparedFrame,
+        encoder: &mut wgpu::CommandEncoder,
+    ) -> Result<(), GpuRendererError> {
+        if prepared.scenes.is_empty() {
+            return Ok(());
+        }
+        self.scene_targets.begin_frame();
+        prepared.scene_draws.clear();
+        let globals_stride = self.scene_globals_stride as usize;
+        let globals_size = core::mem::size_of::<SceneGlobals>();
+        let mut globals: Vec<u8> = Vec::new();
+        let mut instances: Vec<SceneInstance> = Vec::new();
+
+        for scene in &mut prepared.scenes {
+            let (width, height) = scene.target_size;
+            scene.target = self.scene_targets.acquire(
+                &self.device,
+                &self.scene_sampler,
+                &self.texture_bind_group_layout,
+                width,
+                height,
+            );
+            scene.globals_offset =
+                u32::try_from(globals.len()).map_err(|_| GpuRendererError::SceneTooLarge)?;
+            let globals_value = scene_globals(&scene.scene, scene.camera, width, height);
+            globals.extend_from_slice(bytemuck::bytes_of(&globals_value));
+            globals.resize(globals.len() + (globals_stride - globals_size), 0);
+            scene.draw_start = prepared.scene_draws.len();
+            for instance in scene.scene.instances() {
+                let handle = self.scene_meshes.get_or_insert(
+                    instance.shared_mesh(),
+                    &self.device,
+                    &self.queue,
+                );
+                let instance_index =
+                    u32::try_from(instances.len()).map_err(|_| GpuRendererError::SceneTooLarge)?;
+                let model = instance.transform().matrix();
+                let normal = model.normal_matrix();
+                let material = instance.material();
+                let base = material.base_color();
+                instances.push(SceneInstance {
+                    model: mat4_columns(model),
+                    normal_x: vec3_column(normal.col(0)),
+                    normal_y: vec3_column(normal.col(1)),
+                    normal_z: vec3_column(normal.col(2)),
+                    base_color: [base.red, base.green, base.blue, base.alpha],
+                    flags: [
+                        if material.is_unlit() { 1.0 } else { 0.0 },
+                        if material.is_double_sided() { 1.0 } else { 0.0 },
+                        0.0,
+                        0.0,
+                    ],
+                });
+                prepared.scene_draws.push(SceneDraw {
+                    vertex_buffer: handle.vertex_buffer,
+                    index_buffer: handle.index_buffer,
+                    index_count: handle.index_count,
+                    instance_index,
+                });
+            }
+            scene.draw_count = prepared.scene_draws.len() - scene.draw_start;
+        }
+
+        let globals_grew = upload_bytes(
+            &self.device,
+            &self.queue,
+            &mut self.scene_globals_buffer,
+            "Drawen CubeX scene globals",
+            wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            &globals,
+        );
+        let instance_bytes = bytemuck::cast_slice(&instances);
+        let instances_grew = upload_bytes(
+            &self.device,
+            &self.queue,
+            &mut self.scene_instances_buffer,
+            "Drawen CubeX scene instances",
+            wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            instance_bytes,
+        );
+        if globals_grew || instances_grew || self.scene_bind_group.is_none() {
+            self.scene_bind_group = Some(self.create_scene_bind_group());
+        }
+        let bind_group = self
+            .scene_bind_group
+            .as_ref()
+            .expect("scene bind group was just ensured")
+            .clone();
+
+        for scene in &prepared.scenes {
+            let target = &self.scene_targets.targets[scene.target];
+            let background = scene.scene.background();
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Drawen CubeX scene pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &target.view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: f64::from(background.red),
+                            g: f64::from(background.green),
+                            b: f64::from(background.blue),
+                            a: f64::from(background.alpha),
+                        }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &target.depth_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
+            pass.set_pipeline(&self.scene_pipeline);
+            pass.set_bind_group(0, &bind_group, &[scene.globals_offset]);
+            for draw in &prepared.scene_draws[scene.draw_start..scene.draw_start + scene.draw_count]
+            {
+                pass.set_vertex_buffer(0, draw.vertex_buffer.slice(..));
+                pass.set_index_buffer(draw.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(
+                    0..draw.index_count,
+                    0,
+                    draw.instance_index..draw.instance_index + 1,
+                );
+            }
+        }
+        Ok(())
+    }
+
+    fn create_scene_bind_group(&self) -> wgpu::BindGroup {
+        let globals = self
+            .scene_globals_buffer
+            .as_ref()
+            .expect("scene globals were uploaded before binding");
+        let instances = self
+            .scene_instances_buffer
+            .as_ref()
+            .expect("scene instances were uploaded before binding");
+        self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Drawen CubeX scene globals"),
+            layout: &self.scene_bind_group_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer: &globals.buffer,
+                        offset: 0,
+                        size: wgpu::BufferSize::new(core::mem::size_of::<SceneGlobals>() as u64),
+                    }),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: instances.buffer.as_entire_binding(),
+                },
+            ],
+        })
     }
 
     /// Presents the retained frame without rasterizing anything.
@@ -1588,6 +2005,7 @@ enum PreparedOperation {
     Text(usize),
     Image(usize),
     Texture(usize),
+    Scene(usize),
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -1596,6 +2014,7 @@ enum PaintPipeline {
     Text,
     Image,
     Texture,
+    Scene,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -1604,6 +2023,7 @@ enum BindGroupId {
     // `Arc<RasterImage>` pointer, matching `ImageBatch::keys`.
     Image(usize),
     Texture(TextureId),
+    Scene(usize),
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -1612,6 +2032,7 @@ enum VertexBuffer {
     Text,
     Image,
     ExternalTexture,
+    Scene,
 }
 
 struct ExternalTexture {
@@ -2195,6 +2616,338 @@ struct ImageBatch {
     keys: Vec<usize>,
 }
 
+/// One `CubeX` scene recorded for the frame, with the state the scene pre-pass
+/// fills in before the main paint pass composites it.
+struct PreparedScene {
+    scene: Arc<cubex::Scene>,
+    camera: cubex::Camera,
+    vertices: Range<u32>,
+    scissor: Scissor,
+    target_size: (u32, u32),
+    target: usize,
+    globals_offset: u32,
+    draw_start: usize,
+    draw_count: usize,
+}
+
+/// One mesh draw inside a scene, with GPU buffers cloned from the mesh cache.
+struct SceneDraw {
+    vertex_buffer: wgpu::Buffer,
+    index_buffer: wgpu::Buffer,
+    index_count: u32,
+    instance_index: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct SceneVertex {
+    position: [f32; 3],
+    normal: [f32; 3],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct SceneGlobals {
+    view_projection: [[f32; 4]; 4],
+    ambient: [f32; 4],
+    counts: [f32; 4],
+    lights: [[f32; 4]; SCENE_MAX_LIGHTS * 2],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct SceneInstance {
+    model: [[f32; 4]; 4],
+    normal_x: [f32; 4],
+    normal_y: [f32; 4],
+    normal_z: [f32; 4],
+    base_color: [f32; 4],
+    flags: [f32; 4],
+}
+
+#[derive(Clone)]
+struct SceneMeshHandle {
+    vertex_buffer: wgpu::Buffer,
+    index_buffer: wgpu::Buffer,
+    index_count: u32,
+}
+
+struct CachedSceneMesh {
+    // Keeping the Arc alive prevents allocator address reuse from associating a
+    // different mesh with this entry's GPU buffers.
+    _mesh: Arc<cubex::Mesh>,
+    handle: SceneMeshHandle,
+    byte_count: usize,
+    last_used: u64,
+}
+
+struct SceneMeshCache {
+    entries: HashMap<usize, CachedSceneMesh>,
+    recency: BTreeSet<(u64, usize)>,
+    bytes: usize,
+    budget: usize,
+    next_access: u64,
+}
+
+impl SceneMeshCache {
+    fn new(budget: usize) -> Self {
+        Self {
+            entries: HashMap::new(),
+            recency: BTreeSet::new(),
+            bytes: 0,
+            budget,
+            next_access: 0,
+        }
+    }
+
+    fn get_or_insert(
+        &mut self,
+        mesh: &Arc<cubex::Mesh>,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) -> SceneMeshHandle {
+        let key = Arc::as_ptr(mesh) as usize;
+        let access = self.record_access();
+        if let Some(entry) = self.entries.get_mut(&key) {
+            self.recency.remove(&(entry.last_used, key));
+            entry.last_used = access;
+            self.recency.insert((access, key));
+            return entry.handle.clone();
+        }
+
+        let vertices: Vec<SceneVertex> = mesh
+            .vertices()
+            .iter()
+            .map(|vertex| SceneVertex {
+                position: [vertex.position.x, vertex.position.y, vertex.position.z],
+                normal: [vertex.normal.x, vertex.normal.y, vertex.normal.z],
+            })
+            .collect();
+        let vertex_bytes = bytemuck::cast_slice(&vertices);
+        let index_bytes = bytemuck::cast_slice(mesh.indices());
+        let vertex_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Drawen CubeX mesh vertices"),
+            size: vertex_bytes.len().max(4) as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        if !vertex_bytes.is_empty() {
+            queue.write_buffer(&vertex_buffer, 0, vertex_bytes);
+        }
+        let index_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Drawen CubeX mesh indices"),
+            size: index_bytes.len().max(4) as u64,
+            usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        if !index_bytes.is_empty() {
+            queue.write_buffer(&index_buffer, 0, index_bytes);
+        }
+        let index_count = u32::try_from(mesh.indices().len()).unwrap_or(u32::MAX);
+        let byte_count = vertex_bytes.len() + index_bytes.len().max(4);
+        let handle = SceneMeshHandle {
+            vertex_buffer,
+            index_buffer,
+            index_count,
+        };
+        self.bytes = self.bytes.saturating_add(byte_count);
+        self.recency.insert((access, key));
+        self.entries.insert(
+            key,
+            CachedSceneMesh {
+                _mesh: Arc::clone(mesh),
+                handle: handle.clone(),
+                byte_count,
+                last_used: access,
+            },
+        );
+        self.evict();
+        handle
+    }
+
+    fn evict(&mut self) {
+        // Keep the most recently inserted mesh even when a single mesh exceeds
+        // the budget; evicting it would force a re-upload on the next frame.
+        while self.bytes > self.budget && self.entries.len() > 1 {
+            let Some(&(_, key)) = self.recency.first() else {
+                break;
+            };
+            let last_used = self
+                .entries
+                .get(&key)
+                .expect("recency index references a scene mesh")
+                .last_used;
+            self.recency.remove(&(last_used, key));
+            let entry = self
+                .entries
+                .remove(&key)
+                .expect("scene mesh selected for eviction");
+            self.bytes = self.bytes.saturating_sub(entry.byte_count);
+        }
+    }
+
+    fn record_access(&mut self) -> u64 {
+        self.next_access = self.next_access.wrapping_add(1);
+        self.next_access
+    }
+}
+
+struct SceneTarget {
+    _texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    _depth_texture: wgpu::Texture,
+    depth_view: wgpu::TextureView,
+    bind_group: wgpu::BindGroup,
+    width: u32,
+    height: u32,
+    byte_count: usize,
+    used: bool,
+    last_used: u64,
+}
+
+/// Reuses destination-sized scene render targets across frames.
+///
+/// Each target owns a color texture and a depth texture. Targets are matched by
+/// exact size and are only recycled once a frame no longer references them.
+struct SceneTargetPool {
+    targets: Vec<SceneTarget>,
+    bytes: usize,
+    budget: usize,
+    next_access: u64,
+}
+
+impl SceneTargetPool {
+    const fn new(budget: usize) -> Self {
+        Self {
+            targets: Vec::new(),
+            bytes: 0,
+            budget,
+            next_access: 0,
+        }
+    }
+
+    fn begin_frame(&mut self) {
+        for target in &mut self.targets {
+            target.used = false;
+        }
+        self.trim();
+    }
+
+    fn acquire(
+        &mut self,
+        device: &wgpu::Device,
+        sampler: &wgpu::Sampler,
+        layout: &wgpu::BindGroupLayout,
+        width: u32,
+        height: u32,
+    ) -> usize {
+        let access = self.record_access();
+        if let Some(index) = self
+            .targets
+            .iter()
+            .position(|target| !target.used && target.width == width && target.height == height)
+        {
+            let target = &mut self.targets[index];
+            target.used = true;
+            target.last_used = access;
+            return index;
+        }
+        let target = create_scene_target(device, sampler, layout, width, height);
+        self.bytes = self.bytes.saturating_add(target.byte_count);
+        self.targets.push(target);
+        self.targets.len() - 1
+    }
+
+    fn trim(&mut self) {
+        // Never trim the last target: a view larger than the budget would then
+        // be recreated every frame instead of staying resident.
+        while self.bytes > self.budget && self.targets.len() > 1 {
+            let Some((index, _)) = self
+                .targets
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, target)| target.last_used)
+            else {
+                break;
+            };
+            let target = self.targets.remove(index);
+            self.bytes = self.bytes.saturating_sub(target.byte_count);
+        }
+    }
+
+    fn record_access(&mut self) -> u64 {
+        self.next_access = self.next_access.wrapping_add(1);
+        self.next_access
+    }
+}
+
+fn create_scene_target(
+    device: &wgpu::Device,
+    sampler: &wgpu::Sampler,
+    layout: &wgpu::BindGroupLayout,
+    width: u32,
+    height: u32,
+) -> SceneTarget {
+    let size = wgpu::Extent3d {
+        width,
+        height,
+        depth_or_array_layers: 1,
+    };
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("Drawen CubeX scene target"),
+        size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: SCENE_TARGET_FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let depth_texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("Drawen CubeX scene depth"),
+        size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: SCENE_DEPTH_FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+    });
+    let depth_view = depth_texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("Drawen CubeX scene bind group"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(&view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::Sampler(sampler),
+            },
+        ],
+    });
+    let byte_count = usize::try_from(u64::from(width) * u64::from(height))
+        .unwrap_or(usize::MAX)
+        .saturating_mul(8);
+    SceneTarget {
+        _texture: texture,
+        view,
+        _depth_texture: depth_texture,
+        depth_view,
+        bind_group,
+        width,
+        height,
+        byte_count,
+        used: true,
+        last_used: 0,
+    }
+}
+
 struct PreparedFrame {
     width: u32,
     height: u32,
@@ -2204,9 +2957,13 @@ struct PreparedFrame {
     images: Vec<PreparedImage>,
     texture_vertices: Vec<TextVertex>,
     textures: Vec<PreparedTexture>,
+    scene_vertices: Vec<TextVertex>,
+    scenes: Vec<PreparedScene>,
+    scene_draws: Vec<SceneDraw>,
     operations: Vec<PreparedOperation>,
     state: RenderState,
     saved_states: Vec<RenderState>,
+    max_texture_dimension_2d: u32,
 }
 
 impl PreparedFrame {
@@ -2240,9 +2997,13 @@ impl PreparedFrame {
             images: Vec::new(),
             texture_vertices: Vec::new(),
             textures: Vec::new(),
+            scene_vertices: Vec::new(),
+            scenes: Vec::new(),
+            scene_draws: Vec::new(),
             operations: Vec::new(),
             state: RenderState::default(),
             saved_states: Vec::new(),
+            max_texture_dimension_2d: u32::MAX,
         }
     }
 
@@ -2260,6 +3021,9 @@ impl PreparedFrame {
         self.images.clear();
         self.texture_vertices.clear();
         self.textures.clear();
+        self.scene_vertices.clear();
+        self.scenes.clear();
+        self.scene_draws.clear();
         self.operations.clear();
         self.state = RenderState::default();
         self.saved_states.clear();
@@ -2348,6 +3112,13 @@ impl PreparedFrame {
                     destination,
                 } => {
                     self.add_texture(*texture, *destination)?;
+                }
+                DisplayCommand::DrawScene {
+                    scene,
+                    camera,
+                    destination,
+                } => {
+                    self.add_scene(Arc::clone(scene), *camera, *destination)?;
                 }
             }
         }
@@ -2622,6 +3393,70 @@ impl PreparedFrame {
         Ok(())
     }
 
+    fn add_scene(
+        &mut self,
+        scene: Arc<cubex::Scene>,
+        camera: cubex::Camera,
+        destination: Rect,
+    ) -> Result<(), GpuRendererError> {
+        validate_rect(destination)?;
+        if destination.size.width() == 0.0 || destination.size.height() == 0.0 {
+            return Ok(());
+        }
+        if !camera.is_finite() {
+            return Err(GpuRendererError::NonFiniteGeometry);
+        }
+        let width = logical_to_pixel(destination.size.width(), self.scale_factor)?
+            .min(self.max_texture_dimension_2d)
+            .max(1);
+        let height = logical_to_pixel(destination.size.height(), self.scale_factor)?
+            .min(self.max_texture_dimension_2d)
+            .max(1);
+        let positions = [
+            destination.origin,
+            Point::new(destination.right(), destination.origin.y),
+            Point::new(destination.origin.x, destination.bottom()),
+            Point::new(destination.origin.x, destination.bottom()),
+            Point::new(destination.right(), destination.origin.y),
+            Point::new(destination.right(), destination.bottom()),
+        ];
+        let uvs = [
+            [0.0, 0.0],
+            [1.0, 0.0],
+            [0.0, 1.0],
+            [0.0, 1.0],
+            [1.0, 0.0],
+            [1.0, 1.0],
+        ];
+        let start = u32::try_from(self.scene_vertices.len()).unwrap_or(u32::MAX);
+        if start == u32::MAX {
+            return Err(GpuRendererError::SceneTooLarge);
+        }
+        for (position, uv) in positions.into_iter().zip(uvs) {
+            self.scene_vertices.push(TextVertex {
+                position: self.ndc(self.state.transform.transform_point(position)),
+                uv,
+            });
+        }
+        let end = start
+            .checked_add(6)
+            .ok_or(GpuRendererError::SceneTooLarge)?;
+        let index = self.scenes.len();
+        self.scenes.push(PreparedScene {
+            scene,
+            camera,
+            vertices: start..end,
+            scissor: self.scissor(),
+            target_size: (width, height),
+            target: 0,
+            globals_offset: 0,
+            draw_start: 0,
+            draw_count: 0,
+        });
+        self.operations.push(PreparedOperation::Scene(index));
+        Ok(())
+    }
+
     fn ndc(&self, point: Point) -> [f32; 2] {
         let width = u32_to_f32(self.width);
         let height = u32_to_f32(self.height);
@@ -2758,6 +3593,10 @@ fn restrict_to_damage(
                 let draw = &mut prepared.textures[*index];
                 draw.scissor = draw.scissor.intersect(damage);
             }
+            PreparedOperation::Scene(index) => {
+                let draw = &mut prepared.scenes[*index];
+                draw.scissor = draw.scissor.intersect(damage);
+            }
         }
     }
 }
@@ -2867,6 +3706,91 @@ fn create_blit_pipeline(
         },
         primitive: wgpu::PrimitiveState::default(),
         depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some("fragment"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: None,
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+fn create_scene_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("Drawen CubeX scene bind group layout"),
+        entries: &[
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: true,
+                    min_binding_size: wgpu::BufferSize::new(
+                        core::mem::size_of::<SceneGlobals>() as u64
+                    ),
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::VERTEX,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
+        ],
+    })
+}
+
+fn create_scene_pipeline(
+    device: &wgpu::Device,
+    shader: &wgpu::ShaderModule,
+    bind_group_layout: &wgpu::BindGroupLayout,
+    format: wgpu::TextureFormat,
+) -> wgpu::RenderPipeline {
+    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("Drawen CubeX scene pipeline layout"),
+        bind_group_layouts: &[Some(bind_group_layout)],
+        immediate_size: 0,
+    });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("Drawen CubeX scene pipeline"),
+        layout: Some(&pipeline_layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vertex"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            buffers: &[Some(wgpu::VertexBufferLayout {
+                array_stride: std::mem::size_of::<SceneVertex>() as u64,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3],
+            })],
+        },
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            front_face: wgpu::FrontFace::Ccw,
+            // Culling is decided in the fragment shader so double-sided
+            // materials share the same pipeline.
+            cull_mode: None,
+            ..Default::default()
+        },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: SCENE_DEPTH_FORMAT,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::Less),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        }),
         multisample: wgpu::MultisampleState::default(),
         fragment: Some(wgpu::FragmentState {
             module: shader,
@@ -3072,6 +3996,81 @@ fn vertex_buffer_capacity(needed: usize) -> usize {
     needed.max(1024).next_power_of_two()
 }
 
+/// Uploads raw bytes into a persistent buffer, growing it when needed.
+///
+/// Returns whether the buffer was reallocated, so callers can rebuild any bind
+/// group that references it.
+fn upload_bytes(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    slot: &mut Option<VertexUpload>,
+    label: &str,
+    usage: wgpu::BufferUsages,
+    bytes: &[u8],
+) -> bool {
+    let needed = bytes.len().max(4);
+    let needs_growth = slot.as_ref().is_none_or(|upload| upload.capacity < needed);
+    if needs_growth {
+        let capacity = vertex_buffer_capacity(needed);
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(label),
+            size: capacity as u64,
+            usage,
+            mapped_at_creation: false,
+        });
+        *slot = Some(VertexUpload { buffer, capacity });
+    }
+    if !bytes.is_empty() {
+        let upload = slot.as_mut().expect("buffer was just ensured");
+        queue.write_buffer(&upload.buffer, 0, bytes);
+    }
+    needs_growth
+}
+
+fn scene_globals(
+    scene: &cubex::Scene,
+    camera: cubex::Camera,
+    width: u32,
+    height: u32,
+) -> SceneGlobals {
+    let aspect = u32_to_f32(width) / u32_to_f32(height);
+    let view_projection = camera.view_projection(aspect);
+    let ambient = scene.ambient();
+    let mut lights = [[0.0; 4]; SCENE_MAX_LIGHTS * 2];
+    let mut count = 0;
+    for light in scene.lights().iter().take(SCENE_MAX_LIGHTS) {
+        let direction = light.direction();
+        let color = light.color();
+        lights[count * 2] = [direction.x, direction.y, direction.z, light.intensity()];
+        lights[count * 2 + 1] = [color.red, color.green, color.blue, 0.0];
+        count += 1;
+    }
+    SceneGlobals {
+        view_projection: mat4_columns(view_projection),
+        ambient: [ambient.red, ambient.green, ambient.blue, ambient.alpha],
+        counts: [u32_to_f32(u32::try_from(count).unwrap_or(0)), 0.0, 0.0, 0.0],
+        lights,
+    }
+}
+
+fn mat4_columns(matrix: cubex::Mat4) -> [[f32; 4]; 4] {
+    core::array::from_fn(|index| {
+        let column = matrix.col(index);
+        [column.x, column.y, column.z, column.w]
+    })
+}
+
+fn vec3_column(vector: cubex::Vec3) -> [f32; 4] {
+    [vector.x, vector.y, vector.z, 0.0]
+}
+
+fn align_up(value: u32, alignment: u32) -> u32 {
+    if alignment == 0 {
+        return value;
+    }
+    value.div_ceil(alignment) * alignment
+}
+
 fn set_scissor(pass: &mut wgpu::RenderPass<'_>, current: &mut Option<Scissor>, scissor: Scissor) {
     if *current == Some(scissor) {
         return;
@@ -3232,6 +4231,9 @@ fn u32_to_f32(value: u32) -> f32 {
 mod tests {
     use std::sync::Arc;
 
+    use cubex::{
+        Camera, Color as CubeColor, DirectionalLight, Material, Scene, Transform, Vec3, primitives,
+    };
     use drawen_core::{Affine, Color, Point, Rect, Size};
     use drawen_render::{FontdueTextShaper, PaintContext, RasterImage, TextStyle};
 
@@ -3732,6 +4734,70 @@ mod tests {
     }
 
     #[test]
+    fn records_a_scene_draw_with_destination_vertices() {
+        let mut scene = Scene::new();
+        scene.add(
+            primitives::cube(1.0),
+            Transform::IDENTITY,
+            Material::new(cubex::Color::WHITE),
+        );
+        let destination = Rect::new(
+            Point::new(10.0, 20.0),
+            Size::new(30.0, 40.0).expect("valid size"),
+        );
+        let mut list = DisplayList::new();
+        PaintContext::new(&mut list).draw_scene(
+            Arc::new(scene),
+            Camera::new(Vec3::new(0.0, 0.0, 4.0), Vec3::ZERO),
+            destination,
+        );
+        let mut frame = PreparedFrame::new(100, 100, 2.0);
+        frame
+            .record(&list, None, &mut TextBitmapCache::default())
+            .expect("valid display list");
+
+        assert_eq!(frame.scenes.len(), 1);
+        assert_eq!(frame.scene_vertices.len(), 6);
+        assert!(matches!(
+            frame.operations.last(),
+            Some(PreparedOperation::Scene(0))
+        ));
+        // The scene renders at the destination's physical size.
+        assert_eq!(frame.scenes[0].target_size, (60, 80));
+        let top_left = frame.scene_vertices[0].position;
+        assert!((top_left[0] + 0.6).abs() < 1.0e-5, "{top_left:?}");
+        assert!((top_left[1] - 0.2).abs() < 1.0e-5, "{top_left:?}");
+    }
+
+    #[test]
+    fn restricts_scene_scissors_to_the_damage_region() {
+        let destination = Rect::new(Point::ZERO, Size::new(40.0, 40.0).expect("valid size"));
+        let mut list = DisplayList::new();
+        PaintContext::new(&mut list).draw_scene(
+            Arc::new(Scene::new()),
+            Camera::default(),
+            destination,
+        );
+        let mut frame = PreparedFrame::new(100, 100, 1.0);
+        frame
+            .record(&list, None, &mut TextBitmapCache::default())
+            .expect("valid display list");
+        let damage = Scissor {
+            x: 5,
+            y: 6,
+            width: 10,
+            height: 12,
+        };
+        restrict_to_damage(
+            &mut frame,
+            &mut TextBatch::default(),
+            &mut ImageBatch::default(),
+            damage,
+        );
+        assert_eq!(frame.scenes[0].scissor, damage);
+    }
+
+    #[test]
     fn merges_text_draws_only_when_flagged_and_scissor_matches() {
         let scissor = Scissor::full(16, 16);
         let clipped = Scissor {
@@ -3861,5 +4927,221 @@ mod tests {
         assert!(raster_image_fits_device(&image, 64));
         assert!(!raster_image_fits_device(&image, 63));
         assert!(!raster_image_fits_device(&image, 31));
+    }
+
+    /// Renders one lit cube through the real scene pipeline and reads the
+    /// result back. The test skips itself when no adapter is available, so
+    /// headless CI without a GPU still passes.
+    #[test]
+    #[allow(clippy::too_many_lines, clippy::used_underscore_binding)]
+    fn headless_scene_pipeline_renders_lit_geometry() {
+        let instance = wgpu::Instance::default();
+        let Ok(adapter) =
+            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+        else {
+            return;
+        };
+        let Ok((device, queue)) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
+        else {
+            return;
+        };
+        let error_scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("test CubeX scene shader"),
+            source: wgpu::ShaderSource::Wgsl(super::SCENE_SHADER.into()),
+        });
+        let layout = super::create_scene_bind_group_layout(&device);
+        let pipeline =
+            super::create_scene_pipeline(&device, &shader, &layout, super::SCENE_TARGET_FORMAT);
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor::default());
+        let texture_layout = super::create_texture_bind_group_layout(&device);
+        let target = super::create_scene_target(&device, &sampler, &texture_layout, 64, 64);
+
+        let mut scene = Scene::new().with_background(CubeColor::from_srgb8(10, 20, 30, 255));
+        scene.clear_lights();
+        scene.add_light(DirectionalLight::new(
+            Vec3::new(0.0, 0.0, 1.0),
+            CubeColor::WHITE,
+        ));
+        scene.add(
+            primitives::cube(1.0),
+            Transform::IDENTITY,
+            Material::new(CubeColor::from_srgb8(230, 120, 40, 255)),
+        );
+        let camera = Camera::new(Vec3::new(0.0, 0.0, 4.0), Vec3::ZERO);
+        let globals = super::scene_globals(&scene, camera, 64, 64);
+        let globals_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("test scene globals"),
+            size: core::mem::size_of::<super::SceneGlobals>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        queue.write_buffer(&globals_buffer, 0, bytemuck::bytes_of(&globals));
+
+        let mesh = primitives::cube(1.0);
+        let vertices: Vec<super::SceneVertex> = mesh
+            .vertices()
+            .iter()
+            .map(|vertex| super::SceneVertex {
+                position: [vertex.position.x, vertex.position.y, vertex.position.z],
+                normal: [vertex.normal.x, vertex.normal.y, vertex.normal.z],
+            })
+            .collect();
+        let vertex_bytes = bytemuck::cast_slice(&vertices);
+        let vertex_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("test scene vertices"),
+            size: vertex_bytes.len() as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        queue.write_buffer(&vertex_buffer, 0, vertex_bytes);
+        let index_bytes = bytemuck::cast_slice(mesh.indices());
+        let index_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("test scene indices"),
+            size: index_bytes.len() as u64,
+            usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        queue.write_buffer(&index_buffer, 0, index_bytes);
+
+        let cube = &scene.instances()[0];
+        let model = cube.transform().matrix();
+        let normal = model.normal_matrix();
+        let base = cube.material().base_color();
+        let instance_data = super::SceneInstance {
+            model: super::mat4_columns(model),
+            normal_x: super::vec3_column(normal.col(0)),
+            normal_y: super::vec3_column(normal.col(1)),
+            normal_z: super::vec3_column(normal.col(2)),
+            base_color: [base.red, base.green, base.blue, base.alpha],
+            flags: [0.0, 0.0, 0.0, 0.0],
+        };
+        let instance_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("test scene instances"),
+            size: core::mem::size_of::<super::SceneInstance>() as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        queue.write_buffer(&instance_buffer, 0, bytemuck::bytes_of(&instance_data));
+
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("test scene bind group"),
+            layout: &layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer: &globals_buffer,
+                        offset: 0,
+                        size: wgpu::BufferSize::new(
+                            core::mem::size_of::<super::SceneGlobals>() as u64
+                        ),
+                    }),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: instance_buffer.as_entire_binding(),
+                },
+            ],
+        });
+
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("test scene encoder"),
+        });
+        let background = scene.background();
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("test scene pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &target.view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: f64::from(background.red),
+                            g: f64::from(background.green),
+                            b: f64::from(background.blue),
+                            a: f64::from(background.alpha),
+                        }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &target.depth_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &bind_group, &[0]);
+            pass.set_vertex_buffer(0, vertex_buffer.slice(..));
+            pass.set_index_buffer(index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+            #[allow(clippy::cast_possible_truncation)]
+            let index_count = mesh.indices().len() as u32;
+            pass.draw_indexed(0..index_count, 0, 0..1);
+        }
+        let readback = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("test scene readback"),
+            size: 64 * 64 * 4,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &target._texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &readback,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(64 * 4),
+                    rows_per_image: Some(64),
+                },
+            },
+            wgpu::Extent3d {
+                width: 64,
+                height: 64,
+                depth_or_array_layers: 1,
+            },
+        );
+        queue.submit([encoder.finish()]);
+        readback.slice(..).map_async(wgpu::MapMode::Read, |result| {
+            result.expect("scene readback maps");
+        });
+        device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .expect("device poll");
+        let data = readback
+            .slice(..)
+            .get_mapped_range()
+            .expect("scene readback is mapped");
+        let center = &data[(32 * 64 + 32) * 4..][..4];
+        let corner = &data[0..4];
+        assert!(
+            center[0] > 150,
+            "the lit cube should cover the center: {center:?}"
+        );
+        assert!(
+            (i32::from(corner[0]) - 10).abs() <= 1
+                && (i32::from(corner[1]) - 20).abs() <= 1
+                && (i32::from(corner[2]) - 30).abs() <= 1,
+            "the background should fill the corners: {corner:?}"
+        );
+        drop(data);
+        readback.unmap();
+        let error = pollster::block_on(error_scope.pop());
+        assert!(
+            error.is_none(),
+            "scene pipeline validation failed: {error:?}"
+        );
     }
 }

@@ -27,6 +27,8 @@ pub struct DisplayListStats {
     pub images: usize,
     /// Number of [`DisplayCommand::DrawTexture`] operations.
     pub textures: usize,
+    /// Number of [`DisplayCommand::DrawScene`] operations.
+    pub scenes: usize,
     /// Number of clipping regions pushed.
     pub clips: usize,
     /// Number of save/restore and transform state operations.
@@ -45,6 +47,7 @@ impl DisplayListStats {
             + self.text_runs
             + self.images
             + self.textures
+            + self.scenes
             + self.clips
             + self.state_changes
     }
@@ -182,6 +185,7 @@ impl DisplayList {
                 DisplayCommand::DrawText { .. } => stats.text_runs += 1,
                 DisplayCommand::DrawImage { .. } => stats.images += 1,
                 DisplayCommand::DrawTexture { .. } => stats.textures += 1,
+                DisplayCommand::DrawScene { .. } => stats.scenes += 1,
                 DisplayCommand::PushClip { .. } => stats.clips += 1,
                 DisplayCommand::Save
                 | DisplayCommand::Restore
@@ -263,6 +267,9 @@ fn command_bounds(command: &DisplayCommand) -> Option<Rect> {
             destination: rect, ..
         }
         | DisplayCommand::DrawTexture {
+            destination: rect, ..
+        }
+        | DisplayCommand::DrawScene {
             destination: rect, ..
         } => Some(*rect),
         DisplayCommand::StrokeRect { rect, width, .. }
@@ -386,6 +393,22 @@ pub enum DisplayCommand {
         /// Destination rectangle in logical pixels.
         destination: Rect,
     },
+    /// Draws a `CubeX` scene with a backend that understands 3D content.
+    ///
+    /// The GPU renderer rasterizes the scene with a depth-tested 3D pipeline and
+    /// composites the result into `destination`. The software renderer keeps a
+    /// deterministic fallback by rendering the same scene on the CPU.
+    ///
+    /// The scene is shared with the caller, so animating a camera or repainting
+    /// an unchanged scene never copies mesh data.
+    DrawScene {
+        /// Scene to render, shared with the caller.
+        scene: Arc<cubex::Scene>,
+        /// Camera that views the scene.
+        camera: cubex::Camera,
+        /// Destination rectangle in logical pixels.
+        destination: Rect,
+    },
 }
 
 /// Antialiasing slack added to shape bounds for damage culling.
@@ -417,9 +440,9 @@ impl DisplayCommand {
                 let margin = layout.size().height() * 0.5 + SHAPE_CULL_MARGIN;
                 (Rect::new(*origin, layout.size()), margin)
             }
-            Self::DrawImage { destination, .. } | Self::DrawTexture { destination, .. } => {
-                (*destination, SHAPE_CULL_MARGIN)
-            }
+            Self::DrawImage { destination, .. }
+            | Self::DrawTexture { destination, .. }
+            | Self::DrawScene { destination, .. } => (*destination, SHAPE_CULL_MARGIN),
             Self::Save
             | Self::Restore
             | Self::Transform { .. }

@@ -1,4 +1,9 @@
-//! A Drawen widget that presents a `CubeX` scene as a cached sRGBA image.
+//! A Drawen widget that presents a `CubeX` scene.
+//!
+//! CPU mode (the default) renders into an offscreen frame and caches the
+//! resulting sRGBA image. GPU mode records a backend-neutral
+//! `DisplayCommand::DrawScene` so a 3D-capable backend can rasterize the scene
+//! directly, while the software backend keeps the same CPU fallback.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -44,7 +49,7 @@ const MAXIMUM_PITCH: f32 = core::f32::consts::FRAC_PI_2 - 0.01;
 /// the scene data.
 pub struct CubeXView {
     renderer: Renderer,
-    scene: Scene,
+    scene: Arc<Scene>,
     camera: Camera,
     orbit: Orbit,
     image: Arc<RasterImage>,
@@ -52,6 +57,7 @@ pub struct CubeXView {
     background: Option<Color>,
     label: Option<String>,
     auto_rotate: Option<f32>,
+    gpu: bool,
     dragging: Option<PointerId>,
     drag_origin: Point,
     orbit_origin: Orbit,
@@ -74,7 +80,7 @@ impl CubeXView {
         let image = Arc::new(frame_image(renderer.frame()));
         Self {
             renderer,
-            scene,
+            scene: Arc::new(scene),
             camera,
             orbit: Orbit::from_camera(&camera),
             image,
@@ -82,6 +88,7 @@ impl CubeXView {
             background: None,
             label: None,
             auto_rotate: None,
+            gpu: false,
             dragging: None,
             drag_origin: Point::ZERO,
             orbit_origin: Orbit::from_camera(&camera),
@@ -103,7 +110,7 @@ impl CubeXView {
         self.renderer
             .resize(width, height)
             .expect("the requested CubeX resolution is allocatable");
-        self.refresh();
+        self.refresh_cpu();
         self
     }
 
@@ -140,10 +147,32 @@ impl CubeXView {
         self
     }
 
+    /// Returns this view in GPU or CPU rendering mode.
+    ///
+    /// In GPU mode the widget records a [`drawen_render::DisplayCommand::DrawScene`]
+    /// and the backend rasterizes it with a depth-tested 3D pipeline. The
+    /// software backend still renders the same scene on the CPU, so the display
+    /// list stays backend neutral. CPU mode keeps the cached [`RasterImage`] and
+    /// draws it as an ordinary image.
+    ///
+    /// GPU mode is opt-in so the default widget behavior and cached
+    /// [`Self::image`] remain unchanged.
+    #[must_use]
+    pub const fn with_gpu(mut self, enabled: bool) -> Self {
+        self.gpu = enabled;
+        self
+    }
+
+    /// Returns whether this view records scenes for a GPU backend.
+    #[must_use]
+    pub const fn is_gpu(&self) -> bool {
+        self.gpu
+    }
+
     /// Returns the scene.
     #[must_use]
-    pub const fn scene(&self) -> &Scene {
-        &self.scene
+    pub fn scene(&self) -> &Scene {
+        self.scene.as_ref()
     }
 
     /// Returns the camera.
@@ -172,7 +201,7 @@ impl CubeXView {
 
     /// Replaces the scene and re-renders the cached frame.
     pub fn set_scene(&mut self, scene: Scene) {
-        self.scene = scene;
+        self.scene = Arc::new(scene);
         self.refresh();
     }
 
@@ -191,7 +220,8 @@ impl CubeXView {
     /// runtime, because the widget owns both values and the cache must be
     /// rebuilt in the same step.
     pub fn update(&mut self, edit: impl FnOnce(&mut Scene, &mut Camera)) {
-        edit(&mut self.scene, &mut self.camera);
+        let scene = Arc::make_mut(&mut self.scene);
+        edit(scene, &mut self.camera);
         self.orbit = Orbit::from_camera(&self.camera);
         self.refresh();
     }
@@ -204,15 +234,30 @@ impl CubeXView {
     /// allocated. The previous frame and resolution are kept on failure.
     pub fn set_resolution(&mut self, width: u32, height: u32) -> Result<(), RenderError> {
         self.renderer.resize(width, height)?;
-        self.refresh();
+        self.refresh_cpu();
         Ok(())
     }
 
     /// Re-renders the cached frame from the current scene and camera.
     ///
     /// [`Self::update`], [`Self::set_scene`], [`Self::set_camera`], and
-    /// [`Self::set_resolution`] call this automatically.
+    /// [`Self::set_resolution`] call this automatically. In GPU mode this is a
+    /// no-op: the backend rasterizes the scene when it paints the display list,
+    /// and [`Self::image`] keeps the last CPU frame.
     pub fn refresh(&mut self) {
+        // GPU mode records the scene at paint time; rasterizing here would
+        // duplicate the backend's work on the UI thread.
+        if self.gpu {
+            return;
+        }
+        self.refresh_cpu();
+    }
+
+    /// Re-renders the CPU frame even in GPU mode.
+    ///
+    /// Resolution changes are rare and the cached frame must stay coherent, so
+    /// they pay one CPU render regardless of the active backend.
+    fn refresh_cpu(&mut self) {
         self.renderer.render(&self.scene, &self.camera);
         self.image = Arc::new(frame_image(self.renderer.frame()));
     }
@@ -278,7 +323,17 @@ impl Widget for CubeXView {
             .or(style.background)
             .unwrap_or_else(|| environment.theme().control_background());
         context.fill_rect(bounds, background);
-        if bounds.is_empty() || self.image.width() == 0 || self.image.height() == 0 {
+        if bounds.is_empty() {
+            return;
+        }
+        if self.gpu {
+            // The backend renders the scene at the destination's own size, so
+            // the camera aspect always matches the widget instead of a fixed
+            // cached image aspect.
+            context.draw_scene(Arc::clone(&self.scene), self.camera, bounds);
+            return;
+        }
+        if self.image.width() == 0 || self.image.height() == 0 {
             return;
         }
         let destination = fitted_rect(
@@ -489,6 +544,44 @@ mod tests {
                 .iter()
                 .any(|command| { matches!(command, DisplayCommand::DrawImage { .. }) })
         );
+    }
+
+    #[test]
+    fn gpu_mode_records_a_scene_draw() {
+        let view = CubeXView::new(scene(), camera()).with_gpu(true);
+        assert!(view.is_gpu());
+        let mut runtime = UiRuntime::new(view);
+        let mut list = DisplayList::new();
+        runtime
+            .layout(
+                Constraints::tight(Size::new(320.0, 180.0).expect("valid size"))
+                    .expect("valid constraints"),
+            )
+            .expect("CubeX view layout succeeds");
+        runtime
+            .paint(&mut PaintContext::new(&mut list))
+            .expect("CubeX view paint succeeds");
+        assert!(
+            list.commands()
+                .iter()
+                .any(|command| matches!(command, DisplayCommand::DrawScene { .. }))
+        );
+        assert!(
+            !list
+                .commands()
+                .iter()
+                .any(|command| matches!(command, DisplayCommand::DrawImage { .. }))
+        );
+    }
+
+    #[test]
+    fn gpu_mode_keeps_the_cached_frame_sized_after_resolution_change() {
+        let view = CubeXView::new(scene(), camera())
+            .with_gpu(true)
+            .with_resolution(160, 90);
+        assert_eq!(view.resolution(), (160, 90));
+        assert_eq!(view.image().width(), 160);
+        assert_eq!(view.image().height(), 90);
     }
 
     #[test]

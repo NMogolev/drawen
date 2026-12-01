@@ -236,6 +236,13 @@ impl SoftwareRenderer {
                 DisplayCommand::DrawTexture { .. } => {
                     return Err(RenderError::UnsupportedExternalTexture);
                 }
+                DisplayCommand::DrawScene {
+                    scene,
+                    camera,
+                    destination,
+                } => {
+                    Self::draw_scene(target, scene, *camera, *destination, &state, scale_factor)?;
+                }
             }
         }
 
@@ -505,6 +512,39 @@ impl SoftwareRenderer {
         }
         Ok(())
     }
+
+    /// Renders a `CubeX` scene with the deterministic CPU rasterizer, then
+    /// composites the resulting pixels through the normal image path.
+    ///
+    /// The scene is rasterized at the destination's physical pixel size so the
+    /// fallback matches the GPU backend's resolution.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    fn draw_scene(
+        target: &mut PixelBuffer,
+        scene: &cubex::Scene,
+        camera: cubex::Camera,
+        destination: Rect,
+        state: &RenderState,
+        scale_factor: f32,
+    ) -> Result<(), RenderError> {
+        validate_rect(destination)?;
+        if destination.size.width() <= 0.0 || destination.size.height() <= 0.0 {
+            return Ok(());
+        }
+        let width = (destination.size.width() * scale_factor).ceil();
+        let height = (destination.size.height() * scale_factor).ceil();
+        if !width.is_finite() || !height.is_finite() || width < 1.0 || height < 1.0 {
+            return Err(RenderError::NonFiniteGeometry);
+        }
+        let width = u32::try_from(width as u64).map_err(|_| RenderError::SceneTooLarge)?;
+        let height = u32::try_from(height as u64).map_err(|_| RenderError::SceneTooLarge)?;
+        let mut renderer =
+            cubex::Renderer::new(width, height).map_err(|_| RenderError::SceneTooLarge)?;
+        renderer.render(scene, &camera);
+        let image = RasterImage::new(width, height, renderer.frame().pixels().to_vec())
+            .map_err(|_| RenderError::SceneTooLarge)?;
+        Self::draw_image(target, &image, destination, state, scale_factor)
+    }
 }
 
 #[derive(Clone, Default)]
@@ -626,6 +666,8 @@ pub enum RenderError {
     /// The display list referenced a GPU texture that the software renderer
     /// cannot sample.
     UnsupportedExternalTexture,
+    /// A `CubeX` scene could not be allocated at the requested pixel size.
+    SceneTooLarge,
 }
 
 impl fmt::Display for RenderError {
@@ -640,6 +682,7 @@ impl fmt::Display for RenderError {
             Self::UnsupportedExternalTexture => {
                 "software renderer cannot sample GPU external textures"
             }
+            Self::SceneTooLarge => "software renderer could not allocate the 3D scene frame",
         })
     }
 }
@@ -2324,6 +2367,41 @@ mod tests {
             row[..5].iter().all(|pixel| pixel.alpha == 0)
                 && row[10..].iter().all(|pixel| pixel.alpha == 0)
         }));
+    }
+
+    #[test]
+    fn renders_a_cubex_scene_through_the_software_fallback() {
+        let mut scene =
+            cubex::Scene::new().with_background(cubex::Color::from_srgb8(10, 20, 30, 255));
+        scene.add(
+            cubex::primitives::cube(1.0),
+            cubex::Transform::IDENTITY,
+            cubex::Material::new(cubex::Color::from_srgb8(230, 120, 40, 255)).with_unlit(true),
+        );
+        let camera = cubex::Camera::new(cubex::Vec3::new(0.0, 0.0, 4.0), cubex::Vec3::ZERO);
+        let mut list = DisplayList::new();
+        PaintContext::new(&mut list).draw_scene(
+            std::sync::Arc::new(scene),
+            camera,
+            Rect::new(Point::ZERO, Size::new(24.0, 24.0).expect("valid size")),
+        );
+        let mut pixels = PixelBuffer::new(24, 24).expect("small test buffer");
+
+        SoftwareRenderer
+            .render(&list, &mut pixels)
+            .expect("valid scene display list");
+
+        let center = pixels.get(12, 12).expect("center pixel");
+        assert!(
+            center.red > 100,
+            "the cube should cover the center: {center:?}"
+        );
+        let corner = pixels.get(0, 0).expect("corner pixel");
+        assert_eq!(
+            (corner.red, corner.green, corner.blue),
+            (10, 20, 30),
+            "the scene background fills the destination"
+        );
     }
 
     #[test]

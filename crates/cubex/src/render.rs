@@ -11,7 +11,7 @@ use core::fmt;
 
 use crate::camera::Camera;
 use crate::math::{Mat4, Vec3};
-use crate::scene::{Color, DirectionalLight, Material, Scene};
+use crate::scene::{Color, Material, Scene};
 
 const INFINITY: f32 = f32::INFINITY;
 const EPSILON: f32 = 1.0e-6;
@@ -103,6 +103,9 @@ impl Frame {
 pub struct Renderer {
     frame: Frame,
     depth: Vec<f32>,
+    // Normalized directional lights, rebuilt once per frame instead of once per
+    // pixel. Reusing the vector keeps the allocation flat across frames.
+    lights: Vec<ShadingLight>,
 }
 
 impl Renderer {
@@ -115,7 +118,11 @@ impl Renderer {
     pub fn new(width: u32, height: u32) -> Result<Self, RenderError> {
         let frame = Frame::allocate(width, height)?;
         let depth = vec![INFINITY; frame.pixel_count()];
-        Ok(Self { frame, depth })
+        Ok(Self {
+            frame,
+            depth,
+            lights: Vec::new(),
+        })
     }
 
     /// Resizes the color and depth buffers.
@@ -161,6 +168,15 @@ impl Renderer {
         let aspect = width_f / height_f;
         let view = camera.view_matrix();
         let projection = camera.projection_matrix(aspect);
+        let ambient = scene.ambient();
+
+        self.lights.clear();
+        self.lights
+            .extend(scene.lights().iter().map(|light| ShadingLight {
+                direction: light.direction().normalize_or_zero(),
+                color: Vec3::new(light.color().red, light.color().green, light.color().blue),
+                intensity: light.intensity(),
+            }));
 
         for instance in scene.instances() {
             let model = instance.transform().matrix();
@@ -194,8 +210,8 @@ impl Renderer {
                         width_f,
                         height_f,
                         material,
-                        scene.ambient(),
-                        scene.lights(),
+                        ambient,
+                        &self.lights,
                         &mut self.frame.pixels,
                         &mut self.depth,
                     );
@@ -221,6 +237,14 @@ impl Renderer {
 struct ViewVertex {
     position: Vec3,
     normal: Vec3,
+}
+
+/// A directional light prepared once per frame for per-pixel shading.
+#[derive(Clone, Copy, Debug)]
+struct ShadingLight {
+    direction: Vec3,
+    color: Vec3,
+    intensity: f32,
 }
 
 #[derive(Clone, Copy)]
@@ -319,7 +343,7 @@ fn rasterize(
     height: f32,
     material: Material,
     ambient: Color,
-    lights: &[DirectionalLight],
+    lights: &[ShadingLight],
     pixels: &mut [u8],
     depth_buffer: &mut [f32],
 ) {
@@ -355,6 +379,10 @@ fn rasterize(
         return;
     }
 
+    let base = material.base_color();
+    let unlit = material.is_unlit();
+    let inverse_area = 1.0 / area;
+
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let start_x = min_x as usize;
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -376,7 +404,6 @@ fn rasterize(
             if weight0 < 0.0 || weight1 < 0.0 || weight2 < 0.0 {
                 continue;
             }
-            let inverse_area = 1.0 / area;
             let barycentric0 = weight0 * inverse_area;
             let barycentric1 = weight1 * inverse_area;
             let barycentric2 = weight2 * inverse_area;
@@ -395,18 +422,22 @@ fn rasterize(
             if denominator.abs() <= EPSILON {
                 continue;
             }
-            let inverse_denominator = 1.0 / denominator;
-            let perspective0 = barycentric0 * a.inverse_w * inverse_denominator;
-            let perspective1 = barycentric1 * b.inverse_w * inverse_denominator;
-            let perspective2 = barycentric2 * c.inverse_w * inverse_denominator;
-            let mut normal =
-                a.normal * perspective0 + b.normal * perspective1 + c.normal * perspective2;
-            normal = normal.normalize_or_zero();
-            if flip_normal {
-                normal = -normal;
-            }
-
-            let color = shade(material, normal, ambient, lights).to_srgb8();
+            let color = if unlit {
+                base
+            } else {
+                let inverse_denominator = 1.0 / denominator;
+                let perspective0 = barycentric0 * a.inverse_w * inverse_denominator;
+                let perspective1 = barycentric1 * b.inverse_w * inverse_denominator;
+                let perspective2 = barycentric2 * c.inverse_w * inverse_denominator;
+                let mut normal =
+                    a.normal * perspective0 + b.normal * perspective1 + c.normal * perspective2;
+                normal = normal.normalize_or_zero();
+                if flip_normal {
+                    normal = -normal;
+                }
+                shade(base, normal, ambient, lights)
+            };
+            let color = color.to_srgb8();
             let Some(pixel) = pixels.get_mut(index * 4..index * 4 + 4) else {
                 continue;
             };
@@ -435,18 +466,11 @@ fn edge(ax: f32, ay: f32, bx: f32, by: f32, px: f32, py: f32) -> f32 {
     (bx - ax) * (py - ay) - (by - ay) * (px - ax)
 }
 
-fn shade(material: Material, normal: Vec3, ambient: Color, lights: &[DirectionalLight]) -> Color {
-    let base = material.base_color();
-    if material.is_unlit() {
-        return base;
-    }
+fn shade(base: Color, normal: Vec3, ambient: Color, lights: &[ShadingLight]) -> Color {
     let mut illumination = Vec3::new(ambient.red, ambient.green, ambient.blue);
     for light in lights {
-        let direction = light.direction().normalize_or_zero();
-        let lambert = normal.dot(direction).max(0.0);
-        let color = light.color();
-        illumination +=
-            Vec3::new(color.red, color.green, color.blue) * (light.intensity() * lambert);
+        let lambert = normal.dot(light.direction).max(0.0);
+        illumination += light.color * (light.intensity * lambert);
     }
     Color::linear_rgba(
         base.red * illumination.x,
