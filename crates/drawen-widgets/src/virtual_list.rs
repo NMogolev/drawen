@@ -1093,6 +1093,10 @@ pub struct VirtualTable<D> {
     viewport: Size,
     visible: Vec<VisibleTableRow>,
     cache: HashMap<u64, TableVisual>,
+    /// Shaped header titles keyed by the text style they were shaped with.
+    /// Columns are fixed at construction, so the cache only rebuilds when the
+    /// resolved header style changes; painting never reshapes the titles.
+    header_cache: Option<(TextStyle, Vec<Arc<TextLayout>>)>,
     selection: SelectionModel,
     focused_column: usize,
     selection_changed: Signal<BTreeSet<usize>>,
@@ -1163,6 +1167,7 @@ impl<D: VirtualTableSource> VirtualTable<D> {
             viewport: Size::ZERO,
             visible: Vec::new(),
             cache: HashMap::new(),
+            header_cache: None,
             selection: SelectionModel::new(),
             focused_column: 0,
             selection_changed: Signal::new(),
@@ -1407,6 +1412,23 @@ impl<D: VirtualTableSource> Widget for VirtualTable<D> {
         let font = environment.font_for(&style);
         let text_style =
             TextStyle::new_with_font(font, style.foreground_or(environment.theme().foreground()));
+        let header_stale = self.header_cache.as_ref().is_none_or(|(cached, layouts)| {
+            *cached != text_style || layouts.len() != self.columns.len()
+        });
+        if header_stale {
+            let layouts = self
+                .columns
+                .iter()
+                .map(|column| {
+                    Arc::new(
+                        environment
+                            .text_shaper()
+                            .layout(&column.title, &text_style, None),
+                    )
+                })
+                .collect();
+            self.header_cache = Some((text_style.clone(), layouts));
+        }
         let first = self.first_visible();
         let last = self.last_visible();
         self.visible.clear();
@@ -1468,7 +1490,6 @@ impl<D: VirtualTableSource> Widget for VirtualTable<D> {
         let theme = environment.theme();
         let foreground = style.foreground_or(theme.foreground());
         let accent = style.accent_or(theme.accent());
-        let muted = theme.control_background();
         context.fill_rounded_rect(
             bounds,
             style.corner_radius_or(theme.corner_radius()),
@@ -1476,35 +1497,7 @@ impl<D: VirtualTableSource> Widget for VirtualTable<D> {
         );
         let width = bounds.size.width();
         let column_widths = self.column_widths(width);
-        let header = Rect::new(bounds.origin, size(width, self.header_height));
-        context.fill_rect(header, muted);
-        context.with_clip(header, |context| {
-            let header_style = TextStyle::new_with_font(environment.font_for(style), foreground);
-            let mut x = bounds.origin.x;
-            for (index, column) in self.columns.iter().enumerate() {
-                let cell = Rect::new(
-                    Point::new(x, bounds.origin.y),
-                    size(column_widths[index], self.header_height),
-                );
-                let layout = environment
-                    .text_shaper()
-                    .layout(&column.title, &header_style, None);
-                context.with_clip(cell.inset(default_insets()), |context| {
-                    context.draw_text(
-                        layout,
-                        Point::new(cell.origin.x + HORIZONTAL_PADDING, cell.origin.y + 7.0),
-                    );
-                });
-                x += column_widths[index];
-                context.fill_rect(
-                    Rect::new(
-                        Point::new(x - 1.0, bounds.origin.y),
-                        size(1.0, self.header_height),
-                    ),
-                    theme.control_background(),
-                );
-            }
-        });
+        self.paint_header(context, environment, bounds, style, &column_widths);
 
         let body = Rect::new(
             Point::new(bounds.origin.x, bounds.origin.y + self.header_height),
@@ -1688,6 +1681,64 @@ impl<D: VirtualTableSource> VirtualTable<D> {
             .iter()
             .map(|column| column.width * scale)
             .collect()
+    }
+
+    /// Paints the fixed header, reusing the titles shaped during layout.
+    fn paint_header(
+        &self,
+        context: &mut PaintContext<'_>,
+        environment: &UiEnvironment,
+        bounds: Rect,
+        style: &DssStyle,
+        column_widths: &[f32],
+    ) {
+        let theme = environment.theme();
+        let foreground = style.foreground_or(theme.foreground());
+        let header = Rect::new(bounds.origin, size(bounds.size.width(), self.header_height));
+        context.fill_rect(header, theme.control_background());
+        context.with_clip(header, |context| {
+            let header_style = TextStyle::new_with_font(environment.font_for(style), foreground);
+            // Reuse the titles shaped during layout when the paint style
+            // matches; a differing style falls back to shaping this frame.
+            let cached = self
+                .header_cache
+                .as_ref()
+                .filter(|(cached_style, layouts)| {
+                    *cached_style == header_style && layouts.len() == self.columns.len()
+                })
+                .map(|(_, layouts)| layouts);
+            let mut x = bounds.origin.x;
+            for (index, column) in self.columns.iter().enumerate() {
+                let cell = Rect::new(
+                    Point::new(x, bounds.origin.y),
+                    size(column_widths[index], self.header_height),
+                );
+                let layout = cached.map_or_else(
+                    || {
+                        Arc::new(environment.text_shaper().layout(
+                            &column.title,
+                            &header_style,
+                            None,
+                        ))
+                    },
+                    |layouts| Arc::clone(&layouts[index]),
+                );
+                context.with_clip(cell.inset(default_insets()), |context| {
+                    context.draw_text(
+                        layout,
+                        Point::new(cell.origin.x + HORIZONTAL_PADDING, cell.origin.y + 7.0),
+                    );
+                });
+                x += column_widths[index];
+                context.fill_rect(
+                    Rect::new(
+                        Point::new(x - 1.0, bounds.origin.y),
+                        size(1.0, self.header_height),
+                    ),
+                    theme.control_background(),
+                );
+            }
+        });
     }
 
     fn column_at(&self, position: Point) -> Option<usize> {
@@ -2288,5 +2339,37 @@ mod tests {
         assert!(runtime.dispatch_event(&wheel).is_handled());
         assert!((offset.get() - 56.0).abs() <= f32::EPSILON);
         assert_eq!(changes.borrow().len(), 1);
+    }
+
+    #[test]
+    fn table_header_layouts_are_reused_across_paints() {
+        let table = VirtualTable::new(Rows(100), vec![Column::new("A", 60.0)]);
+        let mut runtime = UiRuntime::new(table);
+        runtime
+            .layout(viewport(180.0, 120.0))
+            .expect("layout succeeds");
+
+        // The header paints before the body, so its title is the first text
+        // command; repainting must share the shaped layout, not reshape it.
+        let header_layout = |list: &DisplayList| {
+            list.commands()
+                .iter()
+                .find_map(|command| match command {
+                    DisplayCommand::DrawText { layout, .. } => Some(Arc::clone(layout)),
+                    _ => None,
+                })
+                .expect("header text is drawn")
+        };
+        let mut first = DisplayList::new();
+        runtime
+            .paint(&mut PaintContext::new(&mut first))
+            .expect("first paint succeeds");
+        // Drop the runtime's retained paint so the widget really repaints.
+        runtime.invalidate_paint();
+        let mut second = DisplayList::new();
+        runtime
+            .paint(&mut PaintContext::new(&mut second))
+            .expect("second paint succeeds");
+        assert!(Arc::ptr_eq(&header_layout(&first), &header_layout(&second)));
     }
 }
