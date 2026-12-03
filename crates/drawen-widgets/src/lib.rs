@@ -2,11 +2,12 @@
 //!
 //! The crate provides layout primitives (`Row`, `Column`, `Stack`, `Padding`,
 //! `SizedBox`, `Align`, `Grid`, `Wrap`, `Center`, `AspectRatio`, `Spacer`), input
-//! controls, text and media views, navigation
-//! chrome, data-driven virtual lists and tables, analytics charts (`Plot`,
-//! `Sparkline`, `BarChart`, `Histogram`), docking, and semantic status
-//! widgets. Every widget implements [`Widget`](drawen_ui::Widget) and resolves
-//! its visual values from the runtime theme or a DSS stylesheet.
+//! controls, text and media views, navigation chrome, data-driven virtual lists
+//! and tables, analytics charts (`Plot`, `Sparkline`, `BarChart`, `Histogram`),
+//! custom paint (`Canvas`/`CustomPaint`), forms (`Form`, `FormField`), floating
+//! menus (`ContextMenu`), docking, and semantic status widgets (`EmptyState`,
+//! `ErrorState`). Every widget implements [`Widget`](drawen_ui::Widget) and
+//! resolves its visual values from the runtime theme or a DSS stylesheet.
 //!
 //! Interactive widgets expose typed signals. For example, [`Button::activated`]
 //! returns a `Signal<()>` whose subscription fires after a completed click or

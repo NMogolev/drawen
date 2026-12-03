@@ -39,9 +39,9 @@ Non-negotiables:
   `presentation_changed` and implement `tick` with `UiRuntime::tick`, so a
   hidden window advances media clocks without painting. Purely visual
   animation freezes while hidden or offscreen; do not force frames for it.
-- Floating surfaces (`Tooltip`, `Popover`, `Menu`, `Modal`, `ToastHost`) use
-  the runtime's overlay layer. Do not expand them inside their parent or
-  paint them by hand above siblings.
+- Floating surfaces (`Tooltip`, `Popover`, `Menu`, `Modal`, `ToastHost`,
+  `ContextMenu`) use the runtime's overlay layer. Do not expand them inside
+  their parent or paint them by hand above siblings.
 - OS-level notifications are a capability, not a widget: store the `Notifier`
   from `WindowApplication::attach_notifier`, show `SystemNotification` values
   from the UI thread, and route clicks from `WindowEvent::Notification`.
@@ -51,6 +51,16 @@ Non-negotiables:
   then `runtime.invalidate_layout()`). Bind `Plot::view()` with `bind_layout`
   because tick labels are shaped in layout, and present crosshair values from
   `cursor_moved()` in application text, not inside the plot.
+- Layout primitives (`Grid`, `Wrap`, `Center`, `AspectRatio`, `Spacer`) are
+  plain containers, not virtualized. `Spacer::new()` only fills bounded space;
+  `Row`/`Column` have an unbounded main axis, so use `Spacer::horizontal` /
+  `Spacer::vertical` for gaps there. `Canvas` (alias `CustomPaint`) runs a
+  painter closure behind an optional child and stays hit-test transparent.
+- `Form`/`FormField` keep validation in application state: bind
+  `FormField::error()` with `bind_layout`. `EmptyState`/`ErrorState` are
+  decorative surfaces with one optional action child. `VirtualTable` reports
+  sort, resize, edit, and row-action intent through signals — the application
+  owns row order and writes committed edits back into its source.
 - Off-thread work goes through `drawen::tasks` (`TaskPool` + `UiDispatcher`).
   Workers own plain data and never capture widgets, signals, or subscriptions;
   the UI thread drains delivered values in `window_event`.

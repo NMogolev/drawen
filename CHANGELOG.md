@@ -6,6 +6,38 @@ in the headings because the version itself must stay valid semver; see
 
 ## Unreleased
 
+### Layout, painting, forms, and table widgets
+
+- Added layout primitives `Grid` (uniform columns), `Wrap` (flowed runs with
+  shared `Alignment`), `Center`, `AspectRatio` (Flutter-style width/height
+  derivation), and `Spacer` (fills bounded space, fixed gaps with
+  `horizontal`/`vertical`). They are plain containers; long data stays in
+  `VirtualList`/`VirtualTable`.
+- Added `Canvas` (alias `CustomPaint`): a painter closure
+  `Fn(&mut PaintContext, Rect, &UiEnvironment)` runs during paint behind an
+  optional child, with `with_size`/`with_width`/`with_height` overrides.
+  Canvases are transparent to pointer hit-testing.
+- Added `EmptyState` and `ErrorState`: centered glyph, bold title, muted
+  message, and one optional action child that keeps its input.
+- Added `Form` (vertical rhythm, DSS `gap` override) and `FormField` (bold
+  label, danger `*` required marker, error-or-hint line). Validation stays in
+  application state: `error()` is a `Property<Option<String>>` bound with
+  `bind_layout`; required/invalid accessibility states are reported.
+- Added `ContextMenu`: a right-click wrapper composing a `Popover` with the
+  secondary trigger and light dismissal; the first child is the target region,
+  the second the floating `Menu` content.
+- Extended `VirtualTable` into a data grid: sortable headers cycle
+  ascending/descending/unsorted (`sort_changed()` emits `Option<TableSort>`),
+  dragging a header boundary freezes widths and enables horizontal scrolling
+  (bindable `horizontal_offset()`, Shift+wheel), `TableColumn::with_pinned`
+  keeps columns fixed at the left edge, `with_editable` opens an inline cell
+  editor on double-click/Enter (Enter commits, Escape cancels, `cell_edited()`
+  emits the text for application write-back), and `with_row_actions` paints a
+  hover action strip emitting `row_action()`. The table owns no row order.
+- Everything is re-exported through the facade (`SortDirection`, `TableSort`
+  included). Recipes 21–26 in `docs/RECIPES.md` and new facts plus a table Q&A
+  in `docs/AI_GUIDE.md` document the patterns.
+
 ### Analytics widgets
 
 - Added `Plot`: an interactive XY chart with typed `PlotSeries` (sampled points

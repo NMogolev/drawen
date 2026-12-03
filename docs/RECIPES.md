@@ -1488,3 +1488,250 @@ Rules for analytics widgets:
 
 The canonical runnable example is
 [`analytics.rs`](../crates/drawen/examples/analytics.rs).
+
+## 21. Layout primitives
+
+`Spacer`, `Center`, `AspectRatio`, `Wrap`, and `Grid` compose children without
+custom layout code. They are plain containers: no virtualization, no signals,
+geometry comes from the constraints they receive.
+
+```rust
+use drawen::{AspectRatio, Center, Grid, Spacer, Wrap};
+
+// Fixed gaps inside a Row or Column, whose main axis is unbounded.
+let row = runtime.append_child(parent, drawen::Row::new())?;
+runtime.append_child(row, left)?;
+runtime.append_child(row, Spacer::horizontal(12.0))?;
+runtime.append_child(row, right)?;
+runtime.append_child(column, Spacer::vertical(12.0))?;
+
+// A filling spacer needs bounded constraints: a Stack, Center, or grid cell.
+let stack = runtime.append_child(parent, drawen::Stack::new())?;
+runtime.append_child(stack, Spacer::new())?;
+
+// Center fills bounded space and centers its child; unbounded axes shrink-wrap.
+let hero = runtime.append_child(parent, Center::new())?;
+runtime.append_child(hero, logo)?;
+
+// Width-to-height ratio, Flutter-style: bounded width derives the height.
+let thumb = runtime.append_child(parent, AspectRatio::new(16.0 / 9.0))?;
+runtime.append_child(thumb, image)?;
+
+// Wrap flows children into runs; Grid divides width into uniform columns.
+let tags = runtime.append_child(parent, Wrap::new().with_spacing(8.0).with_run_spacing(8.0))?;
+let cells = runtime.append_child(parent, Grid::new(3).with_spacing(8.0).with_run_spacing(8.0))?;
+```
+
+Rules for layout primitives:
+
+- `Spacer::new()` fills the bounded maximum and collapses to zero on unbounded
+  axes. `Row` and `Column` measure children along an unbounded main axis, so
+  use `Spacer::horizontal(width)` / `Spacer::vertical(height)` for gaps there.
+- `Grid` cells are uniform and non-virtualized — every child is laid out. Long
+  or growing collections belong in `VirtualList` or `VirtualTable`.
+- `Wrap` aligns runs with `with_alignment` and items within a run with
+  `with_cross_alignment`; both reuse the shared `Alignment` values.
+- Style targets are `spacer`, `center`, `aspect-ratio`, `wrap`, and `grid`.
+
+## 22. Custom painting with Canvas
+
+`Canvas` runs a painter closure during paint. It is the escape hatch for
+drawings the widget set does not cover — gauges, signatures, mini-maps — while
+staying inside the retained tree and the damage system.
+
+```rust
+use drawen::{Canvas, Rect};
+use drawen::render::PaintContext;
+
+let canvas = Canvas::new(|context: &mut PaintContext<'_>, bounds: Rect, environment| {
+    let theme = environment.theme();
+    context.fill_rect(bounds, theme.surface());
+    context.stroke_rect(bounds, 1.0, theme.accent());
+});
+let canvas = runtime.append_child(parent, canvas)?;
+// Optional: a child laid out above the painting.
+runtime.append_child(canvas, label)?;
+```
+
+Rules for canvases:
+
+- The painter receives the paint context, the widget bounds, and the
+  environment (theme, text shaper). It runs on the UI thread during paint;
+  never capture widgets or signals in it.
+- A bare canvas fills bounded space; with a child it shrink-wraps the child and
+  paints behind it. `with_size`, `with_width`, and `with_height` fix the extent.
+  `CustomPaint` is an alias of `Canvas` for the child-first spelling.
+- Canvases are transparent to pointer hit-testing: events fall through to
+  siblings and parents. Put interactive controls in children, not in paint.
+- State changes that alter the drawing invalidate paint
+  (`runtime.invalidate_paint_for(id)`); only geometry changes need layout.
+- The style target is `canvas`.
+
+## 23. Empty and error states
+
+`EmptyState` and `ErrorState` center a painted glyph, a bold title, and a muted
+message, with room for one optional action child below.
+
+```rust
+use drawen::{Button, EmptyState, ErrorState, Text};
+
+let empty = EmptyState::new()
+    .with_title("No results")
+    .with_message("Try a different search term.");
+let empty = runtime.append_child(parent, empty)?;
+let action = runtime.append_child(empty, Button::new())?;
+runtime.append_child(action, Text::styled("Clear filters", style))?;
+
+let error = ErrorState::new()
+    .with_title("Could not load the report")
+    .with_message("The server did not respond. Check your connection.");
+```
+
+Rules for status placeholders:
+
+- The block fills bounded space and centers itself; unbounded axes shrink-wrap.
+- The first child is the action (a button, typically) and keeps its input; the
+  glyph and texts are decorative and transparent to hit-testing.
+- `with_icon_size` and `with_icon_color` tune the glyph; the error glyph defaults
+  to the theme danger color. Style targets are `empty-state` and `error-state`.
+- Swap placeholders by rebuilding the subtree from application state; they hold
+  no state of their own.
+
+## 24. Forms with FormField
+
+`Form` stacks fields with a shared rhythm; `FormField` paints a bold label, a
+required marker, and an error-or-hint line around a single input child.
+
+```rust
+use drawen::{Form, FormField, TextField};
+
+let form = runtime.append_child(parent, Form::new().with_spacing(12.0))?;
+
+let name_field = FormField::new()
+    .with_label("Name")
+    .with_required(true)
+    .with_hint("As it appears on the invoice");
+let error = name_field.error(); // Property<Option<String>>
+let name_field = runtime.append_child(form, name_field)?;
+runtime.append_child(name_field, TextField::new())?;
+
+let _binding = runtime.bind_layout(&error, &state.name_error);
+```
+
+Rules for forms:
+
+- `error()` is a `Property<Option<String>>`: `Some(message)` replaces the hint
+  and paints in the theme danger color, `None` restores the hint. Bind it with
+  `bind_layout` — the line changes the field's height.
+- Validation stays in application state: subscribe to the input's `changed()`,
+  validate, and write the error property. The form never validates by itself.
+- `Form` fills bounded width; the field's input child receives loose width, so
+  wrap it in `SizedBox::new(None, None)` to stretch it to the field.
+- Required fields report the REQUIRED accessibility state, invalid ones INVALID;
+  the `*` marker paints next to the label in the danger color.
+- Style targets are `form` and `form-field`; DSS `gap` overrides the form spacing.
+
+## 25. Context menus
+
+`ContextMenu` wraps a target region and floats its menu content at the pointer
+on right-click. It is a `Popover` specialized to the secondary trigger with
+light dismissal.
+
+```rust
+use drawen::{ContextMenu, Menu, MenuEntry};
+
+let menu = ContextMenu::new();
+let opened = menu.opened();
+let context_menu = runtime.append_child(parent, menu)?;
+
+// First child: the target region, laid out normally.
+runtime.append_child(context_menu, list_view)?;
+
+// Second child: the floating content, measured only while open.
+let entries = Menu::new([MenuEntry::item("Rename"), MenuEntry::item("Delete")]);
+let _selected = entries.selected().subscribe(move |index| act_on(*index));
+runtime.append_child(context_menu, entries)?;
+```
+
+Rules for context menus:
+
+- A secondary press anywhere inside the target — including on interactive
+  descendants, whose events bubble up — opens the menu anchored at the pointer.
+  A primary press outside, Escape, or losing window focus closes it.
+- The wrapper only reports `opened()` and `closed()`; subscribe to the menu's
+  `selected()` for commands. `open_at(point)`, `set_open`, and `close` drive it
+  programmatically.
+- Placement flipping, focus routing, and overlay dismissal behave exactly like
+  any other floating surface; `with_placement` overrides the default placement.
+- The style target is `context-menu`. For a custom trigger keep using `Popover`
+  with `PopoverTrigger::Secondary` directly.
+
+## 26. A data table
+
+`VirtualTable` virtualizes rows over an application-owned `VirtualTableSource`
+and adds the data-grid surface: header sorting, column resize, pinned columns,
+inline editing, and row actions. The table reports intent; the application owns
+row order and writes edits back.
+
+```rust
+use drawen::{TableColumn, VirtualTable};
+
+let table = VirtualTable::new(source, vec![
+    TableColumn::new("Name", 240.0).with_pinned(true),
+    TableColumn::new("Size", 90.0).with_editable(true),
+    TableColumn::new("Modified", 160.0).with_sortable(false),
+])
+.with_row_actions(vec!["Delete".to_owned()]);
+
+let offset = table.offset(); // Property<f32>, bind_layout
+let _sort = table.sort_changed().subscribe(move |sort| {
+    reorder_rows(sort); // Option<TableSort>; None clears the sort
+    runtime.invalidate_layout();
+});
+let _edit = table.cell_edited().subscribe(move |(row, column, text)| {
+    write_cell(*row, *column, text);
+    runtime.invalidate_layout();
+});
+let _action = table.row_action().subscribe(move |(row, action)| {
+    delete_row(*row); // action indexes into with_row_actions
+    runtime.invalidate_layout();
+});
+let table = runtime.append_child(parent, table)?;
+let _binding = runtime.bind_layout(&offset, &state.scroll);
+```
+
+Interaction:
+
+- Clicking a sortable header cycles ascending, descending, unsorted and paints
+  a small indicator; `sort_changed()` emits `Option<TableSort>`. The table never
+  reorders the source itself — subscribe, reorder, invalidate layout.
+  `set_sort` restores a saved state without emitting.
+- Columns scale to the table width until the user drags a header boundary (or
+  the application calls `set_column_width`); widths then stay absolute and
+  overflow scrolls horizontally with the wheel's horizontal axis or Shift+wheel.
+  `horizontal_offset()` is a bindable property; arrow keys scroll the focused
+  column into view.
+- `with_pinned(true)` keeps a column fixed at the left edge while the rest
+  scroll beneath it, in both the header and the body.
+- Double-click or Enter on an editable cell opens an inline editor with the
+  value selected: typing replaces it, arrows and Home/End move the caret,
+  Ctrl+C/X/V and Ctrl+Z/Y work, Enter commits, Escape cancels. Clicking or
+  scrolling away commits too. `cell_edited()` emits `(row, column, text)`;
+  write it into the source and invalidate layout so the row cache refreshes.
+- `with_row_actions` paints a strip of labels at the right edge of the hovered
+  (or keyboard-focused) row; clicking one emits `row_action()` with the row and
+  the action index without disturbing selection.
+- Selection, keyboard navigation, and the pinned header work as before:
+  `selection_changed()` emits the selected row set, `activated()` emits
+  `(row, column)` on Enter on a non-editable cell.
+
+Rules for data tables:
+
+- The source is read-only to the widget: sorting, edits, and actions are
+  requests. Keep the data in application state and invalidate layout after
+  writes; the row visual cache compares cell texts and refreshes changed rows.
+- Bind `offset()` and `horizontal_offset()` with `bind_layout` — they select
+  which rows and columns are shaped and where they paint.
+- Row keys must stay stable while a row's identity is unchanged; they drive the
+  visual cache across frames.
+- The style target is `virtual-table`.

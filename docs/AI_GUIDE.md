@@ -65,7 +65,7 @@ application state -> widgets -> layout -> input -> paint -> DisplayList -> rende
 | `tooltip.attach(widget)` | `Tooltip` is a one-child container; append the anchor as its child |
 | `popover.set_content(...)` | `Popover` has exactly two children: anchor first, floating content second |
 | `menu.add_item(...)` | `Menu::new([MenuEntry::item("...")])`, placed in a `Popover` content slot |
-| Hand-built context menu | `Popover` with `PopoverTrigger::Secondary` plus a `Menu` |
+| Hand-built context menu | `ContextMenu` with a target child and a `Menu` child; right-click floats the menu at the pointer |
 | A centered modal dialog | `Modal` + `Dialog`; the runtime adds the scrim, input blocking, and focus trap |
 | `dialog.show()` that also lays out | `ModalHandle::open()`, then `runtime.invalidate_layout()`; focus after the next layout |
 | A searchable command palette | `Modal` + `CommandPalette::new([PaletteCommand::new("...")])`; `executed(index)` dismisses the modal |
@@ -80,6 +80,11 @@ application state -> widgets -> layout -> input -> paint -> DisplayList -> rende
 | An editable combobox / mention picker | `Autocomplete::new([...])` with its `popup()` appended as the single child; `selected(index)` commits, `with_caret_anchor(true)` for mentions |
 | A chat timeline with wrapped messages | `VirtualList::new(source, estimate).with_variable_heights(true)`; stable `row_key`, `VirtualListHandle::anchor_prepended(count)` when history loads above |
 | A virtualized table with columns | `VirtualTable::new(source, vec![TableColumn::new("Name", 240.0), ...])`; `TableColumn` is the facade alias for table column metadata, while `Column` stays the vertical layout container |
+| A sortable, editable data table | `VirtualTable` headers cycle sort (`sort_changed()`), dragging a boundary resizes, `TableColumn::with_pinned(true)`/`with_editable(true)` pin and edit; commits emit `cell_edited()`, `with_row_actions` emits `row_action()`. The application owns row order and writes edits back into its source |
+| Flutter-style layout helpers | `Spacer`, `Center`, `AspectRatio::new(ratio)`, `Wrap`, `Grid::new(columns)`; plain containers, not virtualized — long data belongs in `VirtualList`/`VirtualTable` |
+| `canvas.on_paint(...)` | `Canvas::new(\|context, bounds, environment\| ...)` paints behind an optional child; `CustomPaint` is the same widget, `with_size`/`with_width`/`with_height` fix the extent |
+| Hand-built empty/error placeholders | `EmptyState`/`ErrorState` with `with_title`/`with_message` and one optional action child centered below |
+| Manual label/error stacks | `Form` stacks `FormField`s; `FormField::with_label`/`with_hint`/`with_required`, `error()` is a `Property<Option<String>>` bound with `bind_layout` |
 | `plot.set_data(points)` | `Plot::new().with_series(PlotSeries::points(...))`; retained updates go through `PlotHandle::set_series` + `runtime.invalidate_layout()` |
 | `plot.view = state.window` | `runtime.bind_layout(&plot.view(), &state.window)` — tick labels are shaped in layout; `PlotView` writes are normalized |
 | Hover readout text inside a plot | `plot.cursor_moved()` emits `Option<(f64, f64)>`; present the values in your own text widget |
@@ -420,6 +425,33 @@ and PageUp/PageDown page months; arrow keys walk days and weeks across month
 boundaries. `Date::new` validates leap years and formats as `YYYY-MM-DD`. For a
 dropdown field, host the picker in a `Popover`. See
 [RECIPES.md](RECIPES.md#18-a-date-picker).
+
+### "Show a data table the user can sort and edit."
+
+`VirtualTable` virtualizes rows and reports intent; the application owns the
+data, the row order, and the write-back:
+
+```rust
+let table = VirtualTable::new(source, vec![
+    TableColumn::new("Name", 240.0),
+    TableColumn::new("Size", 90.0).with_editable(true),
+]);
+let _sort = table.sort_changed().subscribe(move |sort| {
+    reorder_rows(sort); // Option<TableSort>; None clears the sort
+    runtime.invalidate_layout();
+});
+let _edit = table.cell_edited().subscribe(move |(row, column, text)| {
+    write_cell(*row, *column, text);
+    runtime.invalidate_layout();
+});
+```
+
+Clicking a sortable header cycles ascending, descending, unsorted; dragging a
+header boundary freezes widths and enables horizontal scroll (Shift+wheel);
+`with_pinned(true)` keeps a column at the left edge. Double-click or Enter on
+an editable cell opens the inline editor (Enter commits, Escape cancels).
+`with_row_actions(vec!["Delete".into()])` adds hover actions emitting
+`row_action()`. See [RECIPES.md](RECIPES.md#26-a-data-table).
 
 ### "Plot a function and let the user pan and zoom."
 
