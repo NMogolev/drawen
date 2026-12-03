@@ -1405,3 +1405,86 @@ Rules for system notifications:
 
 The canonical runnable example is
 [`system_notifications.rs`](../crates/drawen/examples/system_notifications.rs).
+
+## 20. Plots and analytics widgets
+
+`Plot`, `Sparkline`, `BarChart`, and `Histogram` cover the analytical surface:
+XY curves, inline trends, categorical bars, and distributions. They are ordinary
+retained widgets — data is plain Rust, updates go through handles, and colors
+resolve from the theme or DSS:
+
+```rust
+use drawen::{Bar, BarChart, Histogram, Plot, PlotSeries, PlotView, Sparkline};
+
+let plot = Plot::new()
+    .with_series(PlotSeries::points(samples).with_label("samples"))
+    .with_series(PlotSeries::function(|x| x.sin()).with_label("sin"))
+    .with_view(PlotView::new(-6.0, 6.0, -1.5, 1.5))
+    .with_x_label("x");
+let view = plot.view();      // Property<PlotView>, normalized writes
+let handle = plot.handle();  // replace series on the retained widget
+let plot = runtime.append_child(parent, plot)?;
+let _binding = runtime.bind_layout(&view, &state.window);
+
+let sparkline = Sparkline::new(throughput).with_area(true);
+let bars = BarChart::new(vec![Bar::new("paint", 58.0), Bar::new("layout", 31.0)])
+    .with_values(true);
+let histogram = Histogram::new(latencies, 14).with_counts(true);
+```
+
+`Plot` interaction:
+
+- Drag pans; the wheel zooms around the pointer (Shift zooms x only, Control
+  zooms y only); arrows pan, `+`/`-` zoom, and `Home` or `0` restores the home
+  view set by `with_view` or `fit_to_data`.
+- `view()` is a normalized `Property<PlotView>`: reversed bounds swap, zero
+  spans expand, non-finite bounds fall back to the default. Bind it with
+  `bind_layout` — tick labels and sampled curves are prepared during layout.
+- `view_changed()` fires only on user interaction; `cursor_moved()` emits
+  `Option<(f64, f64)>` data coordinates as the crosshair moves, so the
+  application presents the readout in its own text.
+- Function series re-sample once per pixel column over the visible window;
+  large point series decimate to the minimum and maximum per pixel column so
+  spikes survive. Non-finite values break the line instead of poisoning it.
+
+Updating retained widgets follows the `VirtualListHandle` pattern — write
+through the cloneable UI-thread handle, then wake layout once per batch:
+
+```rust
+handle.set_series(vec![PlotSeries::points(new_samples)]);
+runtime.invalidate_layout();
+```
+
+`SparklineHandle::set_values`, `BarChartHandle::set_bars`, and
+`HistogramHandle::set_values` (re-bins) / `set_bins` (pre-aggregated) work the
+same way.
+
+Selections on `BarChart` and `Histogram` are `Property<Option<usize>>`:
+
+```rust
+let category = bars.selected();
+let bars = runtime.append_child(parent, bars)?;
+let _binding = runtime.bind(&category, &state.category);
+```
+
+Clicking a bar selects it, arrows move the selection, `Home`/`End` jump to the
+ends, and `changed()` fires on user picks only. A selection beyond the new data
+count resolves to `None` on the next layout.
+
+Rules for analytics widgets:
+
+- Never shape text in paint or event handlers: the widgets prepare tick and
+  category labels in layout, so anything that changes them must wake layout
+  (`bind_layout`, `invalidate_layout`), not just paint.
+- The crosshair readout is application text. Subscribe to `cursor_moved`,
+  store the coordinates in state, and invalidate the readout's paint region;
+  the plot itself paints no numeric hover text.
+- Handles are UI-thread shares, not thread channels. Workers deliver plain
+  sample vectors through `drawen::tasks`; the UI thread writes the handle.
+- Streaming data is the application's clock (`tick` or task deliveries), never
+  a widget timer. Batch the writes and invalidate layout once.
+- Style targets are `plot`, `sparkline`, `bar-chart`, and `histogram`; curve
+  colors default to the theme accent plus a fixed distinguishable palette.
+
+The canonical runnable example is
+[`analytics.rs`](../crates/drawen/examples/analytics.rs).

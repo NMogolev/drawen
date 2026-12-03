@@ -46,6 +46,11 @@ Non-negotiables:
   from `WindowApplication::attach_notifier`, show `SystemNotification` values
   from the UI thread, and route clicks from `WindowEvent::Notification`.
   `ToastHost` stays the in-window channel.
+- Analytics widgets (`Plot`, `Sparkline`, `BarChart`, `Histogram`) own plain
+  data updated through cloneable UI-thread handles (`PlotHandle::set_series`,
+  then `runtime.invalidate_layout()`). Bind `Plot::view()` with `bind_layout`
+  because tick labels are shaped in layout, and present crosshair values from
+  `cursor_moved()` in application text, not inside the plot.
 - Off-thread work goes through `drawen::tasks` (`TaskPool` + `UiDispatcher`).
   Workers own plain data and never capture widgets, signals, or subscriptions;
   the UI thread drains delivered values in `window_event`.
@@ -60,6 +65,7 @@ Canonical files:
 - `crates/drawen/examples/minimal_window.rs`
 - `crates/drawen/examples/stateful_app.rs`
 - `crates/drawen/examples/bound_app.rs`
+- `crates/drawen/examples/analytics.rs`
 - `crates/drawen/examples/cubex_showcase.rs`
 - `docs/RECIPES.md`
 - `docs/MEDIA.md`

@@ -2,7 +2,8 @@
 //!
 //! The crate provides layout primitives (`Row`, `Column`, `Stack`, `Padding`,
 //! `SizedBox`, `Align`), input controls, text and media views, navigation
-//! chrome, data-driven virtual lists and tables, docking, and semantic status
+//! chrome, data-driven virtual lists and tables, analytics charts (`Plot`,
+//! `Sparkline`, `BarChart`, `Histogram`), docking, and semantic status
 //! widgets. Every widget implements [`Widget`](drawen_ui::Widget) and resolves
 //! its visual values from the runtime theme or a DSS stylesheet.
 //!

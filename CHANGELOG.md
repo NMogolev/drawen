@@ -6,6 +6,33 @@ in the headings because the version itself must stay valid semver; see
 
 ## Unreleased
 
+### Analytics widgets
+
+- Added `Plot`: an interactive XY chart with typed `PlotSeries` (sampled points
+  or live functions), nice 1/2/5 tick axes with a budgeted label cache, grid,
+  drag-pan, pointer-anchored wheel zoom (Shift zooms x only, Control y only),
+  keyboard pan/zoom/reset, and a crosshair that emits `cursor_moved()` data
+  coordinates for an application-owned readout. The visible window is a
+  normalized `Property<PlotView>` bound with `bind_layout`; `view_changed()`
+  fires on user interaction only. Large point series decimate to the minimum
+  and maximum per pixel column, function series re-sample per pixel column,
+  and non-finite values break the line. Curves paint as rotated rounded rects
+  (the spinner's backend-neutral technique); no new render primitives.
+- Added `Sparkline` (compact inline trend with optional area fill and endpoint
+  dot), `BarChart` (categorical bars with a value axis, negative values below
+  zero, overlapping-label decimation, single selection), and `Histogram`
+  (equal-width bins from raw values or pre-aggregated `HistogramBin`s, count
+  axis, single selection). Selections are `Property<Option<usize>>` bindings;
+  a selection beyond the data count resolves to `None` at layout.
+- Retained data updates follow the `VirtualListHandle` pattern: cloneable
+  UI-thread `PlotHandle`, `SparklineHandle`, `BarChartHandle`, and
+  `HistogramHandle` share the widget's data behind a revision counter; write,
+  then `runtime.invalidate_layout()` once per batch.
+- All four widgets are re-exported through the facade. New canonical example
+  `analytics.rs` (slider-driven model curve, bound selections, crosshair
+  readout) and recipe 20 in `docs/RECIPES.md`; `docs/AI_GUIDE.md` documents the
+  patterns.
+
 ### System notifications
 
 - Added OS-level system notifications following the clipboard capability

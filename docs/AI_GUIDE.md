@@ -80,6 +80,11 @@ application state -> widgets -> layout -> input -> paint -> DisplayList -> rende
 | An editable combobox / mention picker | `Autocomplete::new([...])` with its `popup()` appended as the single child; `selected(index)` commits, `with_caret_anchor(true)` for mentions |
 | A chat timeline with wrapped messages | `VirtualList::new(source, estimate).with_variable_heights(true)`; stable `row_key`, `VirtualListHandle::anchor_prepended(count)` when history loads above |
 | A virtualized table with columns | `VirtualTable::new(source, vec![TableColumn::new("Name", 240.0), ...])`; `TableColumn` is the facade alias for table column metadata, while `Column` stays the vertical layout container |
+| `plot.set_data(points)` | `Plot::new().with_series(PlotSeries::points(...))`; retained updates go through `PlotHandle::set_series` + `runtime.invalidate_layout()` |
+| `plot.view = state.window` | `runtime.bind_layout(&plot.view(), &state.window)` — tick labels are shaped in layout; `PlotView` writes are normalized |
+| Hover readout text inside a plot | `plot.cursor_moved()` emits `Option<(f64, f64)>`; present the values in your own text widget |
+| An inline trend line | `Sparkline::new(values).with_area(true)`; no axes or interaction, `SparklineHandle::set_values` replaces samples |
+| A bar chart or histogram | `BarChart::new(vec![Bar::new("label", value)])`, `Histogram::new(values, bins)`; `selected()` is `Property<Option<usize>>`, `changed()` fires on user picks only |
 
 ## Q&A
 
@@ -416,6 +421,26 @@ boundaries. `Date::new` validates leap years and formats as `YYYY-MM-DD`. For a
 dropdown field, host the picker in a `Popover`. See
 [RECIPES.md](RECIPES.md#18-a-date-picker).
 
+### "Plot a function and let the user pan and zoom."
+
+```rust
+let plot = Plot::new()
+    .with_series(PlotSeries::function(|x| x.sin()).with_label("sin"))
+    .with_view(PlotView::new(-6.0, 6.0, -1.5, 1.5));
+let view = plot.view();      // Property<PlotView>, normalized writes
+let handle = plot.handle();  // replace series on the retained widget
+let plot = runtime.append_child(parent, plot)?;
+let _binding = runtime.bind_layout(&view, &state.window);
+```
+
+Drag pans, the wheel zooms around the pointer (Shift x only, Control y only),
+arrows pan, `+`/`-` zoom, and `Home` resets. `view_changed()` fires on user
+interaction only; `cursor_moved()` emits data coordinates for your own readout
+text. After `handle.set_series(...)`, call `runtime.invalidate_layout()`. For
+compact trends use `Sparkline`, for categories `BarChart`, for distributions
+`Histogram` — their `selected()` is a `Property<Option<usize>>`. See
+[RECIPES.md](RECIPES.md#20-plots-and-analytics-widgets).
+
 ### "Copy from my native window never reaches the OS clipboard."
 
 The runtime starts with an in-memory clipboard. The winit adapter delivers an
@@ -525,6 +550,8 @@ Copy the event loop and media policy from:
   worker pool, progress, and UI delivery.
 - [`system_notifications.rs`](../crates/drawen/examples/system_notifications.rs)
   — OS-level notifications, correlation ids, and click routing.
+- [`analytics.rs`](../crates/drawen/examples/analytics.rs) — plots, sparklines,
+  bar charts, histograms, handles, and a crosshair readout.
 - [`RECIPES.md`](RECIPES.md) — the canonical application patterns.
 - [`MEDIA.md`](MEDIA.md) — sessions, clocks, backends, lifecycle policy.
 - [`THREADING.md`](THREADING.md) — task pools, cancellation, and the UI bridge.
