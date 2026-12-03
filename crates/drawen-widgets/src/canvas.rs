@@ -5,6 +5,9 @@ use drawen_ui::{
     UiEnvironment, Widget,
 };
 
+/// The callback a [`Canvas`] records graphics through.
+type Painter = Box<dyn Fn(&mut PaintContext<'_>, Rect, &UiEnvironment)>;
+
 /// A surface that records arbitrary graphics through a painter callback.
 ///
 /// The painter receives the live [`PaintContext`], the widget's absolute `bounds`,
@@ -23,7 +26,7 @@ use drawen_ui::{
 /// input, so interactive children and ancestors keep receiving events. Compose it
 /// with an input-handling widget when a custom surface must be interactive.
 pub struct Canvas {
-    painter: Box<dyn Fn(&mut PaintContext<'_>, Rect, &UiEnvironment)>,
+    painter: Painter,
     width: Option<f32>,
     height: Option<f32>,
     label: Option<String>,
@@ -94,29 +97,29 @@ impl Widget for Canvas {
     ) -> LayoutResult {
         let max = constraints.max();
         let mut children = Vec::with_capacity(context.child_count());
-        let mut content = Size::ZERO;
+        let mut child_extent = Size::ZERO;
         for index in 0..context.child_count() {
             let (id, layout) = context
                 .layout_child(index, Constraints::loose(max))
                 .expect("runtime child index is valid");
             let child_size = layout.size();
-            content = size(
-                content.width().max(child_size.width()),
-                content.height().max(child_size.height()),
+            child_extent = size(
+                child_extent.width().max(child_size.width()),
+                child_extent.height().max(child_size.height()),
             );
             children.push(ChildLayout::new(id, Point::ZERO));
         }
         let has_child = !children.is_empty();
         let width = self.width.unwrap_or_else(|| {
             if has_child {
-                content.width()
+                child_extent.width()
             } else {
                 bounded(max.width())
             }
         });
         let height = self.height.unwrap_or_else(|| {
             if has_child {
-                content.height()
+                child_extent.height()
             } else {
                 bounded(max.height())
             }

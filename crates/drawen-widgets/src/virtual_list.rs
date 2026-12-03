@@ -1841,7 +1841,7 @@ impl<D: VirtualTableSource> VirtualTable<D> {
                 self.focused_column = self.focused_column.saturating_sub(1);
                 let old = self.h_offset.get();
                 self.ensure_column_visible(self.focused_column);
-                if self.h_offset.get() != old {
+                if (self.h_offset.get() - old).abs() > f32::EPSILON {
                     context.request_layout();
                 }
                 context.request_redraw();
@@ -1852,7 +1852,7 @@ impl<D: VirtualTableSource> VirtualTable<D> {
                     (self.focused_column + 1).min(self.columns.len().saturating_sub(1));
                 let old = self.h_offset.get();
                 self.ensure_column_visible(self.focused_column);
-                if self.h_offset.get() != old {
+                if (self.h_offset.get() - old).abs() > f32::EPSILON {
                     context.request_layout();
                 }
                 context.request_redraw();
@@ -1901,6 +1901,166 @@ impl<D: VirtualTableSource> VirtualTable<D> {
             }
             _ => EventStatus::Ignored,
         }
+    }
+
+    /// Reshapes the rows intersecting the viewport, reusing cached visuals
+    /// keyed by row key, and evicts cached rows that scrolled out of view.
+    fn refresh_visible(&mut self, environment: &UiEnvironment, text_style: &TextStyle) {
+        let first = self.first_visible();
+        let last = self.last_visible();
+        self.visible.clear();
+        for row in first..last {
+            let key = self.data.row_key(row);
+            let texts: Vec<String> = (0..self.columns.len())
+                .map(|column| self.data.cell_text(row, column))
+                .collect();
+            let layouts = {
+                let cached = self
+                    .cache
+                    .get(&key)
+                    .filter(|visual| visual.texts == texts)
+                    .map(|visual| visual.layouts.clone());
+                if let Some(layouts) = cached {
+                    layouts
+                } else {
+                    let layouts: Vec<Arc<TextLayout>> = texts
+                        .iter()
+                        .map(|text| {
+                            Arc::new(environment.text_shaper().layout(text, text_style, None))
+                        })
+                        .collect();
+                    self.cache.insert(
+                        key,
+                        TableVisual {
+                            texts,
+                            layouts: layouts.clone(),
+                        },
+                    );
+                    layouts
+                }
+            };
+            self.visible.push(VisibleTableRow {
+                index: row,
+                key,
+                layouts,
+                y: index_offset(row, self.row_height) - self.offset.get(),
+            });
+        }
+        if self.cache.len() > CACHE_LIMIT {
+            let visible: BTreeSet<u64> = self.visible.iter().map(|row| row.key).collect();
+            self.cache.retain(|key, _| visible.contains(key));
+        }
+    }
+
+    /// Handles input while an inline cell edit is active.
+    ///
+    /// Returns `Some` when the event is consumed. `None` falls through to the
+    /// normal table handling; clicks outside the edit cell and wheel scrolls
+    /// commit the edit first.
+    fn handle_edit_input(
+        &mut self,
+        context: &mut EventContext<'_>,
+        event: &InputEvent,
+    ) -> Option<EventStatus> {
+        self.edit.as_ref()?;
+        match event {
+            InputEvent::TextInput(text) => {
+                self.apply_cell_edit(context, |editor| {
+                    editor.insert(text);
+                });
+                Some(EventStatus::Handled)
+            }
+            InputEvent::KeyDown(key) => Some(self.handle_edit_key(context, key)),
+            InputEvent::PointerDown(pointer) if pointer.button == Some(PointerButton::Primary) => {
+                if self.edit_cell_contains(pointer.position) {
+                    self.place_edit_caret(pointer);
+                    context.request_redraw();
+                    return Some(EventStatus::Handled);
+                }
+                self.commit_edit();
+                context.request_layout();
+                None
+            }
+            InputEvent::Wheel(_) => {
+                self.commit_edit();
+                context.request_layout();
+                None
+            }
+            _ => None,
+        }
+    }
+
+    /// Handles a primary-button press: header sorting and resizing, row
+    /// actions, selection, and double-click cell editing.
+    fn handle_pointer_down(
+        &mut self,
+        context: &mut EventContext<'_>,
+        pointer: &drawen_core::PointerEvent,
+    ) -> EventStatus {
+        if pointer.button != Some(PointerButton::Primary) {
+            return EventStatus::Ignored;
+        }
+        if pointer.position.y >= 0.0 && pointer.position.y < self.header_height {
+            if let Some(column) = self.resize_grip_at(pointer.position.x) {
+                let widths = self.column_widths(self.viewport.width());
+                self.freeze_widths();
+                self.resizing = Some(ResizeState {
+                    column,
+                    start_x: pointer.position.x,
+                    start_width: widths[column],
+                });
+                context.capture_pointer(pointer.pointer_id);
+                context.request_redraw();
+                return EventStatus::Handled;
+            }
+            let Some(column) = self.column_at(pointer.position) else {
+                return EventStatus::Ignored;
+            };
+            if !self.columns[column].sortable() {
+                return EventStatus::Ignored;
+            }
+            self.cycle_sort(column);
+            context.request_redraw();
+            return EventStatus::Handled;
+        }
+        let Some(row) = self.row_at(pointer.position) else {
+            return EventStatus::Ignored;
+        };
+        if let Some(action) = self.row_action_at(pointer.position) {
+            self.row_action.emit(&(row, action));
+            context.request_redraw();
+            return EventStatus::Handled;
+        }
+        context.request_focus();
+        context.capture_pointer(pointer.pointer_id);
+        if let Some(column) = self.column_at(pointer.position) {
+            self.focused_column = column;
+        }
+        let changed = if pointer.modifiers.contains(Modifiers::CONTROL) {
+            self.selection.toggle(row)
+        } else {
+            self.selection
+                .focus(row, pointer.modifiers.contains(Modifiers::SHIFT))
+        };
+        if changed {
+            self.announce_selection();
+        }
+        let now = Instant::now();
+        let double_click = self.last_click.is_some_and(|(time, last)| {
+            now.duration_since(time) <= DOUBLE_CLICK_INTERVAL
+                && (last.x - pointer.position.x).abs() <= 4.0
+                && (last.y - pointer.position.y).abs() <= 4.0
+        });
+        self.last_click = Some((now, pointer.position));
+        if double_click
+            && let Some(column) = self.column_at(pointer.position)
+            && self.columns[column].editable()
+        {
+            self.begin_edit(row, column);
+            context.request_layout();
+        }
+        context.request_redraw();
+        EventStatus::Handled
     }
 }
 
@@ -2000,50 +2160,7 @@ impl<D: VirtualTableSource> Widget for VirtualTable<D> {
                 edit.scroll_x = edit.scroll_x.clamp(0.0, max_scroll);
             }
         }
-        let first = self.first_visible();
-        let last = self.last_visible();
-        self.visible.clear();
-        for row in first..last {
-            let key = self.data.row_key(row);
-            let texts: Vec<String> = (0..self.columns.len())
-                .map(|column| self.data.cell_text(row, column))
-                .collect();
-            let layouts = {
-                let cached = self
-                    .cache
-                    .get(&key)
-                    .filter(|visual| visual.texts == texts)
-                    .map(|visual| visual.layouts.clone());
-                if let Some(layouts) = cached {
-                    layouts
-                } else {
-                    let layouts: Vec<Arc<TextLayout>> = texts
-                        .iter()
-                        .map(|text| {
-                            Arc::new(environment.text_shaper().layout(text, &text_style, None))
-                        })
-                        .collect();
-                    self.cache.insert(
-                        key,
-                        TableVisual {
-                            texts,
-                            layouts: layouts.clone(),
-                        },
-                    );
-                    layouts
-                }
-            };
-            self.visible.push(VisibleTableRow {
-                index: row,
-                key,
-                layouts,
-                y: index_offset(row, self.row_height) - self.offset.get(),
-            });
-        }
-        if self.cache.len() > CACHE_LIMIT {
-            let visible: BTreeSet<u64> = self.visible.iter().map(|row| row.key).collect();
-            self.cache.retain(|key, _| visible.contains(key));
-        }
+        self.refresh_visible(environment, &text_style);
         LayoutResult::new(self.viewport)
     }
 
@@ -2137,14 +2254,14 @@ impl<D: VirtualTableSource> Widget for VirtualTable<D> {
                         }
                     }
                 }
-                if let Some(edit) = &self.edit {
-                    if edit.row == row.index {
-                        let cell = Rect::new(
-                            Point::new(body.origin.x + origins[edit.column], row_bounds.origin.y),
-                            size(column_widths[edit.column], self.row_height),
-                        );
-                        self.paint_edit_cell(context, environment, style, &cell);
-                    }
+                if let Some(edit) = &self.edit
+                    && edit.row == row.index
+                {
+                    let cell = Rect::new(
+                        Point::new(body.origin.x + origins[edit.column], row_bounds.origin.y),
+                        size(column_widths[edit.column], self.row_height),
+                    );
+                    self.paint_edit_cell(context, environment, style, &cell);
                 }
                 if !self.row_actions.is_empty()
                     && (self.hovered_row == Some(row.index)
@@ -2160,101 +2277,11 @@ impl<D: VirtualTableSource> Widget for VirtualTable<D> {
         if context.phase() != EventPhase::Target {
             return EventStatus::Ignored;
         }
-        if self.edit.is_some() {
-            match event {
-                InputEvent::TextInput(text) => {
-                    self.apply_cell_edit(context, |editor| {
-                        editor.insert(text);
-                    });
-                    return EventStatus::Handled;
-                }
-                InputEvent::KeyDown(key) => return self.handle_edit_key(context, key),
-                InputEvent::PointerDown(pointer)
-                    if pointer.button == Some(PointerButton::Primary) =>
-                {
-                    if self.edit_cell_contains(pointer.position) {
-                        self.place_edit_caret(pointer);
-                        context.request_redraw();
-                        return EventStatus::Handled;
-                    }
-                    self.commit_edit();
-                    context.request_layout();
-                }
-                InputEvent::Wheel(_) => {
-                    self.commit_edit();
-                    context.request_layout();
-                }
-                _ => {}
-            }
+        if let Some(status) = self.handle_edit_input(context, event) {
+            return status;
         }
         match event {
-            InputEvent::PointerDown(pointer) => {
-                if pointer.button != Some(PointerButton::Primary) {
-                    return EventStatus::Ignored;
-                }
-                if pointer.position.y >= 0.0 && pointer.position.y < self.header_height {
-                    if let Some(column) = self.resize_grip_at(pointer.position.x) {
-                        let widths = self.column_widths(self.viewport.width());
-                        self.freeze_widths();
-                        self.resizing = Some(ResizeState {
-                            column,
-                            start_x: pointer.position.x,
-                            start_width: widths[column],
-                        });
-                        context.capture_pointer(pointer.pointer_id);
-                        context.request_redraw();
-                        return EventStatus::Handled;
-                    }
-                    let Some(column) = self.column_at(pointer.position) else {
-                        return EventStatus::Ignored;
-                    };
-                    if !self.columns[column].sortable() {
-                        return EventStatus::Ignored;
-                    }
-                    self.cycle_sort(column);
-                    context.request_redraw();
-                    return EventStatus::Handled;
-                }
-                let Some(row) = self.row_at(pointer.position) else {
-                    return EventStatus::Ignored;
-                };
-                if let Some(action) = self.row_action_at(pointer.position) {
-                    self.row_action.emit(&(row, action));
-                    context.request_redraw();
-                    return EventStatus::Handled;
-                }
-                context.request_focus();
-                context.capture_pointer(pointer.pointer_id);
-                if let Some(column) = self.column_at(pointer.position) {
-                    self.focused_column = column;
-                }
-                let changed = if pointer.modifiers.contains(Modifiers::CONTROL) {
-                    self.selection.toggle(row)
-                } else {
-                    self.selection
-                        .focus(row, pointer.modifiers.contains(Modifiers::SHIFT))
-                };
-                if changed {
-                    self.announce_selection();
-                }
-                let now = Instant::now();
-                let double_click = self.last_click.is_some_and(|(time, last)| {
-                    now.duration_since(time) <= DOUBLE_CLICK_INTERVAL
-                        && (last.x - pointer.position.x).abs() <= 4.0
-                        && (last.y - pointer.position.y).abs() <= 4.0
-                });
-                self.last_click = Some((now, pointer.position));
-                if double_click {
-                    if let Some(column) = self.column_at(pointer.position) {
-                        if self.columns[column].editable() {
-                            self.begin_edit(row, column);
-                            context.request_layout();
-                        }
-                    }
-                }
-                context.request_redraw();
-                EventStatus::Handled
-            }
+            InputEvent::PointerDown(pointer) => self.handle_pointer_down(context, pointer),
             InputEvent::PointerMove(pointer) => {
                 let Some((column, start_x, start_width)) = self
                     .resizing
@@ -2463,8 +2490,8 @@ impl<D: VirtualTableSource> VirtualTable<D> {
         };
         context.with_clip(header, |context| {
             context.with_clip(scroll_region, |context| {
-                for index in 0..self.columns.len() {
-                    if !self.columns[index].pinned() {
+                for (index, column) in self.columns.iter().enumerate() {
+                    if !column.pinned() {
                         paint_cell(context, index);
                     }
                 }
@@ -2808,17 +2835,17 @@ impl<D: VirtualTableSource> VirtualTable<D> {
                 self.apply_cell_edit(context, TextEditor::select_all);
             }
             Key::Character(character) if command && character.eq_ignore_ascii_case("c") => {
-                if let Some(edit) = &self.edit {
-                    if let Some(selection) = edit.editor.selected_text() {
-                        context.write_clipboard(selection);
-                    }
+                if let Some(edit) = &self.edit
+                    && let Some(selection) = edit.editor.selected_text()
+                {
+                    context.write_clipboard(selection);
                 }
             }
             Key::Character(character) if command && character.eq_ignore_ascii_case("x") => {
-                if let Some(edit) = &self.edit {
-                    if let Some(selection) = edit.editor.selected_text() {
-                        context.write_clipboard(selection);
-                    }
+                if let Some(edit) = &self.edit
+                    && let Some(selection) = edit.editor.selected_text()
+                {
+                    context.write_clipboard(selection);
                 }
                 self.apply_cell_edit(context, |editor| {
                     editor.delete_selection();
@@ -3299,7 +3326,11 @@ mod tests {
             .commands()
             .iter()
             .filter_map(|command| match command {
-                DisplayCommand::DrawText { origin, .. } if origin.y == 7.0 => Some(origin.x),
+                DisplayCommand::DrawText { origin, .. }
+                    if (origin.y - 7.0).abs() <= f32::EPSILON =>
+                {
+                    Some(origin.x)
+                }
                 _ => None,
             })
             .collect();
@@ -3459,12 +3490,10 @@ mod tests {
         )
     }
 
-    fn observe_edits(
-        table: &VirtualTable<Rows>,
-    ) -> (
-        Rc<RefCell<Vec<(usize, usize, String)>>>,
-        drawen_ui::Subscription,
-    ) {
+    /// Committed cell edits recorded by [`observe_edits`]: (row, column, text).
+    type ObservedEdits = Rc<RefCell<Vec<(usize, usize, String)>>>;
+
+    fn observe_edits(table: &VirtualTable<Rows>) -> (ObservedEdits, drawen_ui::Subscription) {
         let observed = Rc::new(RefCell::new(Vec::new()));
         let subscription = table.cell_edited().subscribe({
             let observed = Rc::clone(&observed);
@@ -3588,7 +3617,8 @@ mod tests {
             list.commands()
                 .iter()
                 .filter(|command| {
-                    matches!(command, DisplayCommand::FillRect { rect, .. } if rect.size.width() == 1.0)
+                    matches!(command, DisplayCommand::FillRect { rect, .. }
+                        if (rect.size.width() - 1.0).abs() <= f32::EPSILON)
                 })
                 .count()
         };

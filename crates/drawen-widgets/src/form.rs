@@ -213,39 +213,17 @@ impl FormField {
             .filter(|hint| !hint.is_empty())
             .map(|hint| (hint.clone(), false))
     }
-}
 
-impl Default for FormField {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Widget for FormField {
-    fn style_target(&self) -> StyleTarget {
-        StyleTarget::new("form-field")
-    }
-
-    fn layout(
+    /// Shapes the label, required marker, and supporting message.
+    fn layout_texts(
         &mut self,
-        context: &mut LayoutContext<'_>,
-        constraints: Constraints,
-    ) -> LayoutResult {
-        let style = context.style();
-        let environment = context.environment();
+        environment: &UiEnvironment,
+        style: &DssStyle,
+        wrap_width: Option<f32>,
+    ) {
         let theme = environment.theme();
-        let padding = style.padding_or(self.padding);
-        let gap = style.spacing_or(self.gap).max(0.0);
-        let max = constraints.max();
-        let inner_width = if max.width().is_finite() {
-            (max.width() - padding.horizontal()).max(0.0)
-        } else {
-            f32::INFINITY
-        };
-        let wrap_width = max.width().is_finite().then_some(inner_width);
-        let base_font = environment.font_for(&style);
+        let base_font = environment.font_for(style);
         let foreground = style.foreground_or(theme.foreground());
-
         self.label_layout = self
             .label
             .as_deref()
@@ -279,6 +257,37 @@ impl Widget for FormField {
                 wrap_width,
             )
         });
+    }
+}
+
+impl Default for FormField {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Widget for FormField {
+    fn style_target(&self) -> StyleTarget {
+        StyleTarget::new("form-field")
+    }
+
+    fn layout(
+        &mut self,
+        context: &mut LayoutContext<'_>,
+        constraints: Constraints,
+    ) -> LayoutResult {
+        let style = context.style();
+        let environment = context.environment();
+        let padding = style.padding_or(self.padding);
+        let gap = style.spacing_or(self.gap).max(0.0);
+        let max = constraints.max();
+        let inner_width = if max.width().is_finite() {
+            (max.width() - padding.horizontal()).max(0.0)
+        } else {
+            f32::INFINITY
+        };
+        let wrap_width = max.width().is_finite().then_some(inner_width);
+        self.layout_texts(environment, &style, wrap_width);
 
         let mut child_id = None;
         let child_size = if context.child_count() >= 1 {

@@ -116,14 +116,14 @@ impl StatusContent {
         let action_size = action.map(|(_, size)| size);
 
         let content_width = icon_height
-            .max(title_size.map_or(0.0, |size| size.width()))
-            .max(message_size.map_or(0.0, |size| size.width()))
-            .max(action_size.map_or(0.0, |size| size.width()));
+            .max(title_size.map_or(0.0, Size::width))
+            .max(message_size.map_or(0.0, Size::width))
+            .max(action_size.map_or(0.0, Size::width));
         let heights = [
             (icon_height > 0.0).then_some(icon_height),
-            title_size.map(|size| size.height()),
-            message_size.map(|size| size.height()),
-            action_size.map(|size| size.height()),
+            title_size.map(Size::height),
+            message_size.map(Size::height),
+            action_size.map(Size::height),
         ];
         let present: Vec<f32> = heights.into_iter().flatten().collect();
         let content_height =
