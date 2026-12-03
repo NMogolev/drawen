@@ -53,6 +53,7 @@ mod padding;
 mod paleo_session;
 #[cfg(feature = "media")]
 mod player;
+mod plot;
 mod popover;
 mod progress_bar;
 mod radio_button;
@@ -128,6 +129,7 @@ pub use player::{
     AudioControls, AudioPlayerLayout, PlayerBehavior, PlayerTheme, PlayerTimeDisplay, RepeatMode,
     VideoControls,
 };
+pub use plot::{Plot, PlotHandle, PlotSeries, PlotView};
 pub use popover::{Popover, PopoverTrigger};
 pub use progress_bar::ProgressBar;
 pub use radio_button::{RadioButton, RadioGroup};
