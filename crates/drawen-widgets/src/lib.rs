@@ -37,6 +37,7 @@ mod card;
 mod center;
 mod checkbox;
 mod command_palette;
+mod context_menu;
 #[cfg(feature = "cubex")]
 mod cubex_view;
 mod date_picker;
@@ -118,6 +119,7 @@ pub use card::{Card, CardStyle};
 pub use center::Center;
 pub use checkbox::Checkbox;
 pub use command_palette::{CommandPalette, PaletteCommand};
+pub use context_menu::ContextMenu;
 #[cfg(feature = "cubex")]
 pub use cubex_view::CubeXView;
 pub use date_picker::{Date, DatePicker};
