@@ -1,7 +1,8 @@
 //! Standard layout and control widgets for Drawen.
 //!
 //! The crate provides layout primitives (`Row`, `Column`, `Stack`, `Padding`,
-//! `SizedBox`, `Align`), input controls, text and media views, navigation
+//! `SizedBox`, `Align`, `Grid`, `Wrap`, `Center`, `AspectRatio`, `Spacer`), input
+//! controls, text and media views, navigation
 //! chrome, data-driven virtual lists and tables, analytics charts (`Plot`,
 //! `Sparkline`, `BarChart`, `Histogram`), docking, and semantic status
 //! widgets. Every widget implements [`Widget`](drawen_ui::Widget) and resolves
@@ -20,6 +21,7 @@ mod alert;
 mod align;
 #[cfg(feature = "media")]
 mod animated_image;
+mod aspect_ratio;
 #[cfg(feature = "media")]
 mod audio_player;
 #[cfg(feature = "audio")]
@@ -31,6 +33,7 @@ mod bar_chart;
 mod box_widget;
 mod button;
 mod card;
+mod center;
 mod checkbox;
 mod command_palette;
 #[cfg(feature = "cubex")]
@@ -41,6 +44,7 @@ mod divider;
 mod dock_area;
 mod dropdown;
 mod expander;
+mod grid;
 mod histogram;
 mod image;
 mod image_viewer;
@@ -66,6 +70,7 @@ mod segmented_control;
 mod sized_box;
 mod skeleton;
 mod slider;
+mod spacer;
 mod sparkline;
 mod spinner;
 mod split_button;
@@ -88,11 +93,13 @@ mod video;
 mod video_ffmpeg;
 mod virtual_list;
 mod window_frame;
+mod wrap;
 
 pub use alert::{Alert, AlertTone};
 pub use align::{Align, Alignment};
 #[cfg(feature = "media")]
 pub use animated_image::{AnimatedImage, AnimationFrame, GifDecodeError};
+pub use aspect_ratio::AspectRatio;
 #[cfg(feature = "media")]
 pub use audio_player::AudioPlayer;
 #[cfg(feature = "audio")]
@@ -104,6 +111,7 @@ pub use bar_chart::{Bar, BarChart, BarChartHandle};
 pub use box_widget::Box;
 pub use button::{Button, ButtonStyle};
 pub use card::{Card, CardStyle};
+pub use center::Center;
 pub use checkbox::Checkbox;
 pub use command_palette::{CommandPalette, PaletteCommand};
 #[cfg(feature = "cubex")]
@@ -114,6 +122,7 @@ pub use divider::{Divider, DividerAxis};
 pub use dock_area::{DockArea, DockAreaError, DockItem};
 pub use dropdown::Dropdown;
 pub use expander::Expander;
+pub use grid::Grid;
 pub use histogram::{Histogram, HistogramBin, HistogramHandle};
 pub use image::{Image, ImageFit};
 pub use image_viewer::ImageViewer;
@@ -145,6 +154,7 @@ pub use segmented_control::SegmentedControl;
 pub use sized_box::SizedBox;
 pub use skeleton::Skeleton;
 pub use slider::Slider;
+pub use spacer::Spacer;
 pub use sparkline::{Sparkline, SparklineHandle};
 pub use spinner::Spinner;
 pub use split_button::SplitButton;
@@ -176,6 +186,7 @@ pub use virtual_list::{
     VirtualTable, VirtualTableSource,
 };
 pub use window_frame::WindowFrame;
+pub use wrap::Wrap;
 
 /// A single-child surface container.
 ///

@@ -100,19 +100,19 @@ pub use drawen_widgets::Column as TableColumn;
 #[cfg(feature = "cubex")]
 pub use drawen_widgets::CubeXView;
 pub use drawen_widgets::{
-    Alert, AlertTone, Align, Alignment, Autocomplete, AutocompletePopup, Avatar, AvatarStatus,
+    Alert, AlertTone, Align, Alignment, AspectRatio, Autocomplete, AutocompletePopup, Avatar, AvatarStatus,
     Badge, BadgeTone, Bar, BarChart, BarChartHandle, Box, Button, ButtonStyle, Card, CardStyle,
-    Checkbox, ComboBox, CommandPalette, Container, Date, DatePicker, Dialog, Divider, DividerAxis,
-    DockArea, DockAreaError, DockItem, Dropdown, Expander, Histogram, HistogramBin,
+    Center, Checkbox, ComboBox, CommandPalette, Container, Date, DatePicker, Dialog, Divider, DividerAxis,
+    DockArea, DockAreaError, DockItem, Dropdown, Expander, Grid, Histogram, HistogramBin,
     HistogramHandle, Image, ImageFit, ImageViewer, ListView, Menu, MenuBar, MenuEntry, Modal,
     ModalHandle, NumberInput, Padding, PaletteCommand, Plot, PlotHandle, PlotSeries, PlotView,
     Popover, PopoverTrigger, ProgressBar, RadioButton, RadioGroup, RangeSlider, ScrollAxis,
     ScrollView, SegmentedControl, SelectionMode, SelectionModel, SizedBox, Skeleton, Slider,
-    Sparkline, SparklineHandle, Spinner, SplitAxis, SplitButton, Splitter, Stack, Switch, TabBar,
+    Spacer, Sparkline, SparklineHandle, Spinner, SplitAxis, SplitButton, Splitter, Stack, Switch, TabBar,
     Text, TextEdit, TextField, TextInput, TitleBar, TitleBarStyle, Toast, ToastCorner, ToastHandle,
     ToastHost, ToastTone, Toolbar, Tooltip, TreeNode, TreeView, VirtualDataSource, VirtualList,
     VirtualListHandle, VirtualTable, VirtualTableSource, WindowChromeState, WindowControl,
-    WindowFrame,
+    WindowFrame, Wrap,
 };
 #[cfg(feature = "media")]
 pub use drawen_widgets::{
