@@ -30,6 +30,8 @@ const HORIZONTAL_PADDING: f32 = 10.0;
 const ROW_VERTICAL_PADDING: f32 = 4.0;
 const OVERSCAN: usize = 1;
 const CACHE_LIMIT: usize = 2048;
+const MIN_COLUMN_WIDTH: f32 = 24.0;
+const RESIZE_GRIP: f32 = 4.0;
 
 /// Fenwick tree over row heights: O(log n) offsets, updates, and row lookup.
 ///
@@ -1174,12 +1176,20 @@ impl<D: VirtualDataSource> VirtualList<D> {
 /// [`Self::sort_changed`]; the table owns no row order, so the application
 /// reorders its source to match and invalidates layout.
 ///
+/// Columns scale proportionally to the table width until the user drags a
+/// header boundary (or the application calls [`Self::set_column_width`]);
+/// from then on widths are absolute and any overflow scrolls horizontally
+/// with the wheel's horizontal axis or Shift+wheel. Columns marked
+/// [`Column::with_pinned`] stay fixed at the left edge while the rest scroll
+/// beneath them.
+///
 /// The scroll offset is a [`Property`]: bind application state to it with
 /// `runtime.bind_layout(&table.offset(), &state.offset)`. The offset selects the
 /// visible rows and their positions, so use `bind_layout`. The stored value is
 /// kept finite and non-negative; the upper bound depends on the row count and
 /// viewport and is applied on the next layout. Read the scalar with
-/// `table.offset().get()`.
+/// `table.offset().get()`. The horizontal offset is a property too
+/// ([`Self::horizontal_offset`]).
 pub struct VirtualTable<D> {
     data: D,
     columns: Vec<Column>,
@@ -1200,6 +1210,19 @@ pub struct VirtualTable<D> {
     sort: Option<TableSort>,
     sort_changed: Signal<Option<TableSort>>,
     keyboard_focus: bool,
+    h_offset: Property<f32>,
+    /// Once the user resizes a column (or the application sets a width), the
+    /// effective widths freeze to absolute values and overflow scrolls
+    /// horizontally instead of rescaling every column.
+    widths_fixed: bool,
+    resizing: Option<ResizeState>,
+}
+
+/// An in-flight header boundary drag.
+struct ResizeState {
+    column: usize,
+    start_x: f32,
+    start_width: f32,
 }
 
 /// A table column's display metadata.
@@ -1208,6 +1231,7 @@ pub struct Column {
     title: String,
     width: f32,
     sortable: bool,
+    pinned: bool,
 }
 
 impl Column {
@@ -1226,6 +1250,7 @@ impl Column {
             title: title.into(),
             width,
             sortable: true,
+            pinned: false,
         }
     }
 
@@ -1254,6 +1279,23 @@ impl Column {
     #[must_use]
     pub const fn with_sortable(mut self, sortable: bool) -> Self {
         self.sortable = sortable;
+        self
+    }
+
+    /// Returns whether this column stays fixed while the body scrolls
+    /// horizontally.
+    #[must_use]
+    pub const fn pinned(&self) -> bool {
+        self.pinned
+    }
+
+    /// Returns this column with an explicit pinned flag.
+    ///
+    /// Pinned columns keep their place at the left edge of the table while the
+    /// remaining columns scroll horizontally beneath them.
+    #[must_use]
+    pub const fn with_pinned(mut self, pinned: bool) -> Self {
+        self.pinned = pinned;
         self
     }
 }
@@ -1343,6 +1385,9 @@ impl<D: VirtualTableSource> VirtualTable<D> {
             sort: None,
             sort_changed: Signal::new(),
             keyboard_focus: false,
+            h_offset: Property::normalized(0.0, normalize_offset),
+            widths_fixed: false,
+            resizing: None,
         }
     }
 
@@ -1424,6 +1469,100 @@ impl<D: VirtualTableSource> VirtualTable<D> {
             _ => Some(TableSort::ascending(column)),
         };
         self.sort_changed.emit(&self.sort);
+    }
+
+    /// Returns the horizontal scroll offset property shared with this table.
+    ///
+    /// The stored value is finite and non-negative; the upper bound depends on
+    /// the absolute column widths and viewport and is applied on the next
+    /// layout. While columns still scale to fit, the offset stays zero.
+    pub fn horizontal_offset(&self) -> Property<f32> {
+        self.h_offset.clone()
+    }
+
+    /// Sets the horizontal scroll offset, clamped to the content bounds.
+    pub fn set_horizontal_offset(&mut self, offset: f32) {
+        let clamped = offset.clamp(0.0, self.max_h_offset());
+        self.h_offset.set(clamped);
+    }
+
+    /// Sets a column's absolute width, freezing all widths to fixed values.
+    ///
+    /// Widths below the 24-pixel minimum are clamped. After this call the
+    /// columns no longer rescale to the table width; overflow scrolls
+    /// horizontally.
+    pub fn set_column_width(&mut self, column: usize, width: f32) {
+        if column >= self.columns.len() {
+            return;
+        }
+        self.freeze_widths();
+        self.columns[column].width = if width.is_finite() {
+            width.max(MIN_COLUMN_WIDTH)
+        } else {
+            MIN_COLUMN_WIDTH
+        };
+    }
+
+    /// Snapshots the effective widths so later edits are absolute.
+    fn freeze_widths(&mut self) {
+        if !self.widths_fixed {
+            let widths = self.column_widths(self.viewport.width());
+            for (column, width) in self.columns.iter_mut().zip(widths) {
+                column.width = width.max(MIN_COLUMN_WIDTH);
+            }
+            self.widths_fixed = true;
+        }
+    }
+
+    fn max_h_offset(&self) -> f32 {
+        if !self.widths_fixed {
+            return 0.0;
+        }
+        let widths = self.column_widths(self.viewport.width());
+        let pinned: f32 = widths
+            .iter()
+            .zip(&self.columns)
+            .filter(|(_, column)| column.pinned())
+            .map(|(width, _)| width)
+            .sum();
+        let scrolling: f32 = widths
+            .iter()
+            .zip(&self.columns)
+            .filter(|(_, column)| !column.pinned())
+            .map(|(width, _)| width)
+            .sum();
+        (scrolling - (self.viewport.width() - pinned).max(0.0)).max(0.0)
+    }
+
+    fn pinned_width(&self, widths: &[f32]) -> f32 {
+        widths
+            .iter()
+            .zip(&self.columns)
+            .filter(|(_, column)| column.pinned())
+            .map(|(width, _)| width)
+            .sum()
+    }
+
+    /// Left edge of every column in widget coordinates: pinned columns
+    /// accumulate from zero, scrolling columns continue after them minus the
+    /// horizontal offset.
+    fn column_origins(&self, widths: &[f32]) -> Vec<f32> {
+        let mut origins = vec![0.0; widths.len()];
+        let mut pinned_x = 0.0;
+        for (index, width) in widths.iter().enumerate() {
+            if self.columns[index].pinned() {
+                origins[index] = pinned_x;
+                pinned_x += width;
+            }
+        }
+        let mut x = pinned_x - self.h_offset.get();
+        for (index, width) in widths.iter().enumerate() {
+            if !self.columns[index].pinned() {
+                origins[index] = x;
+                x += width;
+            }
+        }
+        origins
     }
 
     /// Returns the focused column index.
@@ -1538,12 +1677,22 @@ impl<D: VirtualTableSource> VirtualTable<D> {
             }
             Key::Named(NamedKey::ArrowLeft) => {
                 self.focused_column = self.focused_column.saturating_sub(1);
+                let old = self.h_offset.get();
+                self.ensure_column_visible(self.focused_column);
+                if self.h_offset.get() != old {
+                    context.request_layout();
+                }
                 context.request_redraw();
                 EventStatus::Handled
             }
             Key::Named(NamedKey::ArrowRight) => {
                 self.focused_column =
                     (self.focused_column + 1).min(self.columns.len().saturating_sub(1));
+                let old = self.h_offset.get();
+                self.ensure_column_visible(self.focused_column);
+                if self.h_offset.get() != old {
+                    context.request_layout();
+                }
                 context.request_redraw();
                 EventStatus::Handled
             }
@@ -1613,6 +1762,7 @@ impl<D: VirtualTableSource> Widget for VirtualTable<D> {
             .focused_column
             .min(self.columns.len().saturating_sub(1));
         self.set_offset(self.offset.get());
+        self.set_horizontal_offset(self.h_offset.get());
 
         let font = environment.font_for(&style);
         let text_style =
@@ -1708,56 +1858,68 @@ impl<D: VirtualTableSource> Widget for VirtualTable<D> {
             Point::new(bounds.origin.x, bounds.origin.y + self.header_height),
             size(width, self.body_height()),
         );
+        let origins = self.column_origins(&column_widths);
+        let pinned = self.pinned_width(&column_widths);
+        let background = style.background_or(theme.background());
+        let scroll_region = Rect::new(
+            Point::new(body.origin.x + pinned, body.origin.y),
+            size((width - pinned).max(0.0), self.body_height()),
+        );
         context.with_clip(body, |context| {
             for row in &self.visible {
                 let row_bounds = Rect::new(
                     Point::new(body.origin.x, body.origin.y + row.y),
                     size(width, self.row_height),
                 );
-                if self.selection.contains(row.index) {
+                let selected = self.selection.contains(row.index);
+                if selected {
                     context.fill_rect(row_bounds, accent.with_alpha(0.22));
                 } else if self.selection.focused() == Some(row.index) && self.keyboard_focus {
                     context.stroke_rect(row_bounds, 1.0, accent);
                 }
-                let mut x = row_bounds.origin.x;
+                context.with_clip(scroll_region, |context| {
+                    for (column, layout) in row.layouts.iter().enumerate() {
+                        if self.columns[column].pinned() {
+                            continue;
+                        }
+                        let cell = Rect::new(
+                            Point::new(body.origin.x + origins[column], row_bounds.origin.y),
+                            size(column_widths[column], self.row_height),
+                        );
+                        self.paint_cell_text(context, layout, &cell, foreground);
+                    }
+                });
                 for (column, layout) in row.layouts.iter().enumerate() {
+                    if !self.columns[column].pinned() {
+                        continue;
+                    }
                     let cell = Rect::new(
-                        Point::new(x, row_bounds.origin.y),
+                        Point::new(body.origin.x + origins[column], row_bounds.origin.y),
                         size(column_widths[column], self.row_height),
                     );
-                    context.with_clip(cell.inset(default_insets()), |context| {
-                        let layout = if layout.color() == foreground {
-                            Arc::clone(layout)
-                        } else {
-                            Arc::new((**layout).clone().with_color(foreground))
-                        };
-                        let text_height = layout.size().height();
-                        context.draw_text(
-                            layout,
-                            Point::new(
-                                cell.origin.x + HORIZONTAL_PADDING,
-                                cell.origin.y + (self.row_height - text_height) / 2.0,
-                            ),
-                        );
-                    });
-                    x += column_widths[column];
+                    context.fill_rect(cell, background);
+                    if selected {
+                        context.fill_rect(cell, accent.with_alpha(0.22));
+                    }
+                    self.paint_cell_text(context, layout, &cell, foreground);
                 }
                 if self.keyboard_focus && self.selection.focused() == Some(row.index) {
-                    let x = bounds.origin.x
-                        + column_widths[..self.focused_column.min(column_widths.len())]
-                            .iter()
-                            .sum::<f32>();
-                    let cell = Rect::new(
-                        Point::new(x, row_bounds.origin.y),
-                        size(
-                            column_widths
-                                .get(self.focused_column)
-                                .copied()
-                                .unwrap_or(0.0),
-                            self.row_height,
-                        ),
-                    );
-                    context.stroke_rect(cell, 2.0, accent);
+                    let column = self
+                        .focused_column
+                        .min(column_widths.len().saturating_sub(1));
+                    if let Some(cell_width) = column_widths.get(column) {
+                        let cell = Rect::new(
+                            Point::new(body.origin.x + origins[column], row_bounds.origin.y),
+                            size(*cell_width, self.row_height),
+                        );
+                        if self.columns[column].pinned() {
+                            context.stroke_rect(cell, 2.0, accent);
+                        } else {
+                            context.with_clip(scroll_region, |context| {
+                                context.stroke_rect(cell, 2.0, accent);
+                            });
+                        }
+                    }
                 }
             }
         });
@@ -1773,6 +1935,18 @@ impl<D: VirtualTableSource> Widget for VirtualTable<D> {
                     return EventStatus::Ignored;
                 }
                 if pointer.position.y >= 0.0 && pointer.position.y < self.header_height {
+                    if let Some(column) = self.resize_grip_at(pointer.position.x) {
+                        let widths = self.column_widths(self.viewport.width());
+                        self.freeze_widths();
+                        self.resizing = Some(ResizeState {
+                            column,
+                            start_x: pointer.position.x,
+                            start_width: widths[column],
+                        });
+                        context.capture_pointer(pointer.pointer_id);
+                        context.request_redraw();
+                        return EventStatus::Handled;
+                    }
                     let Some(column) = self.column_at(pointer.position) else {
                         return EventStatus::Ignored;
                     };
@@ -1803,18 +1977,42 @@ impl<D: VirtualTableSource> Widget for VirtualTable<D> {
                 context.request_redraw();
                 EventStatus::Handled
             }
+            InputEvent::PointerMove(pointer) => {
+                let Some((column, start_x, start_width)) = self
+                    .resizing
+                    .as_ref()
+                    .map(|resize| (resize.column, resize.start_x, resize.start_width))
+                else {
+                    return EventStatus::Ignored;
+                };
+                self.columns[column].width =
+                    (start_width + (pointer.position.x - start_x)).max(MIN_COLUMN_WIDTH);
+                context.request_layout();
+                EventStatus::Handled
+            }
             InputEvent::PointerUp(pointer) => {
+                self.resizing = None;
                 context.release_pointer(pointer.pointer_id);
                 EventStatus::Handled
             }
             InputEvent::Wheel(wheel) => {
-                let delta = match wheel.delta {
-                    WheelDelta::Pixels(delta) => delta.y,
-                    WheelDelta::Lines(delta) => delta.y * self.row_height * 3.0,
+                let (dx, dy) = match wheel.delta {
+                    WheelDelta::Pixels(delta) => (delta.x, delta.y),
+                    WheelDelta::Lines(delta) => (
+                        delta.x * self.row_height * 3.0,
+                        delta.y * self.row_height * 3.0,
+                    ),
                 };
-                let old = self.offset.get();
-                self.set_offset(old - delta);
-                if (self.offset.get() - old).abs() <= f32::EPSILON {
+                let shift = wheel.modifiers.contains(Modifiers::SHIFT);
+                let horizontal = if shift { dy } else { dx };
+                let vertical = if shift { 0.0 } else { dy };
+                let old_h = self.h_offset.get();
+                self.set_horizontal_offset(old_h - horizontal);
+                let old_v = self.offset.get();
+                self.set_offset(old_v - vertical);
+                if (self.h_offset.get() - old_h).abs() <= f32::EPSILON
+                    && (self.offset.get() - old_v).abs() <= f32::EPSILON
+                {
                     return EventStatus::Ignored;
                 }
                 context.request_layout();
@@ -1884,6 +2082,9 @@ impl<D: VirtualTableSource> VirtualTable<D> {
     }
 
     fn column_widths(&self, available: f32) -> Vec<f32> {
+        if self.widths_fixed {
+            return self.columns.iter().map(Column::width).collect();
+        }
         let preferred: f32 = self.columns.iter().map(Column::width).sum();
         if preferred <= 0.0 {
             return vec![0.0; self.columns.len()];
@@ -1913,64 +2114,164 @@ impl<D: VirtualTableSource> VirtualTable<D> {
         let accent = style.accent_or(theme.accent());
         let header = Rect::new(bounds.origin, size(bounds.size.width(), self.header_height));
         context.fill_rect(header, theme.control_background());
+        let origins = self.column_origins(column_widths);
+        let pinned = self.pinned_width(column_widths);
+        let scroll_region = Rect::new(
+            Point::new(bounds.origin.x + pinned, bounds.origin.y),
+            size((bounds.size.width() - pinned).max(0.0), self.header_height),
+        );
+        let header_style = TextStyle::new_with_font(environment.font_for(style), foreground);
+        // Reuse the titles shaped during layout when the paint style
+        // matches; a differing style falls back to shaping this frame.
+        let cached = self
+            .header_cache
+            .as_ref()
+            .filter(|(cached_style, layouts)| {
+                *cached_style == header_style && layouts.len() == self.columns.len()
+            })
+            .map(|(_, layouts)| layouts);
+        let paint_cell = |context: &mut PaintContext<'_>, index: usize| {
+            let cell = Rect::new(
+                Point::new(bounds.origin.x + origins[index], bounds.origin.y),
+                size(column_widths[index], self.header_height),
+            );
+            let layout = cached.map_or_else(
+                || {
+                    Arc::new(environment.text_shaper().layout(
+                        &self.columns[index].title,
+                        &header_style,
+                        None,
+                    ))
+                },
+                |layouts| Arc::clone(&layouts[index]),
+            );
+            context.with_clip(cell.inset(default_insets()), |context| {
+                context.draw_text(
+                    layout,
+                    Point::new(cell.origin.x + HORIZONTAL_PADDING, cell.origin.y + 7.0),
+                );
+            });
+            if let Some(sort) = self.sort.filter(|sort| sort.column() == index) {
+                paint_sort_indicator(context, &cell, sort.direction(), accent);
+            }
+            context.fill_rect(
+                Rect::new(
+                    Point::new(cell.origin.x + cell.size.width() - 1.0, bounds.origin.y),
+                    size(1.0, self.header_height),
+                ),
+                theme.control_background(),
+            );
+        };
         context.with_clip(header, |context| {
-            let header_style = TextStyle::new_with_font(environment.font_for(style), foreground);
-            // Reuse the titles shaped during layout when the paint style
-            // matches; a differing style falls back to shaping this frame.
-            let cached = self
-                .header_cache
-                .as_ref()
-                .filter(|(cached_style, layouts)| {
-                    *cached_style == header_style && layouts.len() == self.columns.len()
-                })
-                .map(|(_, layouts)| layouts);
-            let mut x = bounds.origin.x;
-            for (index, column) in self.columns.iter().enumerate() {
-                let cell = Rect::new(
-                    Point::new(x, bounds.origin.y),
-                    size(column_widths[index], self.header_height),
-                );
-                let layout = cached.map_or_else(
-                    || {
-                        Arc::new(environment.text_shaper().layout(
-                            &column.title,
-                            &header_style,
-                            None,
-                        ))
-                    },
-                    |layouts| Arc::clone(&layouts[index]),
-                );
-                context.with_clip(cell.inset(default_insets()), |context| {
-                    context.draw_text(
-                        layout,
-                        Point::new(cell.origin.x + HORIZONTAL_PADDING, cell.origin.y + 7.0),
-                    );
-                });
-                if let Some(sort) = self.sort.filter(|sort| sort.column() == index) {
-                    paint_sort_indicator(context, &cell, sort.direction(), accent);
+            context.with_clip(scroll_region, |context| {
+                for index in 0..self.columns.len() {
+                    if !self.columns[index].pinned() {
+                        paint_cell(context, index);
+                    }
                 }
-                x += column_widths[index];
+            });
+            for index in 0..self.columns.len() {
+                if self.columns[index].pinned() {
+                    let cell = Rect::new(
+                        Point::new(bounds.origin.x + origins[index], bounds.origin.y),
+                        size(column_widths[index], self.header_height),
+                    );
+                    context.fill_rect(cell, theme.control_background());
+                    paint_cell(context, index);
+                }
+            }
+            if let Some(resize) = &self.resizing {
+                let boundary =
+                    bounds.origin.x + origins[resize.column] + column_widths[resize.column];
                 context.fill_rect(
                     Rect::new(
-                        Point::new(x - 1.0, bounds.origin.y),
-                        size(1.0, self.header_height),
+                        Point::new(boundary - 1.0, bounds.origin.y),
+                        size(2.0, self.header_height),
                     ),
-                    theme.control_background(),
+                    accent,
                 );
             }
         });
     }
 
+    /// Paints one body cell's text, clipped to the cell and vertically centered.
+    fn paint_cell_text(
+        &self,
+        context: &mut PaintContext<'_>,
+        layout: &Arc<TextLayout>,
+        cell: &Rect,
+        foreground: Color,
+    ) {
+        context.with_clip(cell.inset(default_insets()), |context| {
+            let layout = if layout.color() == foreground {
+                Arc::clone(layout)
+            } else {
+                Arc::new((**layout).clone().with_color(foreground))
+            };
+            let text_height = layout.size().height();
+            context.draw_text(
+                layout,
+                Point::new(
+                    cell.origin.x + HORIZONTAL_PADDING,
+                    cell.origin.y + (self.row_height - text_height) / 2.0,
+                ),
+            );
+        });
+    }
+
     fn column_at(&self, position: Point) -> Option<usize> {
-        let mut x = 0.0;
         let widths = self.column_widths(self.viewport.width());
-        for (index, width) in widths.into_iter().enumerate() {
-            if position.x < x + width {
-                return Some(index);
+        let origins = self.column_origins(&widths);
+        let pinned = self.pinned_width(&widths);
+        for (index, width) in widths.iter().enumerate() {
+            let origin = origins[index];
+            if position.x >= origin && position.x < origin + width {
+                if self.columns[index].pinned() || position.x >= pinned {
+                    return Some(index);
+                }
+                return None;
             }
-            x += width;
         }
         None
+    }
+
+    /// The header boundary within resize grip range of `x`, if any.
+    fn resize_grip_at(&self, x: f32) -> Option<usize> {
+        let widths = self.column_widths(self.viewport.width());
+        let origins = self.column_origins(&widths);
+        let pinned = self.pinned_width(&widths);
+        for (index, width) in widths.iter().enumerate() {
+            let boundary = origins[index] + width;
+            if (boundary - x).abs() <= RESIZE_GRIP
+                && boundary >= 0.0
+                && boundary <= self.viewport.width()
+                && (self.columns[index].pinned() || boundary >= pinned)
+            {
+                return Some(index);
+            }
+        }
+        None
+    }
+
+    /// Scrolls horizontally so the focused non-pinned column stays in view.
+    fn ensure_column_visible(&mut self, column: usize) {
+        if self.columns.get(column).is_none_or(Column::pinned) {
+            return;
+        }
+        let widths = self.column_widths(self.viewport.width());
+        let origins = self.column_origins(&widths);
+        let pinned = self.pinned_width(&widths);
+        let left = origins[column];
+        let right = left + widths[column];
+        let offset = self.h_offset.get();
+        let target = if left < pinned {
+            offset - (pinned - left)
+        } else if right > self.viewport.width() {
+            offset + (right - self.viewport.width())
+        } else {
+            offset
+        };
+        self.set_horizontal_offset(target);
     }
 }
 
@@ -2391,6 +2692,188 @@ mod tests {
             fill_rect_count(&sorted_list) - fill_rect_count(&plain_list),
             4
         );
+    }
+
+    fn pointer_move(x: f32, y: f32) -> InputEvent {
+        InputEvent::PointerMove(PointerEvent {
+            pointer_id: PointerId(1),
+            position: Point::new(x, y),
+            button: None,
+            buttons: PointerButtons::PRIMARY,
+            modifiers: Modifiers::NONE,
+        })
+    }
+
+    fn pointer_up(x: f32, y: f32) -> InputEvent {
+        InputEvent::PointerUp(PointerEvent {
+            pointer_id: PointerId(1),
+            position: Point::new(x, y),
+            button: Some(PointerButton::Primary),
+            buttons: PointerButtons::NONE,
+            modifiers: Modifiers::NONE,
+        })
+    }
+
+    fn wheel(dx: f32, dy: f32, modifiers: Modifiers) -> InputEvent {
+        InputEvent::Wheel(drawen_core::WheelEvent {
+            position: Point::new(10.0, 40.0),
+            delta: drawen_core::WheelDelta::Pixels(Point::new(dx, dy)),
+            modifiers,
+        })
+    }
+
+    fn header_title_xs(list: &DisplayList) -> Vec<f32> {
+        let mut xs: Vec<f32> = list
+            .commands()
+            .iter()
+            .filter_map(|command| match command {
+                DisplayCommand::DrawText { origin, .. } if origin.y == 7.0 => Some(origin.x),
+                _ => None,
+            })
+            .collect();
+        xs.sort_by(f32::total_cmp);
+        xs
+    }
+
+    #[test]
+    fn resize_drag_freezes_widths_and_enables_horizontal_scroll() {
+        let table = VirtualTable::new(
+            Rows(100),
+            vec![
+                Column::new("A", 60.0),
+                Column::new("B", 60.0),
+                Column::new("C", 60.0),
+            ],
+        );
+        let h_offset = table.horizontal_offset();
+        let mut runtime = UiRuntime::new(table);
+        runtime
+            .layout(viewport(180.0, 120.0))
+            .expect("layout succeeds");
+        // Grab the boundary between columns A and B and drag it right.
+        assert!(
+            runtime
+                .dispatch_event(&pointer_down(58.0, 10.0))
+                .is_handled()
+        );
+        assert!(
+            runtime
+                .dispatch_event(&pointer_move(80.0, 10.0))
+                .is_handled()
+        );
+        assert!(runtime.dispatch_event(&pointer_up(80.0, 10.0)).is_handled());
+        runtime
+            .layout(viewport(180.0, 120.0))
+            .expect("layout succeeds");
+        // A is now 82 wide; the 202-wide content overflows by 22. Shift+wheel
+        // scrolls horizontally and clamps at the content end.
+        assert!(
+            runtime
+                .dispatch_event(&wheel(0.0, -100.0, Modifiers::SHIFT))
+                .is_handled()
+        );
+        assert_eq!(h_offset.get(), 22.0);
+    }
+
+    #[test]
+    fn pinned_column_stays_while_the_rest_scrolls() {
+        let mut table = VirtualTable::new(
+            Rows(100),
+            vec![
+                Column::new("A", 60.0).with_pinned(true),
+                Column::new("B", 60.0),
+                Column::new("C", 60.0),
+            ],
+        );
+        table.set_column_width(1, 100.0);
+        table.set_column_width(2, 100.0);
+        let h_offset = table.horizontal_offset();
+        let mut runtime = UiRuntime::new(table);
+        runtime
+            .layout(viewport(180.0, 120.0))
+            .expect("layout succeeds");
+        let mut before = DisplayList::new();
+        runtime
+            .paint(&mut PaintContext::new(&mut before))
+            .expect("paint succeeds");
+        assert_eq!(header_title_xs(&before), vec![10.0, 70.0, 170.0]);
+
+        assert!(
+            runtime
+                .dispatch_event(&wheel(-40.0, 0.0, Modifiers::NONE))
+                .is_handled()
+        );
+        assert_eq!(h_offset.get(), 40.0);
+        runtime
+            .layout(viewport(180.0, 120.0))
+            .expect("layout succeeds");
+        let mut after = DisplayList::new();
+        runtime
+            .paint(&mut PaintContext::new(&mut after))
+            .expect("paint succeeds");
+        // Pinned A keeps its title at x=10; B and C slide left by the offset.
+        assert_eq!(header_title_xs(&after), vec![10.0, 30.0, 130.0]);
+    }
+
+    #[test]
+    fn arrow_keys_scroll_the_focused_column_into_view() {
+        let mut table = VirtualTable::new(
+            Rows(100),
+            vec![
+                Column::new("A", 60.0),
+                Column::new("B", 60.0),
+                Column::new("C", 60.0),
+            ],
+        );
+        for column in 0..3 {
+            table.set_column_width(column, 100.0);
+        }
+        let h_offset = table.horizontal_offset();
+        let mut runtime = UiRuntime::new(table);
+        runtime
+            .layout(viewport(180.0, 120.0))
+            .expect("layout succeeds");
+        assert!(
+            runtime
+                .dispatch_event(&pointer_down(10.0, 40.0))
+                .is_handled()
+        );
+        assert!(
+            runtime
+                .dispatch_event(&key(NamedKey::ArrowRight))
+                .is_handled()
+        );
+        assert!(
+            runtime
+                .dispatch_event(&key(NamedKey::ArrowRight))
+                .is_handled()
+        );
+        assert_eq!(h_offset.get(), 120.0);
+        assert!(
+            runtime
+                .dispatch_event(&key(NamedKey::ArrowLeft))
+                .is_handled()
+        );
+        assert!(
+            runtime
+                .dispatch_event(&key(NamedKey::ArrowLeft))
+                .is_handled()
+        );
+        assert_eq!(h_offset.get(), 0.0);
+    }
+
+    #[test]
+    fn set_column_width_clamps_to_the_minimum() {
+        let mut table = VirtualTable::new(
+            Rows(10),
+            vec![Column::new("A", 60.0), Column::new("B", 60.0)],
+        );
+        table.set_column_width(0, 5.0);
+        table.set_column_width(1, f32::NAN);
+        table.set_column_width(9, 100.0);
+        assert_eq!(table.columns()[0].width(), MIN_COLUMN_WIDTH);
+        assert_eq!(table.columns()[1].width(), MIN_COLUMN_WIDTH);
+        assert_eq!(table.columns().len(), 2);
     }
 
     #[derive(Clone)]
