@@ -109,11 +109,11 @@ pub use drawen_widgets::{
     ModalHandle, NumberInput, Padding, PaletteCommand, Plot, PlotHandle, PlotSeries, PlotView,
     Popover, PopoverTrigger, ProgressBar, RadioButton, RadioGroup, RangeSlider, ScrollAxis,
     ScrollView, SegmentedControl, SelectionMode, SelectionModel, SizedBox, Skeleton, Slider,
-    Spacer, Sparkline, SparklineHandle, Spinner, SplitAxis, SplitButton, Splitter, Stack, Switch,
-    TabBar, Text, TextEdit, TextField, TextInput, TitleBar, TitleBarStyle, Toast, ToastCorner,
-    ToastHandle, ToastHost, ToastTone, Toolbar, Tooltip, TreeNode, TreeView, VirtualDataSource,
-    VirtualList, VirtualListHandle, VirtualTable, VirtualTableSource, WindowChromeState,
-    WindowControl, WindowFrame, Wrap,
+    SortDirection, Spacer, Sparkline, SparklineHandle, Spinner, SplitAxis, SplitButton, Splitter,
+    Stack, Switch, TabBar, TableSort, Text, TextEdit, TextField, TextInput, TitleBar,
+    TitleBarStyle, Toast, ToastCorner, ToastHandle, ToastHost, ToastTone, Toolbar, Tooltip,
+    TreeNode, TreeView, VirtualDataSource, VirtualList, VirtualListHandle, VirtualTable,
+    VirtualTableSource, WindowChromeState, WindowControl, WindowFrame, Wrap,
 };
 #[cfg(feature = "media")]
 pub use drawen_widgets::{

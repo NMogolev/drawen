@@ -12,8 +12,8 @@ use std::{
 };
 
 use drawen_core::{
-    Constraints, FocusChanged, InputEvent, Key, Modifiers, NamedKey, Point, PointerButton, Rect,
-    Size, WheelDelta,
+    Color, Constraints, FocusChanged, InputEvent, Key, Modifiers, NamedKey, Point, PointerButton,
+    Rect, Size, WheelDelta,
 };
 use drawen_render::{PaintContext, TextLayout, TextStyle};
 use drawen_ui::{
@@ -1169,6 +1169,11 @@ impl<D: VirtualDataSource> VirtualList<D> {
 
 /// A virtualized, selectable table backed by a [`VirtualTableSource`].
 ///
+/// The header stays pinned above the scrolling body. Clicking a sortable
+/// header cycles its sort state (ascending, descending, unsorted) and emits
+/// [`Self::sort_changed`]; the table owns no row order, so the application
+/// reorders its source to match and invalidates layout.
+///
 /// The scroll offset is a [`Property`]: bind application state to it with
 /// `runtime.bind_layout(&table.offset(), &state.offset)`. The offset selects the
 /// visible rows and their positions, so use `bind_layout`. The stored value is
@@ -1192,6 +1197,8 @@ pub struct VirtualTable<D> {
     focused_column: usize,
     selection_changed: Signal<BTreeSet<usize>>,
     activated: Signal<(usize, usize)>,
+    sort: Option<TableSort>,
+    sort_changed: Signal<Option<TableSort>>,
     keyboard_focus: bool,
 }
 
@@ -1200,10 +1207,11 @@ pub struct VirtualTable<D> {
 pub struct Column {
     title: String,
     width: f32,
+    sortable: bool,
 }
 
 impl Column {
-    /// Creates a column with a title and preferred logical width.
+    /// Creates a sortable column with a title and preferred logical width.
     ///
     /// # Panics
     ///
@@ -1217,6 +1225,7 @@ impl Column {
         Self {
             title: title.into(),
             width,
+            sortable: true,
         }
     }
 
@@ -1230,6 +1239,74 @@ impl Column {
     #[must_use]
     pub const fn width(&self) -> f32 {
         self.width
+    }
+
+    /// Returns whether clicking the header cycles this column's sort state.
+    #[must_use]
+    pub const fn sortable(&self) -> bool {
+        self.sortable
+    }
+
+    /// Returns this column with an explicit sortable flag.
+    ///
+    /// A non-sortable column ignores header clicks and never paints a sort
+    /// indicator.
+    #[must_use]
+    pub const fn with_sortable(mut self, sortable: bool) -> Self {
+        self.sortable = sortable;
+        self
+    }
+}
+
+/// The direction a [`VirtualTable`] column is sorted in.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SortDirection {
+    /// Smallest values first.
+    Ascending,
+    /// Largest values first.
+    Descending,
+}
+
+/// The column and direction the user asked a [`VirtualTable`] to sort by.
+///
+/// The table owns no row order: it reports the requested sort through
+/// [`VirtualTable::sort_changed`] and the application reorders its
+/// [`VirtualTableSource`] to match.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TableSort {
+    column: usize,
+    direction: SortDirection,
+}
+
+impl TableSort {
+    /// Creates an ascending sort request for `column`.
+    #[must_use]
+    pub const fn ascending(column: usize) -> Self {
+        Self {
+            column,
+            direction: SortDirection::Ascending,
+        }
+    }
+
+    /// Creates a descending sort request for `column`.
+    #[must_use]
+    pub const fn descending(column: usize) -> Self {
+        Self {
+            column,
+            direction: SortDirection::Descending,
+        }
+    }
+
+    /// Returns the column index to sort by.
+    #[must_use]
+    pub const fn column(&self) -> usize {
+        self.column
+    }
+
+    /// Returns the sort direction.
+    #[must_use]
+    pub const fn direction(&self) -> SortDirection {
+        self.direction
     }
 }
 
@@ -1263,6 +1340,8 @@ impl<D: VirtualTableSource> VirtualTable<D> {
             focused_column: 0,
             selection_changed: Signal::new(),
             activated: Signal::new(),
+            sort: None,
+            sort_changed: Signal::new(),
             keyboard_focus: false,
         }
     }
@@ -1310,6 +1389,41 @@ impl<D: VirtualTableSource> VirtualTable<D> {
     #[must_use]
     pub fn activated(&self) -> Signal<(usize, usize)> {
         self.activated.clone()
+    }
+
+    /// Returns the sort state most recently requested by the user.
+    #[must_use]
+    pub const fn sort(&self) -> Option<TableSort> {
+        self.sort
+    }
+
+    /// Emits the requested sort whenever the user clicks a sortable header.
+    ///
+    /// `None` means the user asked to clear the sort. The table does not
+    /// reorder the application-owned source; subscribe, reorder the data, and
+    /// call `UiRuntime::invalidate_layout`.
+    #[must_use]
+    pub fn sort_changed(&self) -> Signal<Option<TableSort>> {
+        self.sort_changed.clone()
+    }
+
+    /// Sets the sort state programmatically without emitting `sort_changed`.
+    ///
+    /// Use this to restore a saved sort or to reflect an application-driven
+    /// reorder; the header indicator updates on the next paint.
+    pub fn set_sort(&mut self, sort: Option<TableSort>) {
+        self.sort = sort;
+    }
+
+    fn cycle_sort(&mut self, column: usize) {
+        self.sort = match self.sort {
+            Some(current) if current.column() == column => match current.direction() {
+                SortDirection::Ascending => Some(TableSort::descending(column)),
+                SortDirection::Descending => None,
+            },
+            _ => Some(TableSort::ascending(column)),
+        };
+        self.sort_changed.emit(&self.sort);
     }
 
     /// Returns the focused column index.
@@ -1658,6 +1772,17 @@ impl<D: VirtualTableSource> Widget for VirtualTable<D> {
                 if pointer.button != Some(PointerButton::Primary) {
                     return EventStatus::Ignored;
                 }
+                if pointer.position.y >= 0.0 && pointer.position.y < self.header_height {
+                    let Some(column) = self.column_at(pointer.position) else {
+                        return EventStatus::Ignored;
+                    };
+                    if !self.columns[column].sortable() {
+                        return EventStatus::Ignored;
+                    }
+                    self.cycle_sort(column);
+                    context.request_redraw();
+                    return EventStatus::Handled;
+                }
                 let Some(row) = self.row_at(pointer.position) else {
                     return EventStatus::Ignored;
                 };
@@ -1785,6 +1910,7 @@ impl<D: VirtualTableSource> VirtualTable<D> {
     ) {
         let theme = environment.theme();
         let foreground = style.foreground_or(theme.foreground());
+        let accent = style.accent_or(theme.accent());
         let header = Rect::new(bounds.origin, size(bounds.size.width(), self.header_height));
         context.fill_rect(header, theme.control_background());
         context.with_clip(header, |context| {
@@ -1820,6 +1946,9 @@ impl<D: VirtualTableSource> VirtualTable<D> {
                         Point::new(cell.origin.x + HORIZONTAL_PADDING, cell.origin.y + 7.0),
                     );
                 });
+                if let Some(sort) = self.sort.filter(|sort| sort.column() == index) {
+                    paint_sort_indicator(context, &cell, sort.direction(), accent);
+                }
                 x += column_widths[index];
                 context.fill_rect(
                     Rect::new(
@@ -1867,6 +1996,39 @@ fn normalize_offset(offset: f32) -> f32 {
 
 fn default_insets() -> drawen_core::Insets {
     drawen_core::Insets::new(0.0, HORIZONTAL_PADDING, 0.0, HORIZONTAL_PADDING)
+}
+
+/// Paints a small triangular sort indicator at the right edge of a header cell.
+///
+/// The triangle is four stacked bars, narrow end first for ascending and wide
+/// end first for descending, so it needs no path or glyph support.
+#[allow(clippy::cast_precision_loss)]
+fn paint_sort_indicator(
+    context: &mut PaintContext<'_>,
+    cell: &Rect,
+    direction: SortDirection,
+    color: Color,
+) {
+    const BAR_HEIGHT: f32 = 1.5;
+    const BAR_GAP: f32 = 0.5;
+    const WIDTHS: [f32; 4] = [2.0, 4.0, 6.0, 8.0];
+    let total_height = WIDTHS.len() as f32 * BAR_HEIGHT + (WIDTHS.len() - 1) as f32 * BAR_GAP;
+    let center_x = cell.origin.x + cell.size.width() - HORIZONTAL_PADDING - 4.0;
+    let mut y = cell.origin.y + (cell.size.height() - total_height) / 2.0;
+    for (index, width) in WIDTHS.iter().enumerate() {
+        let width = match direction {
+            SortDirection::Ascending => *width,
+            SortDirection::Descending => WIDTHS[WIDTHS.len() - 1 - index],
+        };
+        context.fill_rect(
+            Rect::new(
+                Point::new(center_x - width / 2.0, y),
+                size(width, BAR_HEIGHT),
+            ),
+            color,
+        );
+        y += BAR_HEIGHT + BAR_GAP;
+    }
 }
 
 fn size(width: f32, height: f32) -> Size {
@@ -2089,6 +2251,146 @@ mod tests {
             .find(|node| node.role() == AccessibilityRole::Table)
             .expect("table is exposed");
         assert_eq!(table.value(), Some("1 of 10000 selected"));
+    }
+
+    fn fill_rect_count(list: &DisplayList) -> usize {
+        list.commands()
+            .iter()
+            .filter(|command| matches!(command, DisplayCommand::FillRect { .. }))
+            .count()
+    }
+
+    #[test]
+    fn header_click_cycles_sort_and_emits_requests() {
+        let table = VirtualTable::new(
+            Rows(100),
+            vec![
+                Column::new("A", 60.0),
+                Column::new("B", 60.0),
+                Column::new("C", 60.0),
+            ],
+        );
+        let observed = Rc::new(RefCell::new(Vec::new()));
+        let _subscription = table.sort_changed().subscribe({
+            let observed = Rc::clone(&observed);
+            move |sort| observed.borrow_mut().push(*sort)
+        });
+        let mut runtime = UiRuntime::new(table);
+        runtime
+            .layout(viewport(180.0, 120.0))
+            .expect("layout succeeds");
+        for _ in 0..3 {
+            assert!(
+                runtime
+                    .dispatch_event(&pointer_down(30.0, 10.0))
+                    .is_handled()
+            );
+        }
+        assert_eq!(
+            *observed.borrow(),
+            vec![
+                Some(TableSort::ascending(0)),
+                Some(TableSort::descending(0)),
+                None,
+            ]
+        );
+    }
+
+    #[test]
+    fn clicking_another_column_restarts_ascending() {
+        let table = VirtualTable::new(
+            Rows(100),
+            vec![Column::new("A", 60.0), Column::new("B", 60.0)],
+        );
+        let observed = Rc::new(RefCell::new(Vec::new()));
+        let _subscription = table.sort_changed().subscribe({
+            let observed = Rc::clone(&observed);
+            move |sort| observed.borrow_mut().push(*sort)
+        });
+        let mut runtime = UiRuntime::new(table);
+        runtime
+            .layout(viewport(120.0, 120.0))
+            .expect("layout succeeds");
+        let _ = runtime.dispatch_event(&pointer_down(30.0, 10.0));
+        let _ = runtime.dispatch_event(&pointer_down(30.0, 10.0));
+        let _ = runtime.dispatch_event(&pointer_down(90.0, 10.0));
+        assert_eq!(
+            *observed.borrow(),
+            vec![
+                Some(TableSort::ascending(0)),
+                Some(TableSort::descending(0)),
+                Some(TableSort::ascending(1)),
+            ]
+        );
+    }
+
+    #[test]
+    fn non_sortable_headers_ignore_clicks() {
+        let table = VirtualTable::new(
+            Rows(100),
+            vec![
+                Column::new("A", 60.0).with_sortable(false),
+                Column::new("B", 60.0),
+            ],
+        );
+        let observed = Rc::new(RefCell::new(Vec::new()));
+        let _subscription = table.sort_changed().subscribe({
+            let observed = Rc::clone(&observed);
+            move |sort| observed.borrow_mut().push(*sort)
+        });
+        let mut runtime = UiRuntime::new(table);
+        runtime
+            .layout(viewport(120.0, 120.0))
+            .expect("layout succeeds");
+        assert!(
+            !runtime
+                .dispatch_event(&pointer_down(30.0, 10.0))
+                .is_handled()
+        );
+        assert!(observed.borrow().is_empty());
+        assert!(
+            runtime
+                .dispatch_event(&pointer_down(90.0, 10.0))
+                .is_handled()
+        );
+        assert_eq!(*observed.borrow(), vec![Some(TableSort::ascending(1))]);
+    }
+
+    #[test]
+    fn programmatic_sort_paints_the_indicator_without_emitting() {
+        let mut sorted = VirtualTable::new(Rows(100), vec![Column::new("A", 60.0)]);
+        let observed = Rc::new(RefCell::new(Vec::new()));
+        let _subscription = sorted.sort_changed().subscribe({
+            let observed = Rc::clone(&observed);
+            move |sort| observed.borrow_mut().push(*sort)
+        });
+        sorted.set_sort(Some(TableSort::ascending(0)));
+        assert!(observed.borrow().is_empty());
+        assert_eq!(sorted.sort(), Some(TableSort::ascending(0)));
+
+        let mut sorted_runtime = UiRuntime::new(sorted);
+        sorted_runtime
+            .layout(viewport(60.0, 120.0))
+            .expect("layout succeeds");
+        let mut sorted_list = DisplayList::new();
+        sorted_runtime
+            .paint(&mut PaintContext::new(&mut sorted_list))
+            .expect("paint succeeds");
+
+        let mut plain_runtime =
+            UiRuntime::new(VirtualTable::new(Rows(100), vec![Column::new("A", 60.0)]));
+        plain_runtime
+            .layout(viewport(60.0, 120.0))
+            .expect("layout succeeds");
+        let mut plain_list = DisplayList::new();
+        plain_runtime
+            .paint(&mut PaintContext::new(&mut plain_list))
+            .expect("paint succeeds");
+        // The indicator adds four bars; the plain table paints none.
+        assert_eq!(
+            fill_rect_count(&sorted_list) - fill_rect_count(&plain_list),
+            4
+        );
     }
 
     #[derive(Clone)]

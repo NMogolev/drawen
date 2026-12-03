@@ -190,8 +190,8 @@ pub use video_ffmpeg::{FfmpegConfig, VideoError};
 #[cfg(feature = "media")]
 pub type VideoPlayer = Video;
 pub use virtual_list::{
-    Column, SelectionMode, SelectionModel, VirtualDataSource, VirtualList, VirtualListHandle,
-    VirtualTable, VirtualTableSource,
+    Column, SelectionMode, SelectionModel, SortDirection, TableSort, VirtualDataSource,
+    VirtualList, VirtualListHandle, VirtualTable, VirtualTableSource,
 };
 pub use window_frame::WindowFrame;
 pub use wrap::Wrap;
