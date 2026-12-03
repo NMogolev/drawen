@@ -9,6 +9,7 @@ use std::{
     collections::{BTreeSet, HashMap},
     rc::Rc,
     sync::Arc,
+    time::{Duration, Instant},
 };
 
 use drawen_core::{
@@ -22,6 +23,8 @@ use drawen_ui::{
     LayoutResult, Property, Signal, StyleTarget, UiEnvironment, Widget,
 };
 
+use crate::text_editor::TextEditor;
+
 const DEFAULT_WIDTH: f32 = 240.0;
 const DEFAULT_HEIGHT: f32 = 180.0;
 const ROW_HEIGHT: f32 = 28.0;
@@ -32,6 +35,8 @@ const OVERSCAN: usize = 1;
 const CACHE_LIMIT: usize = 2048;
 const MIN_COLUMN_WIDTH: f32 = 24.0;
 const RESIZE_GRIP: f32 = 4.0;
+const DOUBLE_CLICK_INTERVAL: Duration = Duration::from_millis(400);
+const ACTION_PADDING: f32 = 8.0;
 
 /// Fenwick tree over row heights: O(log n) offsets, updates, and row lookup.
 ///
@@ -1183,6 +1188,13 @@ impl<D: VirtualDataSource> VirtualList<D> {
 /// [`Column::with_pinned`] stay fixed at the left edge while the rest scroll
 /// beneath them.
 ///
+/// Columns marked [`Column::with_editable`] open an inline editor on
+/// double-click or Enter; Enter commits, Escape cancels, and the committed
+/// text is emitted through [`Self::cell_edited`] for the application to write
+/// back into its source. [`Self::with_row_actions`] adds a strip of labeled
+/// actions that appears at the right edge of the hovered row and emits
+/// [`Self::row_action`] when clicked.
+///
 /// The scroll offset is a [`Property`]: bind application state to it with
 /// `runtime.bind_layout(&table.offset(), &state.offset)`. The offset selects the
 /// visible rows and their positions, so use `bind_layout`. The stored value is
@@ -1216,6 +1228,14 @@ pub struct VirtualTable<D> {
     /// horizontally instead of rescaling every column.
     widths_fixed: bool,
     resizing: Option<ResizeState>,
+    edit: Option<CellEdit>,
+    cell_edited: Signal<(usize, usize, String)>,
+    last_click: Option<(Instant, Point)>,
+    row_actions: Vec<String>,
+    /// Shaped action labels keyed by the text style they were shaped with.
+    action_cache: Option<(TextStyle, Vec<Arc<TextLayout>>)>,
+    row_action: Signal<(usize, usize)>,
+    hovered_row: Option<usize>,
 }
 
 /// An in-flight header boundary drag.
@@ -1225,6 +1245,16 @@ struct ResizeState {
     start_width: f32,
 }
 
+/// An in-flight inline cell edit.
+struct CellEdit {
+    row: usize,
+    column: usize,
+    editor: TextEditor,
+    /// Shaped edit text; `None` marks it stale after a keystroke.
+    layout: Option<TextLayout>,
+    scroll_x: f32,
+}
+
 /// A table column's display metadata.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Column {
@@ -1232,6 +1262,7 @@ pub struct Column {
     width: f32,
     sortable: bool,
     pinned: bool,
+    editable: bool,
 }
 
 impl Column {
@@ -1251,6 +1282,7 @@ impl Column {
             width,
             sortable: true,
             pinned: false,
+            editable: false,
         }
     }
 
@@ -1296,6 +1328,23 @@ impl Column {
     #[must_use]
     pub const fn with_pinned(mut self, pinned: bool) -> Self {
         self.pinned = pinned;
+        self
+    }
+
+    /// Returns whether this column's cells can be edited in place.
+    #[must_use]
+    pub const fn editable(&self) -> bool {
+        self.editable
+    }
+
+    /// Returns this column with an explicit editable flag.
+    ///
+    /// Editable cells open an inline editor on double-click or Enter. The
+    /// table emits the committed text through [`VirtualTable::cell_edited`];
+    /// the application writes it back into its source.
+    #[must_use]
+    pub const fn with_editable(mut self, editable: bool) -> Self {
+        self.editable = editable;
         self
     }
 }
@@ -1388,6 +1437,13 @@ impl<D: VirtualTableSource> VirtualTable<D> {
             h_offset: Property::normalized(0.0, normalize_offset),
             widths_fixed: false,
             resizing: None,
+            edit: None,
+            cell_edited: Signal::new(),
+            last_click: None,
+            row_actions: Vec::new(),
+            action_cache: None,
+            row_action: Signal::new(),
+            hovered_row: None,
         }
     }
 
@@ -1469,6 +1525,112 @@ impl<D: VirtualTableSource> VirtualTable<D> {
             _ => Some(TableSort::ascending(column)),
         };
         self.sort_changed.emit(&self.sort);
+    }
+
+    /// Emits `(row, column, text)` when an inline cell edit is committed.
+    ///
+    /// The table does not write into the application-owned source; subscribe,
+    /// update the data, and call `UiRuntime::invalidate_layout`.
+    #[must_use]
+    pub fn cell_edited(&self) -> Signal<(usize, usize, String)> {
+        self.cell_edited.clone()
+    }
+
+    /// Returns the cell being edited inline, if any.
+    #[must_use]
+    pub fn editing_cell(&self) -> Option<(usize, usize)> {
+        self.edit.as_ref().map(|edit| (edit.row, edit.column))
+    }
+
+    /// Opens an inline editor on an editable cell, selecting its text.
+    ///
+    /// Does nothing when the row or column is out of range or the column is
+    /// not [`Column::with_editable`]. Any edit already in flight is committed
+    /// first.
+    pub fn begin_edit(&mut self, row: usize, column: usize) {
+        if row >= self.data.row_count()
+            || self
+                .columns
+                .get(column)
+                .is_none_or(|column| !column.editable())
+        {
+            return;
+        }
+        self.commit_edit();
+        let mut editor = TextEditor::with_text(false, self.data.cell_text(row, column));
+        editor.select_all();
+        self.edit = Some(CellEdit {
+            row,
+            column,
+            editor,
+            layout: None,
+            scroll_x: 0.0,
+        });
+        self.focused_column = column;
+        self.ensure_visible(row);
+    }
+
+    /// Commits the inline edit, emitting `cell_edited` with the current text.
+    ///
+    /// Does nothing when no edit is in flight.
+    pub fn commit_edit(&mut self) {
+        if let Some(edit) = self.edit.take() {
+            self.cell_edited
+                .emit(&(edit.row, edit.column, edit.editor.text().to_owned()));
+        }
+    }
+
+    /// Discards the inline edit without emitting `cell_edited`.
+    pub fn cancel_edit(&mut self) {
+        self.edit = None;
+    }
+
+    /// Returns this table with a strip of labeled row actions.
+    ///
+    /// The strip appears at the right edge of the hovered (or keyboard-focused)
+    /// row; clicking a label emits [`Self::row_action`] with the row and the
+    /// action's index. Actions are pointer-driven overlays and do not reserve
+    /// column space.
+    #[must_use]
+    pub fn with_row_actions(mut self, actions: Vec<String>) -> Self {
+        self.row_actions = actions;
+        self.action_cache = None;
+        self
+    }
+
+    /// Emits `(row, action_index)` when the user clicks a row action.
+    #[must_use]
+    pub fn row_action(&self) -> Signal<(usize, usize)> {
+        self.row_action.clone()
+    }
+
+    /// Total width of the row action strip, from the shaped labels.
+    fn actions_width(&self) -> f32 {
+        self.action_cache.as_ref().map_or(0.0, |(_, layouts)| {
+            layouts
+                .iter()
+                .map(|layout| layout.size().width() + 2.0 * ACTION_PADDING)
+                .sum()
+        })
+    }
+
+    /// The action label under `position`, if the strip covers it.
+    fn row_action_at(&self, position: Point) -> Option<usize> {
+        let Some((_, layouts)) = &self.action_cache else {
+            return None;
+        };
+        let strip = self.actions_width();
+        if strip <= 0.0 || position.x < self.viewport.width() - strip {
+            return None;
+        }
+        let mut x = self.viewport.width() - strip;
+        for (index, layout) in layouts.iter().enumerate() {
+            x += layout.size().width() + 2.0 * ACTION_PADDING;
+            if position.x < x {
+                return Some(index);
+            }
+        }
+        None
     }
 
     /// Returns the horizontal scroll offset property shared with this table.
@@ -1716,8 +1878,17 @@ impl<D: VirtualTableSource> VirtualTable<D> {
             }
             Key::Named(NamedKey::Enter) => {
                 if count > 0 {
-                    self.activated
-                        .emit(&(focused.min(count - 1), self.focused_column));
+                    let row = focused.min(count - 1);
+                    if self
+                        .columns
+                        .get(self.focused_column)
+                        .is_some_and(Column::editable)
+                    {
+                        self.begin_edit(row, self.focused_column);
+                        context.request_layout();
+                    } else {
+                        self.activated.emit(&(row, self.focused_column));
+                    }
                 }
                 EventStatus::Handled
             }
@@ -1783,6 +1954,51 @@ impl<D: VirtualTableSource> Widget for VirtualTable<D> {
                 })
                 .collect();
             self.header_cache = Some((text_style.clone(), layouts));
+        }
+        let action_stale = !self.row_actions.is_empty()
+            && self.action_cache.as_ref().is_none_or(|(cached, layouts)| {
+                *cached != text_style || layouts.len() != self.row_actions.len()
+            });
+        if action_stale {
+            let layouts = self
+                .row_actions
+                .iter()
+                .map(|label| Arc::new(environment.text_shaper().layout(label, &text_style, None)))
+                .collect();
+            self.action_cache = Some((text_style.clone(), layouts));
+        }
+        if self.row_actions.is_empty() {
+            self.action_cache = None;
+        }
+        if self
+            .edit
+            .as_ref()
+            .is_some_and(|edit| edit.row >= self.data.row_count())
+        {
+            self.edit = None;
+        }
+        let edit_inner_width = self.edit.as_ref().map(|edit| {
+            let widths = self.column_widths(self.viewport.width());
+            (widths[edit.column] - 2.0 * HORIZONTAL_PADDING).max(0.0)
+        });
+        if let (Some(edit), Some(inner_width)) = (&mut self.edit, edit_inner_width) {
+            if edit.layout.is_none() {
+                edit.layout = Some(environment.text_shaper().layout(
+                    edit.editor.text(),
+                    &text_style,
+                    None,
+                ));
+            }
+            if let Some(layout) = &edit.layout {
+                let caret = layout.caret_rect(edit.editor.focus(), 1.0).origin.x;
+                if caret < edit.scroll_x {
+                    edit.scroll_x = caret;
+                } else if caret + 1.0 > edit.scroll_x + inner_width {
+                    edit.scroll_x = caret + 1.0 - inner_width;
+                }
+                let max_scroll = (layout.size().width() - inner_width).max(0.0);
+                edit.scroll_x = edit.scroll_x.clamp(0.0, max_scroll);
+            }
         }
         let first = self.first_visible();
         let last = self.last_visible();
@@ -1879,7 +2095,7 @@ impl<D: VirtualTableSource> Widget for VirtualTable<D> {
                 }
                 context.with_clip(scroll_region, |context| {
                     for (column, layout) in row.layouts.iter().enumerate() {
-                        if self.columns[column].pinned() {
+                        if self.columns[column].pinned() || self.is_editing(row.index, column) {
                             continue;
                         }
                         let cell = Rect::new(
@@ -1890,7 +2106,7 @@ impl<D: VirtualTableSource> Widget for VirtualTable<D> {
                     }
                 });
                 for (column, layout) in row.layouts.iter().enumerate() {
-                    if !self.columns[column].pinned() {
+                    if !self.columns[column].pinned() || self.is_editing(row.index, column) {
                         continue;
                     }
                     let cell = Rect::new(
@@ -1921,6 +2137,21 @@ impl<D: VirtualTableSource> Widget for VirtualTable<D> {
                         }
                     }
                 }
+                if let Some(edit) = &self.edit {
+                    if edit.row == row.index {
+                        let cell = Rect::new(
+                            Point::new(body.origin.x + origins[edit.column], row_bounds.origin.y),
+                            size(column_widths[edit.column], self.row_height),
+                        );
+                        self.paint_edit_cell(context, environment, style, &cell);
+                    }
+                }
+                if !self.row_actions.is_empty()
+                    && (self.hovered_row == Some(row.index)
+                        || (self.keyboard_focus && self.selection.focused() == Some(row.index)))
+                {
+                    self.paint_row_actions(context, environment, style, row_bounds);
+                }
             }
         });
     }
@@ -1928,6 +2159,33 @@ impl<D: VirtualTableSource> Widget for VirtualTable<D> {
     fn handle_event(&mut self, context: &mut EventContext<'_>, event: &InputEvent) -> EventStatus {
         if context.phase() != EventPhase::Target {
             return EventStatus::Ignored;
+        }
+        if self.edit.is_some() {
+            match event {
+                InputEvent::TextInput(text) => {
+                    self.apply_cell_edit(context, |editor| {
+                        editor.insert(text);
+                    });
+                    return EventStatus::Handled;
+                }
+                InputEvent::KeyDown(key) => return self.handle_edit_key(context, key),
+                InputEvent::PointerDown(pointer)
+                    if pointer.button == Some(PointerButton::Primary) =>
+                {
+                    if self.edit_cell_contains(pointer.position) {
+                        self.place_edit_caret(pointer);
+                        context.request_redraw();
+                        return EventStatus::Handled;
+                    }
+                    self.commit_edit();
+                    context.request_layout();
+                }
+                InputEvent::Wheel(_) => {
+                    self.commit_edit();
+                    context.request_layout();
+                }
+                _ => {}
+            }
         }
         match event {
             InputEvent::PointerDown(pointer) => {
@@ -1960,6 +2218,11 @@ impl<D: VirtualTableSource> Widget for VirtualTable<D> {
                 let Some(row) = self.row_at(pointer.position) else {
                     return EventStatus::Ignored;
                 };
+                if let Some(action) = self.row_action_at(pointer.position) {
+                    self.row_action.emit(&(row, action));
+                    context.request_redraw();
+                    return EventStatus::Handled;
+                }
                 context.request_focus();
                 context.capture_pointer(pointer.pointer_id);
                 if let Some(column) = self.column_at(pointer.position) {
@@ -1974,6 +2237,21 @@ impl<D: VirtualTableSource> Widget for VirtualTable<D> {
                 if changed {
                     self.announce_selection();
                 }
+                let now = Instant::now();
+                let double_click = self.last_click.is_some_and(|(time, last)| {
+                    now.duration_since(time) <= DOUBLE_CLICK_INTERVAL
+                        && (last.x - pointer.position.x).abs() <= 4.0
+                        && (last.y - pointer.position.y).abs() <= 4.0
+                });
+                self.last_click = Some((now, pointer.position));
+                if double_click {
+                    if let Some(column) = self.column_at(pointer.position) {
+                        if self.columns[column].editable() {
+                            self.begin_edit(row, column);
+                            context.request_layout();
+                        }
+                    }
+                }
                 context.request_redraw();
                 EventStatus::Handled
             }
@@ -1983,12 +2261,29 @@ impl<D: VirtualTableSource> Widget for VirtualTable<D> {
                     .as_ref()
                     .map(|resize| (resize.column, resize.start_x, resize.start_width))
                 else {
+                    if !self.row_actions.is_empty() {
+                        let hovered = if pointer.position.y < self.header_height {
+                            None
+                        } else {
+                            self.row_at(pointer.position)
+                        };
+                        if hovered != self.hovered_row {
+                            self.hovered_row = hovered;
+                            context.request_redraw();
+                        }
+                    }
                     return EventStatus::Ignored;
                 };
                 self.columns[column].width =
                     (start_width + (pointer.position.x - start_x)).max(MIN_COLUMN_WIDTH);
                 context.request_layout();
                 EventStatus::Handled
+            }
+            InputEvent::PointerLeave(_) => {
+                if self.hovered_row.take().is_some() {
+                    context.request_redraw();
+                }
+                EventStatus::Ignored
             }
             InputEvent::PointerUp(pointer) => {
                 self.resizing = None;
@@ -2023,6 +2318,10 @@ impl<D: VirtualTableSource> Widget for VirtualTable<D> {
             InputEvent::KeyDown(key) => self.handle_key(context, key),
             InputEvent::FocusChanged(FocusChanged { focused }) => {
                 self.keyboard_focus = *focused == Some(context.current_target());
+                if !self.keyboard_focus && self.edit.is_some() {
+                    self.commit_edit();
+                    context.request_layout();
+                }
                 context.request_redraw();
                 EventStatus::Handled
             }
@@ -2219,6 +2518,113 @@ impl<D: VirtualTableSource> VirtualTable<D> {
         });
     }
 
+    /// Whether the inline editor is open on this cell.
+    fn is_editing(&self, row: usize, column: usize) -> bool {
+        self.edit
+            .as_ref()
+            .is_some_and(|edit| edit.row == row && edit.column == column)
+    }
+
+    /// Paints the inline editor over its cell: surface, accent border,
+    /// selection, text, and caret, scrolled to keep the caret visible.
+    fn paint_edit_cell(
+        &self,
+        context: &mut PaintContext<'_>,
+        environment: &UiEnvironment,
+        style: &DssStyle,
+        cell: &Rect,
+    ) {
+        let Some(edit) = &self.edit else {
+            return;
+        };
+        let Some(layout) = &edit.layout else {
+            return;
+        };
+        let theme = environment.theme();
+        let foreground = style.foreground_or(theme.foreground());
+        let accent = style.accent_or(theme.accent());
+        context.fill_rect(*cell, theme.background());
+        context.stroke_rect(*cell, 1.0, accent);
+        let inner = cell.inset(default_insets());
+        let text_height = layout.size().height();
+        let origin = Point::new(
+            inner.origin.x - edit.scroll_x,
+            cell.origin.y + (self.row_height - text_height) / 2.0,
+        );
+        context.with_clip(inner, |context| {
+            let layout = if layout.color() == foreground {
+                layout.clone()
+            } else {
+                layout.clone().with_color(foreground)
+            };
+            if edit.editor.has_selection() {
+                for rect in layout.selection_rects(edit.editor.selection()) {
+                    context.fill_rect(
+                        Rect::new(
+                            Point::new(rect.origin.x + origin.x, rect.origin.y + origin.y),
+                            rect.size,
+                        ),
+                        theme.selection(),
+                    );
+                }
+            }
+            context.draw_text(layout.clone(), origin);
+            let caret = layout.caret_rect(edit.editor.focus(), 1.0);
+            context.fill_rect(
+                Rect::new(
+                    Point::new(caret.origin.x + origin.x, inner.origin.y),
+                    size(1.0, inner.size.height().max(caret.size.height())),
+                ),
+                accent,
+            );
+        });
+    }
+
+    /// Paints the action strip at the right edge of a hovered or focused row.
+    fn paint_row_actions(
+        &self,
+        context: &mut PaintContext<'_>,
+        environment: &UiEnvironment,
+        style: &DssStyle,
+        row_bounds: Rect,
+    ) {
+        let strip = self.actions_width();
+        let Some((_, layouts)) = &self.action_cache else {
+            return;
+        };
+        if strip <= 0.0 {
+            return;
+        }
+        let theme = environment.theme();
+        let accent = style.accent_or(theme.accent());
+        let x0 = row_bounds.origin.x + (row_bounds.size.width() - strip).max(0.0);
+        context.fill_rect(
+            Rect::new(
+                Point::new(x0, row_bounds.origin.y),
+                size(strip.min(row_bounds.size.width()), self.row_height),
+            ),
+            theme.background(),
+        );
+        let mut x = x0;
+        for layout in layouts {
+            let width = layout.size().width();
+            let text_height = layout.size().height();
+            let layout = if layout.color() == accent {
+                Arc::clone(layout)
+            } else {
+                Arc::new((**layout).clone().with_color(accent))
+            };
+            context.draw_text(
+                layout,
+                Point::new(
+                    x + ACTION_PADDING,
+                    row_bounds.origin.y + (self.row_height - text_height) / 2.0,
+                ),
+            );
+            x += width + 2.0 * ACTION_PADDING;
+        }
+    }
+
     fn column_at(&self, position: Point) -> Option<usize> {
         let widths = self.column_widths(self.viewport.width());
         let origins = self.column_origins(&widths);
@@ -2272,6 +2678,172 @@ impl<D: VirtualTableSource> VirtualTable<D> {
             offset
         };
         self.set_horizontal_offset(target);
+    }
+
+    /// Applies an editor operation to the inline edit and marks its shaped
+    /// text stale so the next layout reshapes it and keeps the caret visible.
+    fn apply_cell_edit(
+        &mut self,
+        context: &mut EventContext<'_>,
+        operation: impl FnOnce(&mut TextEditor),
+    ) {
+        if let Some(edit) = &mut self.edit {
+            operation(&mut edit.editor);
+            edit.layout = None;
+        }
+        context.request_layout();
+        context.request_redraw();
+    }
+
+    /// Whether `position` falls inside the cell being edited.
+    fn edit_cell_contains(&self, position: Point) -> bool {
+        let Some(edit) = &self.edit else {
+            return false;
+        };
+        let widths = self.column_widths(self.viewport.width());
+        let origins = self.column_origins(&widths);
+        let pinned = self.pinned_width(&widths);
+        let x = origins[edit.column];
+        let y = self.header_height + index_offset(edit.row, self.row_height) - self.offset.get();
+        if !self.columns[edit.column].pinned() && position.x < pinned {
+            return false;
+        }
+        position.x >= x
+            && position.x < x + widths[edit.column]
+            && position.y >= y
+            && position.y < y + self.row_height
+    }
+
+    /// Moves the inline edit caret to the pointer position.
+    fn place_edit_caret(&mut self, pointer: &drawen_core::PointerEvent) {
+        let widths = self.column_widths(self.viewport.width());
+        let origins = self.column_origins(&widths);
+        let offset = self.offset.get();
+        let header_height = self.header_height;
+        let row_height = self.row_height;
+        let Some(edit) = &mut self.edit else {
+            return;
+        };
+        let Some(layout) = &edit.layout else {
+            return;
+        };
+        let cell_x = origins[edit.column];
+        let cell_y = header_height + index_offset(edit.row, row_height) - offset;
+        let text_y = cell_y + (row_height - layout.size().height()) / 2.0;
+        let byte = layout.byte_at_point(Point::new(
+            pointer.position.x - (cell_x + HORIZONTAL_PADDING) + edit.scroll_x,
+            pointer.position.y - text_y,
+        ));
+        if pointer.modifiers.contains(Modifiers::SHIFT) {
+            edit.editor.move_to(byte, true);
+        } else {
+            edit.editor.set_caret(byte);
+        }
+    }
+
+    /// Keyboard handling while an inline cell edit is active.
+    fn handle_edit_key(
+        &mut self,
+        context: &mut EventContext<'_>,
+        key: &drawen_core::KeyEvent,
+    ) -> EventStatus {
+        let extend = key.modifiers.contains(Modifiers::SHIFT);
+        let command =
+            key.modifiers.contains(Modifiers::CONTROL) || key.modifiers.contains(Modifiers::META);
+        match &key.key {
+            Key::Named(NamedKey::Enter) => {
+                self.commit_edit();
+                context.request_layout();
+            }
+            Key::Named(NamedKey::Escape) => {
+                self.cancel_edit();
+                context.request_redraw();
+            }
+            Key::Named(NamedKey::ArrowUp) => {
+                if let Some(edit) = &self.edit {
+                    let row = edit.row.saturating_sub(1);
+                    self.commit_edit();
+                    self.move_focus(context, row, false);
+                }
+            }
+            Key::Named(NamedKey::ArrowDown) => {
+                if let Some(edit) = &self.edit {
+                    let row = edit.row + 1;
+                    self.commit_edit();
+                    self.move_focus(context, row, false);
+                }
+            }
+            Key::Named(NamedKey::Backspace) => {
+                self.apply_cell_edit(context, |editor| {
+                    editor.backspace(command);
+                });
+            }
+            Key::Named(NamedKey::Delete) => {
+                self.apply_cell_edit(context, |editor| {
+                    editor.delete(command);
+                });
+            }
+            Key::Named(NamedKey::ArrowLeft) => {
+                self.apply_cell_edit(context, |editor| {
+                    editor.move_horizontal(false, command, extend);
+                });
+            }
+            Key::Named(NamedKey::ArrowRight) => {
+                self.apply_cell_edit(context, |editor| {
+                    editor.move_horizontal(true, command, extend);
+                });
+            }
+            Key::Named(NamedKey::Home) => {
+                self.apply_cell_edit(context, |editor| {
+                    editor.move_to(0, extend);
+                });
+            }
+            Key::Named(NamedKey::End) => {
+                self.apply_cell_edit(context, |editor| {
+                    let end = editor.text().len();
+                    editor.move_to(end, extend);
+                });
+            }
+            Key::Character(character) if command && character.eq_ignore_ascii_case("a") => {
+                self.apply_cell_edit(context, TextEditor::select_all);
+            }
+            Key::Character(character) if command && character.eq_ignore_ascii_case("c") => {
+                if let Some(edit) = &self.edit {
+                    if let Some(selection) = edit.editor.selected_text() {
+                        context.write_clipboard(selection);
+                    }
+                }
+            }
+            Key::Character(character) if command && character.eq_ignore_ascii_case("x") => {
+                if let Some(edit) = &self.edit {
+                    if let Some(selection) = edit.editor.selected_text() {
+                        context.write_clipboard(selection);
+                    }
+                }
+                self.apply_cell_edit(context, |editor| {
+                    editor.delete_selection();
+                });
+            }
+            Key::Character(character) if command && character.eq_ignore_ascii_case("v") => {
+                if let Some(text) = context.read_clipboard() {
+                    self.apply_cell_edit(context, |editor| {
+                        editor.insert(&text);
+                    });
+                }
+            }
+            Key::Character(character) if command && character.eq_ignore_ascii_case("z") => {
+                self.apply_cell_edit(context, |editor| {
+                    editor.undo();
+                });
+            }
+            Key::Character(character) if command && character.eq_ignore_ascii_case("y") => {
+                self.apply_cell_edit(context, |editor| {
+                    editor.redo();
+                });
+            }
+            _ => {}
+        }
+        EventStatus::Handled
     }
 }
 
@@ -2874,6 +3446,206 @@ mod tests {
         assert_eq!(table.columns()[0].width(), MIN_COLUMN_WIDTH);
         assert_eq!(table.columns()[1].width(), MIN_COLUMN_WIDTH);
         assert_eq!(table.columns().len(), 2);
+    }
+
+    fn editable_table() -> VirtualTable<Rows> {
+        VirtualTable::new(
+            Rows(100),
+            vec![
+                Column::new("A", 60.0),
+                Column::new("B", 60.0).with_editable(true),
+                Column::new("C", 60.0).with_editable(true),
+            ],
+        )
+    }
+
+    fn observe_edits(
+        table: &VirtualTable<Rows>,
+    ) -> (
+        Rc<RefCell<Vec<(usize, usize, String)>>>,
+        drawen_ui::Subscription,
+    ) {
+        let observed = Rc::new(RefCell::new(Vec::new()));
+        let subscription = table.cell_edited().subscribe({
+            let observed = Rc::clone(&observed);
+            move |edit| observed.borrow_mut().push(edit.clone())
+        });
+        (observed, subscription)
+    }
+
+    #[test]
+    fn double_click_opens_the_editor_and_enter_commits() {
+        let table = editable_table();
+        let (observed, _subscription) = observe_edits(&table);
+        let mut runtime = UiRuntime::new(table);
+        runtime
+            .layout(viewport(180.0, 120.0))
+            .expect("layout succeeds");
+        assert!(
+            runtime
+                .dispatch_event(&pointer_down(90.0, 40.0))
+                .is_handled()
+        );
+        assert!(
+            runtime
+                .dispatch_event(&pointer_down(90.0, 40.0))
+                .is_handled()
+        );
+        // The editor opens with the whole value selected, so typing replaces it.
+        let _ = runtime.dispatch_event(&InputEvent::TextInput("X".into()));
+        assert!(runtime.dispatch_event(&key(NamedKey::Enter)).is_handled());
+        assert_eq!(*observed.borrow(), vec![(0, 1, "X".to_owned())]);
+    }
+
+    #[test]
+    fn escape_cancels_the_edit_without_emitting() {
+        let table = editable_table();
+        let (observed, _subscription) = observe_edits(&table);
+        let mut runtime = UiRuntime::new(table);
+        runtime
+            .layout(viewport(180.0, 120.0))
+            .expect("layout succeeds");
+        let _ = runtime.dispatch_event(&pointer_down(90.0, 40.0));
+        let _ = runtime.dispatch_event(&pointer_down(90.0, 40.0));
+        let _ = runtime.dispatch_event(&InputEvent::TextInput("X".into()));
+        assert!(runtime.dispatch_event(&key(NamedKey::Escape)).is_handled());
+        assert!(observed.borrow().is_empty());
+        // Reopening shows the untouched source value again.
+        let _ = runtime.dispatch_event(&pointer_down(90.0, 40.0));
+        let _ = runtime.dispatch_event(&pointer_down(90.0, 40.0));
+        let _ = runtime.dispatch_event(&key(NamedKey::Enter));
+        assert_eq!(*observed.borrow(), vec![(0, 1, "0:1".to_owned())]);
+    }
+
+    #[test]
+    fn enter_opens_the_editor_on_a_focused_editable_cell() {
+        let table = editable_table();
+        let (observed, _subscription) = observe_edits(&table);
+        let mut runtime = UiRuntime::new(table);
+        runtime
+            .layout(viewport(180.0, 120.0))
+            .expect("layout succeeds");
+        assert!(
+            runtime
+                .dispatch_event(&pointer_down(90.0, 40.0))
+                .is_handled()
+        );
+        assert!(runtime.dispatch_event(&key(NamedKey::Enter)).is_handled());
+        let _ = runtime.dispatch_event(&InputEvent::TextInput("9".into()));
+        let _ = runtime.dispatch_event(&key(NamedKey::Enter));
+        assert_eq!(*observed.borrow(), vec![(0, 1, "9".to_owned())]);
+    }
+
+    #[test]
+    fn clicking_outside_the_edited_cell_commits_it() {
+        let table = editable_table();
+        let (observed, _subscription) = observe_edits(&table);
+        let mut runtime = UiRuntime::new(table);
+        runtime
+            .layout(viewport(180.0, 120.0))
+            .expect("layout succeeds");
+        let _ = runtime.dispatch_event(&pointer_down(90.0, 40.0));
+        let _ = runtime.dispatch_event(&pointer_down(90.0, 40.0));
+        let _ = runtime.dispatch_event(&InputEvent::TextInput("X".into()));
+        assert!(
+            runtime
+                .dispatch_event(&pointer_down(30.0, 40.0))
+                .is_handled()
+        );
+        assert_eq!(*observed.borrow(), vec![(0, 1, "X".to_owned())]);
+    }
+
+    #[test]
+    fn double_clicking_another_editable_cell_commits_and_moves_the_editor() {
+        let table = editable_table();
+        let (observed, _subscription) = observe_edits(&table);
+        let mut runtime = UiRuntime::new(table);
+        runtime
+            .layout(viewport(180.0, 120.0))
+            .expect("layout succeeds");
+        let _ = runtime.dispatch_event(&pointer_down(90.0, 40.0));
+        let _ = runtime.dispatch_event(&pointer_down(90.0, 40.0));
+        let _ = runtime.dispatch_event(&InputEvent::TextInput("X".into()));
+        // The first press outside the edited cell commits it; the second
+        // press of the double-click opens the editor on the new cell.
+        let _ = runtime.dispatch_event(&pointer_down(150.0, 40.0));
+        let _ = runtime.dispatch_event(&pointer_down(150.0, 40.0));
+        let _ = runtime.dispatch_event(&InputEvent::TextInput("Y".into()));
+        let _ = runtime.dispatch_event(&key(NamedKey::Enter));
+        assert_eq!(
+            *observed.borrow(),
+            vec![(0, 1, "X".to_owned()), (0, 2, "Y".to_owned())]
+        );
+    }
+
+    #[test]
+    fn editing_paints_a_caret_bar_in_the_cell() {
+        let mut runtime = UiRuntime::new(editable_table());
+        runtime
+            .layout(viewport(180.0, 120.0))
+            .expect("layout succeeds");
+        let narrow_fills = |list: &DisplayList| {
+            list.commands()
+                .iter()
+                .filter(|command| {
+                    matches!(command, DisplayCommand::FillRect { rect, .. } if rect.size.width() == 1.0)
+                })
+                .count()
+        };
+        let mut plain = DisplayList::new();
+        runtime
+            .paint(&mut PaintContext::new(&mut plain))
+            .expect("paint succeeds");
+        let _ = runtime.dispatch_event(&pointer_down(90.0, 40.0));
+        let _ = runtime.dispatch_event(&pointer_down(90.0, 40.0));
+        runtime
+            .layout(viewport(180.0, 120.0))
+            .expect("layout succeeds");
+        let mut editing = DisplayList::new();
+        runtime
+            .paint(&mut PaintContext::new(&mut editing))
+            .expect("paint succeeds");
+        // The three header separators are one pixel wide; the editor adds the
+        // caret bar on top of them.
+        assert_eq!(narrow_fills(&plain), 3);
+        assert_eq!(narrow_fills(&editing), 4);
+    }
+
+    #[test]
+    fn row_action_click_emits_without_selecting() {
+        let table = VirtualTable::new(Rows(100), vec![Column::new("A", 60.0)])
+            .with_row_actions(vec!["Delete".to_owned()]);
+        let actions = Rc::new(RefCell::new(Vec::new()));
+        let _action_subscription = table.row_action().subscribe({
+            let actions = Rc::clone(&actions);
+            move |action| actions.borrow_mut().push(*action)
+        });
+        let selections = Rc::new(RefCell::new(Vec::new()));
+        let _selection_subscription = table.selection_changed().subscribe({
+            let selections = Rc::clone(&selections);
+            move |selected| selections.borrow_mut().push(selected.clone())
+        });
+        let mut runtime = UiRuntime::new(table);
+        runtime
+            .layout(viewport(180.0, 120.0))
+            .expect("layout succeeds");
+        // Hovering the row reveals the strip; clicking its label emits.
+        let _ = runtime.dispatch_event(&pointer_move(170.0, 40.0));
+        assert!(
+            runtime
+                .dispatch_event(&pointer_down(175.0, 40.0))
+                .is_handled()
+        );
+        assert_eq!(*actions.borrow(), vec![(0, 0)]);
+        assert!(selections.borrow().is_empty());
+        // Clicking away from the strip still selects the row.
+        assert!(
+            runtime
+                .dispatch_event(&pointer_down(30.0, 40.0))
+                .is_handled()
+        );
+        assert_eq!(actions.borrow().len(), 1);
+        assert_eq!(selections.borrow().len(), 1);
     }
 
     #[derive(Clone)]
