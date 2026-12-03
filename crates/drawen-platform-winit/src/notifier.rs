@@ -68,7 +68,7 @@ impl NativeNotifier {
         }
         #[cfg(not(target_os = "windows"))]
         {
-            let _ = name;
+            drop(name);
             self
         }
     }
