@@ -10,6 +10,7 @@ mod diagnostic;
 mod geometry;
 mod id;
 mod input;
+mod notification;
 
 pub use clipboard::{Clipboard, MemoryClipboard, NoopClipboard};
 pub use color::Color;
@@ -20,4 +21,7 @@ pub use id::WidgetId;
 pub use input::{
     FocusChanged, InputEvent, Key, KeyCode, KeyEvent, Modifiers, NamedKey, PointerButton,
     PointerButtons, PointerEvent, PointerId, TextPreedit, WheelDelta, WheelEvent,
+};
+pub use notification::{
+    MemoryNotifier, NoopNotifier, NotificationEvent, Notifier, SystemNotification,
 };

@@ -164,7 +164,7 @@ impl WindowApplication for CounterApp {
                 WindowAction::None
             }
             WindowEvent::Maximized(_) | WindowEvent::Fullscreen(_) => WindowAction::RequestRedraw,
-            WindowEvent::RedrawRequested => WindowAction::None,
+            WindowEvent::Notification(_) | WindowEvent::RedrawRequested => WindowAction::None,
         }
     }
 

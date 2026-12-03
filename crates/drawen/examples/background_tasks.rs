@@ -253,6 +253,7 @@ impl WindowApplication for TaskApp {
                 self.layout(size);
                 WindowAction::RequestRedraw
             }
+            WindowEvent::Notification(_) => WindowAction::None,
             WindowEvent::RedrawRequested => {
                 if self.drain_messages() {
                     self.runtime.invalidate_paint();

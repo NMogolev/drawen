@@ -70,6 +70,7 @@ application state -> widgets -> layout -> input -> paint -> DisplayList -> rende
 | `dialog.show()` that also lays out | `ModalHandle::open()`, then `runtime.invalidate_layout()`; focus after the next layout |
 | A searchable command palette | `Modal` + `CommandPalette::new([PaletteCommand::new("...")])`; `executed(index)` dismisses the modal |
 | Transient corner notifications | `ToastHost` + `ToastHandle::show(Toast::new("..."))`; cards paint above the tree and expire on their own |
+| OS-level notification outside the window | `Notifier` installed via `attach_notifier`; `show(SystemNotification::new(...).with_id(...))`, clicks arrive as `WindowEvent::Notification` |
 | A primary action plus a dropdown | `SplitButton::new("Save")` with one `Menu` child; `activated()` runs the action, the arrow floats the menu |
 | Copyable read-only text | `Text::styled("...", style).selectable()`; drag or double-click to select, Ctrl+C copies, the text is never edited |
 | A numeric field with steppers | `NumberInput::new().with_range(min, max).with_step(s)`; `value()` is a `Property<f64>`, arrows and steppers step, Enter commits |
@@ -275,6 +276,31 @@ duration, and remove themselves; `next_frame_in()` schedules the frames while
 any toast is queued. Durations keep elapsing while the window is hidden, so
 stale toasts do not pile up and appear on restore. They are non-interactive —
 do not put buttons in them. See [RECIPES.md](RECIPES.md#11-toast-notifications).
+
+### "Notify the user outside the window when a message arrives."
+
+Use the system notifier, not a widget. The winit adapter installs an OS-backed
+`Notifier` through `WindowApplication::attach_notifier` (the clipboard
+pattern); store it and show plain-data notifications from the UI thread:
+
+```rust
+fn attach_notifier(&mut self, notifier: Box<dyn drawen::Notifier>) {
+    *self.notifier.borrow_mut() = notifier; // Rc<RefCell<Box<dyn Notifier>>>
+}
+// from a signal handler:
+self.notifier.borrow_mut().show(
+    drawen::SystemNotification::new("Alice", "Hey!").with_id("chat:alice"),
+);
+```
+
+Clicking the notification restores and focuses the window (the adapter does
+that) and delivers `WindowEvent::Notification(NotificationEvent::Activated {
+id })`; route the id to the chat it names, invalidate paint, and return
+`WindowAction::RequestRedraw`. `show` is cheap — the adapter owns the blocking
+platform work on short-lived worker threads. Headless tests use
+`MemoryNotifier` or `NoopNotifier`. See
+[RECIPES.md](RECIPES.md#19-system-notifications) and
+[`system_notifications.rs`](../crates/drawen/examples/system_notifications.rs).
 
 ### "Add a split button with a dropdown."
 
@@ -497,6 +523,8 @@ Copy the event loop and media policy from:
   persistence.
 - [`background_tasks.rs`](../crates/drawen/examples/background_tasks.rs) —
   worker pool, progress, and UI delivery.
-- [`RECIPES.md`](RECIPES.md) — the thirteen application patterns.
+- [`system_notifications.rs`](../crates/drawen/examples/system_notifications.rs)
+  — OS-level notifications, correlation ids, and click routing.
+- [`RECIPES.md`](RECIPES.md) — the canonical application patterns.
 - [`MEDIA.md`](MEDIA.md) — sessions, clocks, backends, lifecycle policy.
 - [`THREADING.md`](THREADING.md) — task pools, cancellation, and the UI bridge.

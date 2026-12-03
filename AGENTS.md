@@ -42,6 +42,10 @@ Non-negotiables:
 - Floating surfaces (`Tooltip`, `Popover`, `Menu`, `Modal`, `ToastHost`) use
   the runtime's overlay layer. Do not expand them inside their parent or
   paint them by hand above siblings.
+- OS-level notifications are a capability, not a widget: store the `Notifier`
+  from `WindowApplication::attach_notifier`, show `SystemNotification` values
+  from the UI thread, and route clicks from `WindowEvent::Notification`.
+  `ToastHost` stays the in-window channel.
 - Off-thread work goes through `drawen::tasks` (`TaskPool` + `UiDispatcher`).
   Workers own plain data and never capture widgets, signals, or subscriptions;
   the UI thread drains delivered values in `window_event`.

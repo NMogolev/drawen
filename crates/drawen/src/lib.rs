@@ -70,8 +70,9 @@
 pub use drawen_core::{
     Affine, Clipboard, Color, ConstraintError, Constraints, Diagnostic, DiagnosticReporter,
     DiagnosticSeverity, FocusChanged, InputEvent, Insets, Key, KeyCode, KeyEvent, MemoryClipboard,
-    Modifiers, NamedKey, NoopClipboard, PanicOnDiagnostic, Point, PointerButton, PointerButtons,
-    PointerEvent, PointerId, Rect, Size, SizeError, TextPreedit, WheelDelta, WheelEvent, WidgetId,
+    MemoryNotifier, Modifiers, NamedKey, NoopClipboard, NoopNotifier, NotificationEvent, Notifier,
+    PanicOnDiagnostic, Point, PointerButton, PointerButtons, PointerEvent, PointerId, Rect, Size,
+    SizeError, SystemNotification, TextPreedit, WheelDelta, WheelEvent, WidgetId,
 };
 #[cfg(feature = "director")]
 pub use drawen_director::{

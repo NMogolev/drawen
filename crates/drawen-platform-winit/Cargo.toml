@@ -12,11 +12,14 @@ readme.workspace = true
 workspace = true
 
 [features]
-default = ["gpu"]
+default = ["gpu", "notifications"]
 # The mature wgpu executor; the default backend of `run`.
 gpu = ["dep:drawen-wgpu"]
 # The experimental Vulkan-only ember executor, selectable through `run_with`.
 gpu-vulkan = ["dep:drawen-vulkan"]
+# OS-level system notifications through `attach_notifier`, backed by
+# notify-rust (WinRT toasts, NSUserNotificationCenter, XDG D-Bus).
+notifications = ["dep:notify-rust", "dep:windows-registry"]
 
 [dependencies]
 accesskit = "0.24"
@@ -27,4 +30,10 @@ drawen-platform = { version = "0.5", path = "../drawen-platform" }
 drawen-render = { version = "0.5", path = "../drawen-render" }
 drawen-vulkan = { version = "0.5", path = "../drawen-vulkan", optional = true }
 drawen-wgpu = { version = "0.5", path = "../drawen-wgpu", optional = true }
+notify-rust = { version = "4.19", optional = true }
 winit = { version = "0.30.13", features = ["rwh_06"] }
+
+[target.'cfg(windows)'.dependencies]
+# Safe registry writes for the per-user AppUserModelID registration that
+# attributes WinRT toasts to the application (the unpackaged-app mechanism).
+windows-registry = { version = "0.6", optional = true }

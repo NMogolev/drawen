@@ -1453,6 +1453,7 @@ impl WindowApplication for StyleShowcase {
             WindowEvent::Visible(_) | WindowEvent::Minimized(_) | WindowEvent::Occluded(_) => {
                 WindowAction::None
             }
+            WindowEvent::Notification(_) => WindowAction::None,
             WindowEvent::RedrawRequested => {
                 if self.drain_tasks() {
                     if let Some(id) = self.task_status_id {

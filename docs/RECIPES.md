@@ -1330,3 +1330,78 @@ Rules for date pickers:
   button or text field; the calendar itself is an ordinary inline widget.
 - Style it through the `date-picker` style target; the selected day paints the
   theme selection color and the focused cursor day a soft accent outline.
+
+## 19. System notifications
+
+System notifications are the operating system's own banners — WinRT toasts on
+Windows, notification center banners on macOS, and the XDG notification service
+on Linux/BSD. They appear outside the application window, work while the window
+is minimized, and are the right channel for "a message arrived" events. They
+are not a widget: widgets never call platform APIs, so the capability follows
+the clipboard pattern. The winit adapter installs an OS-backed `Notifier`
+through `WindowApplication::attach_notifier`; the application stores it and
+shows plain-data `SystemNotification` values from the UI thread:
+
+```rust
+use drawen::{NotificationEvent, Notifier, NoopNotifier, SystemNotification};
+use std::{cell::RefCell, rc::Rc};
+
+// In the application struct: headless default, replaced by the adapter.
+let notifier: Rc<RefCell<Box<dyn Notifier>>> =
+    Rc::new(RefCell::new(Box::new(NoopNotifier)));
+
+// In WindowApplication:
+fn attach_notifier(&mut self, installed: Box<dyn Notifier>) {
+    *self.notifier.borrow_mut() = installed;
+}
+
+// From a signal handler when a message arrives:
+notifier.borrow_mut().show(
+    SystemNotification::new("Alice", "Hey, are you there?")
+        .with_id("chat:alice")            // correlation id for the click
+        .with_icon("avatars/alice.png"),  // optional image file
+);
+```
+
+User interaction arrives back as a normal window event. On activation the
+adapter already restored and focused the window, so the application only
+routes the correlation id:
+
+```rust
+WindowEvent::Notification(NotificationEvent::Activated { id }) => {
+    self.state.borrow_mut().opened_chat = id; // open the exact chat
+    self.runtime.invalidate_paint();
+    WindowAction::RequestRedraw
+}
+WindowEvent::Notification(NotificationEvent::Closed { .. }) => WindowAction::None,
+```
+
+Rules for system notifications:
+
+- `show` is cheap and fire-and-forget: the adapter performs the blocking
+  platform call on its own short-lived worker thread (one per shown
+  notification, exiting when it resolves) and never blocks the UI thread.
+  Do not spawn your own threads for it.
+- Attach an id with `.with_id(...)` whenever a click should open specific
+  content; the id travels back unchanged in `NotificationEvent`.
+- Showing a notification does not change the widget tree: no layout or paint
+  invalidation is needed for the `show` itself. Invalidate paint only when the
+  resulting `Notification` event changes application state.
+- Use `ToastHost` (recipe 11) for in-window status reports and system
+  notifications for events the user must see outside the window. They compose:
+  a messenger can toast while focused and notify the OS while minimized.
+- Headless runtimes and tests keep `NoopNotifier` or `MemoryNotifier`
+  (which records shown notifications for assertions). The adapter feature
+  `notifications` is on by default; disable it to drop the `notify-rust`
+  dependency, and `attach_notifier` is then never called.
+- Platform notes: Windows toasts are attributed to the application out of the
+  box — the adapter registers an `AppUserModelID` derived from the executable
+  under `HKCU\SOFTWARE\Classes\AppUserModelId` with the window title as
+  `DisplayName` (the same unpackaged-app mechanism Qt uses; no shortcut or
+  installer needed). Override per notification with `.with_app_id(...)`.
+  macOS shows the banner of the running application and needs its run loop
+  (the winit adapter pumps it). Linux needs a running notification daemon;
+  without one, shows degrade to no-ops.
+
+The canonical runnable example is
+[`system_notifications.rs`](../crates/drawen/examples/system_notifications.rs).

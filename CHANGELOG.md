@@ -4,6 +4,36 @@ Drawen follows [Semantic Versioning](https://semver.org/). Calendar dates appear
 in the headings because the version itself must stay valid semver; see
 [`docs/RELEASING.md`](docs/RELEASING.md) for the full policy.
 
+## Unreleased
+
+### System notifications
+
+- Added OS-level system notifications following the clipboard capability
+  pattern: `drawen-core` gains the plain-data `SystemNotification` (title,
+  body, correlation id, optional image path, optional Windows
+  `System.AppUserModel.ID`), the normalized `NotificationEvent`
+  (`Activated`/`Closed` with the id), and the `Notifier` trait with
+  `NoopNotifier` and `MemoryNotifier` for headless use; all are re-exported
+  through the facade.
+- `WindowApplication` gains `attach_notifier` and `WindowEvent::Notification`.
+  `drawen-platform-winit` installs a `notify-rust`-backed `NativeNotifier`
+  (WinRT toasts on Windows, `NSUserNotificationCenter` on macOS, XDG D-Bus on
+  Linux/BSD) under the new default `notifications` feature. Showing is cheap
+  on the UI thread: one short-lived worker thread per notification performs
+  the blocking platform call and waits for the response, then delivers the
+  event through the event loop. Clicking a notification restores and focuses
+  the window before the application routes the correlation id.
+- On Windows, toasts are attributed to the application without any setup:
+  the notifier registers an `AppUserModelID` derived from the executable
+  under `HKCU\SOFTWARE\Classes\AppUserModelId` with the window title as
+  `DisplayName` (the unpackaged-app mechanism Qt uses), through the safe
+  `windows-registry` crate. `SystemNotification::with_app_id` overrides the
+  id per notification; if the registry is unavailable the toast falls back
+  to the generic host instead of failing.
+- New canonical example `system_notifications.rs` (the messenger pattern) and
+  recipe 19 in `docs/RECIPES.md`; `docs/AI_GUIDE.md` documents the capability.
+- MSRV rises from 1.88 to 1.89, required by `notify-rust` 4.19.
+
 ## 0.5.0 - 2026-12-01
 
 ### Ember and the Vulkan renderer

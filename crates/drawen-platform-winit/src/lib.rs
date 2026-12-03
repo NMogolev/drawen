@@ -13,6 +13,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(feature = "notifications")]
+use drawen_core::NotificationEvent;
 use drawen_core::{
     Clipboard, InputEvent, Key, KeyCode, KeyEvent, Modifiers, NamedKey, Point, PointerButton,
     PointerButtons, PointerEvent, PointerId, Rect, Size, TextPreedit, WheelDelta, WheelEvent,
@@ -40,6 +42,11 @@ use winit::{
 
 #[cfg(not(any(feature = "gpu", feature = "gpu-vulkan")))]
 compile_error!("drawen-platform-winit requires the `gpu` or `gpu-vulkan` feature");
+
+#[cfg(feature = "notifications")]
+mod notifier;
+#[cfg(feature = "notifications")]
+pub use notifier::NativeNotifier;
 
 /// Which GPU executor renders the window's display lists.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -182,6 +189,17 @@ pub fn run_with(
     let mut application = application;
     application.attach_waker(waker);
     application.attach_clipboard(Box::new(ArboardClipboard::new()));
+    #[cfg(feature = "notifications")]
+    {
+        let proxy = proxy.clone();
+        let display_name = application.window_options().title;
+        application.attach_notifier(Box::new(
+            NativeNotifier::new(move |event| {
+                let _ = proxy.send_event(UserEvent::Notification(event));
+            })
+            .with_display_name(display_name),
+        ));
+    }
     let mut adapter = Adapter::new(Box::new(application), proxy, backend);
     event_loop
         .run_app(&mut adapter)
@@ -195,6 +213,9 @@ enum UserEvent {
     Accessibility(accesskit_winit::Event),
     /// A worker asked the UI thread to drain delivered values.
     Wake,
+    /// A shown system notification resolved on its worker thread.
+    #[cfg(feature = "notifications")]
+    Notification(NotificationEvent),
 }
 
 impl From<accesskit_winit::Event> for UserEvent {
@@ -776,10 +797,25 @@ impl ApplicationHandler<UserEvent> for Adapter {
         }
     }
 
-    fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: UserEvent) {
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
+        #[cfg(not(feature = "notifications"))]
+        let _ = event_loop;
         match event {
             UserEvent::Accessibility(event) => self.handle_accessibility_event(event),
             UserEvent::Wake => self.request_render(),
+            #[cfg(feature = "notifications")]
+            UserEvent::Notification(event) => {
+                // Clicking a system notification is an explicit request to
+                // come back to the application: restore and focus the window
+                // before the application routes the correlation id.
+                if event.is_activated()
+                    && let Some(window) = &self.window
+                {
+                    window.set_minimized(false);
+                    window.focus_window();
+                }
+                self.dispatch(event_loop, WindowEvent::Notification(event));
+            }
         }
     }
 
@@ -918,7 +954,8 @@ fn should_refresh_accessibility(event: &WindowEvent) -> bool {
         | WindowEvent::Minimized(_)
         | WindowEvent::Occluded(_)
         | WindowEvent::RedrawRequested
-        | WindowEvent::CloseRequested => false,
+        | WindowEvent::CloseRequested
+        | WindowEvent::Notification(_) => false,
         WindowEvent::Resized(_) | WindowEvent::Input(_) => true,
     }
 }

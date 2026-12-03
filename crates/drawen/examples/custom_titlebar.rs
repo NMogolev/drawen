@@ -310,7 +310,7 @@ impl WindowApplication for CustomTitleBar {
             WindowEvent::Visible(_) | WindowEvent::Minimized(_) | WindowEvent::Occluded(_) => {
                 WindowAction::None
             }
-            WindowEvent::RedrawRequested => WindowAction::None,
+            WindowEvent::Notification(_) | WindowEvent::RedrawRequested => WindowAction::None,
         }
     }
 

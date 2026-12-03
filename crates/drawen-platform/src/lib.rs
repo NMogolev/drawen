@@ -11,7 +11,7 @@
 
 use std::{sync::Arc, time::Duration};
 
-use drawen_core::{Clipboard, InputEvent, Rect, Size};
+use drawen_core::{Clipboard, InputEvent, NotificationEvent, Notifier, Rect, Size};
 use drawen_render::{DisplayList, FrameDamage};
 
 /// A cloneable, thread-safe handle that wakes a native event loop.
@@ -265,6 +265,14 @@ pub enum WindowEvent {
     Occluded(bool),
     /// An input event relative to the content area in logical pixels.
     Input(InputEvent),
+    /// The user interacted with an OS-level system notification, or it closed.
+    ///
+    /// Adapters deliver this after a notification shown through
+    /// [`Notifier`] (see [`WindowApplication::attach_notifier`]) resolves. On
+    /// [`NotificationEvent::Activated`] the winit adapter restores and focuses
+    /// the window before delivering the event, so the application only needs
+    /// to navigate to the content the correlation id refers to.
+    Notification(NotificationEvent),
     /// The operating system requested a new frame.
     RedrawRequested,
     /// The user requested that the window be closed.
@@ -440,6 +448,17 @@ pub trait WindowApplication {
     /// `UiRuntime::set_clipboard`; the default ignores it, keeping headless
     /// runtimes on their in-memory clipboard.
     fn attach_clipboard(&mut self, _clipboard: Box<dyn Clipboard>) {}
+
+    /// Installs the platform system notifier for this application.
+    ///
+    /// Adapters call this once before the first event with a notifier backed
+    /// by the operating system's notification service, so the application can
+    /// show banners outside its window. Applications store the value and call
+    /// [`Notifier::show`] from the UI thread; user interaction arrives back as
+    /// [`WindowEvent::Notification`]. The default ignores it, keeping headless
+    /// applications on their own [`NoopNotifier`](drawen_core::NoopNotifier)
+    /// or [`MemoryNotifier`](drawen_core::MemoryNotifier).
+    fn attach_notifier(&mut self, _notifier: Box<dyn Notifier>) {}
 }
 
 #[cfg(test)]
