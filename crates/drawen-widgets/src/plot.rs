@@ -1330,7 +1330,7 @@ pub(crate) fn paint_polyline(
 
 /// The default curve palette: the theme accent first, then fixed hues that
 /// stay distinguishable on both light and dark surfaces.
-fn default_series_color(accent: Color, index: usize) -> Color {
+pub(crate) fn default_series_color(accent: Color, index: usize) -> Color {
     let palette: [Color; 6] = [
         Color::rgba8(231, 138, 60, 255),
         Color::rgba8(86, 180, 120, 255),
@@ -1390,7 +1390,7 @@ mod tests {
 
     fn sine_plot() -> Plot {
         Plot::new()
-            .with_series(PlotSeries::function(|x| x.sin()).with_label("sin"))
+            .with_series(PlotSeries::function(f64::sin).with_label("sin"))
             .with_view(PlotView::new(-6.0, 6.0, -1.5, 1.5))
     }
 
@@ -1400,7 +1400,7 @@ mod tests {
         assert_eq!(ticks, vec![0.0, 2.0, 4.0, 6.0, 8.0, 10.0]);
         let ticks = nice_ticks(-1.0, 1.0, 4);
         assert_eq!(ticks, vec![-1.0, -0.5, 0.0, 0.5, 1.0]);
-        assert!(nice_ticks(1.0, 1.0, 5).is_empty());
+        assert_eq!(nice_ticks(1.0, 1.0, 5), Vec::<f64>::new());
     }
 
     #[test]
@@ -1469,7 +1469,7 @@ mod tests {
         assert!(after.x_span() < before.x_span());
         assert!(after.y_span() < before.y_span());
         // The window center stays anchored under the pointer, left of center.
-        let center = (after.x_min + after.x_max) / 2.0;
+        let center = f64::midpoint(after.x_min, after.x_max);
         assert!(center < 0.0 && center > -1.0);
         assert_eq!(observed.borrow().len(), 1);
     }

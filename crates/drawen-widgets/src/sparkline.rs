@@ -492,7 +492,7 @@ mod tests {
             .commands()
             .iter()
             .filter(|command| {
-                matches!(command, DisplayCommand::FillRect { rect, .. } if rect.size.width() == 1.0)
+                matches!(command, DisplayCommand::FillRect { rect, .. } if (rect.size.width() - 1.0).abs() < f32::EPSILON)
             })
             .count();
         assert_eq!(columns, 40);
