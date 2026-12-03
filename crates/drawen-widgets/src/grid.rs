@@ -86,8 +86,7 @@ impl Widget for Grid {
 
         let mut measured: Vec<(WidgetId, Size)> = Vec::with_capacity(count);
         let cell_width = if max_width.is_finite() {
-            let cell_width =
-                (max_width - spacing * (columns - 1) as f32).max(0.0) / columns as f32;
+            let cell_width = (max_width - spacing * (columns - 1) as f32).max(0.0) / columns as f32;
             for index in 0..count {
                 let (id, layout) = context
                     .layout_child(index, Constraints::loose(size(cell_width, f32::INFINITY)))
@@ -187,23 +186,36 @@ mod tests {
             .expect("grid layout succeeds");
         // cell = (110 - 10) / 2 = 50; two rows (10 and 20 tall).
         assert_eq!(result.size(), size(110.0, 30.0));
-        assert_eq!(runtime.bounds(ids[0]).expect("live").origin, Point::new(0.0, 0.0));
-        assert_eq!(runtime.bounds(ids[1]).expect("live").origin, Point::new(60.0, 0.0));
-        assert_eq!(runtime.bounds(ids[2]).expect("live").origin, Point::new(0.0, 20.0));
+        assert_eq!(
+            runtime.bounds(ids[0]).expect("live").origin,
+            Point::new(0.0, 0.0)
+        );
+        assert_eq!(
+            runtime.bounds(ids[1]).expect("live").origin,
+            Point::new(60.0, 0.0)
+        );
+        assert_eq!(
+            runtime.bounds(ids[2]).expect("live").origin,
+            Point::new(0.0, 20.0)
+        );
     }
 
     #[test]
     fn uses_the_widest_child_when_width_is_unbounded() {
-        let (mut runtime, ids) = runtime_with(
-            &[(30.0, 10.0), (50.0, 10.0), (20.0, 10.0)],
-            Grid::new(2),
-        );
+        let (mut runtime, ids) =
+            runtime_with(&[(30.0, 10.0), (50.0, 10.0), (20.0, 10.0)], Grid::new(2));
         let result = runtime
             .layout(Constraints::UNBOUNDED)
             .expect("grid layout succeeds");
         assert_eq!(result.size(), size(100.0, 20.0));
-        assert_eq!(runtime.bounds(ids[1]).expect("live").origin, Point::new(50.0, 0.0));
-        assert_eq!(runtime.bounds(ids[2]).expect("live").origin, Point::new(0.0, 10.0));
+        assert_eq!(
+            runtime.bounds(ids[1]).expect("live").origin,
+            Point::new(50.0, 0.0)
+        );
+        assert_eq!(
+            runtime.bounds(ids[2]).expect("live").origin,
+            Point::new(0.0, 10.0)
+        );
     }
 
     #[test]
@@ -229,6 +241,9 @@ mod tests {
             .layout(Constraints::loose(size(40.0, 200.0)))
             .expect("grid layout succeeds");
         assert_eq!(result.size(), size(40.0, 24.0));
-        assert_eq!(runtime.bounds(ids[1]).expect("live").origin, Point::new(0.0, 14.0));
+        assert_eq!(
+            runtime.bounds(ids[1]).expect("live").origin,
+            Point::new(0.0, 14.0)
+        );
     }
 }

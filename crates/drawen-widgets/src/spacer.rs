@@ -1,5 +1,7 @@
 use drawen_core::{Constraints, Size};
-use drawen_ui::{Accessibility, AccessibilityRole, LayoutContext, LayoutResult, StyleTarget, Widget};
+use drawen_ui::{
+    Accessibility, AccessibilityRole, LayoutContext, LayoutResult, StyleTarget, Widget,
+};
 
 /// An empty leaf that stretches to fill the space its parent offers.
 ///
@@ -91,7 +93,11 @@ fn bounded(extent: f32) -> f32 {
 }
 
 fn finite_extent(extent: f32) -> f32 {
-    if extent.is_finite() { extent.max(0.0) } else { 0.0 }
+    if extent.is_finite() {
+        extent.max(0.0)
+    } else {
+        0.0
+    }
 }
 
 fn size(width: f32, height: f32) -> Size {

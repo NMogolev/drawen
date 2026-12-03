@@ -129,13 +129,13 @@ impl Widget for Wrap {
             height: run_height,
         });
 
-        let content_width = runs.iter().fold(0.0_f32, |widest, run| widest.max(run.width));
+        let content_width = runs
+            .iter()
+            .fold(0.0_f32, |widest, run| widest.max(run.width));
         let mut origins = vec![Point::ZERO; count];
         let mut y = 0.0_f32;
         for (run_index, run) in runs.iter().enumerate() {
-            let end = runs
-                .get(run_index + 1)
-                .map_or(count, |next| next.start);
+            let end = runs.get(run_index + 1).map_or(count, |next| next.start);
             let mut x = offset(content_width, run.width, self.alignment);
             for index in run.start..end {
                 let child_size = measured[index].1;
@@ -211,9 +211,18 @@ mod tests {
             .expect("wrap layout succeeds");
         // Two items fit per line (40 + 10 + 40 = 90); the third wraps.
         assert_eq!(result.size(), size(90.0, 20.0));
-        assert_eq!(runtime.bounds(ids[0]).expect("live").origin, Point::new(0.0, 0.0));
-        assert_eq!(runtime.bounds(ids[1]).expect("live").origin, Point::new(50.0, 0.0));
-        assert_eq!(runtime.bounds(ids[2]).expect("live").origin, Point::new(0.0, 10.0));
+        assert_eq!(
+            runtime.bounds(ids[0]).expect("live").origin,
+            Point::new(0.0, 0.0)
+        );
+        assert_eq!(
+            runtime.bounds(ids[1]).expect("live").origin,
+            Point::new(50.0, 0.0)
+        );
+        assert_eq!(
+            runtime.bounds(ids[2]).expect("live").origin,
+            Point::new(0.0, 10.0)
+        );
     }
 
     #[test]
@@ -226,7 +235,10 @@ mod tests {
             .layout(Constraints::UNBOUNDED)
             .expect("wrap layout succeeds");
         assert_eq!(result.size(), size(90.0, 10.0));
-        assert_eq!(runtime.bounds(ids[1]).expect("live").origin, Point::new(50.0, 0.0));
+        assert_eq!(
+            runtime.bounds(ids[1]).expect("live").origin,
+            Point::new(50.0, 0.0)
+        );
     }
 
     #[test]
@@ -242,7 +254,10 @@ mod tests {
             .expect("wrap layout succeeds");
         assert_eq!(result.size(), size(80.0, 30.0));
         // Second line (20 wide) centers inside the 80-wide content box.
-        assert_eq!(runtime.bounds(ids[1]).expect("live").origin, Point::new(30.0, 20.0));
+        assert_eq!(
+            runtime.bounds(ids[1]).expect("live").origin,
+            Point::new(30.0, 20.0)
+        );
     }
 
     #[test]

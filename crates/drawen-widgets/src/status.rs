@@ -126,8 +126,8 @@ impl StatusContent {
             action_size.map(|size| size.height()),
         ];
         let present: Vec<f32> = heights.into_iter().flatten().collect();
-        let content_height = present.iter().sum::<f32>()
-            + gap * present.len().saturating_sub(1) as f32;
+        let content_height =
+            present.iter().sum::<f32>() + gap * present.len().saturating_sub(1) as f32;
         self.content_width = content_width;
         self.content_height = content_height;
 
@@ -230,7 +230,10 @@ fn paint_icon(context: &mut PaintContext<'_>, rect: Rect, color: Color, kind: St
         StatusKind::Empty => {
             let bar_width = extent * 0.42;
             let bar = Rect::new(
-                Point::new(center_x - bar_width / 2.0, rect.origin.y + extent / 2.0 - ICON_STROKE / 2.0),
+                Point::new(
+                    center_x - bar_width / 2.0,
+                    rect.origin.y + extent / 2.0 - ICON_STROKE / 2.0,
+                ),
                 size(bar_width, ICON_STROKE),
             );
             context.fill_rounded_rect(bar, ICON_STROKE / 2.0, color);
@@ -335,8 +338,13 @@ impl Widget for EmptyState {
     }
 
     fn paint(&self, context: &mut PaintContext<'_>, environment: &UiEnvironment, bounds: Rect) {
-        self.content
-            .paint(context, environment, bounds, &DssStyle::default(), StatusKind::Empty);
+        self.content.paint(
+            context,
+            environment,
+            bounds,
+            &DssStyle::default(),
+            StatusKind::Empty,
+        );
     }
 
     fn paint_styled(
@@ -436,8 +444,13 @@ impl Widget for ErrorState {
     }
 
     fn paint(&self, context: &mut PaintContext<'_>, environment: &UiEnvironment, bounds: Rect) {
-        self.content
-            .paint(context, environment, bounds, &DssStyle::default(), StatusKind::Error);
+        self.content.paint(
+            context,
+            environment,
+            bounds,
+            &DssStyle::default(),
+            StatusKind::Error,
+        );
     }
 
     fn paint_styled(

@@ -73,7 +73,10 @@ impl Widget for AspectRatio {
         let height = height.max(min.height());
         let size = constraints.constrain(size(width, height));
         let (id, _) = context
-            .layout_child(0, Constraints::tight(size).expect("aspect ratio size is finite"))
+            .layout_child(
+                0,
+                Constraints::tight(size).expect("aspect ratio size is finite"),
+            )
             .expect("runtime child index is valid");
         children.push(ChildLayout::new(id, Point::ZERO));
         LayoutResult::with_children(size, children)
