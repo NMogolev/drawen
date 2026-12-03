@@ -32,6 +32,7 @@ mod badge;
 mod bar_chart;
 mod box_widget;
 mod button;
+mod canvas;
 mod card;
 mod center;
 mod checkbox;
@@ -110,6 +111,7 @@ pub use badge::{Badge, BadgeTone};
 pub use bar_chart::{Bar, BarChart, BarChartHandle};
 pub use box_widget::Box;
 pub use button::{Button, ButtonStyle};
+pub use canvas::Canvas;
 pub use card::{Card, CardStyle};
 pub use center::Center;
 pub use checkbox::Checkbox;
@@ -199,3 +201,9 @@ pub type TextInput = TextField;
 
 /// Compatibility alias for [`Dropdown`].
 pub type ComboBox = Dropdown;
+
+/// A [`Canvas`] used to paint behind a child, the classic `CustomPaint` pattern.
+///
+/// Both names describe the same widget: append a child to paint on top of the
+/// canvas graphics, or leave it bare for a sized drawing surface.
+pub type CustomPaint = Canvas;
