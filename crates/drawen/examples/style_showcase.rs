@@ -19,18 +19,19 @@ use std::{
 };
 
 use drawen::{
-    Alert, AlertTone, Align, Alignment, Autocomplete, Avatar, AvatarStatus, Badge, BadgeTone,
-    Binding, Box as DrawenBox, Button, Card, CardStyle, Checkbox, ChildLayout, Clipboard, Color,
-    CommandPalette, Constraints, Date, DatePicker, Divider, DockArea, DockAxis, Dropdown, Expander,
-    Font, Image, ImageViewer, Insets, LayoutContext, LayoutNode, LayoutResult, ListView, Menu,
-    MenuBar, MenuEntry, Modal, NumberInput, Padding, PaletteCommand, PanelId, Point, Popover,
-    PopoverTrigger, ProgressBar, Property, RadioButton, RadioGroup, RangeSlider, Rect, Row,
-    ScrollView, SegmentedControl, SelectionMode, Size, SizedBox, Skeleton, Slider, Spinner,
-    SplitAxis, SplitButton, Splitter, Stack, Styled, Subscription, SurfaceStyle, Switch, TabBar,
-    Text, TextEdit, TextField, Theme, TitleBar, TitleBarStyle, Toast, ToastHandle, ToastHost,
-    ToastTone, Toolbar, Tooltip, TreeNode, TreeView, UiEnvironment, UiRuntime, VirtualDataSource,
-    VirtualList, VirtualTable, VirtualTableSource, Widget, WindowChromeState, WindowControl,
-    WindowFrame, WorkspaceLayout,
+    Alert, AlertTone, Align, Alignment, AspectRatio, Autocomplete, Avatar, AvatarStatus, Badge,
+    BadgeTone, Binding, Box as DrawenBox, Button, Canvas, Card, CardStyle, Center, Checkbox,
+    ChildLayout, Clipboard, Color, CommandPalette, Constraints, Date, DatePicker, Divider,
+    DockArea, DockAxis, Dropdown, Expander, Font, Form, FormField, Grid, Image, ImageViewer,
+    Insets, LayoutContext, LayoutNode, LayoutResult, ListView, Menu, MenuBar, MenuEntry, Modal,
+    NumberInput, Padding, PaletteCommand, PanelId, Point, Popover, PopoverTrigger, ProgressBar,
+    Property, RadioButton, RadioGroup, RangeSlider, Rect, Row, ScrollView, SegmentedControl,
+    SelectionMode, Size, SizedBox, Skeleton, Slider, Spinner, SplitAxis, SplitButton, Splitter,
+    Stack, Styled, Subscription, SurfaceStyle, Switch, TabBar, Text, TextEdit, TextField, Theme,
+    TitleBar, TitleBarStyle, Toast, ToastHandle, ToastHost, ToastTone, Toolbar, Tooltip, TreeNode,
+    TreeView, UiEnvironment, UiRuntime, VirtualDataSource, VirtualList, VirtualTable,
+    VirtualTableSource, Widget, WindowChromeState, WindowControl, WindowFrame, WorkspaceLayout,
+    Wrap,
     platform::{
         WindowAction, WindowApplication, WindowEvent, WindowOptions, WindowPresentation,
         WindowWaker, action_for,
@@ -3104,6 +3105,37 @@ fn append_entry_page(
     runtime
         .append_child(mirror_width, mirror)
         .expect("max-width wrapper exists");
+
+    let validation_card = append_card(
+        runtime,
+        stack,
+        "Validated form",
+        "Form and FormField provide a shared rhythm, accessible required state, and a hint-or-error line. Validation remains ordinary application state.",
+    );
+    let form = runtime
+        .append_child(validation_card, Form::new().with_spacing(14.0))
+        .expect("validation card exists");
+    let name_error = Property::new(None::<String>);
+    let name_field = FormField::new()
+        .with_label("Display name")
+        .with_required(true)
+        .with_hint("Use at least three characters.");
+    bindings.push(runtime.bind_layout(&name_field.error(), &name_error));
+    let name_field = runtime.append_child(form, name_field).expect("form exists");
+    let name_width = runtime
+        .append_child(name_field, SizedBox::new(None, None))
+        .expect("form field exists");
+    let name = TextField::with_text("Ada Lovelace");
+    subscriptions.push(name.changed().subscribe(move |value| {
+        let value = value.trim();
+        name_error.set(
+            (value.chars().count() < 3)
+                .then(|| "Display name must contain at least three characters.".to_owned()),
+        );
+    }));
+    runtime
+        .append_child(name_width, name)
+        .expect("name field wrapper exists");
 }
 
 // ---------------------------------------------------------------------------
@@ -3728,6 +3760,84 @@ fn append_layout_page(runtime: &mut UiRuntime, tabs: drawen::WidgetId) {
             TextTone::Muted,
         );
     }
+
+    let responsive_card = append_card(
+        runtime,
+        stack,
+        "Responsive composition",
+        "Wrap flows compact content into new lines, Grid divides the available width into uniform cells, and AspectRatio, Center, and Canvas compose a custom visual without a bespoke widget.",
+    );
+    let tag_wrap = runtime
+        .append_child(
+            responsive_card,
+            Wrap::new()
+                .with_spacing(8.0)
+                .with_run_spacing(8.0)
+                .with_alignment(Alignment::Center),
+        )
+        .expect("responsive card exists");
+    for (tone, label) in [
+        (BadgeTone::Accent, "Wrap"),
+        (BadgeTone::Success, "Grid"),
+        (BadgeTone::Warning, "Canvas"),
+        (BadgeTone::Neutral, "AspectRatio"),
+    ] {
+        append_badge(runtime, tag_wrap, tone, label);
+    }
+    let grid = runtime
+        .append_child(
+            responsive_card,
+            Grid::new(3).with_spacing(8.0).with_run_spacing(8.0),
+        )
+        .expect("responsive card exists");
+    for (label, color) in [
+        ("one", Color::rgba8(94, 234, 212, 150)),
+        ("two", Color::rgba8(167, 139, 250, 150)),
+        ("three", Color::rgba8(251, 191, 36, 150)),
+    ] {
+        let cell = runtime
+            .append_child(
+                grid,
+                DrawenBox::new()
+                    .with_background(color)
+                    .with_corner_radius(8.0),
+            )
+            .expect("grid exists");
+        let sized = runtime
+            .append_child(cell, SizedBox::new(None, Some(56.0)))
+            .expect("grid cell exists");
+        let centered = runtime
+            .append_child(sized, Center::new())
+            .expect("sized grid cell exists");
+        runtime
+            .append_child(
+                centered,
+                Text::styled(label, TextStyle::new(12.0, Color::BLACK)),
+            )
+            .expect("center exists");
+    }
+    let ratio = runtime
+        .append_child(responsive_card, AspectRatio::new(16.0 / 5.0))
+        .expect("responsive card exists");
+    runtime
+        .append_child(
+            ratio,
+            Canvas::new(|context, bounds, environment| {
+                let theme = environment.theme();
+                context.fill_rounded_rect(bounds, theme.corner_radius(), theme.raised_surface());
+                context.stroke_rounded_rect(bounds, theme.corner_radius(), 1.0, theme.accent());
+                let line = Rect::new(
+                    Point::new(
+                        bounds.origin.x + 16.0,
+                        bounds.origin.y + bounds.size.height() / 2.0,
+                    ),
+                    valid_size((bounds.size.width() - 32.0).max(0.0), 2.0),
+                );
+                context.fill_rect(line, theme.accent());
+            })
+            .with_label("Custom painted accent line"),
+        )
+        .expect("aspect ratio exists");
 }
 
 // ---------------------------------------------------------------------------
