@@ -106,14 +106,15 @@ pub use drawen_widgets::{
     CustomPaint, Date, DatePicker, Dialog, Divider, DividerAxis, DockArea, DockAreaError, DockItem,
     Dropdown, EmptyState, ErrorState, Expander, Form, FormField, Grid, Histogram, HistogramBin,
     HistogramHandle, Image, ImageFit, ImageViewer, ListView, Menu, MenuBar, MenuEntry, Modal,
-    ModalHandle, NumberInput, Padding, PaletteCommand, Plot, PlotHandle, PlotSeries, PlotView,
-    Popover, PopoverTrigger, ProgressBar, RadioButton, RadioGroup, RangeSlider, ScrollAxis,
-    ScrollView, SegmentedControl, SelectionMode, SelectionModel, SizedBox, Skeleton, Slider,
-    SortDirection, Spacer, Sparkline, SparklineHandle, Spinner, SplitAxis, SplitButton, Splitter,
-    Stack, Switch, TabBar, TableSort, Text, TextEdit, TextField, TextInput, TitleBar,
-    TitleBarStyle, Toast, ToastCorner, ToastHandle, ToastHost, ToastTone, Toolbar, Tooltip,
-    TreeNode, TreeView, VirtualDataSource, VirtualList, VirtualListHandle, VirtualTable,
-    VirtualTableSource, WindowChromeState, WindowControl, WindowFrame, Wrap,
+    ModalHandle, NavigationItem, NavigationRail, NavigationSplitView, NumberInput, Padding,
+    PaletteCommand, Plot, PlotHandle, PlotSeries, PlotView, Popover, PopoverTrigger, ProgressBar,
+    RadioButton, RadioGroup, RangeSlider, ScrollAxis, ScrollView, SegmentedControl, SelectionMode,
+    SelectionModel, Sidebar, SizedBox, Skeleton, Slider, SortDirection, Spacer, Sparkline,
+    SparklineHandle, Spinner, SplitAxis, SplitButton, Splitter, Stack, Switch, TabBar, TableSort,
+    Text, TextEdit, TextField, TextInput, TitleBar, TitleBarStyle, Toast, ToastCorner, ToastHandle,
+    ToastHost, ToastTone, Toolbar, Tooltip, TreeNode, TreeView, VirtualDataSource, VirtualList,
+    VirtualListHandle, VirtualTable, VirtualTableSource, WindowChromeState, WindowControl,
+    WindowFrame, Wrap,
 };
 #[cfg(feature = "media")]
 pub use drawen_widgets::{
