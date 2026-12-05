@@ -356,6 +356,7 @@ impl LayoutContext<'_> {
                 anchor: Some(anchor),
                 dismiss: options.dismiss,
                 modal: false,
+                modal_origin: None,
                 options,
             });
         }
@@ -389,6 +390,54 @@ impl LayoutContext<'_> {
         constraints: Constraints,
         dismiss: DismissPolicy,
     ) -> Result<(WidgetId, LayoutResult, Point), UiRuntimeError> {
+        self.layout_modal_child(
+            index,
+            constraints,
+            dismiss,
+            |size, viewport| {
+                viewport.map_or(Point::ZERO, |viewport| {
+                    Point::new(
+                        viewport.origin.x + (viewport.size.width() - size.width()) / 2.0,
+                        viewport.origin.y + (viewport.size.height() - size.height()) / 2.0,
+                    )
+                })
+            },
+            false,
+        )
+    }
+
+    /// Measures the child at `index` and lays it out as a modal overlay pinned
+    /// to an absolute window origin.
+    ///
+    /// Identical to [`Self::layout_child_modal`] — themed scrim, input blocking,
+    /// focus trap, and focus restore — except the panel is placed by `place`
+    /// instead of centered. `place` receives the measured panel size and the
+    /// runtime viewport (`None` when the root constraints are unbounded) and
+    /// returns the panel's absolute top-left origin. Edge-anchored surfaces
+    /// such as drawers and bottom sheets use this to hug a window edge.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`UiRuntimeError::InvalidWidgetId`] when `index` does not name a
+    /// direct child, or when a child handle became invalid during layout.
+    pub fn layout_child_modal_at(
+        &mut self,
+        index: usize,
+        constraints: Constraints,
+        dismiss: DismissPolicy,
+        place: impl FnOnce(Size, Option<Rect>) -> Point,
+    ) -> Result<(WidgetId, LayoutResult, Point), UiRuntimeError> {
+        self.layout_modal_child(index, constraints, dismiss, place, true)
+    }
+
+    fn layout_modal_child(
+        &mut self,
+        index: usize,
+        constraints: Constraints,
+        dismiss: DismissPolicy,
+        place: impl FnOnce(Size, Option<Rect>) -> Point,
+        pinned: bool,
+    ) -> Result<(WidgetId, LayoutResult, Point), UiRuntimeError> {
         let id = *self
             .runtime
             .node(self.parent)
@@ -400,18 +449,14 @@ impl LayoutContext<'_> {
         self.runtime.overlay_roots.push(id);
         self.runtime.remember_overlay_owner(id, self.parent);
         let result = self.runtime.layout_node(id, constraints, Point::ZERO)?;
-        let origin = self.runtime.viewport.map_or(Point::ZERO, |viewport| {
-            Point::new(
-                viewport.origin.x + (viewport.size.width() - result.size().width()) / 2.0,
-                viewport.origin.y + (viewport.size.height() - result.size().height()) / 2.0,
-            )
-        });
+        let origin = place(result.size(), self.runtime.viewport);
         self.runtime.translate_subtree(id, origin);
         if let Some(node) = self.runtime.node_mut(id) {
             node.overlay = Some(OverlayRecord {
                 anchor: None,
                 dismiss,
                 modal: true,
+                modal_origin: pinned.then_some(origin),
                 options: OverlayOptions {
                     dismiss,
                     ..OverlayOptions::default()
@@ -533,9 +578,12 @@ struct OverlayRecord {
     dismiss: DismissPolicy,
     /// Whether the overlay blocks the rest of the window and traps focus.
     modal: bool,
+    /// Absolute placement for a modal pinned by [`LayoutContext::layout_child_modal_at`].
+    /// `None` keeps the default behavior: center in the viewport.
+    modal_origin: Option<Point>,
     /// Placement request kept so the post-layout settlement pass can re-resolve
     /// the overlay against its owner's final bounds. Unused for modals, which
-    /// center in the viewport.
+    /// center in the viewport unless pinned.
     options: OverlayOptions,
 }
 
@@ -3095,11 +3143,13 @@ impl UiRuntime {
                 continue;
             };
             let target = if record.modal {
-                self.viewport.map_or(current, |viewport| {
-                    Point::new(
-                        viewport.origin.x + (viewport.size.width() - size.width()) / 2.0,
-                        viewport.origin.y + (viewport.size.height() - size.height()) / 2.0,
-                    )
+                record.modal_origin.unwrap_or_else(|| {
+                    self.viewport.map_or(current, |viewport| {
+                        Point::new(
+                            viewport.origin.x + (viewport.size.width() - size.width()) / 2.0,
+                            viewport.origin.y + (viewport.size.height() - size.height()) / 2.0,
+                        )
+                    })
                 })
             } else if let Some(anchor) = record.anchor {
                 let owner_origin = parent
