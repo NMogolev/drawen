@@ -6,6 +6,49 @@ in the headings because the version itself must stay valid semver; see
 
 ## Unreleased
 
+### Navigation, progress, and overlay widgets
+
+- Added `Sidebar`, `NavigationRail`, and `NavigationSplitView`: data-driven
+  navigation surfaces addressed by stable ids (`NavigationItem::new(id, label)`,
+  `section` headers, `with_glyph`, `with_enabled`). `selected()` is a
+  `Property<Option<String>>` pruned when items change; `changed()` fires on user
+  picks only. The rail hides labels with `with_labels(false)`. The split view
+  lays out master first and detail second with a pointer-draggable divider:
+  `sidebar_width()` is a clamped `Property<f32>` bound with `bind_layout`,
+  `resized()` fires only on drag, and zero width collapses the master.
+- Added `Breadcrumbs`: a horizontal path trail of `BreadcrumbItem` segments.
+  Ancestors are links emitting `navigated(id)`; the last item is the current
+  page and never clickable. Overwide trails collapse to first + ellipsis +
+  current (or ellipsis + current), and the ellipsis emits `overflow()` for an
+  application-owned menu. Arrow/Home/End move a cursor, Enter/Space activates.
+- Added `Stepper` (horizontal or vertical step progress with completed, current,
+  and upcoming states) and `Wizard` (a paged container showing one page child
+  at a time). `Stepper::current()` is a bindable `Property<usize>`;
+  `step_clicked()` emits navigation intent without advancing, so the application
+  validates first. A cloneable `WizardHandle` drives `next`/`back`/`go_to`,
+  emits `step_changed()` on real moves and `finished()` on next at the last
+  step; bind `Wizard::current()` with `bind_layout`.
+- Added `Pagination`: previous/next buttons around a window of at most seven
+  page numbers with decorative ellipses, for non-virtualized tables and lists.
+  Configured by `with_total_items`/`with_page_size` (or `set_counts`);
+  `current()` is a zero-based `Property<usize>` clamped on layout, user
+  navigation emits `page_changed()` and requests a layout pass because the
+  visible window can shift. Edge buttons disable at the bounds; accessibility
+  exposes "Page X of Y" with increment/decrement.
+- Added `StatusBar`: a bottom status line whose first child is the left group
+  and second the right group (further children hidden). It fills the available
+  width, grows to fit the taller group with a 20px minimum content height,
+  paints the theme surface with a top hairline, and stays hit-test transparent.
+- Added `Drawer` and `BottomSheet`: one-child hosts presenting an edge-anchored
+  modal panel (left/right span the viewport height, top/bottom the full width).
+  `DrawerHandle` mirrors `ModalHandle` with `opened`/`closed` signals and light
+  dismissal; the child owns its surface. `LayoutContext::layout_child_modal_at`
+  pins a modal overlay to an absolute origin via a placement closure while
+  keeping the scrim, input blocking, focus trap, and focus restore.
+- Everything is re-exported through the facade. Recipes 27–32 in
+  `docs/RECIPES.md` and new facts plus navigation, wizard, and drawer Q&As in
+  `docs/AI_GUIDE.md` document the patterns.
+
 ### Layout, painting, forms, and table widgets
 
 - Added layout primitives `Grid` (uniform columns), `Wrap` (flowed runs with

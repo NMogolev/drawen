@@ -90,6 +90,13 @@ application state -> widgets -> layout -> input -> paint -> DisplayList -> rende
 | Hover readout text inside a plot | `plot.cursor_moved()` emits `Option<(f64, f64)>`; present the values in your own text widget |
 | An inline trend line | `Sparkline::new(values).with_area(true)`; no axes or interaction, `SparklineHandle::set_values` replaces samples |
 | A bar chart or histogram | `BarChart::new(vec![Bar::new("label", value)])`, `Histogram::new(values, bins)`; `selected()` is `Property<Option<usize>>`, `changed()` fires on user picks only |
+| A side navigation menu | `Sidebar`/`NavigationRail` with `NavigationItem::new(id, label)`; `selected()` is `Property<Option<String>>` of ids, `changed()` fires on user picks only, `set_items` prunes a vanished selection |
+| Master-detail with a draggable divider | `NavigationSplitView`: child 0 is the master, child 1 the detail; `sidebar_width()` is a clamped `Property<f32>` (`bind_layout`), `resized()` fires only on drag |
+| A breadcrumb trail | `Breadcrumbs::new().with_items(vec![BreadcrumbItem::new(id, label)])`; the last item is the current page (not clickable), `navigated()` emits ancestor ids, `overflow()` the ellipsis click |
+| A step indicator that advances itself | `Stepper::step_clicked()` is intent only — bind `current()` and let the application validate. `Wizard` shows one page child at a time; drive it with `WizardHandle::next`/`back`, `finished()` fires on next at the last step |
+| Page numbers for a long list | `Pagination::new().with_total_items(n).with_page_size(k)`; `current()` is a zero-based `Property<usize>` (`bind_layout`), `page_changed()` fires on user navigation only |
+| A bottom status line | `StatusBar`: child 0 is the left group, child 1 the right group (further children hidden); fills the width, hit-test transparent |
+| An edge-anchored modal panel | `Drawer::new(DrawerEdge::Left)` or `BottomSheet::new()`; `DrawerHandle` mirrors `ModalHandle`, with the same scrim, input blocking, and focus trap as `Modal` |
 
 ## Q&A
 
@@ -452,6 +459,70 @@ header boundary freezes widths and enables horizontal scroll (Shift+wheel);
 an editable cell opens the inline editor (Enter commits, Escape cancels).
 `with_row_actions(vec!["Delete".into()])` adds hover actions emitting
 `row_action()`. See [RECIPES.md](RECIPES.md#26-a-data-table).
+
+### "Add side navigation with a resizable content pane."
+
+```rust
+let sidebar = Sidebar::new().with_items(vec![
+    NavigationItem::new("books", "Books"),
+    NavigationItem::new("authors", "Authors"),
+]);
+let _nav = sidebar.changed().subscribe(move |id| {
+    show_page(id.as_deref()); // user-only; Option<String> of ids
+});
+let split = NavigationSplitView::new();
+let split = runtime.append_child(root, split)?;
+let sidebar = runtime.append_child(split, sidebar)?; // child 0: master
+let detail = runtime.append_child(split, content)?;  // child 1: detail
+let _binding = runtime.bind_layout(&split.sidebar_width(), &state.width);
+```
+
+Dragging the divider writes `sidebar_width()` and emits `resized()`; the
+application persists the width. `NavigationRail::with_labels(false)` is the
+compact glyph-only variant. For a path trail use `Breadcrumbs`
+(`navigated()`/`overflow()`), for paged data `Pagination` (`page_changed()`),
+and for the bottom line `StatusBar` (left group first, right group second).
+See [RECIPES.md](RECIPES.md#27-navigation-sidebar-rail-and-split-view).
+
+### "Show a wizard with step validation."
+
+```rust
+let stepper = Stepper::new([StepperStep::new("Account"), StepperStep::new("Review")]);
+let _jump = stepper.step_clicked().subscribe(move |index| {
+    if step_is_valid(*index) { state.step.set(*index); } // intent only
+});
+let wizard = Wizard::new();
+let handle = wizard.handle(); // capture before appending
+let wizard = runtime.append_child(parent, wizard)?;
+runtime.append_child(wizard, page_account)?; // one child per step
+runtime.append_child(wizard, page_review)?;
+let _b1 = runtime.bind(&stepper.current(), &state.step);
+let _b2 = runtime.bind_layout(&wizard.current(), &state.step);
+```
+
+`Wizard` lays out only the current page and hides the rest. Back/Next buttons
+call `handle.back()`/`handle.next()` then `runtime.invalidate_layout()`;
+`next` on the last step emits `finished()`. The stepper never advances itself —
+the application validates before writing the shared step state. See
+[RECIPES.md](RECIPES.md#29-a-stepper-and-a-wizard).
+
+### "Open a drawer or bottom sheet."
+
+```rust
+let drawer = Drawer::new(DrawerEdge::Left);
+let handle = drawer.handle();
+let drawer = runtime.append_child(root, drawer)?;
+let panel = runtime.append_child(drawer, Box::new())?; // child owns its surface
+// from a button handler:
+handle.open();
+runtime.invalidate_layout();
+```
+
+`Drawer` and `BottomSheet` are modal overlays like `Modal`: themed scrim, input
+blocking, focus trap, and focus restore, but the panel hugs a window edge
+instead of centering. Left/right panels span the viewport height, top/bottom
+the full width. Light dismissal (scrim click, Escape, window focus loss) closes
+them by default. See [RECIPES.md](RECIPES.md#32-drawers-and-bottom-sheets).
 
 ### "Plot a function and let the user pan and zoom."
 

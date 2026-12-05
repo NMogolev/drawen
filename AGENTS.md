@@ -40,8 +40,8 @@ Non-negotiables:
   hidden window advances media clocks without painting. Purely visual
   animation freezes while hidden or offscreen; do not force frames for it.
 - Floating surfaces (`Tooltip`, `Popover`, `Menu`, `Modal`, `ToastHost`,
-  `ContextMenu`) use the runtime's overlay layer. Do not expand them inside
-  their parent or paint them by hand above siblings.
+  `ContextMenu`, `Drawer`, `BottomSheet`) use the runtime's overlay layer. Do
+  not expand them inside their parent or paint them by hand above siblings.
 - OS-level notifications are a capability, not a widget: store the `Notifier`
   from `WindowApplication::attach_notifier`, show `SystemNotification` values
   from the UI thread, and route clicks from `WindowEvent::Notification`.
@@ -61,6 +61,25 @@ Non-negotiables:
   decorative surfaces with one optional action child. `VirtualTable` reports
   sort, resize, edit, and row-action intent through signals — the application
   owns row order and writes committed edits back into its source.
+- Navigation surfaces (`Sidebar`, `NavigationRail`, `NavigationSplitView`) are
+  data-driven by stable ids: `selected()` is `Property<Option<String>>`,
+  `changed()` fires on user picks only, and `set_items` prunes a vanished
+  selection. Bind the split view's `sidebar_width()` with `bind_layout`;
+  `resized()` fires only on pointer drag. `Breadcrumbs` treats the last item as
+  the current page (never clickable) and reports `navigated(id)`/`overflow()`
+  intent — the application owns the trail and the overflow menu.
+- `Stepper::step_clicked()` is intent only: bind `current()` and validate in
+  application state. `Wizard` lays out one page child at a time; drive it with
+  a cloneable `WizardHandle` (`next`/`back`, then `invalidate_layout`) and bind
+  `current()` with `bind_layout`. `Pagination` moves `current` itself on user
+  navigation and emits user-only `page_changed()`; bind it with `bind_layout`
+  because out-of-range values clamp on layout.
+- `StatusBar`: the first child is the left group, the second the right group,
+  further children are hidden; it fills the width and stays hit-test
+  transparent. `Drawer`/`BottomSheet` are edge-anchored modal overlays driven
+  by a cloneable `DrawerHandle` (open/close, then `invalidate_layout`); the
+  child owns its surface, and light dismissal closes on scrim click, Escape,
+  or window focus loss.
 - Off-thread work goes through `drawen::tasks` (`TaskPool` + `UiDispatcher`).
   Workers own plain data and never capture widgets, signals, or subscriptions;
   the UI thread drains delivered values in `window_event`.

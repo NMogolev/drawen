@@ -1735,3 +1735,253 @@ Rules for data tables:
 - Row keys must stay stable while a row's identity is unchanged; they drive the
   visual cache across frames.
 - The style target is `virtual-table`.
+
+## 27. Navigation: sidebar, rail, and split view
+
+`Sidebar`, `NavigationRail`, and `NavigationSplitView` are data-driven navigation
+surfaces addressed by stable ids, like `TreeView`. The application owns the
+selected id and swaps the content pane when it changes.
+
+```rust
+use drawen::{NavigationItem, NavigationRail, NavigationSplitView, Sidebar};
+
+let items = vec![
+    NavigationItem::section("Library"),
+    NavigationItem::new("books", "Books").with_glyph("B"),
+    NavigationItem::new("authors", "Authors").with_glyph("A"),
+    NavigationItem::new("settings", "Settings").with_enabled(false),
+];
+
+let sidebar = Sidebar::new().with_items(items.clone());
+let selected = sidebar.selected(); // Property<Option<String>>
+let _nav = sidebar.changed().subscribe(move |id| {
+    show_page(id.as_deref()); // user-only signal; Option<String>
+    runtime.invalidate_paint();
+});
+
+let split = NavigationSplitView::new().with_sidebar_width(240.0);
+let width = split.sidebar_width(); // Property<f32>, bind_layout
+let _resize = split.resized().subscribe(move |width| {
+    persist_width(*width); // fires only on pointer drag
+});
+let split = runtime.append_child(root, split)?;
+let sidebar = runtime.append_child(split, sidebar)?; // child 0: master
+let detail = runtime.append_child(split, detail_content)?; // child 1: detail
+let _binding = runtime.bind_layout(&selected, &state.page);
+```
+
+Rules for navigation surfaces:
+
+- `NavigationItem::new(id, label)` addresses selection by id; `section(title)`
+  paints a group header, `with_glyph` sets a rail icon, `with_enabled(false)`
+  dims and skips an entry. `set_items` prunes a selection whose id disappeared.
+- `selected()` is a `Property<Option<String>>`; `changed()` fires only on user
+  interaction. `set_selected` restores a saved page without emitting. Bind with
+  `bind` for `Sidebar`/`NavigationRail` (selection only repaints).
+- `NavigationRail::with_labels(false)` narrows the rail to a glyph column;
+  section headers are skipped in the rail.
+- `NavigationSplitView` lays out exactly two children: master first, detail
+  second; further children are hidden. The master width is a clamped
+  `Property<f32>` bound with `bind_layout`; dragging the divider writes it and
+  emits `resized()`. Zero width collapses the master pane.
+- The style targets are `sidebar`, `navigation-rail`, and
+  `navigation-split-view`.
+
+## 28. Breadcrumbs
+
+`Breadcrumbs` paints a horizontal path trail: clickable ancestors leading to the
+current page. The application owns the trail and truncates it after navigating.
+
+```rust
+use drawen::{BreadcrumbItem, Breadcrumbs};
+
+let trail = Breadcrumbs::new().with_items(vec![
+    BreadcrumbItem::new("home", "Home"),
+    BreadcrumbItem::new("books", "Books"),
+    BreadcrumbItem::new("current", "Dune"),
+]);
+let _nav = trail.navigated().subscribe(move |id| {
+    navigate_to(id); // clicked ancestor id; the current page never emits
+    runtime.invalidate_layout();
+});
+let _overflow = trail.overflow().subscribe(move |()| {
+    show_full_trail(); // ellipsis clicked; present hidden crumbs in a Menu
+});
+let trail = runtime.append_child(parent, trail)?;
+```
+
+Rules for breadcrumbs:
+
+- The last item is the current page: foreground color, never clickable.
+  Ancestors are accent-colored links; `navigated()` emits the clicked id.
+- When the trail is wider than the available space it collapses to
+  `[first, …, current]`, or `[…, current]` when even that does not fit. The
+  ellipsis emits `overflow()`; show the hidden crumbs yourself, for example in
+  a `Menu` or `Popover`. An unbounded width never collapses.
+- `with_separator` replaces the default `›` glyph; keep to characters the theme
+  font covers (`/`, `»`).
+- Keyboard: Left/Right move a cursor across clickable crumbs, Home/End jump to
+  the ends, Enter/Space activates. Hover highlights ancestors.
+- The style target is `breadcrumbs`.
+
+## 29. A stepper and a wizard
+
+`Stepper` shows step progress; `Wizard` shows one page child at a time. They
+compose: bind both to the same step state and wire Back/Next buttons to a
+`WizardHandle`. The application owns progression, so it can validate a step
+before advancing.
+
+```rust
+use drawen::{Stepper, StepperStep, Wizard};
+
+let stepper = Stepper::new([
+    StepperStep::new("Account"),
+    StepperStep::new("Profile").with_description("Name and avatar"),
+    StepperStep::new("Review"),
+]);
+let step = stepper.current(); // Property<usize>, bind
+let _jump = stepper.step_clicked().subscribe(move |index| {
+    if step_is_valid(*index) {
+        state.step.set(*index); // intent only; current never moves itself
+    }
+});
+
+let wizard = Wizard::new();
+let handle = wizard.handle(); // capture before appending
+let wizard_step = wizard.current(); // Property<usize>, bind_layout
+let _finished = handle.finished().subscribe(move |()| submit());
+let wizard = runtime.append_child(parent, wizard)?;
+runtime.append_child(wizard, page_account)?; // one child per step
+runtime.append_child(wizard, page_profile)?;
+runtime.append_child(wizard, page_review)?;
+let _b1 = runtime.bind(&step, &state.step);
+let _b2 = runtime.bind_layout(&wizard_step, &state.step);
+// Back/Next buttons: handle.back(); handle.next(); runtime.invalidate_layout();
+```
+
+Rules for steppers and wizards:
+
+- Steps before `current` paint solid accent (completed), the current step an
+  accent ring, later steps muted. `StepperOrientation::Vertical` stacks steps
+  with labels beside the circles.
+- `step_clicked()` is navigation intent: clicking or pressing Enter/Space on a
+  step emits its index but never changes `current`. Arrows/Home/End move a
+  cursor; the application decides whether to allow the jump.
+- `Wizard` lays out only the current page child and hides the rest, like
+  `TabBar` without the strip. Bind `current()` with `bind_layout` because
+  switching steps changes which page is laid out; the value clamps to the page
+  count on each layout.
+- `WizardHandle::next`/`back`/`go_to` move the step and emit `step_changed()`;
+  `next` on the last step emits `finished()` instead. The handle does not
+  request a layout pass — call `runtime.invalidate_layout()` afterwards, or
+  drive `current` through a binding.
+- The style targets are `stepper` and `wizard`.
+
+## 30. Pagination
+
+`Pagination` is a compact page navigator for non-virtualized tables and lists:
+previous/next buttons around a window of page numbers. The application slices
+its own data with the current page and page size.
+
+```rust
+use drawen::Pagination;
+
+let pager = Pagination::new().with_total_items(240).with_page_size(20);
+let page = pager.current(); // Property<usize>, zero-based, bind_layout
+let _nav = pager.page_changed().subscribe(move |page| {
+    state.page.set(*page); // user-only signal
+});
+let pager = runtime.append_child(parent, pager)?;
+let _binding = runtime.bind_layout(&page, &state.page);
+// Slice: let start = pager.current().get() * pager.page_size();
+// When the data changes: pager.set_counts(total, page_size) before appending,
+// or rebuild the pager; the current page clamps to the new page count.
+```
+
+Rules for pagination:
+
+- At most seven page numbers show: the first, the last, and the neighborhood of
+  the current page, with decorative ellipses for the gaps. Clicking an ellipsis
+  does nothing.
+- User clicks and ArrowLeft/ArrowRight/Home/End move `current` and emit
+  `page_changed()`; the edge buttons disable at the bounds. Programmatic writes
+  and bindings emit only the property's change signal; out-of-range values
+  clamp on layout, so bind with `bind_layout`.
+- User navigation requests a layout pass because the visible window can shift;
+  the host relayouts before the next frame.
+- `page_count()` is `total_items` rounded up by `page_size`; a zero page size
+  becomes one. An empty pager paints nothing.
+- The style target is `pagination`.
+
+## 31. A status bar
+
+`StatusBar` is the bottom status line: the first child is the left group, the
+second the right group, each typically a `Row` or `Toolbar` of small controls.
+
+```rust
+use drawen::render::TextStyle;
+use drawen::{Row, StatusBar, Text};
+
+let bar = StatusBar::new();
+let bar = runtime.append_child(root_column, bar)?; // last child of the column
+let left = runtime.append_child(bar, Row::new())?;
+runtime.append_child(left, Text::styled("Ready", TextStyle::new(13.0, color)))?;
+let right = runtime.append_child(bar, Row::new())?;
+runtime.append_child(right, Text::styled("Ln 12, Col 4", TextStyle::new(13.0, color)))?;
+```
+
+Rules for status bars:
+
+- The left group hugs the left edge, the right group the right edge, both
+  vertically centered. Further children are hidden, like extra
+  `NavigationSplitView` panes.
+- The bar fills the available width, shrinks to content when unbounded, and
+  grows to fit the taller group with a 20px minimum content height. Keep groups
+  narrow enough to fit side by side.
+- It paints the theme surface with a top hairline (or a full DSS border when
+  styled) and is hit-test transparent: its children receive all pointer events.
+  Update status text by rebuilding labels from application state.
+- The style target is `status-bar`.
+
+## 32. Drawers and bottom sheets
+
+`Drawer` presents its child as an edge-anchored modal panel; `BottomSheet` is a
+drawer fixed to the bottom edge. Both use the runtime's modal overlay layer:
+themed scrim, input blocking, focus trap, and focus restore, exactly like
+`Modal`, but the panel hugs its edge instead of centering.
+
+```rust
+use drawen::{BottomSheet, Box, Drawer, DrawerEdge};
+
+let drawer = Drawer::new(DrawerEdge::Left);
+let handle = drawer.handle(); // capture before appending
+let drawer = runtime.append_child(root, drawer)?;
+let panel = runtime.append_child(drawer, Box::new())?; // child owns its surface
+// ... fill the panel ...
+let _closed = handle.closed().subscribe(move |()| save_state());
+
+let sheet = BottomSheet::new();
+let sheet_handle = sheet.handle();
+let sheet = runtime.append_child(root, sheet)?;
+runtime.append_child(sheet, sheet_content)?;
+
+// Open from a button handler:
+handle.open();
+runtime.invalidate_layout();
+```
+
+Rules for drawers and sheets:
+
+- Left and right panels span the full viewport height, top and bottom panels
+  the full width; the cross-axis size is the child's natural size, capped by
+  the viewport minus the margin. `with_margin` insets the panel from the edges
+  (default zero, flush).
+- The host paints nothing: give the child its own surface, such as a `Box` or
+  `Dialog`, like `Modal` with `Dialog`.
+- `DrawerHandle` mirrors `ModalHandle`: `open`/`close`/`set_open` emit
+  `opened`/`closed` once per real change and do not request a layout pass — call
+  `runtime.invalidate_layout()` afterwards.
+- Light dismissal is the default: a scrim click, Escape, or losing window focus
+  closes the panel and restores focus to the opener. `with_dismiss` accepts
+  `DismissPolicy::None` for panels the application closes itself.
+- The style targets are `drawer` and `bottom-sheet`.
