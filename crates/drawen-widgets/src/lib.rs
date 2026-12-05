@@ -62,6 +62,7 @@ mod modal;
 mod navigation;
 mod number_input;
 mod padding;
+mod pagination;
 #[cfg(feature = "media")]
 mod paleo_session;
 #[cfg(feature = "media")]
@@ -150,6 +151,7 @@ pub use modal::{Modal, ModalHandle};
 pub use navigation::{NavigationItem, NavigationRail, NavigationSplitView, Sidebar};
 pub use number_input::NumberInput;
 pub use padding::Padding;
+pub use pagination::Pagination;
 #[cfg(feature = "media")]
 pub use paleo_session::PaleoSession;
 #[cfg(feature = "media")]
