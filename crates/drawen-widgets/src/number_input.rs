@@ -21,7 +21,7 @@ const STEPPER_WIDTH: f32 = 20.0;
 const DOUBLE_CLICK_INTERVAL: Duration = Duration::from_millis(400);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Stepper {
+pub(crate) enum Stepper {
     Up,
     Down,
 }
@@ -750,7 +750,7 @@ fn filter_numeric(input: &str) -> String {
         .collect()
 }
 
-fn paint_arrow(context: &mut PaintContext<'_>, origin: Point, up: bool, color: Color) {
+pub(crate) fn paint_arrow(context: &mut PaintContext<'_>, origin: Point, up: bool, color: Color) {
     for row in 0u8..4 {
         let width = if up {
             2.0 + 2.0 * f32::from(row)

@@ -12,11 +12,11 @@ use drawen_ui::{
 
 const DEFAULT_WIDTH: f32 = 280.0;
 const DEFAULT_HEIGHT: f32 = 248.0;
-const HEADER_HEIGHT: f32 = 28.0;
-const WEEKDAY_HEIGHT: f32 = 20.0;
-const GRID_ROWS: usize = 6;
-const GRID_COLUMNS: usize = 7;
-const MONTHS: [&str; 12] = [
+pub(crate) const HEADER_HEIGHT: f32 = 28.0;
+pub(crate) const WEEKDAY_HEIGHT: f32 = 20.0;
+pub(crate) const GRID_ROWS: usize = 6;
+pub(crate) const GRID_COLUMNS: usize = 7;
+pub(crate) const MONTHS: [&str; 12] = [
     "January",
     "February",
     "March",
@@ -30,7 +30,7 @@ const MONTHS: [&str; 12] = [
     "November",
     "December",
 ];
-const WEEKDAYS: [&str; 7] = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"];
+pub(crate) const WEEKDAYS: [&str; 7] = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"];
 
 /// A civil calendar date in the proleptic Gregorian calendar.
 ///
@@ -159,7 +159,7 @@ impl fmt::Display for Date {
 
 /// The pressable regions of the calendar header and grid.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Cell {
+pub(crate) enum Cell {
     PreviousMonth,
     NextMonth,
     Day(u8),
@@ -675,7 +675,7 @@ impl DatePicker {
 }
 
 /// Paints an 8x8 triangle pointing left or right for the month pager.
-fn paint_horizontal_arrow(
+pub(crate) fn paint_horizontal_arrow(
     context: &mut PaintContext<'_>,
     origin: Point,
     right: bool,
