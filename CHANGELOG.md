@@ -6,6 +6,63 @@ in the headings because the version itself must stay valid semver; see
 
 ## Unreleased
 
+### Selection, input, and decoration widgets
+
+- Added `MultiSelect`: a compact dropdown whose options carry checkboxes and
+  several may be selected. Like `Dropdown`, the list expands inline in normal
+  layout, not as a floating overlay. `selected()` is a `Property<Vec<usize>>`
+  normalized on every write (sorted, deduplicated, out-of-range pruned);
+  `changed()` fires on user toggles only. Enter/Space toggle the active option,
+  arrows move it, Home/End jump, Escape closes.
+- Added `Chip` (a pill token: `with_selectable` makes it a filter toggle with a
+  bindable `selected()` and `toggled()`, `with_removable` adds a × emitting
+  `removed()`) and `TagInput` (a single-line editor that commits tokens on Enter
+  or comma, removes the last tag on Backspace, and scrolls horizontally on
+  overflow). `tags()` is a `Property<Vec<String>>` trimmed and deduplicated on
+  every write, bound with `bind_layout` because tag changes alter the size.
+- Added `TimePicker` (an `HH:MM` spinner with an active hour/minute column,
+  stacked arrows, wheel, and typed-digit entry; `with_minute_step` clamps 1..59)
+  and `DateRangePicker` (a month calendar completing an inclusive range on the
+  second pick, swapping ends when needed; Escape cancels a pending anchor).
+  `Time` is a plain value type — neither widget reads the platform clock.
+  `time()` and `range()` are normalized on every write; `changed()` fires on
+  user interaction only.
+- Added `ColorPicker` (saturation/value square, hue and alpha strips, an
+  `RRGGBB`/`RRGGBBAA` hex field committing on Enter or blur and reverting on
+  Escape, and a clickable palette) and `ColorSwatch` (a decorative preview over
+  a checkerboard so alpha stays visible). `color()` is a `Property<Color>` with
+  components clamped on every write; HSV conversion preserves the hue of grays.
+  The square is a single-entry raster cache keyed by hue with a 64 KiB byte
+  budget; `cache_stats()` reports hits, misses, and bytes.
+- Added `Rating`: a row of stars from zero to `with_max` (clamped 1..10) with
+  optional half steps. `value()` is clamped and quantized on every write;
+  clicking a star's left half sets the half value, arrows step, Home/End jump.
+  The embedded font has no star glyphs, so stars are procedural rasters cached
+  per color pair with a 32 KiB byte budget and `cache_stats()`.
+- Added `SearchField`: a dedicated search input (not a `TextField` variant) with
+  a procedural magnifier, a clear button, and a debounce timer. `query()` is a
+  `Property<String>` stripping line breaks; `changed()` fires per keystroke,
+  `debounced()` after the query stays quiet (`with_debounce`, default 300 ms),
+  `submitted()` on Enter, `cleared()` on × or Escape with the previous text.
+  Submitting, clearing, or an external write cancels a pending debounce.
+- Added `Widget::deliver_deferred` to `drawen-ui`: animation ticks must not emit
+  application signals, so a widget queues a time-driven delivery in
+  `advance_animation` and the runtime flushes it at frame boundaries (paint
+  entry before recording, and after `tick`/`settle_animations`), never during
+  display-list recording. Deliveries keep arriving while the window is hidden
+  via `advances_while_hidden`, and an idle widget schedules no frames.
+- Added `Background`: one decorative widget for linear gradients (angle in
+  degrees), radial gradients (normalized center/radius), and tiled patterns
+  (dots, stripes, checkerboard, grid) sampled from alpha-aware `GradientStop`s
+  (`GradientStop::even` distributes colors). The decoration renders into a
+  single cached raster capped at 256 pixels per side (256 KiB budget,
+  replacement eviction, `cache_stats()`); solid colors paint directly. Sizing
+  follows `CustomPaint`, the child paints on top, and the widget is hit-test
+  transparent.
+- Everything is re-exported through the facade. Recipes 33–40 in
+  `docs/RECIPES.md` and new facts plus selection, time/range, color/rating,
+  search, and background Q&As in `docs/AI_GUIDE.md` document the patterns.
+
 ### Navigation, progress, and overlay widgets
 
 - Added `Sidebar`, `NavigationRail`, and `NavigationSplitView`: data-driven

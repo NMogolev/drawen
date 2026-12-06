@@ -117,7 +117,7 @@ enum Decoration {
 /// checkerboard, or a grid at a logical `spacing`.
 ///
 /// The decoration is rendered into a single cached [`RasterImage`] capped at
-/// [`MAX_SIDE`] pixels per side, so one entry always fits the byte budget; the
+/// 256 pixels per side, so one entry always fits the byte budget; the
 /// entry is evicted by replacement when the decoration or size changes.
 /// [`Self::cache_stats`] reports hits, misses, and byte usage. A solid color is
 /// painted directly without a raster.

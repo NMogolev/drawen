@@ -2,11 +2,15 @@
 //!
 //! The crate provides layout primitives (`Row`, `Column`, `Stack`, `Padding`,
 //! `SizedBox`, `Align`, `Grid`, `Wrap`, `Center`, `AspectRatio`, `Spacer`), input
-//! controls, text and media views, navigation chrome (`Sidebar`,
-//! `NavigationRail`, `NavigationSplitView`, `Breadcrumbs`, `Pagination`), step
-//! progress (`Stepper`, `Wizard`), data-driven virtual lists and tables,
-//! analytics charts (`Plot`, `Sparkline`, `BarChart`, `Histogram`), custom paint
-//! (`Canvas`/`CustomPaint`), forms (`Form`, `FormField`), floating menus
+//! controls, selection and token editing (`MultiSelect`, `Chip`, `TagInput`),
+//! date and time pickers (`DatePicker`, `TimePicker`, `DateRangePicker`), color
+//! and rating editors (`ColorPicker`, `ColorSwatch`, `Rating`), a debounced
+//! search field (`SearchField`), text and media views, navigation chrome
+//! (`Sidebar`, `NavigationRail`, `NavigationSplitView`, `Breadcrumbs`,
+//! `Pagination`), step progress (`Stepper`, `Wizard`), data-driven virtual
+//! lists and tables, analytics charts (`Plot`, `Sparkline`, `BarChart`,
+//! `Histogram`), custom paint (`Canvas`/`CustomPaint`), decorative backgrounds
+//! (`Background`), forms (`Form`, `FormField`), floating menus
 //! (`ContextMenu`), edge-anchored overlays (`Drawer`, `BottomSheet`), docking,
 //! a bottom status line (`StatusBar`), and semantic status widgets
 //! (`EmptyState`, `ErrorState`). Every widget implements
@@ -15,7 +19,10 @@
 //!
 //! Interactive widgets expose typed signals. For example, [`Button::activated`]
 //! returns a `Signal<()>` whose subscription fires after a completed click or
-//! keyboard activation.
+//! keyboard activation. Time-driven signals such as [`SearchField::debounced`]
+//! are queued during animation ticks and flushed at frame boundaries through
+//! [`Widget::deliver_deferred`](drawen_ui::Widget::deliver_deferred), never
+//! during display-list recording.
 //!
 //! The `media` feature enables `Video`, `AudioPlayer`, `AnimatedImage`,
 //! `PaleoSession`, and the shared media contracts. The `audio` feature

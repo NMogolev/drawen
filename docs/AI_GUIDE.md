@@ -97,6 +97,15 @@ application state -> widgets -> layout -> input -> paint -> DisplayList -> rende
 | Page numbers for a long list | `Pagination::new().with_total_items(n).with_page_size(k)`; `current()` is a zero-based `Property<usize>` (`bind_layout`), `page_changed()` fires on user navigation only |
 | A bottom status line | `StatusBar`: child 0 is the left group, child 1 the right group (further children hidden); fills the width, hit-test transparent |
 | An edge-anchored modal panel | `Drawer::new(DrawerEdge::Left)` or `BottomSheet::new()`; `DrawerHandle` mirrors `ModalHandle`, with the same scrim, input blocking, and focus trap as `Modal` |
+| A dropdown with checkboxes | `MultiSelect::new([...])`; `selected()` is a `Property<Vec<usize>>` sorted, deduplicated, and pruned on every write; the list expands inline like `Dropdown`, not as an overlay |
+| Pill tokens and a tag editor | `Chip::new(label).with_selectable(true).with_removable(true)`; `TagInput` commits tokens on Enter/comma, `tags()` is a `Property<Vec<String>>` (`bind_layout`), trimmed and deduplicated |
+| A time-of-day spinner | `TimePicker::with_time(Time::new(h, m)?)`; `time()` is a `Property<Time>`, `with_minute_step` clamps 1..59, no platform clock |
+| A start–end date calendar | `DateRangePicker`; `range()` is a `Property<Option<(Date, Date)>>` normalized so start never follows end; two picks complete a range, Escape cancels the anchor |
+| A color editor with alpha | `ColorPicker` (SV square, hue/alpha strips, hex field, palette); `color()` is a clamped `Property<Color>`; `ColorSwatch` previews alpha over a checkerboard |
+| A star rating | `Rating::new().with_max(n).with_half_steps(true)`; `value()` is clamped and quantized on every write; stars are procedural rasters — the embedded font has no star glyphs |
+| A debounced search input | `SearchField` (a dedicated widget, not a `TextField` variant); `query()` is a `Property<String>`, `debounced()` fires after silence, `submitted()` on Enter, `cleared()` on ×/Escape |
+| A gradient or pattern behind content | `Background::new().with_linear_gradient(angle, stops)` / `.with_radial_gradient(stops)` / `.with_pattern(PatternKind::Dots, fg, bg, spacing)`; paints behind a child, hit-test transparent, cached raster with a byte budget |
+| Emitting a signal from `advance_animation` | Forbidden — animation ticks must not run application code. Queue the delivery and flush it from `Widget::deliver_deferred` at a frame boundary (the `SearchField` debounce idiom) |
 
 ## Q&A
 
@@ -543,6 +552,113 @@ text. After `handle.set_series(...)`, call `runtime.invalidate_layout()`. For
 compact trends use `Sparkline`, for categories `BarChart`, for distributions
 `Histogram` — their `selected()` is a `Property<Option<usize>>`. See
 [RECIPES.md](RECIPES.md#20-plots-and-analytics-widgets).
+
+### "Let the user pick several options or edit tags."
+
+```rust
+let multi = MultiSelect::new(["Red", "Green", "Blue"]);
+let selected = multi.selected(); // Property<Vec<usize>>, normalized writes
+let multi = runtime.append_child(parent, multi)?;
+let _binding = runtime.bind(&selected, &state.colors);
+
+let input = TagInput::new().with_placeholder("Add tag…");
+let tags = input.tags(); // Property<Vec<String>>, trimmed and deduplicated
+let input = runtime.append_child(parent, input)?;
+let _binding = runtime.bind_layout(&tags, &state.tags); // size changes with tags
+```
+
+`MultiSelect` expands its checkbox list inline like `Dropdown`; `changed()`
+fires on user toggles only. `TagInput` commits the pending text on Enter or
+comma, Backspace on an empty editor removes the last tag. For standalone
+tokens use `Chip::new(label).with_selectable(true).with_removable(true)` —
+`toggled()` and `removed()` are intent; the application owns the tree. See
+[RECIPES.md](RECIPES.md#33-a-multi-select) and
+[RECIPES.md](RECIPES.md#34-chips-and-a-tag-input).
+
+### "Let the user pick a time or a date range."
+
+```rust
+let picker = TimePicker::with_time(Time::new(9, 30).expect("valid time"))
+    .with_minute_step(5);
+let time = picker.time(); // Property<Time>, clamped on every write
+let _binding = runtime.bind(&time, &state.alarm);
+
+let range = DateRangePicker::with_month(2026, 11);
+let stay = range.range(); // Property<Option<(Date, Date)>>, start <= end
+let _binding = runtime.bind(&stay, &state.stay);
+```
+
+Neither widget reads the platform clock — supply initial values yourself.
+`TimePicker` steps the active hour/minute column with arrows, wheel, or typed
+digits. `DateRangePicker` completes a range on the second pick (swapping ends
+when needed); Escape cancels a pending anchor. Host either in a `Popover` for
+a dropdown field. See [RECIPES.md](RECIPES.md#35-a-time-picker) and
+[RECIPES.md](RECIPES.md#36-a-date-range-picker).
+
+### "Let the user pick a color or rate something."
+
+```rust
+let picker = ColorPicker::new(); // SV square, hue/alpha strips, hex, palette
+let color = picker.color();      // Property<Color>, components clamped 0..1
+let _binding = runtime.bind(&color, &state.tint);
+
+let rating = Rating::new().with_max(5).with_half_steps(true).with_value(3.5);
+let value = rating.value(); // Property<f32>, clamped and quantized
+let _binding = runtime.bind(&value, &state.score);
+```
+
+`ColorPicker`'s hex field accepts `RRGGBB`/`RRGGBBAA` (Enter commits, Escape
+reverts); HSV conversion preserves the hue of grays. `ColorSwatch::new(color)`
+previews alpha over a checkerboard. `Rating`'s stars are procedural rasters
+(the embedded font has no star glyphs) with a budgeted cache; both widgets
+expose `cache_stats()`. `changed()` fires on user interaction only. See
+[RECIPES.md](RECIPES.md#37-a-color-picker-and-swatch) and
+[RECIPES.md](RECIPES.md#38-a-star-rating).
+
+### "Search as the user types without flooding my handler."
+
+```rust
+let field = SearchField::new().with_debounce(Duration::from_millis(300));
+let query = field.query(); // Property<String>, line breaks stripped
+let _quiet = field.debounced().subscribe(move |q| run_search(q.clone()));
+let _enter = field.submitted().subscribe(move |q| run_search(q.clone()));
+let _clear = field.cleared().subscribe(move |old| log_clear(old.clone()));
+let field = runtime.append_child(parent, field)?;
+let _binding = runtime.bind(&query, &state.query);
+```
+
+`SearchField` is a dedicated widget, not a `TextField` variant: `changed()`
+fires per keystroke, `debounced()` after the query stays quiet, `submitted()`
+on Enter, `cleared()` on the × button or Escape (with the previous text).
+Submitting or clearing cancels a pending debounce. The timer runs through
+`advance_animation`, which must not emit application signals: the widget
+queues the delivery and the runtime flushes it from `Widget::deliver_deferred`
+at a frame boundary. It keeps elapsing while hidden and schedules no frames
+when idle. See [RECIPES.md](RECIPES.md#39-a-search-field-with-a-debounced-signal).
+
+### "Paint a gradient or pattern behind content."
+
+```rust
+let bg = Background::new().with_linear_gradient(
+    135.0,
+    GradientStop::even(&[Color::rgb(0.1, 0.2, 0.4), Color::rgb(0.4, 0.1, 0.3)]),
+);
+let bg = runtime.append_child(parent, bg)?;
+runtime.append_child(bg, content)?; // painted on top
+
+let dots = Background::new().with_pattern(
+    PatternKind::Dots, Color::rgba(1.0, 1.0, 1.0, 0.15), Color::TRANSPARENT, 12.0,
+);
+```
+
+One widget covers linear gradients (angle in degrees clockwise from the
+positive x-axis), radial gradients (normalized center/radius), and tiled
+patterns (dots, stripes, checkerboard, grid). The decoration renders into a
+single cached raster capped at 256 pixels per side with a byte budget and
+`cache_stats()`; solid colors paint directly. Sizing follows `CustomPaint`:
+explicit `with_size` wins, then shrink-wrap the child, then fill bounded
+space. Hit-test transparent. See
+[RECIPES.md](RECIPES.md#40-background-gradients-and-patterns).
 
 ### "Copy from my native window never reaches the OS clipboard."
 

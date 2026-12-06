@@ -1985,3 +1985,310 @@ Rules for drawers and sheets:
   closes the panel and restores focus to the opener. `with_dismiss` accepts
   `DismissPolicy::None` for panels the application closes itself.
 - The style targets are `drawer` and `bottom-sheet`.
+
+## 33. A multi-select
+
+`MultiSelect` is a compact control whose options carry checkboxes; several may
+be selected at once. Like `Dropdown`, the option list is part of the widget's
+normal layout when open (not a floating overlay), so it stays compatible with
+the retained tree's clipping, hit testing, and focus model.
+
+```rust
+use drawen::MultiSelect;
+
+let multi = MultiSelect::new(["Red", "Green", "Blue"]).with_placeholder("Colors");
+let selected = multi.selected(); // Property<Vec<usize>>
+let _pick = multi.changed().subscribe(move |indices| {
+    state.colors.set(indices.clone()); // user-only signal
+});
+let multi = runtime.append_child(parent, multi)?;
+let _binding = runtime.bind(&selected, &state.colors);
+// Read the chosen labels with multi.selected_options(); query one with
+// multi.is_selected(index). Replace the selection with multi.set_selected(vec).
+```
+
+Rules for multi-selects:
+
+- Clicking the header expands or collapses the list; clicking an option toggles
+  its checkbox and keeps the list open for further picks.
+- `selected()` is normalized on every write, including `UiRuntime::bind` copies:
+  indices are sorted, deduplicated, and out-of-range indices pruned. `changed()`
+  fires only on user toggles; `set_selected` emits only the property signal.
+- Keyboard: Enter/Space opens the list when closed, otherwise toggles the active
+  option (Enter also closes); ArrowUp/ArrowDown open and move the active option;
+  Home/End jump to the first/last; Escape closes.
+- The open/closed state is transient interaction state, not a bindable property.
+- The style target is `multi-select`.
+
+## 34. Chips and a tag input
+
+`Chip` is a small pill-shaped token. A plain chip is a static label;
+`with_selectable` turns it into a filter toggle, and `with_removable` adds a
+trailing × that emits `removed()`. The two combine. `TagInput` is a single-line
+editor that turns typed text into removable chips.
+
+```rust
+use drawen::{Chip, TagInput};
+
+// A selectable, removable filter chip:
+let chip = Chip::new("Active").with_selectable(true).with_removable(true);
+let selected = chip.selected(); // Property<bool>
+let _toggle = chip.toggled().subscribe(move |on| state.active.set(*on));
+let _remove = chip.removed().subscribe(move |()| remove_chip());
+let chip = runtime.append_child(row, chip)?;
+
+// A tag editor:
+let input = TagInput::new().with_placeholder("Add tag…");
+let tags = input.tags(); // Property<Vec<String>>, bind_layout
+let _edit = input.changed().subscribe(move |tags| state.tags.set(tags.clone()));
+let input = runtime.append_child(parent, input)?;
+let _binding = runtime.bind_layout(&tags, &state.tags);
+```
+
+Rules for chips and tag inputs:
+
+- A selectable chip flips `selected()` and emits `toggled()` on click or
+  Space/Enter; a removable chip emits `removed()` on × click or Delete/Backspace
+  while focused. The application owns the tree and drops the chip on `removed`.
+- `TagInput` commits the pending text as a tag on Enter or a comma keystroke;
+  Backspace on an empty editor removes the last tag; clicking a chip's × removes
+  that tag. Chips and text flow on one line and scroll horizontally on overflow.
+- `tags()` is normalized on every write, including bind copies: tags are trimmed,
+  empties dropped, and duplicates removed. Tag changes alter the control's size,
+  so bind with `bind_layout`. `changed()` fires only on user edits.
+- The pending text is transient interaction state (with preedit, selection, and
+  clipboard support); undo/redo cover the pending text only.
+- The style targets are `chip` and `tag-input`.
+
+## 35. A time picker
+
+`TimePicker` is a compact `HH:MM` spinner with an active hour or minute column,
+following the `NumberInput` stepper idiom. It carries no clock: widgets never
+read platform time, so the application supplies the initial value.
+
+```rust
+use drawen::{Time, TimePicker};
+
+let picker = TimePicker::with_time(Time::new(9, 30).expect("valid time"))
+    .with_minute_step(5);
+let time = picker.time(); // Property<Time>
+let _edit = picker.changed().subscribe(move |time| state.alarm.set(*time));
+let picker = runtime.append_child(parent, picker)?;
+let _binding = runtime.bind(&time, &state.alarm);
+```
+
+`Time` is a small value type with hour and minute precision: `Time::new` returns
+`None` for out-of-range values, `hour()`/`minute()` read the fields, and it
+formats as `HH:MM`.
+
+Rules for time pickers:
+
+- The stacked arrows, ArrowUp/ArrowDown, and the pointer wheel step the active
+  column, wrapping at 24 hours and 60 minutes. ArrowLeft/ArrowRight and clicking
+  a column switch which one is active; the focused column is highlighted.
+- Typing digits edits the active column: a two-digit entry commits immediately,
+  and a first digit that cannot start a valid two-digit value (like `7` for
+  hours) commits as a single digit. Enter commits a partial entry, Escape
+  discards it, Backspace on an empty entry zeroes the column, and losing focus
+  commits.
+- `with_minute_step` clamps to 1 through 59; the hour column always steps by one.
+- `time()` is clamped on every write, including bind copies (hours to 23, minutes
+  to 59). `changed()` fires only on user interaction; `set_time` emits only the
+  property signal and discards any partial entry.
+- The style target is `time-picker`.
+
+## 36. A date range picker
+
+`DateRangePicker` is a month calendar for picking an inclusive start–end range.
+The grid mirrors `DatePicker`: Monday-first weeks, header arrows and
+`PageUp`/`PageDown` to page months, arrow keys to move the cursor.
+
+```rust
+use drawen::{Date, DateRangePicker};
+
+let picker = DateRangePicker::with_month(2026, 11).with_range(
+    Date::new(2026, 11, 20).expect("valid date"),
+    Date::new(2026, 11, 27).expect("valid date"),
+);
+let range = picker.range(); // Property<Option<(Date, Date)>>
+let _pick = picker.changed().subscribe(move |range| state.stay.set(*range));
+let picker = runtime.append_child(parent, picker)?;
+let _binding = runtime.bind(&range, &state.stay);
+```
+
+Rules for date range pickers:
+
+- Selection takes two picks: the first click or Enter anchors the start
+  (highlighted while pending, readable through `pending_start()`), the second
+  completes the range and emits `changed()`. Picking the earlier day second swaps
+  the ends, so the stored range is always ordered. Escape cancels a pending
+  anchor.
+- `range()` is normalized on every write, including bind copies, so the start
+  never follows the end. `changed()` fires only when a user completes a range;
+  `set_range` emits only the property signal and cancels any pending anchor.
+- The displayed month is its own `Property<(i32, u8)>` (`month()`); `show_month`
+  pages without changing the range, and `with_range`/`set_range` show the start's
+  month.
+- For a dropdown field, place the calendar inside a `Popover` anchored to a
+  button or text field; the calendar itself is an ordinary inline widget.
+- The style target is `date-range-picker`.
+
+## 37. A color picker and swatch
+
+`ColorSwatch` previews a color over a checkerboard so alpha stays visible.
+`ColorPicker` is a full editor: a saturation/value square, hue and alpha strips,
+an editable hex field, and a clickable palette.
+
+```rust
+use drawen::{Color, ColorPicker, ColorSwatch};
+
+let swatch = ColorSwatch::new(Color::rgba(0.2, 0.4, 0.6, 0.5));
+let tint = swatch.color(); // Property<Color>, components clamped 0..1
+let swatch = runtime.append_child(row, swatch)?;
+
+let picker = ColorPicker::new(); // opaque red, default palette
+let color = picker.color(); // Property<Color>
+let _edit = picker.changed().subscribe(move |color| state.tint.set(*color));
+let picker = runtime.append_child(parent, picker)?;
+let _binding = runtime.bind(&color, &state.tint);
+```
+
+Rules for color pickers and swatches:
+
+- Dragging the square edits saturation (horizontal) and value (vertical); the
+  hue and alpha strips are one-dimensional drags. Clicking a palette swatch
+  selects that color (release outside the pressed cell cancels).
+- The hex field accepts `RRGGBB` and `RRGGBBAA` digits, committing on Enter or
+  focus loss and reverting on Escape. With the hex field inactive,
+  ArrowLeft/ArrowRight rotate the hue and ArrowUp/ArrowDown adjust value; Enter
+  activates the field.
+- `color()` is normalized on every write, including bind copies: components clamp
+  into `0.0..=1.0` (non-finite becomes zero). `changed()` fires only on user
+  interaction; `set_color` emits only the property signal. HSV conversion
+  preserves the hue of grays so a value drag does not snap the hue to zero.
+- The saturation/value square is a single-entry raster cache keyed by hue with a
+  64 KiB byte budget and replacement eviction; `cache_stats()` reports hits,
+  misses, and bytes. The hue rainbow is a shared one-row raster.
+- `ColorSwatch` is decorative and never takes focus; `with_size` and
+  `with_corner_radius` configure it. Accessibility exposes the hex value, and the
+  picker's `SetValue` action parses `#RRGGBB[AA]`.
+- The style targets are `color-picker` and `color-swatch`.
+
+## 38. A star rating
+
+`Rating` is a row of stars for rating a value from zero to a maximum, with
+optional half steps.
+
+```rust
+use drawen::Rating;
+
+let rating = Rating::new().with_max(5).with_half_steps(true).with_value(3.5);
+let value = rating.value(); // Property<f32>, clamped and quantized
+let _rate = rating.changed().subscribe(move |value| state.score.set(*value));
+let rating = runtime.append_child(row, rating)?;
+let _binding = runtime.bind(&value, &state.score);
+```
+
+Rules for ratings:
+
+- Clicking a star sets its position; with half steps, clicking the left half of a
+  star sets the half value. Release outside the pressed star cancels the pick.
+- Arrow keys step by one star (or half star), Home clears to zero, End fills to
+  the maximum. There is no hover preview: the runtime consumes pointer-leave
+  events, so a preview could never clear.
+- `value()` is clamped into `0.0..=max` and quantized to the step on every write,
+  including bind copies. `changed()` fires only on user interaction; `set_value`
+  emits only the property signal. `with_max` clamps to 1 through 10.
+- The embedded font has no star glyphs, so stars are procedural rasters (solid
+  and outline rings) cached per color pair with a 32 KiB byte budget and
+  replacement eviction; `cache_stats()` reports hits, misses, and bytes. Half
+  stars paint the filled raster clipped over the empty one.
+- The style target is `rating`.
+
+## 39. A search field with a debounced signal
+
+`SearchField` is a dedicated single-line search input — not a `TextField`
+variant — with a magnifier icon, a clear button, and a debounce timer.
+
+```rust
+use std::time::Duration;
+use drawen::SearchField;
+
+let field = SearchField::new()
+    .with_placeholder("Search…")
+    .with_debounce(Duration::from_millis(300));
+let query = field.query(); // Property<String>
+let _type = field.changed().subscribe(move |q| state.query.set(q.clone()));
+let _quiet = field.debounced().subscribe(move |q| run_search(q.clone()));
+let _enter = field.submitted().subscribe(move |q| run_search(q.clone()));
+let _clear = field.cleared().subscribe(move |old| log_clear(old.clone()));
+let field = runtime.append_child(parent, field)?;
+let _binding = runtime.bind(&query, &state.query);
+```
+
+Rules for search fields:
+
+- Typing updates `query()` and emits `changed()` on every keystroke. After the
+  query stays quiet for the debounce interval, `debounced()` emits the latest
+  text. Enter emits `submitted()` immediately; the clear button or Escape empties
+  the query and emits `cleared()` with the previous text. Submitting or clearing
+  cancels any pending debounce.
+- The debounce countdown advances through `Widget::advance_animation`, which must
+  not emit application signals; the widget queues the delivery there and flushes
+  it from `Widget::deliver_deferred` at a frame boundary (paint entry, and after
+  `tick`/`settle_animations`), never during display-list recording. The timer
+  keeps elapsing while the window is hidden, and an idle field schedules no
+  frames. A zero debounce delivers at the next boundary after each edit.
+- `query()` strips line breaks on every write, including bind copies. An external
+  write (a binding copy or `set_query`) resets the caret and cancels any pending
+  debounce; user edits keep the caret.
+- The magnifier and × are drawn procedurally with transforms, so no icon raster
+  or font glyph is needed. The field supports selection, clipboard, undo/redo,
+  preedit, and horizontal scrolling like `TextField`.
+- The style target is `search-field`.
+
+## 40. Background gradients and patterns
+
+`Background` is one decorative widget for both gradients and patterns, painted
+behind a child with the `CustomPaint` sizing pattern and hit-test transparency.
+
+```rust
+use drawen::{Background, Color, GradientStop, PatternKind};
+
+// A linear gradient behind a card's content:
+let bg = Background::new().with_linear_gradient(
+    135.0,
+    GradientStop::even(&[Color::rgb(0.1, 0.2, 0.4), Color::rgb(0.4, 0.1, 0.3)]),
+);
+let bg = runtime.append_child(parent, bg)?;
+runtime.append_child(bg, content)?; // painted on top
+
+// A radial glow, or a tiled pattern:
+let glow = Background::new()
+    .with_radial_gradient(GradientStop::even(&[Color::WHITE, Color::TRANSPARENT]))
+    .with_center(0.5, 0.4)
+    .with_radius(0.7);
+let dots = Background::new()
+    .with_pattern(PatternKind::Dots, Color::rgba(1.0, 1.0, 1.0, 0.15),
+                  Color::TRANSPARENT, 12.0);
+```
+
+Rules for backgrounds:
+
+- A linear gradient runs along `angle` in degrees clockwise from the positive
+  x-axis (0 is left-to-right, 90 top-to-bottom); a radial gradient spreads from a
+  normalized `center` out to a normalized `radius` (a fraction of the longer
+  side). Both sample a sorted list of `GradientStop`s with alpha;
+  `GradientStop::even` distributes colors across `0.0..=1.0`.
+- Patterns tile dots, diagonal stripes, a checkerboard, or a grid at a logical
+  `spacing`. A solid color (`with_solid`) paints directly without a raster.
+- The decoration renders into a single cached `RasterImage` capped at 256 pixels
+  per side, so one entry always fits a 256 KiB byte budget; it is evicted by
+  replacement when the quantized decoration key or size changes. `cache_stats()`
+  reports hits, misses, and bytes. Moving the widget reuses the raster because the
+  key ignores origin.
+- Sizing follows `CustomPaint`: an explicit `with_size` wins; otherwise a
+  background with a child shrink-wraps that child; otherwise it fills the bounded
+  space offered and collapses on unbounded axes. The child is painted on top by
+  the runtime, and the background never absorbs pointer input.
+- The style target is `background`.

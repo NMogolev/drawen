@@ -80,6 +80,26 @@ Non-negotiables:
   by a cloneable `DrawerHandle` (open/close, then `invalidate_layout`); the
   child owns its surface, and light dismissal closes on scrim click, Escape,
   or window focus loss.
+- `MultiSelect` expands its checkbox list inline like `Dropdown`, not as an
+  overlay. `Chip`/`TagInput`, `TimePicker`, and `DateRangePicker` normalize
+  their properties on every write including bind copies (indices sorted and
+  deduplicated, tags trimmed, ranges ordered); `changed()` fires on user
+  interaction only. Time and date widgets never read the platform clock. Bind
+  `TagInput::tags()` with `bind_layout` because tags change the size.
+- `ColorPicker`/`ColorSwatch`/`Rating` clamp and quantize on every write.
+  Their procedural raster caches (the SV square keyed by hue, star sprites —
+  the embedded font has no star glyphs) have byte budgets, replacement
+  eviction, and `cache_stats()`.
+- `SearchField` is a dedicated widget, not a `TextField` variant: `debounced()`
+  fires after the query stays quiet, `submitted()` on Enter, `cleared()` on ×
+  or Escape. `advance_animation` must not emit application signals — queue the
+  delivery and flush it from `Widget::deliver_deferred` at a frame boundary;
+  the debounce keeps elapsing while hidden and schedules no frames when idle.
+- `Background` paints gradients (`GradientStop` lists; linear angle, radial
+  center/radius) and patterns (`PatternKind`: dots, stripes, checkerboard,
+  grid) behind one child with `CustomPaint` sizing. It is hit-test transparent
+  and renders into a single budgeted cached raster; solid colors paint
+  directly.
 - Off-thread work goes through `drawen::tasks` (`TaskPool` + `UiDispatcher`).
   Workers own plain data and never capture widgets, signals, or subscriptions;
   the UI thread drains delivered values in `window_event`.
