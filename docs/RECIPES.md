@@ -2282,9 +2282,16 @@ Rules for backgrounds:
   `GradientStop::even` distributes colors across `0.0..=1.0`.
 - Patterns tile dots, diagonal stripes, a checkerboard, or a grid at a logical
   `spacing`. A solid color (`with_solid`) paints directly without a raster.
-- The decoration renders into a single cached `RasterImage` capped at 256 pixels
+- Gradients are first-class paint: the widget records a
+  `DisplayCommand::FillGradient` carrying a shared `drawen::render::Gradient`,
+  and every backend shades it at full resolution — the software renderer
+  analytically per pixel, GPU renderers through a small cached stop-list ramp
+  texture. A gradient stays sharp at any size, honors the DSS/theme corner
+  radius, and never touches the widget raster cache. Custom painters can record
+  the same command with `PaintContext::fill_gradient` / `fill_rounded_gradient`.
+- Patterns render into a single cached `RasterImage` capped at 256 pixels
   per side, so one entry always fits a 256 KiB byte budget; it is evicted by
-  replacement when the quantized decoration key or size changes. `cache_stats()`
+  replacement when the quantized pattern key or size changes. `cache_stats()`
   reports hits, misses, and bytes. Moving the widget reuses the raster because the
   key ignores origin.
 - Sizing follows `CustomPaint`: an explicit `with_size` wins; otherwise a

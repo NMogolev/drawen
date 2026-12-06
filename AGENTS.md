@@ -97,9 +97,10 @@ Non-negotiables:
   the debounce keeps elapsing while hidden and schedules no frames when idle.
 - `Background` paints gradients (`GradientStop` lists; linear angle, radial
   center/radius) and patterns (`PatternKind`: dots, stripes, checkerboard,
-  grid) behind one child with `CustomPaint` sizing. It is hit-test transparent
-  and renders into a single budgeted cached raster; solid colors paint
-  directly.
+  grid) behind one child with `CustomPaint` sizing. It is hit-test transparent.
+  Gradients are native `FillGradient` paint shaded at full resolution by every
+  backend (no widget raster, corner radius honored); patterns render into a
+  single budgeted cached raster; solid colors paint directly.
 - Off-thread work goes through `drawen::tasks` (`TaskPool` + `UiDispatcher`).
   Workers own plain data and never capture widgets, signals, or subscriptions;
   the UI thread drains delivered values in `window_event`.

@@ -104,7 +104,7 @@ application state -> widgets -> layout -> input -> paint -> DisplayList -> rende
 | A color editor with alpha | `ColorPicker` (SV square, hue/alpha strips, hex field, palette); `color()` is a clamped `Property<Color>`; `ColorSwatch` previews alpha over a checkerboard |
 | A star rating | `Rating::new().with_max(n).with_half_steps(true)`; `value()` is clamped and quantized on every write; stars are procedural rasters — the embedded font has no star glyphs |
 | A debounced search input | `SearchField` (a dedicated widget, not a `TextField` variant); `query()` is a `Property<String>`, `debounced()` fires after silence, `submitted()` on Enter, `cleared()` on ×/Escape |
-| A gradient or pattern behind content | `Background::new().with_linear_gradient(angle, stops)` / `.with_radial_gradient(stops)` / `.with_pattern(PatternKind::Dots, fg, bg, spacing)`; paints behind a child, hit-test transparent, cached raster with a byte budget |
+| A gradient or pattern behind content | `Background::new().with_linear_gradient(angle, stops)` / `.with_radial_gradient(stops)` / `.with_pattern(PatternKind::Dots, fg, bg, spacing)`; paints behind a child, hit-test transparent; gradients are native full-resolution paint, patterns use a cached raster with a byte budget |
 | Emitting a signal from `advance_animation` | Forbidden — animation ticks must not run application code. Queue the delivery and flush it from `Widget::deliver_deferred` at a frame boundary (the `SearchField` debounce idiom) |
 
 ## Q&A
@@ -653,8 +653,11 @@ let dots = Background::new().with_pattern(
 
 One widget covers linear gradients (angle in degrees clockwise from the
 positive x-axis), radial gradients (normalized center/radius), and tiled
-patterns (dots, stripes, checkerboard, grid). The decoration renders into a
-single cached raster capped at 256 pixels per side with a byte budget and
+patterns (dots, stripes, checkerboard, grid). Gradients are first-class paint:
+the widget records `DisplayCommand::FillGradient` with a shared
+`drawen::render::Gradient`, every backend shades it at full resolution, and it
+honors the corner radius — no widget raster is involved. Patterns render into
+a single cached raster capped at 256 pixels per side with a byte budget and
 `cache_stats()`; solid colors paint directly. Sizing follows `CustomPaint`:
 explicit `with_size` wins, then shrink-wrap the child, then fill bounded
 space. Hit-test transparent. See

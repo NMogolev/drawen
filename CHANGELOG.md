@@ -6,6 +6,26 @@ in the headings because the version itself must stay valid semver; see
 
 ## Unreleased
 
+### Native gradient paint
+
+- Added first-class gradients to the render layer: `Gradient` (linear angle or
+  radial center/radius, alpha-aware `GradientStop` lists normalized on
+  construction), `GradientKind`, and `GradientSampler` in `drawen-render`,
+  recorded as `DisplayCommand::FillGradient { rect, radius, gradient }` through
+  `PaintContext::fill_gradient` / `fill_rounded_gradient`. Gradients honor the
+  corner radius and are counted in `DisplayListStats::gradients`.
+- The software renderer shades gradients analytically per pixel (no cache);
+  the wgpu and Vulkan executors compute the gradient coordinate per fragment
+  and sample a 256×1 stop-list ramp texture, reusing the existing raster-image
+  texture caches and pools. GPU ramp caches are bounded LRU (64 KiB) keyed by
+  `Arc<Gradient>` identity and reported through the GPU cache stats.
+- `Background` gradients now record native `FillGradient` commands instead of
+  a capped raster: they stay sharp at any size and honor the DSS/theme corner
+  radius. Patterns keep the single budgeted cached raster; `cache_stats()`
+  now covers patterns only. `GradientStop` moved to `drawen-render` and stays
+  re-exported through the widgets crate and the facade, which also re-exports
+  `Gradient`, `GradientKind`, and `GradientSampler` under `drawen::render`.
+
 ### Selection, input, and decoration widgets
 
 - Added `MultiSelect`: a compact dropdown whose options carry checkboxes and
@@ -54,11 +74,11 @@ in the headings because the version itself must stay valid semver; see
 - Added `Background`: one decorative widget for linear gradients (angle in
   degrees), radial gradients (normalized center/radius), and tiled patterns
   (dots, stripes, checkerboard, grid) sampled from alpha-aware `GradientStop`s
-  (`GradientStop::even` distributes colors). The decoration renders into a
-  single cached raster capped at 256 pixels per side (256 KiB budget,
-  replacement eviction, `cache_stats()`); solid colors paint directly. Sizing
-  follows `CustomPaint`, the child paints on top, and the widget is hit-test
-  transparent.
+  (`GradientStop::even` distributes colors). Gradients are native paint (see
+  above); patterns render into a single cached raster capped at 256 pixels per
+  side (256 KiB budget, replacement eviction, `cache_stats()`); solid colors
+  paint directly. Sizing follows `CustomPaint`, the child paints on top, and
+  the widget is hit-test transparent.
 - Everything is re-exported through the facade. Recipes 33–40 in
   `docs/RECIPES.md` and new facts plus selection, time/range, color/rating,
   search, and background Q&As in `docs/AI_GUIDE.md` document the patterns.
