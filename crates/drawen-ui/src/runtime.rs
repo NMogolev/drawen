@@ -988,6 +988,25 @@ impl UiRuntime {
         }
     }
 
+    /// Flushes widget-queued deferred deliveries at a frame boundary, outside
+    /// display-list recording. Only the maintained animating set is visited:
+    /// widgets with pending delivery keep `is_animating` true by contract.
+    fn deliver_deferred_widgets(&mut self) {
+        if self.animating_widgets.is_empty() {
+            return;
+        }
+        let ids = self.animating_widgets.clone();
+        for id in ids {
+            let Some(node) = self.node_mut(id) else {
+                continue;
+            };
+            let Some(widget) = node.widget.as_deref_mut() else {
+                continue;
+            };
+            widget.deliver_deferred();
+        }
+    }
+
     /// Advances hover, press, focus, and widget-owned animations by `delta`.
     ///
     /// [`Self::paint`] calls this automatically with the wall-clock time since
@@ -1004,6 +1023,8 @@ impl UiRuntime {
     /// reduced-motion mode while a transition is in flight.
     pub fn settle_animations(&mut self) {
         self.advance_animations_with(Duration::ZERO, true);
+        self.deliver_deferred_widgets();
+        self.drain_property_damage();
     }
 
     /// Records whether the native window can present pixels.
@@ -1040,6 +1061,8 @@ impl UiRuntime {
     pub fn tick(&mut self, delta: Duration) -> bool {
         self.drain_property_damage();
         self.advance_animations(delta);
+        self.deliver_deferred_widgets();
+        self.drain_property_damage();
         self.redraw_requested || self.animating
     }
 
@@ -1907,6 +1930,10 @@ impl UiRuntime {
     ///
     /// Returns [`UiRuntimeError::WidgetPanicked`] when widget paint code panics.
     pub fn paint(&mut self, context: &mut PaintContext<'_>) -> Result<(), UiRuntimeError> {
+        // Deferred deliveries flush at the frame boundary before animations
+        // advance or the display list is recorded, so listener-driven property
+        // writes are drained into this frame's invalidation below.
+        self.deliver_deferred_widgets();
         self.drain_property_damage();
         if self.layout.is_none()
             && let Some(constraints) = self.last_constraints
@@ -3571,8 +3598,8 @@ mod tests {
 
     use crate::{
         ChildLayout, DismissPolicy, EventContext, EventPhase, EventStatus, LayoutContext,
-        LayoutResult, LightTheme, Property, Row, StyleTarget, Theme, UiEnvironment, UiRuntime,
-        UiRuntimeError, Widget, event,
+        LayoutResult, LightTheme, Property, Row, Signal, StyleTarget, Theme, UiEnvironment,
+        UiRuntime, UiRuntimeError, Widget, event,
     };
 
     type EventRecord = (&'static str, EventPhase, Point);
@@ -5400,6 +5427,145 @@ mod tests {
             runtime.stats().last_damage(),
             Some(Rect::new(Point::ZERO, size(200.0, 100.0)))
         );
+    }
+
+    /// A probe that queues a delivery in `advance_animation` and emits it only
+    /// from `deliver_deferred`, mirroring the debounced-signal contract.
+    struct DeferredProbe {
+        countdown: Option<Duration>,
+        queued: Option<u32>,
+        delivered: Signal<u32>,
+    }
+
+    impl Widget for DeferredProbe {
+        fn layout(&mut self, _: &mut LayoutContext<'_>, constraints: Constraints) -> LayoutResult {
+            LayoutResult::new(constraints.constrain(Size::ZERO))
+        }
+
+        fn advance_animation(&mut self, delta: Duration, settle: bool) -> bool {
+            if let Some(remaining) = &mut self.countdown {
+                if settle || *remaining <= delta {
+                    self.countdown = None;
+                    self.queued = Some(7);
+                } else {
+                    *remaining = remaining.saturating_sub(delta);
+                }
+            }
+            false
+        }
+
+        fn is_animating(&self) -> bool {
+            self.countdown.is_some() || self.queued.is_some()
+        }
+
+        fn advances_while_hidden(&self) -> bool {
+            self.is_animating()
+        }
+
+        fn deliver_deferred(&mut self) {
+            if let Some(value) = self.queued.take() {
+                self.delivered.emit(&value);
+            }
+        }
+    }
+
+    #[test]
+    fn deferred_deliveries_flush_at_frame_boundaries_not_during_advance() {
+        let probe = DeferredProbe {
+            countdown: Some(Duration::from_millis(100)),
+            queued: None,
+            delivered: Signal::new(),
+        };
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let _subscription = probe.delivered.subscribe({
+            let seen = Rc::clone(&seen);
+            move |value| seen.borrow_mut().push(*value)
+        });
+        let mut runtime = UiRuntime::new(probe);
+        runtime
+            .layout(Constraints::UNBOUNDED)
+            .expect("layout succeeds");
+
+        // Advancing alone queues the delivery but must not emit it.
+        runtime.advance_animations(Duration::from_millis(100));
+        assert!(seen.borrow().is_empty());
+
+        // The next tick flushes the queue after advancing.
+        runtime.tick(Duration::ZERO);
+        assert_eq!(*seen.borrow(), vec![7]);
+
+        // Flushed deliveries do not repeat, and an idle probe schedules no frames.
+        runtime.tick(Duration::from_millis(100));
+        assert_eq!(*seen.borrow(), vec![7]);
+        runtime.settle_animations();
+        assert_eq!(runtime.next_frame_in(), None);
+    }
+
+    #[test]
+    fn settle_and_paint_entry_flush_deferred_deliveries() {
+        let probe = DeferredProbe {
+            countdown: Some(Duration::from_millis(100)),
+            queued: None,
+            delivered: Signal::new(),
+        };
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let _subscription = probe.delivered.subscribe({
+            let seen = Rc::clone(&seen);
+            move |value| seen.borrow_mut().push(*value)
+        });
+        let mut runtime = UiRuntime::new(probe);
+        runtime
+            .layout(Constraints::UNBOUNDED)
+            .expect("layout succeeds");
+
+        // Settling jumps the countdown to its end and flushes immediately.
+        runtime.settle_animations();
+        assert_eq!(*seen.borrow(), vec![7]);
+
+        // A delivery queued by an advance flushes at the next paint entry,
+        // before the display list is recorded.
+        let probe = DeferredProbe {
+            countdown: Some(Duration::from_millis(100)),
+            queued: None,
+            delivered: Signal::new(),
+        };
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let _subscription = probe.delivered.subscribe({
+            let seen = Rc::clone(&seen);
+            move |value| seen.borrow_mut().push(*value)
+        });
+        let mut runtime = UiRuntime::new(probe);
+        runtime
+            .layout(Constraints::UNBOUNDED)
+            .expect("layout succeeds");
+        runtime.advance_animations(Duration::from_millis(100));
+        assert!(seen.borrow().is_empty());
+        runtime
+            .paint(&mut PaintContext::new(&mut DisplayList::new()))
+            .expect("paint succeeds");
+        assert_eq!(*seen.borrow(), vec![7]);
+    }
+
+    #[test]
+    fn deferred_deliveries_drain_while_hidden() {
+        let probe = DeferredProbe {
+            countdown: Some(Duration::from_millis(100)),
+            queued: None,
+            delivered: Signal::new(),
+        };
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let _subscription = probe.delivered.subscribe({
+            let seen = Rc::clone(&seen);
+            move |value| seen.borrow_mut().push(*value)
+        });
+        let mut runtime = UiRuntime::new(probe);
+        runtime
+            .layout(Constraints::UNBOUNDED)
+            .expect("layout succeeds");
+        runtime.set_presented(false);
+
+        runtime.tick(Duration::from_millis(100));
+        assert_eq!(*seen.borrow(), vec![7]);
     }
 
     #[test]

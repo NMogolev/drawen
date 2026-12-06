@@ -595,11 +595,11 @@ impl TextField {
     }
 }
 
-fn is_word_character(character: char) -> bool {
+pub(crate) fn is_word_character(character: char) -> bool {
     character.is_alphanumeric() || character == '_'
 }
 
-fn byte_index(text: &str, character_index: usize) -> usize {
+pub(crate) fn byte_index(text: &str, character_index: usize) -> usize {
     text.char_indices()
         .nth(character_index)
         .map_or(text.len(), |(byte_index, _)| byte_index)

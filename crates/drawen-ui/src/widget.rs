@@ -128,6 +128,23 @@ pub trait Widget {
         false
     }
 
+    /// Delivers work queued by [`Widget::advance_animation`], such as deferred
+    /// application signals.
+    ///
+    /// `advance_animation` must not emit application signals, so widgets that
+    /// need to report time-driven changes (a debounced search query, a timer
+    /// expiry) queue them there and flush them here. The runtime calls this at
+    /// frame boundaries — at paint entry before advancing animations or
+    /// recording the display list, and after [`crate::UiRuntime::tick`] and
+    /// [`crate::UiRuntime::settle_animations`] advance — never while a display
+    /// list is being recorded. Emitting application signals is safe here.
+    ///
+    /// A widget with pending delivery must keep [`Widget::is_animating`] true
+    /// until the delivery flushes so the runtime keeps visiting it, and should
+    /// return `true` from [`Widget::advances_while_hidden`] when the queue must
+    /// drain while the window is hidden.
+    fn deliver_deferred(&mut self) {}
+
     /// Returns the caret area for input-method composition, in local coordinates.
     ///
     /// Editable widgets return the caret rectangle so platform adapters can
