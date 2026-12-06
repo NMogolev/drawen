@@ -47,7 +47,7 @@ pub use ember;
 
 use image_cache::ImageCache;
 use pipeline::Pipelines;
-use prepare::{PreparedFrame, PreparedOperation, QuadVertex, Scissor};
+use prepare::{GradientVertex, PreparedFrame, PreparedOperation, QuadVertex, Scissor};
 use text_atlas::TextAtlasCache;
 use text_bitmap::TextBitmapCache;
 
@@ -80,6 +80,12 @@ pub struct RendererStats {
     pub raster_image_pool_reuses: u64,
     /// Capacity of the persistent textured-quad vertex buffer in bytes.
     pub quad_buffer_bytes: u64,
+    /// Capacity of the persistent gradient vertex buffer in bytes.
+    pub gradient_buffer_bytes: u64,
+    /// Distinct gradient stop lists currently cached as ramp textures.
+    pub gradient_ramp_entries: usize,
+    /// CPU-side ramp pixels retained by the gradient ramp cache.
+    pub gradient_ramp_bytes: usize,
     /// CPU-composed text bitmap bytes retained by the LRU cache.
     pub text_bitmap_bytes: u64,
     /// Distinct text bitmaps currently cached.
@@ -199,6 +205,7 @@ pub struct VulkanRenderer {
     fence_pending: bool,
     vertex_buffer: Option<Buffer>,
     quad_buffer: Option<Buffer>,
+    gradient_buffer: Option<Buffer>,
     readback_buffer: Option<Buffer>,
     upload_ring: Option<StagingRing>,
     images: ImageCache,
@@ -350,6 +357,7 @@ impl VulkanRenderer {
             fence_pending: false,
             vertex_buffer: None,
             quad_buffer: None,
+            gradient_buffer: None,
             readback_buffer: None,
             upload_ring: None,
             images,
@@ -440,6 +448,9 @@ impl VulkanRenderer {
         stats.vertex_buffer_bytes = self.vertex_buffer.as_ref().map_or(0, Buffer::size);
         stats.readback_buffer_bytes = self.readback_buffer.as_ref().map_or(0, Buffer::size);
         stats.quad_buffer_bytes = self.quad_buffer.as_ref().map_or(0, Buffer::size);
+        stats.gradient_buffer_bytes = self.gradient_buffer.as_ref().map_or(0, Buffer::size);
+        stats.gradient_ramp_entries = self.prepared.gradient_ramps.entries();
+        stats.gradient_ramp_bytes = self.prepared.gradient_ramps.bytes();
         stats.raster_image_bytes = self.images.bytes();
         stats.texture_pool_bytes = self.images.pool_bytes();
         stats.oversized_image_bytes = self.images.oversized_bytes();
@@ -633,6 +644,10 @@ impl VulkanRenderer {
                         let image = &mut self.prepared.images[*index];
                         image.scissor = image.scissor.intersect(damage);
                     }
+                    PreparedOperation::Gradient(index) => {
+                        let gradient = &mut self.prepared.gradients[*index];
+                        gradient.scissor = gradient.scissor.intersect(damage);
+                    }
                     PreparedOperation::Texture(index) => {
                         let texture = &mut self.prepared.textures[*index];
                         texture.scissor = texture.scissor.intersect(damage);
@@ -656,13 +671,14 @@ impl VulkanRenderer {
         // per registered external texture drawn this frame.
         let has_text = !self.prepared.texts.is_empty();
         let has_external = !self.prepared.textures.is_empty();
+        let has_gradients = !self.prepared.gradients.is_empty();
         let mut set_by_key: HashMap<usize, vk::DescriptorSet> = HashMap::new();
         let mut texture_sets: HashMap<TextureId, vk::DescriptorSet> = HashMap::new();
         let mut atlas_set = vk::DescriptorSet::null();
-        if !self.prepared.images.is_empty() || has_text || has_external {
+        if !self.prepared.images.is_empty() || has_text || has_external || has_gradients {
             let mut views: Vec<(usize, vk::ImageView)> = Vec::new();
             let mut placements = Vec::new();
-            if !self.prepared.images.is_empty() || has_text {
+            if !self.prepared.images.is_empty() || has_text || has_gradients {
                 if self.upload_ring.is_none() {
                     self.upload_ring = Some(StagingRing::new(&self.context)?);
                 }
@@ -676,6 +692,17 @@ impl VulkanRenderer {
                         continue;
                     }
                     if let Some(view) = self.images.texture_for(&image.image, ring)? {
+                        views.push((key, view));
+                    }
+                }
+                // Gradient ramps share the image LRU and texture pool; they are
+                // 256x1, so they always fit the device texture limit.
+                for gradient in &self.prepared.gradients {
+                    let key = Arc::as_ptr(&gradient.ramp) as usize;
+                    if views.iter().any(|(k, _)| *k == key) {
+                        continue;
+                    }
+                    if let Some(view) = self.images.texture_for(&gradient.ramp, ring)? {
                         views.push((key, view));
                     }
                 }
@@ -743,6 +770,23 @@ impl VulkanRenderer {
                     .expect("quad buffer was just ensured")
                     .write(0, bytemuck::cast_slice(&self.prepared.quad_vertices))?;
             }
+            // Gradient quads carry their own six-attribute vertex layout, so
+            // they upload into a separate persistent buffer.
+            self.prepared.gradient_vertices.clear();
+            for gradient in &self.prepared.gradients {
+                self.prepared
+                    .gradient_vertices
+                    .extend_from_slice(&gradient.vertices);
+            }
+            let gradient_bytes =
+                self.prepared.gradient_vertices.len() * core::mem::size_of::<GradientVertex>();
+            self.ensure_gradient_buffer(gradient_bytes)?;
+            if gradient_bytes != 0 {
+                self.gradient_buffer
+                    .as_mut()
+                    .expect("gradient buffer was just ensured")
+                    .write(0, bytemuck::cast_slice(&self.prepared.gradient_vertices))?;
+            }
             let total_sets = views.len() + usize::from(has_text) + external_views.len();
             self.prepare_descriptor_pool(u32::try_from(total_sets).unwrap_or(u32::MAX))?;
             let sets = allocate_descriptor_sets(
@@ -777,6 +821,10 @@ impl VulkanRenderer {
             .map_or(vk::Buffer::null(), Buffer::handle);
         let quad_buffer = self
             .quad_buffer
+            .as_ref()
+            .map_or(vk::Buffer::null(), Buffer::handle);
+        let gradient_buffer = self
+            .gradient_buffer
             .as_ref()
             .map_or(vk::Buffer::null(), Buffer::handle);
         // SAFETY: the fence wait above made the recorder idle; every handle
@@ -918,6 +966,46 @@ impl VulkanRenderer {
                             current_set = set;
                         }
                         device.cmd_set_scissor(self.buffer, 0, &[scissor_rect(image.scissor)]);
+                        let start = u32::try_from(index * 6).unwrap_or(u32::MAX);
+                        device.cmd_draw(self.buffer, 6, 1, start, 0);
+                    }
+                    PreparedOperation::Gradient(index) => {
+                        op_index += 1;
+                        let gradient = &self.prepared.gradients[*index];
+                        if gradient.scissor.is_empty() {
+                            continue;
+                        }
+                        let key = Arc::as_ptr(&gradient.ramp) as usize;
+                        let Some(&set) = set_by_key.get(&key) else {
+                            continue;
+                        };
+                        if current_pipeline != self.pipelines.gradient {
+                            device.cmd_bind_pipeline(
+                                self.buffer,
+                                vk::PipelineBindPoint::GRAPHICS,
+                                self.pipelines.gradient,
+                            );
+                            current_pipeline = self.pipelines.gradient;
+                        }
+                        if current_buffer != gradient_buffer {
+                            let bindings = [gradient_buffer];
+                            let offsets = [0u64];
+                            device.cmd_bind_vertex_buffers(self.buffer, 0, &bindings, &offsets);
+                            current_buffer = gradient_buffer;
+                        }
+                        if current_set != set {
+                            let sets = [set];
+                            device.cmd_bind_descriptor_sets(
+                                self.buffer,
+                                vk::PipelineBindPoint::GRAPHICS,
+                                self.pipelines.quad_layout,
+                                0,
+                                &sets,
+                                &[],
+                            );
+                            current_set = set;
+                        }
+                        device.cmd_set_scissor(self.buffer, 0, &[scissor_rect(gradient.scissor)]);
                         let start = u32::try_from(index * 6).unwrap_or(u32::MAX);
                         device.cmd_draw(self.buffer, 6, 1, start, 0);
                     }
@@ -1287,6 +1375,27 @@ impl VulkanRenderer {
             Memory::Upload,
         )?;
         self.quad_buffer = Some(buffer);
+        Ok(())
+    }
+
+    /// Grows the persistent gradient vertex buffer to hold `bytes`, doubling
+    /// capacity so a steady UI never reallocates.
+    fn ensure_gradient_buffer(&mut self, bytes: usize) -> Result<()> {
+        if bytes == 0 {
+            return Ok(());
+        }
+        let needed = bytes as u64;
+        let previous = self.gradient_buffer.as_ref().map_or(0, Buffer::size);
+        if previous >= needed {
+            return Ok(());
+        }
+        let buffer = Buffer::new(
+            &self.context,
+            needed.max(previous * 2),
+            BufferUsage::VERTEX,
+            Memory::Upload,
+        )?;
+        self.gradient_buffer = Some(buffer);
         Ok(())
     }
 

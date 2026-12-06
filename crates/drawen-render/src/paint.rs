@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use drawen_core::{Affine, Color, Point, Rect};
 
-use crate::{DisplayCommand, DisplayList, RasterImage, TextLayout, TextureId};
+use crate::{DisplayCommand, DisplayList, Gradient, RasterImage, TextLayout, TextureId};
 
 /// A recording interface that appends paint operations to a [`DisplayList`].
 pub struct PaintContext<'a> {
@@ -121,6 +121,35 @@ impl<'a> PaintContext<'a> {
             rect,
             radius,
             color,
+        });
+    }
+
+    /// Records a rectangle filled with a gradient.
+    ///
+    /// Accepts either an owned [`Gradient`] or an [`Arc<Gradient>`]; pass a
+    /// shared gradient when the same background is repainted every frame.
+    pub fn fill_gradient(&mut self, rect: Rect, gradient: impl Into<Arc<Gradient>>) {
+        self.display_list.push(DisplayCommand::FillGradient {
+            rect,
+            radius: 0.0,
+            gradient: gradient.into(),
+        });
+    }
+
+    /// Records a gradient-filled rectangle with circular corners.
+    ///
+    /// Accepts either an owned [`Gradient`] or an [`Arc<Gradient>`]; pass a
+    /// shared gradient when the same background is repainted every frame.
+    pub fn fill_rounded_gradient(
+        &mut self,
+        rect: Rect,
+        radius: f32,
+        gradient: impl Into<Arc<Gradient>>,
+    ) {
+        self.display_list.push(DisplayCommand::FillGradient {
+            rect,
+            radius,
+            gradient: gradient.into(),
         });
     }
 
@@ -308,6 +337,46 @@ mod tests {
                 DisplayCommand::Restore,
             ]
         );
+    }
+
+    #[test]
+    fn records_gradients_with_a_shared_stop_list() {
+        use crate::{Gradient, GradientStop};
+
+        let rect = Rect::new(Point::new(1.0, 2.0), size(30.0, 40.0));
+        let gradient = std::sync::Arc::new(Gradient::linear(
+            90.0,
+            GradientStop::even(&[Color::BLACK, Color::WHITE]),
+        ));
+        let mut display_list = DisplayList::new();
+        let mut paint = PaintContext::new(&mut display_list);
+
+        paint.fill_gradient(rect, gradient.clone());
+        paint.fill_rounded_gradient(rect, 4.0, gradient.clone());
+
+        let [
+            DisplayCommand::FillGradient {
+                rect: first,
+                radius: first_radius,
+                gradient: first_gradient,
+            },
+            DisplayCommand::FillGradient {
+                rect: second,
+                radius: second_radius,
+                gradient: second_gradient,
+            },
+        ] = display_list.commands()
+        else {
+            panic!("expected two gradient commands");
+        };
+        assert_eq!(*first, rect);
+        assert_eq!(*second, rect);
+        assert!(first_radius.abs() < f32::EPSILON);
+        assert!((*second_radius - 4.0).abs() < f32::EPSILON);
+        assert!(std::sync::Arc::ptr_eq(first_gradient, &gradient));
+        assert!(std::sync::Arc::ptr_eq(second_gradient, &gradient));
+        assert_eq!(display_list.stats().gradients, 2);
+        assert_eq!(display_list.bounds(), Some(rect));
     }
 
     #[test]

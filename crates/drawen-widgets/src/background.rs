@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use drawen_core::{Color, Constraints, Point, Rect, Size};
-use drawen_render::{PaintContext, RasterImage};
+use drawen_render::{Gradient, GradientKind, PaintContext, RasterImage};
 use drawen_ui::{
     Accessibility, AccessibilityRole, ChildLayout, DssStyle, LayoutContext, LayoutResult,
     StyleTarget, UiEnvironment, Widget,
@@ -11,56 +11,15 @@ use drawen_ui::{
 
 use crate::color_swatch::normalize_color;
 
-/// The longest side of the cached decoration raster. Capping the resolution
-/// keeps one entry inside [`Background`]'s byte budget; gradients stay smooth
-/// when scaled and patterns keep their logical spacing approximately.
+/// Gradients record native paint commands, so only patterns use a raster.
+pub use drawen_render::GradientStop;
+
+/// The longest side of the cached pattern raster. Capping the resolution keeps
+/// one entry inside [`Background`]'s byte budget; patterns keep their logical
+/// spacing approximately when scaled.
 const MAX_SIDE: u32 = 256;
 /// Byte budget for the single cached raster: `MAX_SIDE * MAX_SIDE * 4`.
 const BUDGET: usize = MAX_SIDE as usize * MAX_SIDE as usize * 4;
-
-/// One color stop in a gradient, at a normalized `offset` in `0.0..=1.0`.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct GradientStop {
-    /// Position along the gradient, clamped to `0.0..=1.0`.
-    pub offset: f32,
-    /// Color at this position; alpha is honored.
-    pub color: Color,
-}
-
-impl GradientStop {
-    /// Creates a stop at `offset` with `color`.
-    #[must_use]
-    pub fn new(offset: f32, color: Color) -> Self {
-        Self {
-            offset: if offset.is_finite() {
-                offset.clamp(0.0, 1.0)
-            } else {
-                0.0
-            },
-            color: normalize_color(color),
-        }
-    }
-
-    /// Distributes `colors` evenly across `0.0..=1.0`. A single color yields one
-    /// stop at zero; an empty slice yields no stops.
-    #[must_use]
-    #[allow(clippy::cast_precision_loss)]
-    pub fn even(colors: &[Color]) -> Vec<Self> {
-        let count = colors.len();
-        colors
-            .iter()
-            .enumerate()
-            .map(|(index, color)| {
-                let offset = if count > 1 {
-                    index as f32 / (count - 1) as f32
-                } else {
-                    0.0
-                };
-                Self::new(offset, *color)
-            })
-            .collect()
-    }
-}
 
 /// The decorative patterns a [`Background`] can tile.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -75,7 +34,8 @@ pub enum PatternKind {
     Grid,
 }
 
-/// Statistics for the background's decoration raster cache.
+/// Statistics for the background's pattern raster cache. Gradients are native
+/// paint and never touch this cache.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct BackgroundCacheStats {
     /// Layouts that reused the cached raster.
@@ -90,15 +50,7 @@ pub struct BackgroundCacheStats {
 #[derive(Clone, Debug)]
 enum Decoration {
     Solid(Color),
-    Linear {
-        angle: f32,
-        stops: Vec<GradientStop>,
-    },
-    Radial {
-        center: (f32, f32),
-        radius: f32,
-        stops: Vec<GradientStop>,
-    },
+    Gradient(Arc<Gradient>),
     Pattern {
         kind: PatternKind,
         foreground: Color,
@@ -116,9 +68,13 @@ enum Decoration {
 /// list of [`GradientStop`]s with alpha. Patterns tile dots, diagonal stripes, a
 /// checkerboard, or a grid at a logical `spacing`.
 ///
-/// The decoration is rendered into a single cached [`RasterImage`] capped at
-/// 256 pixels per side, so one entry always fits the byte budget; the
-/// entry is evicted by replacement when the decoration or size changes.
+/// Gradients are first-class paint: the widget records a
+/// [`drawen_render::DisplayCommand::FillGradient`] with a shared [`Gradient`],
+/// and every backend shades it at full resolution (the software renderer
+/// analytically, GPU renderers through a small ramp texture). A gradient stays
+/// sharp at any size, honors the DSS/theme corner radius, and costs no widget
+/// raster. Patterns still render into a single cached [`RasterImage`] capped at
+/// 256 pixels per side, evicted by replacement when the pattern or size changes;
 /// [`Self::cache_stats`] reports hits, misses, and byte usage. A solid color is
 /// painted directly without a raster.
 ///
@@ -219,60 +175,43 @@ impl Background {
         self.cache_key = None;
     }
 
-    /// Replaces the decoration with a linear gradient, invalidating the cache.
-    /// Stops are clamped and sorted by offset.
+    /// Replaces the decoration with a linear gradient. Stops are clamped and
+    /// sorted by offset.
     pub fn set_linear_gradient(&mut self, angle: f32, stops: Vec<GradientStop>) {
-        self.decoration = Decoration::Linear {
-            angle: if angle.is_finite() {
-                angle.rem_euclid(360.0)
-            } else {
-                0.0
-            },
-            stops: normalize_stops(stops),
-        };
+        self.decoration = Decoration::Gradient(Arc::new(Gradient::linear(angle, stops)));
         self.cache_key = None;
     }
 
     /// Replaces the decoration with a radial gradient, keeping the current
-    /// center and radius, and invalidating the cache.
+    /// center and radius.
     pub fn set_radial_gradient(&mut self, stops: Vec<GradientStop>) {
         let (center, radius) = self.radial_params();
-        self.decoration = Decoration::Radial {
-            center,
-            radius,
-            stops: normalize_stops(stops),
-        };
+        self.decoration = Decoration::Gradient(Arc::new(
+            Gradient::radial(stops)
+                .with_center(center.0, center.1)
+                .with_radius(radius),
+        ));
         self.cache_key = None;
     }
 
     /// Sets the radial center in normalized coordinates.
     pub fn set_center(&mut self, x: f32, y: f32) {
-        let (_, radius) = self.radial_params();
-        if let Decoration::Radial { stops, .. } = &self.decoration {
-            let stops = stops.clone();
-            self.decoration = Decoration::Radial {
-                center: (clamp01(x), clamp01(y)),
-                radius,
-                stops,
-            };
+        if let Decoration::Gradient(gradient) = &self.decoration
+            && matches!(gradient.kind(), GradientKind::Radial { .. })
+        {
+            self.decoration =
+                Decoration::Gradient(Arc::new(Gradient::clone(gradient).with_center(x, y)));
             self.cache_key = None;
         }
     }
 
     /// Sets the radial radius as a fraction of the longer side.
     pub fn set_radius(&mut self, radius: f32) {
-        let (center, _) = self.radial_params();
-        if let Decoration::Radial { stops, .. } = &self.decoration {
-            let stops = stops.clone();
-            self.decoration = Decoration::Radial {
-                center,
-                radius: if radius.is_finite() {
-                    radius.clamp(0.01, 4.0)
-                } else {
-                    0.6
-                },
-                stops,
-            };
+        if let Decoration::Gradient(gradient) = &self.decoration
+            && matches!(gradient.kind(), GradientKind::Radial { .. })
+        {
+            self.decoration =
+                Decoration::Gradient(Arc::new(Gradient::clone(gradient).with_radius(radius)));
             self.cache_key = None;
         }
     }
@@ -298,7 +237,7 @@ impl Background {
         self.cache_key = None;
     }
 
-    /// Returns statistics for the decoration raster cache.
+    /// Returns statistics for the pattern raster cache.
     #[must_use]
     pub fn cache_stats(&self) -> BackgroundCacheStats {
         BackgroundCacheStats {
@@ -310,16 +249,19 @@ impl Background {
 
     fn radial_params(&self) -> ((f32, f32), f32) {
         match &self.decoration {
-            Decoration::Radial { center, radius, .. } => (*center, *radius),
+            Decoration::Gradient(gradient) => match gradient.kind() {
+                GradientKind::Radial { center, radius } => (center, radius),
+                GradientKind::Linear { .. } => ((0.5, 0.5), 0.6),
+            },
             _ => ((0.5, 0.5), 0.6),
         }
     }
 
-    /// Regenerates the cached raster when the decoration key or size changes.
-    /// Solid colors and empty bounds use no raster.
+    /// Regenerates the cached pattern raster when the pattern key or size
+    /// changes. Solids and gradients use no raster.
     #[allow(clippy::cast_precision_loss)]
     fn render_at(&mut self, width: f32, height: f32) {
-        if matches!(self.decoration, Decoration::Solid(_)) || width <= 0.0 || height <= 0.0 {
+        if !matches!(self.decoration, Decoration::Pattern { .. }) || width <= 0.0 || height <= 0.0 {
             self.image = None;
             self.cache_key = None;
             return;
@@ -333,50 +275,28 @@ impl Background {
             return;
         }
         self.cache_key = Some(key);
-        self.image = Some(Arc::new(render_decoration(&self.decoration, rw, rh, scale)));
+        self.image = Some(Arc::new(render_pattern(&self.decoration, rw, rh, scale)));
         self.cache_misses += 1;
     }
 
-    /// A deterministic key over the quantized decoration and raster size, so
-    /// float noise does not force regeneration and moving the widget (which
-    /// changes only its origin) reuses the raster.
+    /// A deterministic key over the quantized pattern and raster size, so float
+    /// noise does not force regeneration and moving the widget (which changes
+    /// only its origin) reuses the raster.
     fn decoration_key(&self, rw: u32, rh: u32) -> u64 {
         let mut hash = 0xcbf2_9ce4_8422_2325_u64;
         hash_u32(&mut hash, rw);
         hash_u32(&mut hash, rh);
-        match &self.decoration {
-            Decoration::Solid(color) => {
-                hash_u8(&mut hash, 0);
-                hash_color(&mut hash, *color);
-            }
-            Decoration::Linear { angle, stops } => {
-                hash_u8(&mut hash, 1);
-                hash_u32(&mut hash, quantize(*angle / 360.0, 65535.0));
-                hash_stops(&mut hash, stops);
-            }
-            Decoration::Radial {
-                center,
-                radius,
-                stops,
-            } => {
-                hash_u8(&mut hash, 2);
-                hash_u32(&mut hash, quantize(center.0, 65535.0));
-                hash_u32(&mut hash, quantize(center.1, 65535.0));
-                hash_u32(&mut hash, quantize(*radius / 4.0, 65535.0));
-                hash_stops(&mut hash, stops);
-            }
-            Decoration::Pattern {
-                kind,
-                foreground,
-                background,
-                spacing,
-            } => {
-                hash_u8(&mut hash, 3);
-                hash_u8(&mut hash, *kind as u8);
-                hash_color(&mut hash, *foreground);
-                hash_color(&mut hash, *background);
-                hash_u32(&mut hash, quantize(*spacing / 512.0, 65535.0));
-            }
+        if let Decoration::Pattern {
+            kind,
+            foreground,
+            background,
+            spacing,
+        } = &self.decoration
+        {
+            hash_u8(&mut hash, *kind as u8);
+            hash_color(&mut hash, *foreground);
+            hash_color(&mut hash, *background);
+            hash_u32(&mut hash, quantize(*spacing / 512.0, 65535.0));
         }
         hash
     }
@@ -446,12 +366,15 @@ impl Widget for Background {
         if bounds.size.width() <= 0.0 || bounds.size.height() <= 0.0 {
             return;
         }
+        let radius = style.corner_radius_or(environment.theme().corner_radius());
         match &self.decoration {
             Decoration::Solid(color) => {
-                let radius = style.corner_radius_or(environment.theme().corner_radius());
                 context.fill_rounded_rect(bounds, radius, *color);
             }
-            _ => {
+            Decoration::Gradient(gradient) => {
+                context.fill_rounded_gradient(bounds, radius, Arc::clone(gradient));
+            }
+            Decoration::Pattern { .. } => {
                 if let Some(image) = &self.image {
                     context.draw_image(Arc::clone(image), bounds);
                 }
@@ -470,136 +393,47 @@ impl Widget for Background {
     }
 }
 
-/// Clamps and sorts stops by offset; a single stop is duplicated so sampling
-/// always has a segment.
-fn normalize_stops(stops: Vec<GradientStop>) -> Vec<GradientStop> {
-    let mut stops: Vec<GradientStop> = stops
-        .into_iter()
-        .map(|stop| GradientStop::new(stop.offset, stop.color))
-        .collect();
-    stops.sort_by(|a, b| a.offset.total_cmp(&b.offset));
-    if stops.len() == 1 {
-        stops.push(stops[0]);
-    }
-    stops
-}
-
-/// Samples a sorted, non-empty stop list at `t` in `0.0..=1.0`.
-fn sample_stops(stops: &[GradientStop], t: f32) -> Color {
-    if stops.is_empty() {
-        return Color::TRANSPARENT;
-    }
-    if t <= stops[0].offset {
-        return stops[0].color;
-    }
-    let last = stops.len() - 1;
-    if t >= stops[last].offset {
-        return stops[last].color;
-    }
-    for index in 0..last {
-        let a = stops[index];
-        let b = stops[index + 1];
-        if t >= a.offset && t <= b.offset {
-            let span = b.offset - a.offset;
-            let amount = if span > f32::EPSILON {
-                (t - a.offset) / span
-            } else {
-                0.0
-            };
-            return a.color.mix(b.color, amount);
-        }
-    }
-    stops[last].color
-}
-
-/// Renders the decoration into an `rw`×`rh` raster. `scale` maps logical pixels
-/// to raster pixels so patterns keep their logical spacing approximately.
+/// Renders the pattern into an `rw`×`rh` raster. `scale` maps logical pixels to
+/// raster pixels so patterns keep their logical spacing approximately.
 #[allow(clippy::cast_precision_loss)]
-fn render_decoration(decoration: &Decoration, rw: u32, rh: u32, scale: f32) -> RasterImage {
+fn render_pattern(decoration: &Decoration, rw: u32, rh: u32, scale: f32) -> RasterImage {
     debug_assert!(rw as usize * rh as usize * 4 <= BUDGET);
+    let Decoration::Pattern {
+        kind,
+        foreground,
+        background,
+        spacing,
+    } = decoration
+    else {
+        unreachable!("only patterns render into a raster");
+    };
     let mut pixels = Vec::with_capacity(rw as usize * rh as usize * 4);
-    let width = rw as f32;
-    let height = rh as f32;
-    match decoration {
-        Decoration::Solid(color) => {
-            // Solid colors are painted directly; this arm only keeps the match
-            // exhaustive for callers that render one anyway.
-            for _ in 0..(rw * rh) {
-                push_color(&mut pixels, *color);
-            }
-        }
-        Decoration::Linear { angle, stops } => {
-            let theta = angle.to_radians();
-            let (dx, dy) = (theta.cos(), theta.sin());
-            let cx = width / 2.0;
-            let cy = height / 2.0;
-            let half_extent = (width / 2.0) * dx.abs() + (height / 2.0) * dy.abs();
-            for y in 0..rh {
-                for x in 0..rw {
-                    let px = x as f32 + 0.5;
-                    let py = y as f32 + 0.5;
-                    let projection = (px - cx) * dx + (py - cy) * dy;
-                    let t = if half_extent > f32::EPSILON {
-                        ((projection + half_extent) / (2.0 * half_extent)).clamp(0.0, 1.0)
-                    } else {
-                        0.0
-                    };
-                    push_color(&mut pixels, sample_stops(stops, t));
+    let period = (spacing * scale).max(2.0);
+    for y in 0..rh {
+        for x in 0..rw {
+            let px = x as f32 + 0.5;
+            let py = y as f32 + 0.5;
+            let on = match kind {
+                PatternKind::Dots => {
+                    let cell_x = (px / period).floor() * period + period / 2.0;
+                    let cell_y = (py / period).floor() * period + period / 2.0;
+                    let dot_radius = period * 0.2;
+                    ((px - cell_x).powi(2) + (py - cell_y).powi(2)).sqrt() < dot_radius
                 }
-            }
-        }
-        Decoration::Radial {
-            center,
-            radius,
-            stops,
-        } => {
-            let cx = center.0 * width;
-            let cy = center.1 * height;
-            let radius_px = (radius * width.max(height)).max(1.0);
-            for y in 0..rh {
-                for x in 0..rw {
-                    let px = x as f32 + 0.5;
-                    let py = y as f32 + 0.5;
-                    let distance = ((px - cx).powi(2) + (py - cy).powi(2)).sqrt();
-                    let t = (distance / radius_px).clamp(0.0, 1.0);
-                    push_color(&mut pixels, sample_stops(stops, t));
+                PatternKind::Stripes => (px + py).rem_euclid(2.0 * period) < period,
+                PatternKind::Checkerboard => {
+                    let cell = (px / period).floor() + (py / period).floor();
+                    cell.rem_euclid(2.0) < 1.0
                 }
-            }
-        }
-        Decoration::Pattern {
-            kind,
-            foreground,
-            background,
-            spacing,
-        } => {
-            let period = (spacing * scale).max(2.0);
-            for y in 0..rh {
-                for x in 0..rw {
-                    let px = x as f32 + 0.5;
-                    let py = y as f32 + 0.5;
-                    let on = match kind {
-                        PatternKind::Dots => {
-                            let cell_x = (px / period).floor() * period + period / 2.0;
-                            let cell_y = (py / period).floor() * period + period / 2.0;
-                            let dot_radius = period * 0.2;
-                            ((px - cell_x).powi(2) + (py - cell_y).powi(2)).sqrt() < dot_radius
-                        }
-                        PatternKind::Stripes => (px + py).rem_euclid(2.0 * period) < period,
-                        PatternKind::Checkerboard => {
-                            let cell = (px / period).floor() + (py / period).floor();
-                            cell.rem_euclid(2.0) < 1.0
-                        }
-                        PatternKind::Grid => {
-                            let line = (period * 0.1).max(1.0);
-                            px.rem_euclid(period) < line || py.rem_euclid(period) < line
-                        }
-                    };
-                    push_color(&mut pixels, if on { *foreground } else { *background });
+                PatternKind::Grid => {
+                    let line = (period * 0.1).max(1.0);
+                    px.rem_euclid(period) < line || py.rem_euclid(period) < line
                 }
-            }
+            };
+            push_color(&mut pixels, if on { *foreground } else { *background });
         }
     }
-    RasterImage::new(rw, rh, pixels).expect("decoration raster has a matching pixel count")
+    RasterImage::new(rw, rh, pixels).expect("pattern raster has a matching pixel count")
 }
 
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -651,14 +485,6 @@ fn hash_color(hash: &mut u64, color: Color) {
     }
 }
 
-fn hash_stops(hash: &mut u64, stops: &[GradientStop]) {
-    hash_u32(hash, u32::try_from(stops.len()).unwrap_or(u32::MAX));
-    for stop in stops {
-        hash_u32(hash, quantize(stop.offset, 65535.0));
-        hash_color(hash, stop.color);
-    }
-}
-
 fn bounded(extent: f32) -> f32 {
     if extent.is_finite() { extent } else { 0.0 }
 }
@@ -693,15 +519,25 @@ mod tests {
         ]
     }
 
-    #[test]
-    fn solid_paints_without_a_raster() {
-        let background = Background::new().with_solid(Color::rgb(0.2, 0.4, 0.6));
+    fn painted_commands(background: Background, width: f32, height: f32) -> DisplayList {
         let mut runtime = UiRuntime::new(background);
-        runtime.layout(tight(40.0, 30.0)).expect("layout succeeds");
+        runtime
+            .layout(tight(width, height))
+            .expect("layout succeeds");
         let mut list = DisplayList::new();
         runtime
             .paint(&mut PaintContext::new(&mut list))
             .expect("paint succeeds");
+        list
+    }
+
+    #[test]
+    fn solid_paints_without_a_raster() {
+        let list = painted_commands(
+            Background::new().with_solid(Color::rgb(0.2, 0.4, 0.6)),
+            40.0,
+            30.0,
+        );
         assert!(
             list.commands()
                 .iter()
@@ -716,52 +552,96 @@ mod tests {
     }
 
     #[test]
-    fn linear_gradient_spans_from_first_to_last_stop() {
-        let stops = vec![
-            GradientStop::new(0.0, Color::rgb(1.0, 0.0, 0.0)),
-            GradientStop::new(1.0, Color::rgb(0.0, 0.0, 1.0)),
-        ];
-        let image = render_decoration(
-            &Decoration::Linear {
-                angle: 0.0,
-                stops: normalize_stops(stops),
-            },
-            64,
-            16,
-            1.0,
+    fn linear_gradient_paints_a_native_command() {
+        let list = painted_commands(
+            Background::new().with_linear_gradient(
+                90.0,
+                GradientStop::even(&[Color::rgb(1.0, 0.0, 0.0), Color::rgb(0.0, 0.0, 1.0)]),
+            ),
+            64.0,
+            16.0,
         );
-        // Angle 0 runs left-to-right: the left edge is red, the right edge blue.
-        let left = pixel(&image, 0, 8);
-        let right = pixel(&image, 63, 8);
-        assert!(left[0] > 200 && left[2] < 40, "left is red: {left:?}");
-        assert!(right[2] > 200 && right[0] < 40, "right is blue: {right:?}");
+        let gradients: Vec<_> = list
+            .commands()
+            .iter()
+            .filter_map(|command| match command {
+                DisplayCommand::FillGradient { gradient, .. } => Some(gradient),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(gradients.len(), 1);
+        let GradientKind::Linear { angle } = gradients[0].kind() else {
+            panic!("linear kind");
+        };
+        assert!((angle - 90.0).abs() < 0.001);
+        assert_eq!(gradients[0].stops().len(), 2);
+        assert!(
+            !list
+                .commands()
+                .iter()
+                .any(|command| matches!(command, DisplayCommand::DrawImage { .. }))
+        );
     }
 
     #[test]
-    fn radial_gradient_is_bright_at_the_center_and_dark_at_the_edge() {
-        let stops = vec![
-            GradientStop::new(0.0, Color::WHITE),
-            GradientStop::new(1.0, Color::BLACK),
-        ];
-        let image = render_decoration(
-            &Decoration::Radial {
-                center: (0.5, 0.5),
-                radius: 0.5,
-                stops: normalize_stops(stops),
-            },
-            32,
-            32,
-            1.0,
+    fn radial_gradient_keeps_center_and_radius_across_setters() {
+        let mut background = Background::new()
+            .with_radial_gradient(GradientStop::even(&[Color::WHITE, Color::BLACK]))
+            .with_center(0.25, 0.75)
+            .with_radius(0.4);
+        // Replacing the stops keeps the geometry.
+        background.set_radial_gradient(GradientStop::even(&[Color::BLACK, Color::WHITE]));
+        let list = painted_commands(background, 50.0, 50.0);
+        let DisplayCommand::FillGradient { gradient, .. } = &list.commands()[0] else {
+            panic!("expected a gradient command");
+        };
+        let GradientKind::Radial { center, radius } = gradient.kind() else {
+            panic!("radial kind");
+        };
+        assert!((center.0 - 0.25).abs() < 0.001);
+        assert!((center.1 - 0.75).abs() < 0.001);
+        assert!((radius - 0.4).abs() < 0.001);
+        assert_eq!(gradient.stops()[0].color, Color::BLACK);
+    }
+
+    #[test]
+    fn gradient_honors_the_styled_corner_radius() {
+        let background = Background::new()
+            .with_linear_gradient(0.0, GradientStop::even(&[Color::BLACK, Color::WHITE]));
+        let bounds = Rect::new(Point::ZERO, size(40.0, 20.0));
+        let environment = UiEnvironment::default();
+        let style = DssStyle {
+            corner_radius: Some(6.0),
+            ..DssStyle::default()
+        };
+        let mut list = DisplayList::new();
+        background.paint_styled(
+            &mut PaintContext::new(&mut list),
+            &environment,
+            bounds,
+            &style,
         );
-        let center = pixel(&image, 16, 16);
-        let corner = pixel(&image, 0, 0);
-        assert!(center[0] > 200, "center is bright: {center:?}");
-        assert!(corner[0] < 60, "corner is dark: {corner:?}");
+        let DisplayCommand::FillGradient { radius, .. } = &list.commands()[0] else {
+            panic!("expected a gradient command");
+        };
+        assert!((*radius - 6.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn gradients_never_touch_the_raster_cache() {
+        let mut background = Background::new().with_linear_gradient(
+            45.0,
+            GradientStop::even(&[Color::rgb(1.0, 0.0, 0.0), Color::rgb(0.0, 0.0, 1.0)]),
+        );
+        background.render_at(60.0, 40.0);
+        background.render_at(4000.0, 3000.0);
+        assert_eq!(background.cache_stats(), BackgroundCacheStats::default());
+        assert!(background.image.is_none());
     }
 
     #[test]
     fn checkerboard_alternates_two_colors() {
-        let image = render_decoration(
+        let image = render_pattern(
             &Decoration::Pattern {
                 kind: PatternKind::Checkerboard,
                 foreground: Color::WHITE,
@@ -786,7 +666,7 @@ mod tests {
             PatternKind::Checkerboard,
             PatternKind::Grid,
         ] {
-            let image = render_decoration(
+            let image = render_pattern(
                 &Decoration::Pattern {
                     kind,
                     foreground: Color::WHITE,
@@ -813,11 +693,9 @@ mod tests {
     }
 
     #[test]
-    fn cache_reuses_the_raster_until_the_decoration_or_size_changes() {
-        let mut background = Background::new().with_linear_gradient(
-            45.0,
-            GradientStop::even(&[Color::rgb(1.0, 0.0, 0.0), Color::rgb(0.0, 0.0, 1.0)]),
-        );
+    fn cache_reuses_the_raster_until_the_pattern_or_size_changes() {
+        let mut background =
+            Background::new().with_pattern(PatternKind::Dots, Color::WHITE, Color::BLACK, 8.0);
         assert_eq!(background.cache_stats(), BackgroundCacheStats::default());
 
         background.render_at(60.0, 40.0);
@@ -826,7 +704,7 @@ mod tests {
         assert_eq!(first.hits, 0);
         assert!(first.bytes > 0 && first.bytes <= BUDGET);
 
-        // Same decoration and size: a hit, no regeneration.
+        // Same pattern and size: a hit, no regeneration.
         background.render_at(60.0, 40.0);
         assert_eq!(background.cache_stats().hits, 1);
         assert_eq!(background.cache_stats().misses, 1);
@@ -835,10 +713,16 @@ mod tests {
         background.render_at(80.0, 40.0);
         assert_eq!(background.cache_stats().misses, 2);
 
-        // A new decoration regenerates at the same size.
-        background.set_pattern(PatternKind::Dots, Color::WHITE, Color::BLACK, 8.0);
+        // A new pattern regenerates at the same size.
+        background.set_pattern(PatternKind::Grid, Color::WHITE, Color::BLACK, 8.0);
         background.render_at(80.0, 40.0);
         assert_eq!(background.cache_stats().misses, 3);
+
+        // Switching to a gradient drops the raster entirely.
+        background.set_linear_gradient(0.0, GradientStop::even(&[Color::BLACK, Color::WHITE]));
+        background.render_at(80.0, 40.0);
+        assert!(background.image.is_none());
+        assert_eq!(background.cache_stats().bytes, 0);
     }
 
     #[test]
@@ -857,15 +741,12 @@ mod tests {
     }
 
     #[test]
-    fn gradient_paint_records_one_scaled_image() {
-        let background = Background::new()
-            .with_radial_gradient(GradientStop::even(&[Color::WHITE, Color::BLACK]));
-        let mut runtime = UiRuntime::new(background);
-        runtime.layout(tight(50.0, 50.0)).expect("layout succeeds");
-        let mut list = DisplayList::new();
-        runtime
-            .paint(&mut PaintContext::new(&mut list))
-            .expect("paint succeeds");
+    fn pattern_paint_records_one_scaled_image() {
+        let list = painted_commands(
+            Background::new().with_pattern(PatternKind::Dots, Color::WHITE, Color::BLACK, 8.0),
+            50.0,
+            50.0,
+        );
         let images = list
             .commands()
             .iter()
@@ -897,18 +778,5 @@ mod tests {
         let background = Background::new().with_solid(Color::rgb(1.0, 0.0, 0.0));
         assert!(!background.participates_in_hit_test());
         assert!(background.accessibility().hidden);
-    }
-
-    #[test]
-    fn stop_sampling_interpolates_and_clamps() {
-        let stops = normalize_stops(vec![
-            GradientStop::new(0.0, Color::BLACK),
-            GradientStop::new(1.0, Color::WHITE),
-        ]);
-        let mid = sample_stops(&stops, 0.5);
-        assert!((mid.red - 0.5).abs() < 0.02);
-        assert_eq!(sample_stops(&stops, -1.0), Color::BLACK);
-        assert_eq!(sample_stops(&stops, 2.0), Color::WHITE);
-        assert_eq!(sample_stops(&[], 0.5), Color::TRANSPARENT);
     }
 }

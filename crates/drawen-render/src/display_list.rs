@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use drawen_core::{Affine, Color, Point, Rect};
 
-use crate::{RasterImage, TextLayout};
+use crate::{Gradient, RasterImage, TextLayout};
 
 /// Per-command counters for one [`DisplayList`].
 ///
@@ -21,6 +21,8 @@ pub struct DisplayListStats {
     pub rounded_strokes: usize,
     /// Number of [`DisplayCommand::Shadow`] operations.
     pub shadows: usize,
+    /// Number of [`DisplayCommand::FillGradient`] operations.
+    pub gradients: usize,
     /// Number of [`DisplayCommand::DrawText`] operations.
     pub text_runs: usize,
     /// Number of [`DisplayCommand::DrawImage`] operations.
@@ -43,6 +45,7 @@ impl DisplayListStats {
         strokes: 0,
         rounded_strokes: 0,
         shadows: 0,
+        gradients: 0,
         text_runs: 0,
         images: 0,
         textures: 0,
@@ -59,6 +62,7 @@ impl DisplayListStats {
             + self.strokes
             + self.rounded_strokes
             + self.shadows
+            + self.gradients
             + self.text_runs
             + self.images
             + self.textures
@@ -285,6 +289,7 @@ fn count_command(stats: &mut DisplayListStats, command: &DisplayCommand) {
         DisplayCommand::StrokeRect { .. } => stats.strokes += 1,
         DisplayCommand::StrokeRoundedRect { .. } => stats.rounded_strokes += 1,
         DisplayCommand::Shadow { .. } => stats.shadows += 1,
+        DisplayCommand::FillGradient { .. } => stats.gradients += 1,
         DisplayCommand::DrawText { .. } => stats.text_runs += 1,
         DisplayCommand::DrawImage { .. } => stats.images += 1,
         DisplayCommand::DrawTexture { .. } => stats.textures += 1,
@@ -305,6 +310,7 @@ fn merge_stats(a: DisplayListStats, b: DisplayListStats) -> DisplayListStats {
         strokes: a.strokes + b.strokes,
         rounded_strokes: a.rounded_strokes + b.rounded_strokes,
         shadows: a.shadows + b.shadows,
+        gradients: a.gradients + b.gradients,
         text_runs: a.text_runs + b.text_runs,
         images: a.images + b.images,
         textures: a.textures + b.textures,
@@ -318,6 +324,7 @@ fn command_bounds(command: &DisplayCommand) -> Option<Rect> {
     match command {
         DisplayCommand::FillRect { rect, .. }
         | DisplayCommand::FillRoundedRect { rect, .. }
+        | DisplayCommand::FillGradient { rect, .. }
         | DisplayCommand::PushClip { rect }
         | DisplayCommand::DrawImage {
             destination: rect, ..
@@ -417,6 +424,22 @@ pub enum DisplayCommand {
         /// Unpremultiplied sRGBA shadow color.
         color: Color,
     },
+    /// Paints a filled rectangle with a gradient, optionally with circular
+    /// corners.
+    ///
+    /// The gradient is shared with the caller so repainting an unchanged
+    /// background does not copy its stop list. Backends shade gradients at
+    /// full resolution: the software renderer evaluates every pixel
+    /// analytically, and GPU renderers sample a small ramp texture per
+    /// fragment.
+    FillGradient {
+        /// Bounds of the rectangle in logical pixels.
+        rect: Rect,
+        /// Radius of every corner in logical pixels.
+        radius: f32,
+        /// Gradient geometry and stops, shared with the caller.
+        gradient: Arc<Gradient>,
+    },
     /// Restricts all subsequent paint operations to the supplied rectangle.
     PushClip {
         /// Bounds of the clip in logical pixels.
@@ -484,9 +507,9 @@ impl DisplayCommand {
     #[must_use]
     pub fn conservative_bounds(&self, transform: Affine) -> Option<Rect> {
         let (bounds, margin) = match self {
-            Self::FillRect { rect, .. } | Self::FillRoundedRect { rect, .. } => {
-                (*rect, SHAPE_CULL_MARGIN)
-            }
+            Self::FillRect { rect, .. }
+            | Self::FillRoundedRect { rect, .. }
+            | Self::FillGradient { rect, .. } => (*rect, SHAPE_CULL_MARGIN),
             Self::StrokeRect { rect, width, .. } | Self::StrokeRoundedRect { rect, width, .. } => {
                 (*rect, width * 0.5 + SHAPE_CULL_MARGIN)
             }

@@ -6,11 +6,14 @@
 //! interleave in display list order through [`PreparedOperation`]; scenes
 //! arrive in a later milestone.
 
+use std::collections::{BTreeSet, HashMap};
 use std::ops::Range;
 use std::sync::Arc;
 
 use drawen_core::{Affine, Color, Point, Rect};
-use drawen_render::{DisplayCommand, DisplayList, RasterImage, TextLayout, TextureId};
+use drawen_render::{
+    DisplayCommand, DisplayList, Gradient, GradientKind, RasterImage, TextLayout, TextureId,
+};
 
 use crate::error::{Error, Result};
 use crate::text_bitmap::{TextBitmapCache, TextBitmapKey, compose_text_bitmap};
@@ -44,12 +47,37 @@ pub(crate) struct QuadVertex {
     pub uv: [f32; 2],
 }
 
+/// One gradient vertex, laid out exactly like the wgpu executor's
+/// `GradientVertex`.
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+pub(crate) struct GradientVertex {
+    pub position: [f32; 2],
+    pub local_position: [f32; 2],
+    pub size: [f32; 2],
+    pub radius: f32,
+    /// dx, dy, `half_extent`, kind (0 = linear, 1 = radial).
+    pub axis: [f32; 4],
+    /// cx, cy, `radius_px`, unused.
+    pub radial: [f32; 4],
+}
+
 /// A raster image drawn as a textured quad, kept shared so repainting an
 /// unchanged image does not copy its pixels.
 #[derive(Clone)]
 pub(crate) struct PreparedImage {
     pub image: Arc<RasterImage>,
     pub vertices: [QuadVertex; 6],
+    pub scissor: Scissor,
+}
+
+/// A gradient fill drawn as one quad whose fragment shader computes the
+/// gradient coordinate and samples the cached stop-list ramp.
+#[derive(Clone)]
+pub(crate) struct PreparedGradient {
+    /// The 256x1 stop-list ramp sampled by the gradient shader.
+    pub ramp: Arc<RasterImage>,
+    pub vertices: [GradientVertex; 6],
     pub scissor: Scissor,
 }
 
@@ -85,6 +113,7 @@ pub(crate) enum PreparedOperation {
     Shape(ShapeDraw),
     Text(usize),
     Image(usize),
+    Gradient(usize),
     Texture(usize),
 }
 
@@ -245,9 +274,14 @@ pub(crate) struct PreparedFrame {
     scale_factor: f32,
     pub shape_vertices: Vec<ShapeVertex>,
     pub quad_vertices: Vec<QuadVertex>,
+    pub gradient_vertices: Vec<GradientVertex>,
     pub operations: Vec<PreparedOperation>,
     pub texts: Vec<PreparedText>,
     pub images: Vec<PreparedImage>,
+    pub gradients: Vec<PreparedGradient>,
+    // Ramp textures persist across frames: an unchanged background keeps its
+    // `Arc<Gradient>` identity, so its stop list is rasterized only once.
+    pub gradient_ramps: GradientRampCache,
     pub textures: Vec<PreparedTexture>,
     state: RenderState,
     saved_states: Vec<RenderState>,
@@ -261,9 +295,12 @@ impl PreparedFrame {
             scale_factor: 1.0,
             shape_vertices: Vec::new(),
             quad_vertices: Vec::new(),
+            gradient_vertices: Vec::new(),
             operations: Vec::new(),
             texts: Vec::new(),
             images: Vec::new(),
+            gradients: Vec::new(),
+            gradient_ramps: GradientRampCache::default(),
             textures: Vec::new(),
             state: RenderState::default(),
             saved_states: Vec::new(),
@@ -277,9 +314,11 @@ impl PreparedFrame {
         self.scale_factor = scale_factor;
         self.shape_vertices.clear();
         self.quad_vertices.clear();
+        self.gradient_vertices.clear();
         self.operations.clear();
         self.texts.clear();
         self.images.clear();
+        self.gradients.clear();
         self.textures.clear();
         self.state = RenderState::default();
         self.saved_states.clear();
@@ -340,6 +379,13 @@ impl PreparedFrame {
                     color,
                 } => {
                     self.add_shape(*rect, *radius, 0.0, *blur, *color)?;
+                }
+                DisplayCommand::FillGradient {
+                    rect,
+                    radius,
+                    gradient,
+                } => {
+                    self.add_gradient(*rect, *radius, gradient)?;
                 }
                 DisplayCommand::StrokeRect { rect, width, color } => {
                     self.add_shape(*rect, 0.0, *width, 0.0, *color)?;
@@ -602,6 +648,74 @@ impl PreparedFrame {
         Ok(())
     }
 
+    /// Records a gradient fill: one quad whose fragment shader computes the
+    /// gradient coordinate and samples the cached stop-list ramp, matching the
+    /// wgpu executor.
+    fn add_gradient(&mut self, rect: Rect, radius: f32, gradient: &Arc<Gradient>) -> Result<()> {
+        validate_rect(rect)?;
+        validate_radius(radius)?;
+        if rect.size.width() == 0.0 || rect.size.height() == 0.0 {
+            return Ok(());
+        }
+        let width = rect.size.width();
+        let height = rect.size.height();
+        let radius = radius.min(width.min(height) * 0.5);
+        // Hoist the geometry math into vertex attributes so the fragment only
+        // projects or measures a distance, matching `Gradient::sampler`.
+        let (axis, radial) = match gradient.kind() {
+            GradientKind::Linear { angle } => {
+                let theta = angle.to_radians();
+                let (dx, dy) = (theta.cos(), theta.sin());
+                let half_extent = (width * 0.5) * dx.abs() + (height * 0.5) * dy.abs();
+                ([dx, dy, half_extent, 0.0], [0.0; 4])
+            }
+            GradientKind::Radial {
+                center,
+                radius: fraction,
+            } => {
+                let radius_px = (fraction * width.max(height)).max(1.0);
+                (
+                    [0.0, 0.0, 0.0, 1.0],
+                    [center.0 * width, center.1 * height, radius_px, 0.0],
+                )
+            }
+        };
+        let ramp = self.gradient_ramps.get_or_insert(gradient);
+        let size = [width, height];
+        let mut vertices = [GradientVertex {
+            position: [0.0; 2],
+            local_position: [0.0; 2],
+            size,
+            radius,
+            axis,
+            radial,
+        }; 6];
+        for (vertex, (x, y)) in vertices.iter_mut().zip([
+            (0.0, 0.0),
+            (1.0, 0.0),
+            (0.0, 1.0),
+            (0.0, 1.0),
+            (1.0, 0.0),
+            (1.0, 1.0),
+        ]) {
+            let local_position = [x * width, y * height];
+            let point = self.state.transform.transform_point(Point::new(
+                rect.origin.x + local_position[0],
+                rect.origin.y + local_position[1],
+            ));
+            vertex.position = self.ndc(point);
+            vertex.local_position = local_position;
+        }
+        let index = self.gradients.len();
+        self.gradients.push(PreparedGradient {
+            ramp,
+            vertices,
+            scissor: self.scissor(),
+        });
+        self.operations.push(PreparedOperation::Gradient(index));
+        Ok(())
+    }
+
     /// Records an external texture as a textured quad with unit UVs. The pixels
     /// live in a texture registered with the renderer; whether the identifier
     /// resolves is validated at batch time, before any GPU work is encoded.
@@ -711,6 +825,91 @@ impl PreparedFrame {
     }
 }
 
+/// Gradient ramps are 256x1 texel strips (1 KiB each); 64 KiB keeps 64 distinct
+/// stop lists resident, far more than a typical window paints.
+const GRADIENT_RAMP_SAMPLES: u32 = 256;
+const GRADIENT_RAMP_CACHE_BYTES: usize = 64 * 1024;
+
+/// A bounded LRU of gradient stop-list ramps, keyed by `Arc<Gradient>`
+/// identity, ported from the wgpu executor. Keeping the gradient Arc alive
+/// prevents allocator address reuse from associating a new stop list with a
+/// stale ramp.
+pub(crate) struct GradientRampCache {
+    entries: HashMap<usize, CachedGradientRamp>,
+    recency: BTreeSet<(u64, usize)>,
+    bytes: usize,
+    budget: usize,
+    next_access: u64,
+}
+
+struct CachedGradientRamp {
+    _gradient: Arc<Gradient>,
+    ramp: Arc<RasterImage>,
+    last_used: u64,
+}
+
+impl Default for GradientRampCache {
+    fn default() -> Self {
+        Self {
+            entries: HashMap::new(),
+            recency: BTreeSet::new(),
+            bytes: 0,
+            budget: GRADIENT_RAMP_CACHE_BYTES,
+            next_access: 0,
+        }
+    }
+}
+
+impl GradientRampCache {
+    /// Returns the ramp for `gradient`, rasterizing its stop list on a miss.
+    fn get_or_insert(&mut self, gradient: &Arc<Gradient>) -> Arc<RasterImage> {
+        let key = Arc::as_ptr(gradient) as usize;
+        if let Some(entry) = self.entries.get_mut(&key) {
+            let last_used = entry.last_used;
+            self.recency.remove(&(last_used, key));
+            self.next_access = self.next_access.wrapping_add(1);
+            entry.last_used = self.next_access;
+            self.recency.insert((self.next_access, key));
+            return Arc::clone(&entry.ramp);
+        }
+        let ramp = Arc::new(gradient.ramp(GRADIENT_RAMP_SAMPLES));
+        let byte_count = ramp.pixels().len();
+        while self.bytes.saturating_add(byte_count) > self.budget {
+            let Some(&(_, oldest)) = self.recency.first() else {
+                break;
+            };
+            self.remove(oldest);
+        }
+        self.next_access = self.next_access.wrapping_add(1);
+        self.bytes = self.bytes.saturating_add(byte_count);
+        self.recency.insert((self.next_access, key));
+        self.entries.insert(
+            key,
+            CachedGradientRamp {
+                _gradient: Arc::clone(gradient),
+                ramp: Arc::clone(&ramp),
+                last_used: self.next_access,
+            },
+        );
+        ramp
+    }
+
+    fn remove(&mut self, key: usize) {
+        if let Some(entry) = self.entries.remove(&key) {
+            self.recency.remove(&(entry.last_used, key));
+            self.bytes = self.bytes.saturating_sub(entry.ramp.pixels().len());
+        }
+    }
+
+    pub fn entries(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub const fn bytes(&self) -> usize {
+        self.bytes
+    }
+}
+
 fn validate_rect(rect: Rect) -> Result<()> {
     if rect.origin.x.is_finite()
         && rect.origin.y.is_finite()
@@ -782,4 +981,135 @@ fn logical_to_pixel(value: f32, scale_factor: f32) -> Result<u32> {
     }
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     Ok(value as u32)
+}
+
+#[cfg(test)]
+mod tests {
+    use drawen_core::{Color, Point, Rect, Size};
+    use drawen_render::{Gradient, GradientStop, PaintContext};
+
+    use super::{
+        DisplayList, GradientRampCache, PreparedFrame, PreparedOperation, Scissor, TextBitmapCache,
+    };
+
+    fn test_rect(width: f32, height: f32) -> Rect {
+        Rect::new(Point::ZERO, Size::new(width, height).expect("valid size"))
+    }
+
+    fn test_gradient(angle: f32) -> std::sync::Arc<Gradient> {
+        std::sync::Arc::new(Gradient::linear(
+            angle,
+            GradientStop::even(&[Color::rgb(1.0, 0.0, 0.0), Color::rgb(0.0, 0.0, 1.0)]),
+        ))
+    }
+
+    #[test]
+    fn records_gradients_with_geometry_and_a_ramp() {
+        let mut list = DisplayList::new();
+        PaintContext::new(&mut list).fill_rounded_gradient(
+            test_rect(100.0, 100.0),
+            8.0,
+            test_gradient(90.0),
+        );
+        let mut frame = PreparedFrame::new();
+        frame.reset(100, 100, 1.0);
+        frame
+            .record(&list, None, &mut TextBitmapCache::default())
+            .expect("valid display list");
+        assert!(matches!(
+            frame.operations[0],
+            PreparedOperation::Gradient(0)
+        ));
+        let prepared = &frame.gradients[0];
+        assert_eq!((prepared.ramp.width(), prepared.ramp.height()), (256, 1));
+        let vertex = prepared.vertices[0];
+        assert_eq!(vertex.size, [100.0, 100.0]);
+        assert!((vertex.radius - 8.0).abs() < f32::EPSILON);
+        assert!(vertex.axis[0].abs() < 1.0e-5, "{:?}", vertex.axis);
+        assert!((vertex.axis[1] - 1.0).abs() < 1.0e-5, "{:?}", vertex.axis);
+        assert!((vertex.axis[2] - 50.0).abs() < 1.0e-4, "{:?}", vertex.axis);
+        assert!(vertex.axis[3].abs() < f32::EPSILON);
+        assert_eq!(frame.gradient_ramps.entries(), 1);
+        assert_eq!(frame.gradient_ramps.bytes(), 256 * 4);
+        // The frame reset keeps the ramp cache but clears the recorded draws.
+        frame.reset(100, 100, 1.0);
+        assert!(frame.gradients.is_empty());
+        assert_eq!(frame.gradient_ramps.entries(), 1);
+    }
+
+    #[test]
+    fn radial_gradient_vertices_carry_center_and_radius() {
+        let gradient = std::sync::Arc::new(
+            Gradient::radial(GradientStop::even(&[Color::WHITE, Color::BLACK]))
+                .with_center(0.25, 0.5)
+                .with_radius(0.5),
+        );
+        let mut list = DisplayList::new();
+        PaintContext::new(&mut list).fill_gradient(test_rect(40.0, 20.0), gradient);
+        let mut frame = PreparedFrame::new();
+        frame.reset(40, 20, 1.0);
+        frame
+            .record(&list, None, &mut TextBitmapCache::default())
+            .expect("valid display list");
+        let vertex = frame.gradients[0].vertices[0];
+        assert!((vertex.axis[3] - 1.0).abs() < f32::EPSILON, "radial kind");
+        assert!(
+            (vertex.radial[0] - 10.0).abs() < 1.0e-4,
+            "{:?}",
+            vertex.radial
+        );
+        assert!(
+            (vertex.radial[1] - 10.0).abs() < 1.0e-4,
+            "{:?}",
+            vertex.radial
+        );
+        assert!(
+            (vertex.radial[2] - 20.0).abs() < 1.0e-4,
+            "{:?}",
+            vertex.radial
+        );
+    }
+
+    #[test]
+    fn gradient_ramps_reuse_identity_and_evict_over_budget() {
+        let mut cache = GradientRampCache::default();
+        let gradient = test_gradient(0.0);
+        let first = cache.get_or_insert(&gradient);
+        let second = cache.get_or_insert(&gradient);
+        assert!(std::sync::Arc::ptr_eq(&first, &second));
+        assert_eq!(cache.entries(), 1);
+
+        cache.budget = 2 * 256 * 4;
+        cache.get_or_insert(&test_gradient(45.0));
+        cache.get_or_insert(&test_gradient(90.0));
+        assert_eq!(cache.entries(), 2);
+        assert!(cache.bytes() <= cache.budget);
+        let rebuilt = cache.get_or_insert(&gradient);
+        assert!(!std::sync::Arc::ptr_eq(&first, &rebuilt));
+    }
+
+    #[test]
+    fn gradient_scissor_follows_the_clip_stack() {
+        let mut list = DisplayList::new();
+        {
+            let mut paint = PaintContext::new(&mut list);
+            paint.with_clip(test_rect(10.0, 10.0), |context| {
+                context.fill_gradient(test_rect(100.0, 100.0), test_gradient(0.0));
+            });
+        }
+        let mut frame = PreparedFrame::new();
+        frame.reset(100, 100, 1.0);
+        frame
+            .record(&list, None, &mut TextBitmapCache::default())
+            .expect("valid display list");
+        assert_eq!(
+            frame.gradients[0].scissor,
+            Scissor {
+                x: 0,
+                y: 0,
+                width: 10,
+                height: 10,
+            }
+        );
+    }
 }

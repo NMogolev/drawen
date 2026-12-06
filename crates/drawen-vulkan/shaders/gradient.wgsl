@@ -1,0 +1,91 @@
+// Gradient shader: shades a gradient-filled rounded rect.
+//
+// The fragment computes the gradient coordinate analytically and samples a
+// small 256x1 ramp texture holding the stop list, so a gradient stays sharp at
+// any size without a widget-side raster. Corner coverage reuses the shape
+// shader's signed-distance test. Matches drawen-wgpu's GRADIENT_SHADER; the
+// ramp stores straight sRGBA bytes in a linear-format texture, so the sampled
+// color is linearized and premultiplied before source-over blending into the
+// sRGB target.
+
+struct VertexInput {
+    @location(0) position: vec2<f32>,
+    @location(1) local_position: vec2<f32>,
+    @location(2) size: vec2<f32>,
+    @location(3) radius: f32,
+    // dx, dy, half_extent, kind (0 = linear, 1 = radial).
+    @location(4) axis: vec4<f32>,
+    // cx, cy, radius_px, unused.
+    @location(5) radial: vec4<f32>,
+};
+
+struct VertexOutput {
+    @builtin(position) position: vec4<f32>,
+    @location(0) local_position: vec2<f32>,
+    @location(1) size: vec2<f32>,
+    @location(2) radius: f32,
+    @location(3) axis: vec4<f32>,
+    @location(4) radial: vec4<f32>,
+};
+
+@vertex
+fn vertex(input: VertexInput) -> VertexOutput {
+    var output: VertexOutput;
+    output.position = vec4(input.position, 0.0, 1.0);
+    output.local_position = input.local_position;
+    output.size = input.size;
+    output.radius = input.radius;
+    output.axis = input.axis;
+    output.radial = input.radial;
+    return output;
+}
+
+fn rounded_box_distance(point: vec2<f32>, half_size: vec2<f32>, radius: f32) -> f32 {
+    let corner = max(half_size - vec2(radius), vec2(0.0));
+    let offset = abs(point) - corner;
+    return length(max(offset, vec2(0.0))) + min(max(offset.x, offset.y), 0.0) - radius;
+}
+
+fn srgb_to_linear(color: vec3<f32>) -> vec3<f32> {
+    return select(
+        color / 12.92,
+        pow((color + vec3(0.055)) / 1.055, vec3(2.4)),
+        color > vec3(0.04045),
+    );
+}
+
+@group(0) @binding(0) var ramp_texture: texture_2d<f32>;
+@group(0) @binding(1) var ramp_sampler: sampler;
+
+@fragment
+fn fragment(input: VertexOutput) -> @location(0) vec4<f32> {
+    let distance = rounded_box_distance(
+        input.local_position - input.size * 0.5,
+        input.size * 0.5,
+        input.radius,
+    );
+    let antialias_width = max(fwidth(distance), 0.001);
+    let coverage = 1.0 - smoothstep(-antialias_width, antialias_width, distance);
+    if (coverage <= 0.0) {
+        discard;
+    }
+    var t = 0.0;
+    if (input.axis.w < 0.5) {
+        let half_extent = input.axis.z;
+        if (half_extent > 0.000001) {
+            let projection =
+                (input.local_position.x - input.size.x * 0.5) * input.axis.x
+                + (input.local_position.y - input.size.y * 0.5) * input.axis.y;
+            t = clamp((projection + half_extent) / (2.0 * half_extent), 0.0, 1.0);
+        }
+    } else {
+        let distance_to_center = length(input.local_position - input.radial.xy);
+        t = clamp(distance_to_center / max(input.radial.z, 1.0), 0.0, 1.0);
+    }
+    // Texel-center mapping: t=0 and t=1 sample the exact end colors of the
+    // 256-texel ramp instead of a half-texel blend past them.
+    let uv = vec2((t * 255.0 + 0.5) / 256.0, 0.5);
+    let sample = textureSample(ramp_texture, ramp_sampler, uv);
+    let alpha = clamp(sample.a, 0.0, 1.0) * coverage;
+    return vec4(srgb_to_linear(clamp(sample.rgb, vec3(0.0), vec3(1.0))) * alpha, alpha);
+}

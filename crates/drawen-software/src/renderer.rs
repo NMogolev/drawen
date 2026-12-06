@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use drawen_core::{Affine, Color, Diagnostic, DiagnosticReporter, Point, Rect, Size};
 use drawen_render::{
-    DisplayCommand, DisplayList, FrameDamage, GlyphBitmap, RasterImage, TextLayout,
+    DisplayCommand, DisplayList, FrameDamage, GlyphBitmap, Gradient, RasterImage, TextLayout,
 };
 
 use crate::{Pixel, PixelBuffer};
@@ -192,6 +192,13 @@ impl SoftwareRenderer {
                         Shape::fill(*rect, *radius),
                     )?;
                 }
+                DisplayCommand::FillGradient {
+                    rect,
+                    radius,
+                    gradient,
+                } => {
+                    Self::fill_gradient(target, &state, scale_factor, *rect, *radius, gradient)?;
+                }
                 DisplayCommand::Shadow {
                     rect,
                     radius,
@@ -317,10 +324,10 @@ impl SoftwareRenderer {
                 target,
                 state,
                 scale_factor,
-                color,
                 shape,
                 inverse,
                 (start_x, start_y, end_x, end_y),
+                |target, y, first, last| fill_row(target, y, first, last, color),
             );
             return Ok(());
         }
@@ -381,6 +388,57 @@ impl SoftwareRenderer {
             }
             point_y += inv_scale;
         }
+        Ok(())
+    }
+
+    /// Shades a gradient-filled rounded rect analytically, one pixel at a time.
+    ///
+    /// The convex span walker locates each row's inside interval exactly as for
+    /// a solid fill; only the row shading differs. The gradient sampler hoists
+    /// the geometry math out of the pixel loop, and the affine transform is
+    /// stepped incrementally, so a full-resolution gradient costs no cache and
+    /// no allocation.
+    fn fill_gradient(
+        target: &mut PixelBuffer,
+        state: &RenderState,
+        scale_factor: f32,
+        rect: Rect,
+        radius: f32,
+        gradient: &Gradient,
+    ) -> Result<(), RenderError> {
+        validate_rect(rect)?;
+        validate_radius(radius)?;
+        let inverse = state
+            .transform
+            .inverse()
+            .ok_or(RenderError::SingularTransform)?;
+        let (start_x, start_y, end_x, end_y) =
+            physical_bounds(rect, state.transform, target, scale_factor);
+        if start_x >= end_x || start_y >= end_y {
+            return Ok(());
+        }
+        let sampler = gradient.sampler(rect);
+        let inv_scale = scale_factor.recip();
+        let step_local_x = inverse.xx * inv_scale;
+        let step_local_y = inverse.xy * inv_scale;
+        let shape = Shape::fill(rect, radius);
+        fill_convex_shape(
+            target,
+            state,
+            scale_factor,
+            shape,
+            inverse,
+            (start_x, start_y, end_x, end_y),
+            |target, y, first, last| {
+                let mut local =
+                    inverse.transform_point(logical_pixel_center(first, y, scale_factor));
+                for x in first..last {
+                    blend_pixel(target, x, y, sampler.sample(local));
+                    local.x += step_local_x;
+                    local.y += step_local_y;
+                }
+            },
+        );
         Ok(())
     }
 
@@ -832,10 +890,10 @@ fn fill_convex_shape(
     target: &mut PixelBuffer,
     state: &RenderState,
     scale_factor: f32,
-    color: Color,
     shape: Shape,
     inverse: Affine,
     (start_x, start_y, end_x, end_y): (u32, u32, u32, u32),
+    mut shade_row: impl FnMut(&mut PixelBuffer, u32, u32, u32),
 ) {
     let clipped = !state.clips.is_empty();
     for y in start_y..end_y {
@@ -863,7 +921,7 @@ fn fill_convex_shape(
             continue;
         };
         if !clipped {
-            fill_row(target, y, first, last, color);
+            shade_row(target, y, first, last);
             continue;
         }
         // The clip span is a conservative superset of the visible pixels, so
@@ -875,7 +933,7 @@ fn fill_convex_shape(
         while last > first && !is_visible(logical_pixel_center(last - 1, y, scale_factor), state) {
             last -= 1;
         }
-        fill_row(target, y, first, last, color);
+        shade_row(target, y, first, last);
     }
 }
 
@@ -1538,8 +1596,8 @@ fn image_coordinate(position: f32, length: u32) -> usize {
 mod tests {
     use drawen_core::{Affine, Color, DiagnosticSeverity, Point, Rect, Size};
     use drawen_render::{
-        DisplayCommand, DisplayList, FontdueTextShaper, FrameDamage, PaintContext, RasterImage,
-        TextStyle, TextureId,
+        DisplayCommand, DisplayList, FontdueTextShaper, FrameDamage, Gradient, GradientStop,
+        PaintContext, RasterImage, TextStyle, TextureId,
     };
 
     use super::{Pixel, PixelBuffer, RenderError, SoftwareRenderer};
@@ -2264,6 +2322,192 @@ mod tests {
                  rounded {rounded}, radius {radius}, clips {clip_count}, \
                  transform {transform:?}"
             );
+        }
+    }
+
+    fn test_rect(x: f32, y: f32, width: f32, height: f32) -> Rect {
+        Rect::new(
+            Point::new(x, y),
+            Size::new(width, height).expect("valid size"),
+        )
+    }
+
+    fn red_blue_gradient(angle: f32) -> Gradient {
+        Gradient::linear(
+            angle,
+            GradientStop::even(&[Color::rgb(1.0, 0.0, 0.0), Color::rgb(0.0, 0.0, 1.0)]),
+        )
+    }
+
+    fn gradient_list(rect: Rect, radius: f32, gradient: Gradient) -> DisplayList {
+        let mut list = DisplayList::new();
+        PaintContext::new(&mut list).fill_rounded_gradient(rect, radius, gradient);
+        list
+    }
+
+    #[test]
+    fn linear_gradient_spans_the_rect_at_full_resolution() {
+        let list = gradient_list(test_rect(0.0, 0.0, 64.0, 16.0), 0.0, red_blue_gradient(0.0));
+        let mut pixels = PixelBuffer::new(64, 16).expect("small test buffer");
+        SoftwareRenderer
+            .render(&list, &mut pixels)
+            .expect("valid gradient");
+        let left = pixels.get(0, 8).expect("in bounds");
+        let right = pixels.get(63, 8).expect("in bounds");
+        let middle = pixels.get(32, 8).expect("in bounds");
+        assert!(left.red > 250 && left.blue < 5, "left is red: {left:?}");
+        assert!(
+            right.blue > 250 && right.red < 5,
+            "right is blue: {right:?}"
+        );
+        assert!(
+            middle.red > 110 && middle.red < 145 && middle.blue > 110 && middle.blue < 145,
+            "middle blends both stops: {middle:?}"
+        );
+    }
+
+    #[test]
+    fn radial_gradient_is_bright_at_the_center_and_dark_at_the_corner() {
+        let gradient =
+            Gradient::radial(GradientStop::even(&[Color::WHITE, Color::BLACK])).with_radius(0.5);
+        let list = gradient_list(test_rect(0.0, 0.0, 32.0, 32.0), 0.0, gradient);
+        let mut pixels = PixelBuffer::new(32, 32).expect("small test buffer");
+        SoftwareRenderer
+            .render(&list, &mut pixels)
+            .expect("valid gradient");
+        let center = pixels.get(16, 16).expect("in bounds");
+        let corner = pixels.get(0, 0).expect("in bounds");
+        assert!(center.red > 240, "center is bright: {center:?}");
+        assert!(corner.red < 25, "corner is dark: {corner:?}");
+    }
+
+    #[test]
+    fn gradient_alpha_blends_over_the_destination() {
+        let gradient = Gradient::linear(
+            0.0,
+            vec![
+                GradientStop::new(0.0, Color::rgba(1.0, 0.0, 0.0, 0.0)),
+                GradientStop::new(1.0, Color::rgba(1.0, 0.0, 0.0, 1.0)),
+            ],
+        );
+        let list = gradient_list(test_rect(0.0, 0.0, 8.0, 1.0), 0.0, gradient);
+        let mut pixels = PixelBuffer::new(8, 1).expect("small test buffer");
+        for x in 0..8 {
+            *pixels.get_mut(x, 0).expect("in bounds") = Pixel::rgba(255, 255, 255, 255);
+        }
+        SoftwareRenderer
+            .render(&list, &mut pixels)
+            .expect("valid gradient");
+        let left = pixels.get(0, 0).expect("in bounds");
+        let right = pixels.get(7, 0).expect("in bounds");
+        // Pixel centers sit half a pixel inside the rect, so the ends are not
+        // exactly t=0 and t=1; allow for that small offset.
+        assert!(
+            left.green > 230,
+            "transparent end stays mostly white: {left:?}"
+        );
+        assert!(
+            right.red > 240 && right.green < 25,
+            "opaque end is red: {right:?}"
+        );
+    }
+
+    #[test]
+    fn rounded_gradient_corners_stay_empty() {
+        let list = gradient_list(test_rect(0.0, 0.0, 16.0, 16.0), 8.0, red_blue_gradient(0.0));
+        let mut pixels = PixelBuffer::new(16, 16).expect("small test buffer");
+        SoftwareRenderer
+            .render(&list, &mut pixels)
+            .expect("valid gradient");
+        assert_eq!(pixels.get(0, 0).expect("in bounds").alpha, 0);
+        assert_eq!(pixels.get(8, 8).expect("in bounds").alpha, 255);
+    }
+
+    #[test]
+    fn gradient_respects_transform_and_clip() {
+        let mut list = DisplayList::new();
+        {
+            let mut paint = PaintContext::new(&mut list);
+            paint.translate(Point::new(10.0, 5.0));
+            paint.with_clip(test_rect(2.0, 0.0, 14.0, 8.0), |context| {
+                context.fill_gradient(test_rect(0.0, 0.0, 16.0, 8.0), red_blue_gradient(0.0));
+            });
+        }
+        let mut pixels = PixelBuffer::new(32, 16).expect("small test buffer");
+        SoftwareRenderer
+            .render(&list, &mut pixels)
+            .expect("valid gradient");
+        // The clip starts at local x=2, so physical x=12 is the first painted
+        // column; everything left of it stays untouched.
+        assert_eq!(pixels.get(11, 9).expect("in bounds").alpha, 0);
+        let first = pixels.get(12, 9).expect("in bounds");
+        assert!(first.red > 200, "clipped left edge is still red: {first:?}");
+        let far = pixels.get(25, 9).expect("in bounds");
+        assert!(far.blue > 240, "right edge is blue: {far:?}");
+        assert_eq!(pixels.get(27, 9).expect("in bounds").alpha, 0);
+    }
+
+    #[test]
+    fn gradient_shades_correctly_at_scale_factor_two() {
+        let list = gradient_list(test_rect(0.0, 0.0, 64.0, 16.0), 0.0, red_blue_gradient(0.0));
+        let mut pixels = PixelBuffer::new(128, 32).expect("small test buffer");
+        SoftwareRenderer
+            .render_with_scale_factor(&list, &mut pixels, 2.0)
+            .expect("valid gradient");
+        let left = pixels.get(1, 16).expect("in bounds");
+        let right = pixels.get(126, 16).expect("in bounds");
+        assert!(left.red > 250 && left.blue < 5, "left is red: {left:?}");
+        assert!(
+            right.blue > 250 && right.red < 5,
+            "right is blue: {right:?}"
+        );
+    }
+
+    #[test]
+    fn scanline_gradient_matches_a_per_pixel_reference() {
+        let rect = test_rect(0.0, 0.0, 24.0, 18.0);
+        let gradient = red_blue_gradient(33.0);
+        let mut list = DisplayList::new();
+        {
+            let mut paint = PaintContext::new(&mut list);
+            paint.translate(Point::new(2.0, 1.0));
+            paint.fill_rounded_gradient(rect, 4.0, gradient.clone());
+        }
+
+        let mut fast = PixelBuffer::new(28, 21).expect("small test buffer");
+        SoftwareRenderer
+            .render(&list, &mut fast)
+            .expect("valid gradient");
+
+        // Naive reference: evaluate every pixel center independently.
+        let mut reference = PixelBuffer::new(28, 21).expect("small test buffer");
+        let transform = Affine::translate(2.0, 1.0);
+        let inverse = transform.inverse().expect("invertible");
+        for y in 0..21 {
+            for x in 0..28 {
+                let center = super::logical_pixel_center(x, y, 1.0);
+                let local = inverse.transform_point(center);
+                if super::contains_rounded_rect(rect, 4.0, local) {
+                    super::blend_pixel(&mut reference, x, y, gradient.sample(rect, local));
+                }
+            }
+        }
+        for y in 0..21 {
+            for x in 0..28 {
+                let actual = fast.get(x, y).expect("in bounds");
+                let expected = reference.get(x, y).expect("in bounds");
+                for (a, e) in [
+                    (actual.red, expected.red),
+                    (actual.green, expected.green),
+                    (actual.blue, expected.blue),
+                    (actual.alpha, expected.alpha),
+                ] {
+                    assert!(
+                        a.abs_diff(e) <= 1,
+                        "pixel ({x}, {y}) diverged: {actual:?} vs {expected:?}"
+                    );
+                }
+            }
         }
     }
 

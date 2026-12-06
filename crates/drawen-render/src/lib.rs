@@ -1,9 +1,9 @@
 //! Backend-neutral display-list, paint, image, and text contracts for Drawen.
 //!
 //! Widgets paint into a [`PaintContext`], which records a [`DisplayList`] of
-//! filled and rounded rectangles, borders, clips, transforms, images, and
-//! pre-shaped text. Renderers execute that list without depending on the widget
-//! tree.
+//! filled and rounded rectangles, borders, gradients, clips, transforms,
+//! images, and pre-shaped text. Renderers execute that list without depending
+//! on the widget tree.
 //!
 //! Text measurement and painting share one [`TextLayout`]: [`FontdueTextShaper`]
 //! resolves [`Font`] requests through a [`FontDatabase`], shapes text with
@@ -13,6 +13,7 @@
 
 mod display_list;
 mod font;
+mod gradient;
 mod image;
 mod paint;
 mod text;
@@ -22,6 +23,7 @@ pub use font::{
     DEFAULT_DPI, Font, FontDatabase, FontDescriptor, FontError, FontFace, FontFamily, FontMetrics,
     FontSize, FontStyle, FontWeight, GlyphBitmap, GlyphRasterCacheStats, SystemFallbackStats,
 };
+pub use gradient::{Gradient, GradientKind, GradientSampler, GradientStop};
 pub use image::{RasterImage, RasterImageError};
 pub use paint::{PaintContext, PaintTransition};
 pub use text::{
