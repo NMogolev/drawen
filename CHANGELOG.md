@@ -6,6 +6,30 @@ in the headings because the version itself must stay valid semver; see
 
 ## Unreleased
 
+### Text rendering
+
+- Glyphs are rasterized at their subpixel position instead of being resampled
+  onto the pixel grid. Shaping keeps the true fractional bearing (the logical
+  floor is gone, fixing bearing drift at fractional scale factors) and
+  `PositionedGlyph::pen()` exposes the pen/baseline; each executor quantizes
+  the fractional physical pen to a quarter pixel and bakes that phase into the
+  coverage through `FontFace::rasterize_cached_subpixel`, then blits the bitmap
+  1:1 on the integer grid. This removes the pixel-area resampling pass, which
+  antialiased already-antialiased edges a second time and left text slightly
+  blurred at fractional physical positions (most visible on HiDPI). Motion
+  stays smooth — no snapping — because the phase moves in quarter-pixel steps
+  and the coverage is the exact area coverage at the placed position.
+- Subpixel rasterization goes through `ab_glyph` for both backends (fontdue's
+  public API cannot shift an outline); registered faces parse a borrowed
+  `ab_glyph` face over their already-retained bytes on a cache miss, so no
+  extra font memory is retained. The software executor now samples coverage in
+  bitmap space with a one-texel sample area (the previous area shrank with the
+  scale factor), so untransformed text matches the GPU pixel-for-pixel.
+- Memory budgets are unchanged: the glyph raster cache keeps its 2 MiB
+  coverage budget (entry cap raised 512 → 2048 to hold the 16 phase variants),
+  and the composed-bitmap LRU and GPU atlas are untouched. Composition is
+  cheaper: one source-over write per coverage texel instead of up to four.
+
 ### Native gradient paint
 
 - Added first-class gradients to the render layer: `Gradient` (linear angle or

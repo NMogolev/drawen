@@ -17,7 +17,7 @@ use bytemuck::{Pod, Zeroable};
 use drawen_core::{Affine, Color, Point, Rect};
 use drawen_render::{
     DisplayCommand, DisplayList, FrameDamage, Gradient, GradientKind, RasterImage, TextLayout,
-    TextureId,
+    TextureId, quantize_subpixel,
 };
 
 /// The `wgpu` version Drawen is built against.
@@ -4661,11 +4661,14 @@ fn logical_to_pixel(value: f32, scale_factor: f32) -> Result<u32, GpuRendererErr
 /// Composes a text layout's glyphs into a straight-RGBA bitmap at `scale_factor`.
 ///
 /// This is the expensive CPU step behind every GPU text draw: rasterize each
-/// glyph and source-over its coverage into the run's color. `offset_x`/`offset_y`
-/// fold the fractional part of the destination origin into the composition so
-/// the quad can sit on the integer pixel grid: sampling an already composed
-/// bitmap at a fractional offset would antialias it a second time. The result
-/// depends only on the layout, scale, and offset, so callers cache it by those.
+/// glyph and source-over its coverage into the run's color. Each glyph is
+/// rasterized with its quarter-pixel subpixel phase baked into the coverage
+/// (`FontFace::rasterize_cached_subpixel`) and blitted 1:1 onto the integer
+/// pixel grid, so edges stay crisp at any scale instead of being antialiased a
+/// second time by a resampling pass. `offset_x`/`offset_y` fold the fractional
+/// part of the destination origin into the composition so the quad can sit on
+/// the integer pixel grid as well. The result depends only on the layout,
+/// scale, and offset, so callers cache it by those.
 fn compose_text_bitmap(
     layout: &TextLayout,
     scale_factor: f32,
@@ -4688,70 +4691,53 @@ fn compose_text_bitmap(
             return Err(GpuRendererError::NonFiniteGeometry);
         }
         for glyph in run.glyphs() {
-            let glyph_origin = glyph.position();
-            let bitmap = run.font().rasterize_cached(glyph.glyph_id(), raster_size);
+            let pen = glyph.pen();
+            let pen_x = pen.x * scale_factor + offset_x;
+            let pen_y = pen.y * scale_factor + offset_y;
+            if !pen_x.is_finite() || !pen_y.is_finite() {
+                continue;
+            }
+            // Quantize the fractional physical pen to a quarter pixel and bake
+            // that phase into the raster: the coverage is then the exact area
+            // coverage of the outline at its placed position, and the blit
+            // below is a 1:1 copy with no resampling blur.
+            let (base_x, phase_x) = quantize_subpixel(pen_x);
+            let (base_y, phase_y) = quantize_subpixel(pen_y);
+            let bitmap =
+                run.font()
+                    .rasterize_cached_subpixel(glyph.glyph_id(), raster_size, phase_x, phase_y);
+            let origin_x = base_x + i32_to_f32(bitmap.offset_x());
+            let origin_y = base_y + i32_to_f32(bitmap.offset_y());
             for (index, coverage) in bitmap.coverage().iter().copied().enumerate() {
                 if coverage == 0 {
                     continue;
                 }
-                // Resample each coverage texel by pixel-area overlap: the
-                // texel covers [a, a+1) in destination pixels and contributes
-                // its coverage weighted by the overlap with each pixel it
-                // touches. At scale 1 with an integer bearing this is an exact
-                // 1:1 copy, keeping the rasterizer's subpixel antialiasing
-                // crisp; at fractional scales the area weights spread it
-                // smoothly, so no glyph snaps to the grid independently of
-                // its neighbours. The software executor averages coverage
-                // over the same pixel areas, so both agree pixel-for-pixel.
-                let ax =
-                    glyph_origin.x * scale_factor + offset_x + usize_to_f32(index % bitmap.width());
-                let ay =
-                    glyph_origin.y * scale_factor + offset_y + usize_to_f32(index / bitmap.width());
-                if !ax.is_finite() || !ay.is_finite() {
+                let ax = origin_x + usize_to_f32(index % bitmap.width());
+                let ay = origin_y + usize_to_f32(index / bitmap.width());
+                let Some(x) = coordinate_to_pixel(ax, width) else {
+                    continue;
+                };
+                let Some(y) = coordinate_to_pixel(ay, height) else {
+                    continue;
+                };
+                let source_alpha = f32::from(coverage) / 255.0 * color_alpha;
+                if source_alpha <= 0.0 {
                     continue;
                 }
-                let x0 = ax.floor();
-                let y0 = ay.floor();
-                let alpha = f32::from(coverage) / 255.0 * color_alpha;
-                let weights_x = [
-                    (ax + 1.0).min(x0 + 1.0) - ax.max(x0),
-                    (ax + 1.0).min(x0 + 2.0) - ax.max(x0 + 1.0),
-                ];
-                let weights_y = [
-                    (ay + 1.0).min(y0 + 1.0) - ay.max(y0),
-                    (ay + 1.0).min(y0 + 2.0) - ay.max(y0 + 1.0),
-                ];
-                for (dx, wx) in [(0.0, weights_x[0]), (1.0, weights_x[1])] {
-                    if wx <= 0.0 {
-                        continue;
-                    }
-                    let Some(x) = coordinate_to_pixel(x0 + dx, width) else {
-                        continue;
-                    };
-                    for (dy, wy) in [(0.0, weights_y[0]), (1.0, weights_y[1])] {
-                        let source_alpha = alpha * wx * wy;
-                        if source_alpha <= 0.0 {
-                            continue;
-                        }
-                        let Some(y) = coordinate_to_pixel(y0 + dy, height) else {
-                            continue;
-                        };
-                        let offset = (usize::try_from(y)
-                            .unwrap_or(usize::MAX)
-                            .saturating_mul(usize::try_from(width).unwrap_or(usize::MAX))
-                            .saturating_add(usize::try_from(x).unwrap_or(usize::MAX)))
-                        .saturating_mul(4);
-                        if offset + 3 >= pixels.len() {
-                            continue;
-                        }
-                        let destination_alpha = f32::from(pixels[offset + 3]) / 255.0;
-                        pixels[offset] = color_red;
-                        pixels[offset + 1] = color_green;
-                        pixels[offset + 2] = color_blue;
-                        pixels[offset + 3] =
-                            component_to_u8(source_over_alpha(source_alpha, destination_alpha));
-                    }
+                let offset = (usize::try_from(y)
+                    .unwrap_or(usize::MAX)
+                    .saturating_mul(usize::try_from(width).unwrap_or(usize::MAX))
+                    .saturating_add(usize::try_from(x).unwrap_or(usize::MAX)))
+                    .saturating_mul(4);
+                if offset + 3 >= pixels.len() {
+                    continue;
                 }
+                let destination_alpha = f32::from(pixels[offset + 3]) / 255.0;
+                pixels[offset] = color_red;
+                pixels[offset + 1] = color_green;
+                pixels[offset + 2] = color_blue;
+                pixels[offset + 3] =
+                    component_to_u8(source_over_alpha(source_alpha, destination_alpha));
             }
         }
     }
@@ -4779,6 +4765,13 @@ fn source_over_alpha(source: f32, destination: f32) -> f32 {
 }
 
 fn usize_to_f32(value: usize) -> f32 {
+    #[allow(clippy::cast_precision_loss)]
+    {
+        value as f32
+    }
+}
+
+fn i32_to_f32(value: i32) -> f32 {
     #[allow(clippy::cast_precision_loss)]
     {
         value as f32
@@ -4816,8 +4809,9 @@ mod tests {
         CachedTextBitmap, Clip, ClipStack, DisplayList, GradientBatch, GradientRampCache,
         IMAGE_SHADER, ImageBatch, PreparedFrame, PreparedOperation, Scissor,
         TEXT_ATLAS_INITIAL_SIZE, TEXT_ATLAS_MAX_SIZE, TEXTURE_SHADER, TextAtlas, TextBatch,
-        TextBitmapCache, TextBitmapKey, TextureId, TexturePool, raster_image_fits_device,
-        restrict_to_damage, source_over_alpha, vertex_buffer_capacity,
+        TextBitmapCache, TextBitmapKey, TextureId, TexturePool, compose_text_bitmap,
+        quantize_subpixel, raster_image_fits_device, restrict_to_damage, source_over_alpha,
+        vertex_buffer_capacity,
     };
 
     #[test]
@@ -4985,6 +4979,44 @@ mod tests {
         let alpha = source_over_alpha(0.5, 0.5);
 
         assert!((alpha - 0.75).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn composes_subpixel_coverage_one_to_one_without_resampling() {
+        let shaper = FontdueTextShaper::ubuntu_light();
+        let layout = shaper.layout("T", &TextStyle::new(16.0, Color::WHITE), None);
+        let scale = 1.5;
+        let pixels = compose_text_bitmap(&layout, scale, 48, 48, 0.0, 0.0)
+            .expect("a small text layout composes");
+
+        // Every painted alpha must be an exact coverage byte of the placed
+        // subpixel raster: area resampling would invent intermediate values.
+        let mut expected = std::collections::HashSet::new();
+        for run in layout.glyph_runs() {
+            let raster_size = run.font_size() * scale;
+            for glyph in run.glyphs() {
+                let pen = glyph.pen();
+                let (_, phase_x) = quantize_subpixel(pen.x * scale);
+                let (_, phase_y) = quantize_subpixel(pen.y * scale);
+                let bitmap =
+                    run.font()
+                        .rasterize_cached_subpixel(glyph.glyph_id(), raster_size, phase_x, phase_y);
+                expected.extend(bitmap.coverage().iter().copied().filter(|&value| value > 0));
+            }
+        }
+        let mut painted = 0;
+        for pixel in pixels.as_chunks::<4>().0 {
+            if pixel[3] > 0 {
+                painted += 1;
+                assert!(
+                    expected.contains(&pixel[3]),
+                    "resampled alpha {} is not a raster coverage byte",
+                    pixel[3]
+                );
+                assert_eq!([pixel[0], pixel[1], pixel[2]], [255, 255, 255]);
+            }
+        }
+        assert!(painted > 0, "the glyph must paint something");
     }
 
     #[test]

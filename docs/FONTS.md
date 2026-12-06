@@ -213,8 +213,18 @@ so cache hits and recoloring copy reference counts, not glyphs. The layout
 cache is bounded by both 256 entries and a 4 MiB byte budget, whichever is
 reached first; it reports hits, misses, evictions, and retained bytes through
 `TextShaper::cache_stats()` for frame diagnostics. Each font face likewise
-bounds its shared glyph raster cache to 512 glyph-size pairs within a 2 MiB
-coverage budget, observable through `FontFace::raster_cache_stats()`.
+bounds its shared glyph raster cache to 2048 glyph-size-phase variants within
+a 2 MiB coverage budget, observable through `FontFace::raster_cache_stats()`.
+
+Text stays crisp at fractional scale factors through subpixel positioning:
+shaping keeps true fractional bearings and exposes each glyph's pen position
+(`PositionedGlyph::pen()`), the executors quantize the fractional physical pen
+to a quarter pixel, and `FontFace::rasterize_cached_subpixel` bakes that phase
+into the coverage (via `ab_glyph`, which positions outlines at subpixel
+accuracy). The bitmap then composes 1:1 on the integer physical grid — no
+snapping, no second antialiasing pass — so glyphs neither bounce nor blur on
+HiDPI screens. The software executor samples the same placed bitmaps in
+bitmap space, so untransformed text agrees with the GPU pixel-for-pixel.
 
 Fallback selects a face for the whole grapheme cluster rather than for its first
 character, so combining marks and emoji sequences are not split across fonts.

@@ -105,6 +105,7 @@ impl TextStyle {
 pub struct PositionedGlyph {
     glyph_id: u16,
     position: Point,
+    pen: Point,
 }
 
 impl PositionedGlyph {
@@ -114,10 +115,22 @@ impl PositionedGlyph {
         self.glyph_id
     }
 
-    /// Returns the top-left bitmap position relative to the layout origin.
+    /// Returns the ideal fractional ink top-left relative to the layout
+    /// origin, in logical pixels.
     #[must_use]
     pub const fn position(self) -> Point {
         self.position
+    }
+
+    /// Returns the pen position (horizontal pen start, vertical baseline)
+    /// relative to the layout origin, in logical pixels.
+    ///
+    /// Executors scale the pen to physical pixels, quantize its fraction to a
+    /// quarter-pixel phase, and rasterize the glyph with that phase baked in,
+    /// so coverage composes 1:1 on the integer physical grid.
+    #[must_use]
+    pub const fn pen(self) -> Point {
+        self.pen
     }
 }
 
@@ -1068,6 +1081,7 @@ impl FontdueTextShaper {
                     let positioned = PositionedGlyph {
                         glyph_id: glyph.glyph_id,
                         position: Point::new(glyph.x, glyph.y),
+                        pen: Point::new(glyph.pen_start, glyph.pen_y),
                     };
                     if let Some(run) = glyph_runs
                         .last_mut()
@@ -1320,6 +1334,7 @@ struct ShapedGlyph {
     source: Range<usize>,
     advance: f32,
     pen_start: f32,
+    pen_y: f32,
     rasterize_width: usize,
     rasterize_height: usize,
     level: u8,
@@ -1366,6 +1381,7 @@ fn shape_level_run(
                 source: glyph.source,
                 advance: glyph.advance,
                 pen_start: start + glyph.pen_start,
+                pen_y: glyph.pen_y,
                 level,
                 font_index: glyph.font_index,
                 glyph_id: glyph.glyph_id,
@@ -1386,6 +1402,7 @@ struct RawShapedGlyph {
     source: Range<usize>,
     advance: f32,
     pen_start: f32,
+    pen_y: f32,
     rasterize_width: usize,
     rasterize_height: usize,
 }
@@ -1454,15 +1471,15 @@ fn shape_buffer(
         let offset = position.x_offset as f32 / SHAPING_FRACTION_BITS;
         let glyph_id = u16::try_from(info.glyph_id).unwrap_or(0);
         let bounds = face.raster_bounds(glyph_id, font_size);
-        // The rasterizer folds the subpixel part of the bearing into the
-        // coverage itself (fontdue's internal fract offset, ab_glyph's
-        // antialiased edge texels), so the bitmap origin must stay on the
-        // integer grid: floor the true ink bounds. Flooring the canvas height
-        // instead would double-count that internal offset and bounce every
-        // glyph vertically by up to a pixel. Executors resample coverage by
-        // pixel-area overlap, which keeps fractional scales smooth.
-        let x = pen + offset + bounds.xmin.floor();
-        let y = baseline + (-(bounds.ink_height + bounds.ymin)).floor();
+        // Keep the true fractional bearing: flooring here would lose the
+        // subpixel part in logical space, and floor(s*x) != s*floor(x) at
+        // fractional scale factors. Executors derive the physical pen
+        // position, quantize its fraction to a quarter pixel, and bake that
+        // phase into the raster (FontFace::rasterize_cached_subpixel), so the
+        // bitmap composes 1:1 on the physical grid without snapping or a
+        // second antialiasing pass.
+        let x = pen + offset + bounds.xmin;
+        let y = baseline - (bounds.ink_height + bounds.ymin);
         let glyph_source = if replacement {
             source.clone()
         } else {
@@ -1480,6 +1497,7 @@ fn shape_buffer(
             source: glyph_source,
             advance,
             pen_start: pen + offset,
+            pen_y: baseline,
             rasterize_width: bounds.width,
             rasterize_height: bounds.height,
         });
@@ -1614,6 +1632,25 @@ mod tests {
     }
 
     #[test]
+    fn positioned_glyphs_expose_the_pen_and_keep_fractional_ink() {
+        let shaper = FontdueTextShaper::ubuntu_light();
+        let layout = shaper.layout("AV", &TextStyle::new(16.0, Color::BLACK), None);
+        let baseline = layout.lines()[0].baseline();
+        let glyphs = layout.glyph_runs()[0].glyphs();
+        assert!(glyphs.len() >= 2);
+
+        // The pen carries the baseline so executors can derive the physical
+        // subpixel phase without knowing logical bearings.
+        for glyph in glyphs {
+            assert_eq!(glyph.pen().y, baseline);
+        }
+        assert_eq!(glyphs[0].pen().x, 0.0);
+        assert!(glyphs[1].pen().x > 0.0);
+        // Ink sits above the baseline and keeps its fractional bearing.
+        assert!(glyphs[0].position().y < baseline);
+    }
+
+    #[test]
     fn applies_harfr_kerning_between_adjacent_glyphs() {
         let shaper = FontdueTextShaper::ubuntu_light();
         let av = shaper
@@ -1699,7 +1736,7 @@ mod tests {
         // A large editor buffer must hit the cache without copying the query
         // text and without scanning every retained entry. The document stays
         // under the byte budget so the warm-cache checks below keep it.
-        let document = "the quick brown fox jumps over the lazy dog. ".repeat(1024);
+        let document = "the quick brown fox jumps over the lazy dog. ".repeat(512);
         let first = shaper.layout(&document, &style, Some(240.0));
         let second = shaper.layout(&document, &style, Some(240.0));
         let stats = shaper.cache_stats();

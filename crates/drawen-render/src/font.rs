@@ -19,7 +19,10 @@ use fontdue::{Font as FontdueFont, FontSettings};
 /// explicit DPI value.
 pub const DEFAULT_DPI: f32 = 96.0;
 
-const GLYPH_RASTER_CACHE_CAPACITY: usize = 512;
+/// Entry cap for the shared glyph raster cache. Subpixel positioning keeps up
+/// to 16 quarter-pixel phase variants per glyph-size pair, so the cap leaves
+/// room for a full working set; the byte budget below still bounds memory.
+const GLYPH_RASTER_CACHE_CAPACITY: usize = 2048;
 const GLYPH_RASTER_CACHE_BYTE_BUDGET: usize = 2 * 1024 * 1024;
 const SYSTEM_FACE_CACHE_CAPACITY: usize = 24;
 /// Retained system-font file budget. System faces are whole font files (a CJK
@@ -473,11 +476,15 @@ struct LazyFace {
 struct GlyphRasterKey {
     glyph_id: u16,
     font_size: u32,
+    /// `u8::MAX` for the plain raster, otherwise the packed quarter-pixel
+    /// subpixel phase (`x | y << 2`) of a positioned raster.
+    variant: u8,
 }
 
 #[derive(Default)]
 struct GlyphRasterCache {
     entries: HashMap<GlyphRasterKey, Arc<GlyphBitmap>>,
+    subpixel_entries: HashMap<GlyphRasterKey, Arc<SubpixelGlyphBitmap>>,
     insertion_order: VecDeque<GlyphRasterKey>,
     bytes: usize,
 }
@@ -690,14 +697,16 @@ impl FontFace {
     /// repeated draws at the same physical pixel size.
     ///
     /// The cache is shared by cloned handles for this font face and retains up
-    /// to 512 glyph-size pairs within a 2 MiB coverage budget, whichever limit
-    /// is reached first. Oldest entries are evicted so arbitrary text or scale
-    /// changes cannot grow renderer memory without limit.
+    /// to 2048 glyph-size-phase variants within a 2 MiB coverage budget,
+    /// whichever limit is reached first. Oldest entries are evicted so
+    /// arbitrary text or scale changes cannot grow renderer memory without
+    /// limit.
     #[must_use]
     pub fn rasterize_cached(&self, glyph_id: u16, font_size: f32) -> Arc<GlyphBitmap> {
         let key = GlyphRasterKey {
             glyph_id,
             font_size: font_size.to_bits(),
+            variant: u8::MAX,
         };
         let mut cache = self
             .glyph_rasters
@@ -709,19 +718,133 @@ impl FontFace {
         let bitmap = Arc::new(self.rasterize_uncached(glyph_id, font_size));
         let bytes = bitmap.coverage.len();
         while !cache.insertion_order.is_empty()
-            && (cache.entries.len() >= GLYPH_RASTER_CACHE_CAPACITY
+            && (cache.entries.len() + cache.subpixel_entries.len() >= GLYPH_RASTER_CACHE_CAPACITY
                 || cache.bytes.saturating_add(bytes) > GLYPH_RASTER_CACHE_BYTE_BUDGET)
         {
-            if let Some(oldest) = cache.insertion_order.pop_front()
-                && let Some(evicted) = cache.entries.remove(&oldest)
-            {
-                cache.bytes = cache.bytes.saturating_sub(evicted.coverage.len());
+            if let Some(oldest) = cache.insertion_order.pop_front() {
+                if let Some(evicted) = cache.entries.remove(&oldest) {
+                    cache.bytes = cache.bytes.saturating_sub(evicted.coverage.len());
+                }
+                if let Some(evicted) = cache.subpixel_entries.remove(&oldest) {
+                    cache.bytes = cache.bytes.saturating_sub(evicted.bitmap.coverage.len());
+                }
             }
         }
         cache.bytes = cache.bytes.saturating_add(bytes);
         cache.insertion_order.push_back(key);
         cache.entries.insert(key, Arc::clone(&bitmap));
         bitmap
+    }
+
+    /// Rasterizes one glyph with a quarter-pixel subpixel phase baked into the
+    /// coverage, for crisp text at fractional physical positions.
+    ///
+    /// `phase_x`/`phase_y` are in quarter-pixel units (`0..=3`); the outline is
+    /// rasterized at that fractional offset, so the returned bitmap composes
+    /// 1:1 onto the integer pixel grid without a second antialiasing pass.
+    /// [`SubpixelGlyphBitmap::offset_x`]/[`SubpixelGlyphBitmap::offset_y`] give
+    /// the bitmap's integer offset from the floored physical pen position.
+    ///
+    /// Both backends rasterize through `ab_glyph`, which positions outlines at
+    /// subpixel accuracy; `fontdue`'s public API cannot shift an outline. For
+    /// registered (`fontdue`) faces a borrowed `ab_glyph` face is parsed over
+    /// the already-retained file bytes on a cache miss, so no extra font memory
+    /// is retained. Entries share the bounded raster cache with
+    /// [`Self::rasterize_cached`], keyed by glyph, size, and phase.
+    #[must_use]
+    pub fn rasterize_cached_subpixel(
+        &self,
+        glyph_id: u16,
+        font_size: f32,
+        phase_x: u8,
+        phase_y: u8,
+    ) -> Arc<SubpixelGlyphBitmap> {
+        let key = GlyphRasterKey {
+            glyph_id,
+            font_size: font_size.to_bits(),
+            variant: (phase_x & 3) | ((phase_y & 3) << 2),
+        };
+        let mut cache = self
+            .glyph_rasters
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(bitmap) = cache.subpixel_entries.get(&key) {
+            return Arc::clone(bitmap);
+        }
+        let bitmap = Arc::new(self.rasterize_subpixel_uncached(glyph_id, font_size, phase_x, phase_y));
+        let bytes = bitmap.bitmap.coverage.len();
+        while !cache.insertion_order.is_empty()
+            && (cache.entries.len() + cache.subpixel_entries.len() >= GLYPH_RASTER_CACHE_CAPACITY
+                || cache.bytes.saturating_add(bytes) > GLYPH_RASTER_CACHE_BYTE_BUDGET)
+        {
+            if let Some(oldest) = cache.insertion_order.pop_front() {
+                if let Some(evicted) = cache.entries.remove(&oldest) {
+                    cache.bytes = cache.bytes.saturating_sub(evicted.coverage.len());
+                }
+                if let Some(evicted) = cache.subpixel_entries.remove(&oldest) {
+                    cache.bytes = cache.bytes.saturating_sub(evicted.bitmap.coverage.len());
+                }
+            }
+        }
+        cache.bytes = cache.bytes.saturating_add(bytes);
+        cache.insertion_order.push_back(key);
+        cache.subpixel_entries.insert(key, Arc::clone(&bitmap));
+        bitmap
+    }
+
+    /// Rasterizes one glyph at a quarter-pixel phase without touching the
+    /// shared raster cache.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    fn rasterize_subpixel_uncached(
+        &self,
+        glyph_id: u16,
+        font_size: f32,
+        phase_x: u8,
+        phase_y: u8,
+    ) -> SubpixelGlyphBitmap {
+        let position = ab_glyph::point(
+            f32::from(phase_x & 3) * 0.25,
+            f32::from(phase_y & 3) * 0.25,
+        );
+        let outlined = match &self.inner {
+            FaceBackend::Lazy(lazy) => outlined_at(&lazy.font, glyph_id, font_size, position),
+            FaceBackend::Fontdue(_) => {
+                ab_glyph::FontRef::try_from_slice_and_index(&self.data, self.index)
+                    .ok()
+                    .and_then(|font| outlined_at(&font, glyph_id, font_size, position))
+            }
+        };
+        let Some(outlined) = outlined else {
+            return SubpixelGlyphBitmap {
+                bitmap: GlyphBitmap {
+                    width: 0,
+                    height: 0,
+                    coverage: Vec::new(),
+                },
+                offset_x: 0,
+                offset_y: 0,
+            };
+        };
+        let bounds = outlined.px_bounds();
+        let width = bounds.width() as usize;
+        let height = bounds.height() as usize;
+        let mut coverage = vec![0u8; width.saturating_mul(height)];
+        if width > 0 && height > 0 {
+            outlined.draw(|x, y, value| {
+                let clamped = value.clamp(0.0, 1.0);
+                let byte = (clamped * 255.0).round() as u8;
+                coverage[y as usize * width + x as usize] = byte;
+            });
+        }
+        SubpixelGlyphBitmap {
+            bitmap: GlyphBitmap {
+                width,
+                height,
+                coverage,
+            },
+            offset_x: bounds.min.x as i32,
+            offset_y: bounds.min.y as i32,
+        }
     }
 
     /// Rasterizes one glyph without touching the shared raster cache.
@@ -772,9 +895,11 @@ impl FontFace {
     /// The bounds always match [`Self::rasterize_cached`] for the same glyph
     /// and size, so shaping and painting place the bitmap identically. The
     /// coverage folds the fractional part of the bounds into its edge texels
-    /// (`fontdue`'s internal subpixel offset, `ab_glyph`'s antialiased edges), so
-    /// callers place the bitmap at floored bounds; `ink_height` exposes the
-    /// true fractional ink height for flooring the vertical bearing.
+    /// (`fontdue`'s internal subpixel offset, `ab_glyph`'s antialiased edges);
+    /// `ink_height` exposes the true fractional ink height. Executors that
+    /// compose on the physical pixel grid use
+    /// [`Self::rasterize_cached_subpixel`] instead, which bakes an explicit
+    /// quarter-pixel phase into the coverage.
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     pub(crate) fn raster_bounds(&self, glyph_id: u16, font_size: f32) -> GlyphRasterBounds {
         match &self.inner {
@@ -812,8 +937,8 @@ impl FontFace {
 
     /// Returns a snapshot of this face's shared glyph raster cache.
     ///
-    /// Use it to watch how many glyph-size pairs are retained and how many
-    /// coverage bytes they cost before tuning text sizes or scale factors.
+    /// Use it to watch how many glyph-size-phase variants are retained and how
+    /// many coverage bytes they cost before tuning text sizes or scale factors.
     #[must_use]
     pub fn raster_cache_stats(&self) -> GlyphRasterCacheStats {
         let cache = self
@@ -821,7 +946,7 @@ impl FontFace {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         GlyphRasterCacheStats {
-            entries: cache.entries.len(),
+            entries: cache.entries.len() + cache.subpixel_entries.len(),
             retained_bytes: cache.bytes,
         }
     }
@@ -898,6 +1023,19 @@ pub(crate) struct GlyphRasterBounds {
 
 /// Outlines one glyph of a lazy face at the origin, ready to rasterize.
 fn lazy_outlined(font: &FontVec, glyph_id: u16, font_size: f32) -> Option<ab_glyph::OutlinedGlyph> {
+    outlined_at(font, glyph_id, font_size, ab_glyph::point(0.0, 0.0))
+}
+
+/// Outlines one glyph at `font_size` em pixels and an explicit subpixel
+/// position. `ab_glyph` folds the fractional position into the coverage, so
+/// rasterizing at a quarter-pixel phase yields a bitmap that composes 1:1 on
+/// the integer grid.
+fn outlined_at(
+    font: &impl AbGlyphFont,
+    glyph_id: u16,
+    font_size: f32,
+    position: ab_glyph::Point,
+) -> Option<ab_glyph::OutlinedGlyph> {
     if !font_size.is_finite() || font_size <= 0.0 {
         return None;
     }
@@ -911,7 +1049,7 @@ fn lazy_outlined(font: &FontVec, glyph_id: u16, font_size: f32) -> Option<ab_gly
     let glyph = ab_glyph::Glyph {
         id: GlyphId(glyph_id),
         scale: PxScale::from(font_size * height / units),
-        position: ab_glyph::point(0.0, 0.0),
+        position,
     };
     font.outline_glyph(glyph)
 }
@@ -1041,10 +1179,74 @@ impl GlyphBitmap {
     }
 }
 
+/// A glyph rasterized with its subpixel phase baked into the coverage, ready
+/// to compose 1:1 onto the integer pixel grid.
+///
+/// The offsets place the bitmap relative to the floored physical pen position
+/// the phase was derived from: blit the coverage at
+/// `(floor(pen_x) + offset_x, floor(pen_y) + offset_y)` in physical pixels.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SubpixelGlyphBitmap {
+    bitmap: GlyphBitmap,
+    offset_x: i32,
+    offset_y: i32,
+}
+
+impl SubpixelGlyphBitmap {
+    /// Returns the bitmap width in pixels.
+    #[must_use]
+    pub const fn width(&self) -> usize {
+        self.bitmap.width
+    }
+
+    /// Returns the bitmap height in pixels.
+    #[must_use]
+    pub const fn height(&self) -> usize {
+        self.bitmap.height
+    }
+
+    /// Returns row-major 8-bit glyph coverage, from transparent to opaque.
+    #[must_use]
+    pub fn coverage(&self) -> &[u8] {
+        self.bitmap.coverage()
+    }
+
+    /// Returns the bitmap's integer horizontal offset from the floored pen.
+    #[must_use]
+    pub const fn offset_x(&self) -> i32 {
+        self.offset_x
+    }
+
+    /// Returns the bitmap's integer vertical offset from the floored pen.
+    #[must_use]
+    pub const fn offset_y(&self) -> i32 {
+        self.offset_y
+    }
+}
+
+/// Splits a physical coordinate into an integer pixel base and a quarter-pixel
+/// subpixel phase (`0..=3`), rounding the fraction to the nearest quarter.
+///
+/// Executors derive the phase from the fractional physical pen position, bake
+/// it into the glyph raster via [`FontFace::rasterize_cached_subpixel`], and
+/// blit the result at the integer base. A fraction that rounds up to a whole
+/// pixel carries into the base, so the phase never wraps.
+#[must_use]
+pub fn quantize_subpixel(coordinate: f32) -> (f32, u8) {
+    let base = coordinate.floor();
+    let quarter = ((coordinate - base) * 4.0).round();
+    if quarter >= 4.0 {
+        (base + 1.0, 0)
+    } else {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        (base, quarter as u8)
+    }
+}
+
 /// A snapshot of one font face's shared glyph raster cache.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct GlyphRasterCacheStats {
-    /// Number of glyph-size pairs currently retained.
+    /// Number of glyph-size-phase variants currently retained.
     pub entries: usize,
     /// Total coverage bytes retained by the cached bitmaps.
     pub retained_bytes: usize,
@@ -1892,8 +2094,8 @@ mod tests {
     use super::{
         Font, FontDatabase, FontDescriptor, FontFace, FontFamily, FontSize, FontStyle, FontWeight,
         GLYPH_RASTER_CACHE_BYTE_BUDGET, SYSTEM_FACE_CACHE_CAPACITY, ScriptGroup,
-        SystemFallbackCache, SystemFallbackStats, SystemFontSet, family_script_score,
-        is_ignorable_for_coverage, script_group,
+        SubpixelGlyphBitmap, SystemFallbackCache, SystemFallbackStats, SystemFontSet,
+        family_script_score, is_ignorable_for_coverage, quantize_subpixel, script_group,
     };
 
     fn database() -> FontDatabase {
@@ -1995,7 +2197,7 @@ mod tests {
         .expect("the bundled Ubuntu Light font must be valid");
         let glyph_id = face.lookup_glyph_index('W');
         // Large sizes make each coverage bitmap cost tens of kilobytes, so the
-        // byte budget must evict long before the 512-entry count cap.
+        // byte budget must evict long before the 2048-entry count cap.
         for step in 0..256u16 {
             let size = 96.0 + f32::from(step);
             let _ = face.rasterize_cached(glyph_id, size);
@@ -2004,6 +2206,112 @@ mod tests {
         assert!(stats.entries > 0);
         assert!(stats.entries < 256);
         assert!(stats.retained_bytes <= GLYPH_RASTER_CACHE_BYTE_BUDGET);
+    }
+
+    /// Coverage-weighted horizontal centroid in pen-relative coordinates.
+    fn coverage_centroid(bitmap: &SubpixelGlyphBitmap) -> f32 {
+        let mut weight = 0.0;
+        let mut moment = 0.0;
+        for (index, &coverage) in bitmap.coverage().iter().enumerate() {
+            let value = f32::from(coverage);
+            #[allow(clippy::cast_precision_loss)]
+            let x = (index % bitmap.width()) as f32 + bitmap.offset_x() as f32;
+            weight += value;
+            moment += value * x;
+        }
+        moment / weight
+    }
+
+    #[test]
+    fn subpixel_phases_shift_coverage_by_exact_quarters() {
+        // A private face keeps the shared singleton cache untouched.
+        let face = FontFace::from_bytes_with_descriptor(
+            include_bytes!("../assets/Ubuntu-Light.ttf").as_slice(),
+            FontDescriptor::new("Ubuntu", FontWeight::LIGHT, FontStyle::Normal),
+        )
+        .expect("the bundled Ubuntu Light font must be valid");
+        let glyph_id = face.lookup_glyph_index('T');
+
+        let zero = face.rasterize_cached_subpixel(glyph_id, 16.0, 0, 0);
+        let half = face.rasterize_cached_subpixel(glyph_id, 16.0, 2, 0);
+        assert!(zero.width() > 0 && zero.height() > 0);
+        assert!(half.coverage().iter().any(|&value| value > 0));
+        assert_ne!(zero.coverage(), half.coverage());
+        // The phase is baked into the coverage: the ink moves by exactly half
+        // a pixel relative to the pen, not by a resampling blur.
+        assert!(
+            (coverage_centroid(&half) - coverage_centroid(&zero) - 0.5).abs() < 0.02,
+            "centroid shift: {} -> {}",
+            coverage_centroid(&zero),
+            coverage_centroid(&half)
+        );
+
+        // Distinct phases are distinct cache entries; a repeat hit shares the
+        // allocation.
+        let vertical = face.rasterize_cached_subpixel(glyph_id, 16.0, 0, 2);
+        assert_ne!(half.coverage(), vertical.coverage());
+        let again = face.rasterize_cached_subpixel(glyph_id, 16.0, 2, 0);
+        assert!(Arc::ptr_eq(&half, &again));
+    }
+
+    #[test]
+    #[allow(clippy::cast_possible_truncation)]
+    fn lazy_subpixel_phase_zero_matches_the_plain_raster() {
+        let face = FontFace::lazy_from_bytes_with_descriptor(
+            include_bytes!("../assets/Ubuntu-Light.ttf").to_vec(),
+            FontDescriptor::new("Ubuntu", FontWeight::LIGHT, FontStyle::Normal),
+            0,
+        )
+        .expect("bundled font is valid");
+        let glyph_id = face.lookup_glyph_index('T');
+
+        let plain = face.rasterize_cached(glyph_id, 16.0);
+        let subpixel = face.rasterize_cached_subpixel(glyph_id, 16.0, 0, 0);
+        assert_eq!(plain.width(), subpixel.width());
+        assert_eq!(plain.height(), subpixel.height());
+        assert_eq!(plain.coverage(), subpixel.coverage());
+
+        // The offset is the floored ink bounds, so placing the bitmap at
+        // floor(pen) + offset reproduces the plain placement.
+        let bounds = face.raster_bounds(glyph_id, 16.0);
+        assert_eq!(subpixel.offset_x(), bounds.xmin.floor() as i32);
+        assert_eq!(
+            subpixel.offset_y(),
+            (-(bounds.ink_height + bounds.ymin)).floor() as i32
+        );
+    }
+
+    #[test]
+    fn subpixel_rasters_share_the_bounded_cache() {
+        let face = FontFace::from_bytes_with_descriptor(
+            include_bytes!("../assets/Ubuntu-Light.ttf").as_slice(),
+            FontDescriptor::new("Ubuntu", FontWeight::LIGHT, FontStyle::Normal),
+        )
+        .expect("the bundled Ubuntu Light font must be valid");
+        let glyph_id = face.lookup_glyph_index('W');
+        // 16 sizes x 16 phases of a large glyph overflow the byte budget, so
+        // eviction must keep the phase variants inside it.
+        for step in 0..16u16 {
+            let size = 128.0 + f32::from(step) * 4.0;
+            for phase in 0..16u8 {
+                let _ = face.rasterize_cached_subpixel(glyph_id, size, phase & 3, phase >> 2);
+            }
+        }
+        let stats = face.raster_cache_stats();
+        assert!(stats.entries > 0);
+        assert!(stats.entries < 256);
+        assert!(stats.retained_bytes <= GLYPH_RASTER_CACHE_BYTE_BUDGET);
+    }
+
+    #[test]
+    fn quantize_subpixel_rounds_to_quarters_and_carries() {
+        assert_eq!(quantize_subpixel(3.0), (3.0, 0));
+        assert_eq!(quantize_subpixel(3.125), (3.0, 1));
+        assert_eq!(quantize_subpixel(3.49), (3.0, 2));
+        assert_eq!(quantize_subpixel(3.625), (3.0, 3));
+        // A fraction rounding up to a whole pixel carries into the base.
+        assert_eq!(quantize_subpixel(3.875), (4.0, 0));
+        assert_eq!(quantize_subpixel(-0.25), (-1.0, 3));
     }
 
     #[test]

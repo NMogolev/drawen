@@ -3,7 +3,8 @@ use std::sync::Arc;
 
 use drawen_core::{Affine, Color, Diagnostic, DiagnosticReporter, Point, Rect, Size};
 use drawen_render::{
-    DisplayCommand, DisplayList, FrameDamage, GlyphBitmap, Gradient, RasterImage, TextLayout,
+    DisplayCommand, DisplayList, FrameDamage, Gradient, RasterImage, SubpixelGlyphBitmap,
+    TextLayout, quantize_subpixel,
 };
 
 use crate::{Pixel, PixelBuffer};
@@ -466,6 +467,13 @@ impl SoftwareRenderer {
         let source_blue = component(text_color.blue);
         let source_alpha = component(text_color.alpha);
         let glyph_source = GlyphSource::new(source_red, source_green, source_blue, source_alpha);
+        // Match the GPU compose: fold the fractional destination origin into
+        // the glyph placement and keep every bitmap on the integer physical
+        // grid, so untransformed text agrees with the GPU pixel-for-pixel.
+        let dest_x = origin.x * scale_factor;
+        let dest_y = origin.y * scale_factor;
+        let frac_x = dest_x - dest_x.floor();
+        let frac_y = dest_y - dest_y.floor();
 
         for run in layout.glyph_runs() {
             if !run.font_size().is_finite() || run.font_size() <= 0.0 {
@@ -476,14 +484,25 @@ impl SoftwareRenderer {
                 return Err(RenderError::NonFiniteGeometry);
             }
             for glyph in run.glyphs() {
-                let glyph_origin =
-                    Point::new(origin.x + glyph.position().x, origin.y + glyph.position().y);
-                if !glyph_origin.x.is_finite() || !glyph_origin.y.is_finite() {
+                let pen = glyph.pen();
+                let pen_x = pen.x * scale_factor + frac_x;
+                let pen_y = pen.y * scale_factor + frac_y;
+                if !pen_x.is_finite() || !pen_y.is_finite() {
                     return Err(RenderError::NonFiniteGeometry);
                 }
-                let bitmap = run.font().rasterize_cached(glyph.glyph_id(), raster_size);
+                // Bake the quarter-pixel phase of the physical pen into the
+                // raster; the bitmap then blits 1:1 with no resampling blur.
+                let (base_x, phase_x) = quantize_subpixel(pen_x);
+                let (base_y, phase_y) = quantize_subpixel(pen_y);
+                let bitmap =
+                    run.font()
+                        .rasterize_cached_subpixel(glyph.glyph_id(), raster_size, phase_x, phase_y);
+                #[allow(clippy::cast_precision_loss)]
+                let anchor_x = dest_x.floor() + base_x + bitmap.offset_x() as f32;
+                #[allow(clippy::cast_precision_loss)]
+                let anchor_y = dest_y.floor() + base_y + bitmap.offset_y() as f32;
                 let glyph_rect = Rect::new(
-                    glyph_origin,
+                    Point::new(anchor_x / scale_factor, anchor_y / scale_factor),
                     Size::new(
                         as_logical_coordinate_usize(bitmap.width()) / scale_factor,
                         as_logical_coordinate_usize(bitmap.height()) / scale_factor,
@@ -498,11 +517,14 @@ impl SoftwareRenderer {
                     let mut local = inverse.transform_point(Point::new(point_x, point_y));
                     for x in start_x..end_x {
                         if !has_clips || is_visible(Point::new(point_x, point_y), state) {
+                            // Bitmap-space coordinates: one texel per physical
+                            // pixel, so the sample area is exactly one texel
+                            // (half = 0.5) regardless of the scale factor.
                             let coverage = sample_glyph_coverage(
                                 &bitmap,
-                                (local.x - glyph_origin.x) * scale_factor,
-                                (local.y - glyph_origin.y) * scale_factor,
-                                0.5 * inv_scale,
+                                local.x * scale_factor - anchor_x,
+                                local.y * scale_factor - anchor_y,
+                                0.5,
                             );
                             if coverage > 0.0 {
                                 glyph_source.apply(target, x, y, coverage);
@@ -1546,7 +1568,7 @@ fn coordinate_to_pixel(coordinate: f32, limit: u32) -> u32 {
     clippy::cast_sign_loss,
     clippy::cast_precision_loss
 )]
-fn sample_glyph_coverage(bitmap: &GlyphBitmap, x: f32, y: f32, half: f32) -> f32 {
+fn sample_glyph_coverage(bitmap: &SubpixelGlyphBitmap, x: f32, y: f32, half: f32) -> f32 {
     if !x.is_finite() || !y.is_finite() || !half.is_finite() || half <= 0.0 {
         return 0.0;
     }
