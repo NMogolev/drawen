@@ -64,6 +64,7 @@ mod media;
 mod menu;
 mod menu_bar;
 mod modal;
+mod multi_select;
 mod navigation;
 mod number_input;
 mod padding;
@@ -155,6 +156,7 @@ pub use media::{
 pub use menu::{Menu, MenuEntry};
 pub use menu_bar::MenuBar;
 pub use modal::{Modal, ModalHandle};
+pub use multi_select::MultiSelect;
 pub use navigation::{NavigationItem, NavigationRail, NavigationSplitView, Sidebar};
 pub use number_input::NumberInput;
 pub use padding::Padding;
