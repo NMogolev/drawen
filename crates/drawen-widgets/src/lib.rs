@@ -43,6 +43,8 @@ mod card;
 mod center;
 mod checkbox;
 mod chip;
+mod color_picker;
+mod color_swatch;
 mod command_palette;
 mod context_menu;
 #[cfg(feature = "cubex")]
@@ -136,6 +138,8 @@ pub use card::{Card, CardStyle};
 pub use center::Center;
 pub use checkbox::Checkbox;
 pub use chip::Chip;
+pub use color_picker::{ColorPicker, ColorPickerCacheStats};
+pub use color_swatch::ColorSwatch;
 pub use command_palette::{CommandPalette, PaletteCommand};
 pub use context_menu::ContextMenu;
 #[cfg(feature = "cubex")]
