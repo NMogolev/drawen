@@ -103,7 +103,7 @@ pub use drawen_widgets::{
     Alert, AlertTone, Align, Alignment, AspectRatio, Autocomplete, AutocompletePopup, Avatar,
     AvatarStatus, Badge, BadgeTone, Bar, BarChart, BarChartHandle, BottomSheet, Box,
     BreadcrumbItem, Breadcrumbs, Button, ButtonStyle, Canvas, Card, CardStyle, Center, Checkbox,
-    ComboBox, CommandPalette, Container, ContextMenu, CustomPaint, Date, DatePicker, Dialog,
+    Chip, ComboBox, CommandPalette, Container, ContextMenu, CustomPaint, Date, DatePicker, Dialog,
     Divider, DividerAxis, DockArea, DockAreaError, DockItem, Drawer, DrawerEdge, DrawerHandle,
     Dropdown, EmptyState, ErrorState, Expander, Form, FormField, Grid, Histogram, HistogramBin,
     HistogramHandle, Image, ImageFit, ImageViewer, ListView, Menu, MenuBar, MenuEntry, Modal,
@@ -112,11 +112,11 @@ pub use drawen_widgets::{
     PopoverTrigger, ProgressBar, RadioButton, RadioGroup, RangeSlider, ScrollAxis, ScrollView,
     SegmentedControl, SelectionMode, SelectionModel, Sidebar, SizedBox, Skeleton, Slider,
     SortDirection, Spacer, Sparkline, SparklineHandle, Spinner, SplitAxis, SplitButton, Splitter,
-    Stack, StatusBar, Stepper, StepperOrientation, StepperStep, Switch, TabBar, TableSort, Text,
-    TextEdit, TextField, TextInput, TitleBar, TitleBarStyle, Toast, ToastCorner, ToastHandle,
-    ToastHost, ToastTone, Toolbar, Tooltip, TreeNode, TreeView, VirtualDataSource, VirtualList,
-    VirtualListHandle, VirtualTable, VirtualTableSource, WindowChromeState, WindowControl,
-    WindowFrame, Wizard, WizardHandle, Wrap,
+    Stack, StatusBar, Stepper, StepperOrientation, StepperStep, Switch, TabBar, TableSort,
+    TagInput, Text, TextEdit, TextField, TextInput, TitleBar, TitleBarStyle, Toast, ToastCorner,
+    ToastHandle, ToastHost, ToastTone, Toolbar, Tooltip, TreeNode, TreeView, VirtualDataSource,
+    VirtualList, VirtualListHandle, VirtualTable, VirtualTableSource, WindowChromeState,
+    WindowControl, WindowFrame, Wizard, WizardHandle, Wrap,
 };
 #[cfg(feature = "media")]
 pub use drawen_widgets::{
