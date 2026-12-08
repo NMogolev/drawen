@@ -58,6 +58,7 @@ application state -> widgets -> layout -> input -> paint -> DisplayList -> rende
 | Two-way text state | Two opposite `bind`s converge (equal writes are silent); no `bind_from` or reactive graph |
 | `view.offset = state.scroll` | `runtime.bind_layout(&view.offset(), &state.scroll)`; `ListView`, `VirtualList`, `VirtualTable` too. Kept `>= 0`; the content upper bound is clamped at layout. `VirtualListHandle` commands write the same property |
 | `std::thread::spawn` that captures a widget | `drawen::tasks::TaskPool` + `UiDispatcher`; workers own plain data |
+| A SQL query in a click handler or `paint` | `drawen-sql` on a `drawen::tasks` worker; deliver `QueryModel` snapshots, never a `Database`, to the UI thread |
 | An audio widget with its own timer | `AudioPlayer` + `MediaSession`; audio is part of the media session, not a second clock |
 | `drawen::MediaDirector` by default | Enable the `director` feature; `AudioPaleoSession` needs `audio` |
 | `Video` after `--no-default-features` | Enable `media`; `drawen-widgets` also gates media widgets behind `media` |
@@ -776,4 +777,6 @@ Copy the event loop and media policy from:
   bar charts, histograms, handles, and a crosshair readout.
 - [`RECIPES.md`](RECIPES.md) — the canonical application patterns.
 - [`MEDIA.md`](MEDIA.md) — sessions, clocks, backends, lifecycle policy.
+- [`SQL.md`](SQL.md) — driver contract, prepared queries, snapshots, and the
+  worker boundary.
 - [`THREADING.md`](THREADING.md) — task pools, cancellation, and the UI bridge.

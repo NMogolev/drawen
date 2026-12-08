@@ -159,6 +159,9 @@ timing; `stateful_app` adds application state.
 - **Background work.** A fixed task pool with cooperative cancellation,
   progress, and a wakeable UI dispatcher keeps decoding and parsing off the UI
   thread without touching widgets from a worker.
+- **SQL data access.** A driver-neutral database layer with prepared
+  statements, named and positional binding, schema and key inspection,
+  transactions, and bounded `QueryModel` snapshots for data-driven tables.
 - **Production text.** HarfRust shaping, bidirectional layout, grapheme-aware
   fallback, system font discovery, wrapping, caret hit testing, and selection
   geometry.
@@ -229,6 +232,7 @@ remain available for headless tests, custom backends, and smaller binaries.
 | [`drawen-widgets`](https://crates.io/crates/drawen-widgets) | Standard layout and control widgets |
 | [`drawen-software`](https://crates.io/crates/drawen-software) | Deterministic software renderer and test support |
 | [`drawen-tasks`](https://crates.io/crates/drawen-tasks) | Worker pool, cancellation, progress, and the UI-thread dispatcher |
+| [`drawen-sql`](https://crates.io/crates/drawen-sql) | Driver-neutral SQL values, records, queries, and table snapshots |
 | [`drawen-agent`](https://crates.io/crates/drawen-agent) | Graphics-free observation and control of the UI for LLM agents |
 | [`drawen-wgpu`](https://crates.io/crates/drawen-wgpu) | GPU display-list renderer |
 | [`drawen-vulkan`](https://crates.io/crates/drawen-vulkan) | Experimental Vulkan display-list renderer built on ember |
@@ -384,6 +388,13 @@ player. The limits that surprise new applications most often:
 - Multiple tracks, subtitles, chapters, adaptive bitrate, and encoding are not
   implemented.
 
+**Data**
+
+- `drawen-sql` defines the driver contract, value model, query cursor, and
+  bounded snapshots; it does not bundle an engine or a driver crate yet.
+- There is no async API, connection pooling, notifications, or batch execution.
+  Run blocking queries on a `drawen-tasks` worker.
+
 **3D**
 
 - CubeX renders opaque triangles with a depth buffer, near/far clipping,
@@ -447,6 +458,7 @@ file import controls.
 - [Custom window chrome](https://github.com/NMogolev/drawen/blob/main/docs/WINDOW_CHROME.md)
 - [Media pipeline and backends](https://github.com/NMogolev/drawen/blob/main/docs/MEDIA.md)
 - [Paleo media layer](https://github.com/NMogolev/drawen/blob/main/docs/PALEO.md)
+- [SQL data access](https://github.com/NMogolev/drawen/blob/main/docs/SQL.md)
 - [CubeX 3D layer](https://github.com/NMogolev/drawen/blob/main/docs/CUBEX.md)
 - [Performance and frame diagnostics](https://github.com/NMogolev/drawen/blob/main/docs/PERFORMANCE.md)
 - [Agent bridge for LLM agents](https://github.com/NMogolev/drawen/blob/main/docs/AGENT.md)

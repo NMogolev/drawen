@@ -6,6 +6,23 @@ in the headings because the version itself must stay valid semver; see
 
 ## Unreleased
 
+### SQL data access
+
+- Added the `drawen-sql` crate: a driver-neutral SQL layer shaped after Qt's
+  SQL module. `Value` and `DataType` model the five SQL storage classes with
+  exact accessors; `Field`, `Record`, and `Index` carry column metadata and
+  rows; and `Error` keeps the driver, database, and native texts apart.
+- `Driver`, `Connection`, and `Statement` form the backend contract.
+  `Database` opens a connection and copies the driver name and `Features`;
+  `Query` owns a prepared statement with zero-based positional and named
+  binding, cursor iteration, and one-shot execution results.
+- `QueryModel` reads at most a caller-chosen number of rows into owned
+  `Record`s and reports when the limit was reached, so a worker can hand a
+  snapshot to `VirtualTable` without materializing a whole result set.
+- The crate has no dependencies and bundles no engine: a concrete driver stays
+  a separate crate, keeping the core workspace free of a C toolchain. Tests
+  exercise the contract through an in-file fake driver.
+
 ### Text rendering
 
 - Glyphs are rasterized at their subpixel position instead of being resampled
