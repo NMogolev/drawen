@@ -106,6 +106,7 @@ local machine.
    cargo semver-checks check-release --package drawen-software --baseline-rev v0.5.0
    cargo semver-checks check-release --package drawen-tasks --baseline-rev v0.5.0
    cargo semver-checks check-release --package drawen-sql --baseline-rev v0.5.0
+   cargo semver-checks check-release --package drawen-sql-gluesql --baseline-rev v0.5.0
    cargo semver-checks check-release --package drawen-agent --baseline-rev v0.5.0
    cargo semver-checks check-release --package drawen-platform --baseline-rev v0.5.0
    cargo semver-checks check-release --package drawen-platform-winit --baseline-rev v0.5.0
@@ -126,7 +127,9 @@ local machine.
    commands use `v0.5.0` as the baseline for the next release; substitute the
    tag of the release being superseded. If no baseline tag exists yet (a crate
    first published in this release, such as `drawen-signals` and `cubex` in
-   0.4.0 or `drawen-vulkan` in 0.5.0), skip the check for that crate or use
+   0.4.0, `drawen-vulkan` in 0.5.0, or `drawen-sql` and
+   `drawen-sql-gluesql` in the current unreleased line), skip the check for that
+   crate or use
    `--baseline-root` against an unpacked previous release instead.
    `drawen-ember` follows its own 0.x line: check it against its own previous
    release, not against the Drawen family tags.

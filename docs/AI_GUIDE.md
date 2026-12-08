@@ -59,6 +59,7 @@ application state -> widgets -> layout -> input -> paint -> DisplayList -> rende
 | `view.offset = state.scroll` | `runtime.bind_layout(&view.offset(), &state.scroll)`; `ListView`, `VirtualList`, `VirtualTable` too. Kept `>= 0`; the content upper bound is clamped at layout. `VirtualListHandle` commands write the same property |
 | `std::thread::spawn` that captures a widget | `drawen::tasks::TaskPool` + `UiDispatcher`; workers own plain data |
 | A SQL query in a click handler or `paint` | `drawen-sql` on a `drawen::tasks` worker; deliver `QueryModel` snapshots, never a `Database`, to the UI thread |
+| A throwaway database for tests or prototypes | `drawen_sql_gluesql::GlueDriver` with `ConnectOptions::new(":memory:")`; it is pure Rust and needs no service |
 | An audio widget with its own timer | `AudioPlayer` + `MediaSession`; audio is part of the media session, not a second clock |
 | `drawen::MediaDirector` by default | Enable the `director` feature; `AudioPaleoSession` needs `audio` |
 | `Video` after `--no-default-features` | Enable `media`; `drawen-widgets` also gates media widgets behind `media` |

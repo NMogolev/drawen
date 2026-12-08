@@ -17,6 +17,7 @@ members = [
     "crates/drawen-widgets",
     "crates/drawen-tasks",
     "crates/drawen-sql",
+    "crates/drawen-sql-gluesql",
     "crates/drawen-agent",
     "crates/drawen-software",
     "crates/drawen-wgpu",

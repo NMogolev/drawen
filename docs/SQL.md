@@ -2,9 +2,10 @@
 
 `drawen-sql` is Drawen's driver-neutral data layer, shaped after Qt's SQL
 module. It provides the value model, prepared statements, cursors, error
-reporting, schema inspection, transactions, and bounded result snapshots. It
-does **not** contain a SQL engine: a backend crate implements the driver
-contract and the application chooses it explicitly.
+reporting, schema inspection, transactions, and bounded result snapshots. The
+core does **not** contain a SQL engine: a backend crate implements the driver
+contract and the application chooses it explicitly. The workspace ships one
+pure-Rust backend, `drawen-sql-gluesql`, for in-memory use.
 
 The split follows the rest of the workspace. `paleo` defines the media
 contract and backend crates decode codecs; `drawen-sql` defines the database
@@ -49,6 +50,44 @@ host, port, user, password, and driver-specific options. The driver reads what
 it understands and returns an error for anything it cannot honor. `Database`
 copies the driver name and `Features` when it opens, so the driver value itself
 does not need to outlive the connection.
+
+## The in-memory GlueSQL backend
+
+`drawen-sql-gluesql` is the reference backend: a pure-Rust, synchronous engine
+built on [GlueSQL](https://gluesql.org). It needs no C toolchain, which keeps
+tests and small tools building everywhere the rest of the workspace does.
+
+```rust
+use drawen_sql::{ConnectOptions, Database, Error, Value};
+use drawen_sql_gluesql::GlueDriver;
+
+fn insert_person(id: i64, name: &str) -> Result<(), Error> {
+    let mut database = Database::open(&GlueDriver::new(), &ConnectOptions::new(":memory:"))?;
+    database.execute(
+        "CREATE TABLE people (id INT PRIMARY KEY, name TEXT NOT NULL)",
+        &[],
+    )?;
+    database.execute(
+        "INSERT INTO people VALUES (?, ?)",
+        &[Value::from(id), Value::from(name)],
+    )?;
+    Ok(())
+}
+```
+
+Every connection owns a separate database, and it disappears when the
+connection and its statements are dropped. `:memory:` is the only accepted
+database name; a file path, a host, a user, or an unknown driver option is a
+configuration error rather than silently ignored. `?` placeholders are rewritten
+to GlueSQL's `$1`, `$2`, ... form; `$N` also passes through, but mixing the two
+styles in one statement is rejected.
+
+The backend advertises prepared queries, positional placeholders, and blobs. It
+leaves transactions, named placeholders, and generated row ids unset because
+GlueSQL's in-memory store does not implement them. Booleans read back as
+integers `1`/`0`, and booleans in a `BOOLEAN` column must be written as SQL
+literals (`TRUE`/`FALSE`) or with an explicit cast, since `drawen-sql` has no
+boolean storage class to bind.
 
 ## Binding and reading
 
@@ -198,14 +237,18 @@ Requirements that keep the contract predictable:
 - Return owned values from the engine; do not leak engine handles through the
   public types.
 
-The workspace does not yet ship an engine crate. The contract is exercised in
-`crates/drawen-sql/tests/query.rs` by an in-file fake driver; a real backend is
-the next step and stays a separate crate.
+`drawen-sql-gluesql` is the reference implementation of this contract, and
+`crates/drawen-sql/tests/query.rs` still exercises the traits with an in-file
+fake driver. A new engine stays a separate crate; the core never learns its
+name.
 
 ## Current limits
 
-- No bundled engine or driver crate yet, and no SQL parser. `drawen-sql` only
-  carries statements to an engine and results back.
+- The core has no engine or SQL parser. It carries statements to an engine and
+  results back.
+- `drawen-sql-gluesql` is in-memory only: there is no file-backed storage, no
+  transactions, no named placeholders, and no generated row ids. Create the
+  schema on every fresh connection.
 - No async API, connection pooling, notifications, batch execution, or multiple
   result sets. Blocking calls are the contract.
 - No RAII transaction guard; transactions are explicit calls.

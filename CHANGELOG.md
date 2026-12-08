@@ -19,9 +19,14 @@ in the headings because the version itself must stay valid semver; see
 - `QueryModel` reads at most a caller-chosen number of rows into owned
   `Record`s and reports when the limit was reached, so a worker can hand a
   snapshot to `VirtualTable` without materializing a whole result set.
-- The crate has no dependencies and bundles no engine: a concrete driver stays
-  a separate crate, keeping the core workspace free of a C toolchain. Tests
-  exercise the contract through an in-file fake driver.
+- The core crate has no dependencies and bundles no engine: a concrete driver
+  stays a separate crate, keeping the core workspace free of a C toolchain.
+  Tests exercise the contract through an in-file fake driver.
+- Added `drawen-sql-gluesql`, a pure-Rust in-memory backend built on GlueSQL.
+  It implements the driver contract, rewrites `?` placeholders to GlueSQL's
+  numbered form, and advertises only prepared queries, positional placeholders,
+  and blobs. File storage, transactions, named placeholders, and generated row
+  ids are not supported by the in-memory store and are left unset.
 
 ### Text rendering
 

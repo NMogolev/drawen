@@ -1,0 +1,18 @@
+[package]
+name = "drawen-sql-gluesql"
+description = "In-memory GlueSQL backend for drawen-sql"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+
+[dependencies]
+drawen-sql = { path = "../drawen-sql", version = "0.5.0" }
+gluesql = { version = "0.21", default-features = false, features = [
+    "gluesql_memory_storage",
+] }
+
+[lints]
+workspace = true

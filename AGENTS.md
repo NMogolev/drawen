@@ -104,9 +104,12 @@ Non-negotiables:
 - Off-thread work goes through `drawen::tasks` (`TaskPool` + `UiDispatcher`).
   Workers own plain data and never capture widgets, signals, or subscriptions;
   the UI thread drains delivered values in `window_event`.
-- SQL access goes through `drawen-sql` plus a driver crate. Connections and
-  statements block and are `Send` but not `Sync`: keep one on a worker, deliver
-  `QueryModel` snapshots to the UI thread, and never query from `paint`.
+- SQL access goes through `drawen-sql` plus a driver crate. `drawen-sql-gluesql`
+  is the bundled pure-Rust backend and is in-memory only (`:memory:`); do not
+  assume file storage, transactions, named placeholders, or generated row ids.
+  Connections and statements block and are `Send` but not `Sync`: keep one on a
+  worker, deliver `QueryModel` snapshots to the UI thread, and never query from
+  `paint`.
 - Mechanisms are frugal by default: allocate lazily and size to demand, give
   every cache a byte budget, eviction, and a stats accessor, share heavy
   immutable data behind `Arc`, keep GPU buffers persistent or recycled, and
