@@ -1006,6 +1006,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "drawen-sql"
+version = "0.5.0"
+
+[[package]]
 name = "drawen-tasks"
 version = "0.5.0"
 
