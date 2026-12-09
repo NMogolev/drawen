@@ -16,9 +16,9 @@ use crate::image::{fitted_rect, image_size};
 use crate::media::{MediaError, MediaMetadata, MediaSession, MediaState};
 use crate::paleo_session::PaleoSession;
 use crate::player::{
-    PlayerBehavior, PlayerCore, PlayerTheme, PlayerTimeDisplay, VideoControls, cycle_rate,
-    format_rate, paint_buffering, paint_fullscreen, paint_hover_background, paint_play_pause,
-    paint_repeat, paint_skip, paint_vertical_gradient, paint_volume,
+    PlayerBehavior, PlayerCore, PlayerTheme, PlayerTimeDisplay, VerticalFade, VideoControls,
+    cycle_rate, format_rate, paint_buffering, paint_fullscreen, paint_hover_background,
+    paint_play_pause, paint_repeat, paint_skip, paint_volume,
 };
 use crate::video_ffmpeg::{FfmpegConfig, FfmpegSession, VideoError};
 
@@ -96,6 +96,8 @@ pub struct Video {
     pointer_inside: bool,
     controls_shown: bool,
     hide_in: Option<Duration>,
+    top_scrim: VerticalFade,
+    bottom_scrim: VerticalFade,
     play_toggled: Signal<bool>,
     seek_requested: Signal<Duration>,
     volume_changed: Signal<f32>,
@@ -132,6 +134,8 @@ impl Video {
             pointer_inside: false,
             controls_shown: true,
             hide_in: None,
+            top_scrim: VerticalFade::new(),
+            bottom_scrim: VerticalFade::new(),
             play_toggled: Signal::new(),
             seek_requested: Signal::new(),
             volume_changed: Signal::new(),
@@ -891,7 +895,7 @@ impl Widget for Video {
         if show_controls {
             let geometry = video_geometry(bounds, &self.theme, self);
             let scrim_top = (geometry.bar.origin.y - 48.0).max(bounds.origin.y);
-            paint_vertical_gradient(
+            self.bottom_scrim.paint(
                 context,
                 Rect::new(
                     Point::new(bounds.origin.x, scrim_top),
@@ -914,7 +918,8 @@ impl Widget for Video {
                     )
                     .expect("video top scrim is finite"),
                 );
-                paint_vertical_gradient(context, top, overlay, Color::TRANSPARENT);
+                self.top_scrim
+                    .paint(context, top, overlay, Color::TRANSPARENT);
                 self.paint_title(context, environment, style, top, foreground, muted);
             }
 
@@ -2011,6 +2016,46 @@ mod tests {
                 .iter()
                 .any(|command| matches!(command, DisplayCommand::DrawText { .. }))
         );
+    }
+
+    #[test]
+    fn scrims_paint_native_gradients_and_reuse_them() {
+        fn scrim_gradients(list: &DisplayList) -> Vec<std::sync::Arc<drawen_render::Gradient>> {
+            list.commands()
+                .iter()
+                .filter_map(|command| match command {
+                    DisplayCommand::FillGradient { gradient, .. } => {
+                        Some(std::sync::Arc::clone(gradient))
+                    }
+                    _ => None,
+                })
+                .collect()
+        }
+
+        let mut runtime = UiRuntime::new(
+            Video::with_frame(frame())
+                .with_duration(Duration::from_secs(90))
+                .with_title("A film"),
+        );
+        runtime.layout(viewport()).expect("video layout succeeds");
+        let mut first = DisplayList::new();
+        runtime
+            .paint(&mut PaintContext::new(&mut first))
+            .expect("video paint succeeds");
+        let gradients = scrim_gradients(&first);
+        assert_eq!(gradients.len(), 2, "top and bottom scrims are gradients");
+
+        // Repainting with unchanged theme colors reuses the shared gradients,
+        // so the backend ramp textures stay cached.
+        let mut second = DisplayList::new();
+        runtime
+            .paint(&mut PaintContext::new(&mut second))
+            .expect("video repaint succeeds");
+        let again = scrim_gradients(&second);
+        assert_eq!(again.len(), 2);
+        for (before, after) in gradients.iter().zip(&again) {
+            assert!(std::sync::Arc::ptr_eq(before, after));
+        }
     }
 
     #[test]

@@ -19,8 +19,8 @@ use crate::media::MediaError;
 use crate::media::{MediaMetadata, MediaSession, MediaState};
 use crate::player::{
     AudioControls, AudioPlayerLayout, PlayerBehavior, PlayerCore, PlayerTheme, PlayerTimeDisplay,
-    RepeatMode, cycle_rate, format_rate, paint_hover_background, paint_play_pause, paint_repeat,
-    paint_shuffle, paint_track_skip, paint_vertical_gradient, paint_volume,
+    RepeatMode, VerticalFade, cycle_rate, format_rate, paint_hover_background, paint_play_pause,
+    paint_repeat, paint_shuffle, paint_track_skip, paint_volume,
 };
 use crate::{Alignment, ImageFit};
 
@@ -86,6 +86,7 @@ pub struct AudioPlayer {
     hover: Option<HoverTarget>,
     drag: Option<Drag>,
     pointer_inside: bool,
+    buffering_fade: VerticalFade,
     play_toggled: Signal<bool>,
     seek_requested: Signal<Duration>,
     volume_changed: Signal<f32>,
@@ -126,6 +127,7 @@ impl AudioPlayer {
             hover: None,
             drag: None,
             pointer_inside: false,
+            buffering_fade: VerticalFade::new(),
             play_toggled: Signal::new(),
             seek_requested: Signal::new(),
             volume_changed: Signal::new(),
@@ -820,7 +822,7 @@ impl AudioPlayer {
         }
 
         if self.core.state() == MediaState::Buffering {
-            paint_vertical_gradient(
+            self.buffering_fade.paint(
                 context,
                 geometry.track,
                 Color::TRANSPARENT,

@@ -10,10 +10,12 @@
 //! video surface and an audio-only player observe the same clock semantics and
 //! the same looping, seeking, and error behavior.
 
+use std::cell::RefCell;
+use std::sync::Arc;
 use std::time::Duration;
 
 use drawen_core::{Affine, Color, Point, Rect, Size};
-use drawen_render::PaintContext;
+use drawen_render::{Gradient, GradientStop, PaintContext};
 use drawen_ui::{DssStyle, Theme};
 
 use crate::media::{MediaClock, MediaFrame, MediaFrameScheduler, MediaMetadata, MediaSession};
@@ -989,38 +991,108 @@ pub(crate) fn cycle_rate(current: f64, rates: &[f64]) -> f64 {
     rates[index]
 }
 
-/// Paints a vertical color gradient with a bounded number of strips.
+/// Segments used to bake the smoothstep fade curve into gradient stops. With
+/// 16 segments the piecewise-linear curve stays within about 1/255 of the true
+/// smoothstep — below one byte of any channel — while the stop list stays tiny.
+const FADE_SEGMENTS: u32 = 16;
+
+/// A vertical color fade painted as native gradient paint.
 ///
 /// The fade follows a smoothstep curve so the transparent end dissolves
-/// gently. Strips stay exactly adjacent: overlapping translucent strips would
-/// double-blend and leave dark seams at every boundary.
-#[allow(clippy::cast_precision_loss)]
-pub(crate) fn paint_vertical_gradient(
-    context: &mut PaintContext<'_>,
-    rect: Rect,
-    top: Color,
-    bottom: Color,
-) {
-    const STRIPS: u32 = 48;
-    if rect.size.height() <= 0.0 || rect.size.width() <= 0.0 {
-        return;
+/// gently. The curve is baked into a short stop list once per color pair and
+/// shared as an `Arc<Gradient>`, so repaints reuse the backend's ramp texture
+/// instead of rebuilding it. The single entry is evicted by replacement when
+/// the colors change.
+pub(crate) struct VerticalFade {
+    cache: RefCell<FadeCache>,
+}
+
+#[derive(Default)]
+struct FadeCache {
+    key: Option<u64>,
+    gradient: Option<Arc<Gradient>>,
+    hits: u64,
+    misses: u64,
+}
+
+impl VerticalFade {
+    /// Creates an empty fade cache.
+    pub(crate) fn new() -> Self {
+        Self {
+            cache: RefCell::new(FadeCache::default()),
+        }
     }
-    let strip_height = rect.size.height() / STRIPS as f32;
-    for index in 0..STRIPS {
-        let fraction = index as f32 / (STRIPS - 1) as f32;
-        let amount = fraction * fraction * (3.0 - 2.0 * fraction);
-        let y = rect.origin.y + index as f32 * strip_height;
-        let height = if index + 1 == STRIPS {
-            rect.bottom() - y
-        } else {
-            strip_height
+
+    /// Paints the fade from `top` to `bottom` over `rect`, reusing the cached
+    /// gradient while the color pair is unchanged. Empty rects paint nothing.
+    pub(crate) fn paint(
+        &self,
+        context: &mut PaintContext<'_>,
+        rect: Rect,
+        top: Color,
+        bottom: Color,
+    ) {
+        if rect.size.height() <= 0.0 || rect.size.width() <= 0.0 {
+            return;
+        }
+        let key = fade_key(top, bottom);
+        let gradient = {
+            let mut cache = self.cache.borrow_mut();
+            if cache.key == Some(key) {
+                cache.hits += 1;
+                Arc::clone(
+                    cache
+                        .gradient
+                        .as_ref()
+                        .expect("a cached key always carries a gradient"),
+                )
+            } else {
+                cache.misses += 1;
+                let gradient = Arc::new(fade_gradient(top, bottom));
+                cache.key = Some(key);
+                cache.gradient = Some(Arc::clone(&gradient));
+                gradient
+            }
         };
-        let strip = Rect::new(
-            Point::new(rect.origin.x, y),
-            Size::new(rect.size.width(), height).expect("gradient strip size is finite"),
-        );
-        context.fill_rect(strip, top.mix(bottom, amount));
+        context.fill_gradient(rect, gradient);
     }
+
+    /// Hits and misses of the single-entry gradient cache.
+    #[cfg(test)]
+    pub(crate) fn cache_stats(&self) -> (u64, u64) {
+        let cache = self.cache.borrow();
+        (cache.hits, cache.misses)
+    }
+}
+
+/// Bakes the smoothstep fade into a stop list sampled at `FADE_SEGMENTS`
+/// equal intervals; the render layer interpolates linearly between stops.
+#[allow(clippy::cast_precision_loss)]
+fn fade_gradient(top: Color, bottom: Color) -> Gradient {
+    let stops = (0..=FADE_SEGMENTS)
+        .map(|index| {
+            let t = index as f32 / FADE_SEGMENTS as f32;
+            let amount = t * t * (3.0 - 2.0 * t);
+            GradientStop::new(t, top.mix(bottom, amount))
+        })
+        .collect();
+    Gradient::linear(90.0, stops)
+}
+
+/// A deterministic key over the byte-quantized color pair, matching the
+/// resolution the backend ramp stores anyway.
+fn fade_key(top: Color, bottom: Color) -> u64 {
+    (u64::from(color_bits(top)) << 32) | u64::from(color_bits(bottom))
+}
+
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn color_bits(color: Color) -> u32 {
+    let color = crate::color_swatch::normalize_color(color);
+    let mut bits = 0u32;
+    for component in [color.red, color.green, color.blue, color.alpha] {
+        bits = (bits << 8) | u32::from((component * 255.0).round() as u8);
+    }
+    bits
 }
 
 /// Paints a centered play triangle or a pause pair inside `button`.
@@ -1434,5 +1506,95 @@ mod tests {
         assert_eq!(RepeatMode::One.next(), RepeatMode::Off);
         assert!(!RepeatMode::Off.is_looping());
         assert!(RepeatMode::All.is_looping());
+    }
+
+    fn fade_rect() -> Rect {
+        Rect::new(
+            Point::ZERO,
+            Size::new(80.0, 40.0).expect("finite fade rect"),
+        )
+    }
+
+    fn painted_fade_gradient(fade: &VerticalFade, top: Color, bottom: Color) -> Arc<Gradient> {
+        let mut list = drawen_render::DisplayList::new();
+        fade.paint(&mut PaintContext::new(&mut list), fade_rect(), top, bottom);
+        let commands = list.commands();
+        assert_eq!(commands.len(), 1, "a fade records exactly one command");
+        let drawen_render::DisplayCommand::FillGradient { gradient, .. } = &commands[0] else {
+            panic!("expected a native gradient command");
+        };
+        Arc::clone(gradient)
+    }
+
+    #[test]
+    fn vertical_fade_paints_one_native_gradient() {
+        let fade = VerticalFade::new();
+        let gradient = painted_fade_gradient(&fade, Color::TRANSPARENT, Color::BLACK);
+        let drawen_render::GradientKind::Linear { angle } = gradient.kind() else {
+            panic!("vertical fades are linear");
+        };
+        assert!((angle - 90.0).abs() < 0.001);
+        let stops = gradient.stops();
+        assert_eq!(stops.len(), FADE_SEGMENTS as usize + 1);
+        assert_eq!(stops[0].color, Color::TRANSPARENT);
+        assert_eq!(stops[stops.len() - 1].color, Color::BLACK);
+        // The midpoint stop sits at the smoothstep midpoint.
+        let middle = stops[stops.len() / 2];
+        assert!((middle.offset - 0.5).abs() < f32::EPSILON);
+        assert_eq!(middle.color, Color::TRANSPARENT.mix(Color::BLACK, 0.5));
+    }
+
+    #[test]
+    #[allow(clippy::cast_precision_loss)]
+    fn vertical_fade_approximates_smoothstep_within_one_byte() {
+        let top = Color::rgba(0.1, 0.9, 0.4, 0.0);
+        let bottom = Color::rgba(0.8, 0.2, 0.5, 0.7);
+        let gradient = fade_gradient(top, bottom);
+        for step in 0..=20 {
+            let t = step as f32 / 20.0;
+            let expected = top.mix(bottom, t * t * (3.0 - 2.0 * t));
+            let actual = gradient.sample_at(t);
+            for (a, e) in [
+                (actual.red, expected.red),
+                (actual.green, expected.green),
+                (actual.blue, expected.blue),
+                (actual.alpha, expected.alpha),
+            ] {
+                assert!((a - e).abs() <= 1.0 / 255.0, "t={t}: {a} vs {e}");
+            }
+        }
+    }
+
+    #[test]
+    fn vertical_fade_reuses_the_gradient_until_colors_change() {
+        let fade = VerticalFade::new();
+        let first = painted_fade_gradient(&fade, Color::TRANSPARENT, Color::BLACK);
+        let second = painted_fade_gradient(&fade, Color::TRANSPARENT, Color::BLACK);
+        assert!(Arc::ptr_eq(&first, &second), "same colors reuse the Arc");
+        assert_eq!(fade.cache_stats(), (1, 1));
+
+        let changed = painted_fade_gradient(&fade, Color::TRANSPARENT, Color::WHITE);
+        assert!(!Arc::ptr_eq(&first, &changed));
+        assert_eq!(fade.cache_stats(), (1, 2));
+
+        // Returning to the original pair rebuilds: the cache holds one entry.
+        let rebuilt = painted_fade_gradient(&fade, Color::TRANSPARENT, Color::BLACK);
+        assert!(!Arc::ptr_eq(&first, &rebuilt));
+        assert_eq!(fade.cache_stats(), (1, 3));
+    }
+
+    #[test]
+    fn vertical_fade_paints_nothing_for_empty_rects() {
+        let fade = VerticalFade::new();
+        let mut list = drawen_render::DisplayList::new();
+        let empty = Rect::new(Point::ZERO, Size::new(80.0, 0.0).expect("finite"));
+        fade.paint(
+            &mut PaintContext::new(&mut list),
+            empty,
+            Color::TRANSPARENT,
+            Color::BLACK,
+        );
+        assert_eq!(list.commands().len(), 0);
+        assert_eq!(fade.cache_stats(), (0, 0));
     }
 }

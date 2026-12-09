@@ -71,6 +71,12 @@ in the headings because the version itself must stay valid semver; see
   now covers patterns only. `GradientStop` moved to `drawen-render` and stays
   re-exported through the widgets crate and the facade, which also re-exports
   `Gradient`, `GradientKind`, and `GradientSampler` under `drawen::render`.
+- The player widgets' vertical fades (video top/bottom scrims, audio buffering
+  tint) dropped their 48-strip approximation for native `FillGradient` paint.
+  The smoothstep curve is baked into a 17-stop list once per color pair and
+  shared as an `Arc<Gradient>` through a single-entry replacement cache
+  (`VerticalFade`), so repaints reuse the backend ramp textures; the fade is
+  smooth at any height instead of banded.
 
 ### Selection, input, and decoration widgets
 
