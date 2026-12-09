@@ -159,46 +159,127 @@ fn normalize_view(view: PlotView) -> PlotView {
     }
 }
 
-/// One curve on a [`Plot`]: sampled points or a live function.
+/// One curve on a [`Plot`]: sampled points or a live function, drawn as a
+/// line, scatter markers, a filled area, or size-scaled bubbles.
 ///
 /// Point series are drawn in input order and should be x-sorted for a
-/// meaningful line; non-finite points break the line instead of poisoning it.
-/// Function series are re-sampled once per pixel column whenever the view
-/// changes, so `f` should be cheap and side-effect free. The closure lives on
-/// the UI thread with the widget.
+/// meaningful line or area; non-finite points break the line instead of
+/// poisoning it. Function series are re-sampled once per pixel column whenever
+/// the view changes, so `f` should be cheap and side-effect free. The closure
+/// lives on the UI thread with the widget.
+///
+/// Line series decimate large point sets to per-column extrema; scatter and
+/// bubble series keep every point, so keep them to a few thousand markers.
+/// Area series fill one strip per pixel column between the curve and
+/// [`Self::with_baseline`] (default `0.0`) and stroke the curve on top.
+/// Bubble series take `(x, y, weight)` triples and scale each marker's radius
+/// between [`Self::with_radius_range`] endpoints by the square root of the
+/// weight's normalized position, so bubble area tracks the value.
 pub struct PlotSeries {
     label: Option<String>,
     color: Option<Color>,
     width: f32,
+    kind: SeriesKind,
+    radius: f32,
+    radius_range: (f32, f32),
+    baseline: f64,
+    fill_alpha: f32,
     source: SeriesSource,
+}
+
+/// How a series paints its prepared points.
+#[derive(Clone, Copy)]
+enum SeriesKind {
+    Line,
+    Scatter,
+    Area,
+    Bubble,
 }
 
 enum SeriesSource {
     Points(Vec<(f64, f64)>),
+    Bubbles(Vec<(f64, f64, f64)>),
     Function(Rc<dyn Fn(f64) -> f64>),
 }
 
 impl PlotSeries {
-    /// Creates a series drawn through `points` in input order.
-    #[must_use]
-    pub fn points(points: impl IntoIterator<Item = (f64, f64)>) -> Self {
+    /// The shared defaults for every series kind.
+    fn base(kind: SeriesKind, source: SeriesSource) -> Self {
         Self {
             label: None,
             color: None,
             width: 2.0,
-            source: SeriesSource::Points(points.into_iter().collect()),
+            kind,
+            radius: 3.0,
+            radius_range: (3.0, 14.0),
+            baseline: 0.0,
+            fill_alpha: 0.25,
+            source,
         }
     }
 
-    /// Creates a series sampled from `f` across the visible x window.
+    /// Creates a line series drawn through `points` in input order.
+    #[must_use]
+    pub fn points(points: impl IntoIterator<Item = (f64, f64)>) -> Self {
+        Self::base(
+            SeriesKind::Line,
+            SeriesSource::Points(points.into_iter().collect()),
+        )
+    }
+
+    /// Creates a line series sampled from `f` across the visible x window.
     #[must_use]
     pub fn function(f: impl Fn(f64) -> f64 + 'static) -> Self {
-        Self {
-            label: None,
-            color: None,
-            width: 2.0,
-            source: SeriesSource::Function(Rc::new(f)),
-        }
+        Self::base(SeriesKind::Line, SeriesSource::Function(Rc::new(f)))
+    }
+
+    /// Creates a scatter series: one marker per point, no connecting line.
+    ///
+    /// Every finite point paints, without decimation; non-finite points are
+    /// skipped. Tune the marker radius with [`Self::with_radius`].
+    #[must_use]
+    pub fn scatter(points: impl IntoIterator<Item = (f64, f64)>) -> Self {
+        Self::base(
+            SeriesKind::Scatter,
+            SeriesSource::Points(points.into_iter().collect()),
+        )
+    }
+
+    /// Creates an area series: the curve through `points` with the region
+    /// between it and the baseline filled.
+    ///
+    /// Points should be x-sorted; non-finite points leave gaps in the fill.
+    /// Tune the baseline with [`Self::with_baseline`] and the fill strength
+    /// with [`Self::with_fill_alpha`].
+    #[must_use]
+    pub fn area(points: impl IntoIterator<Item = (f64, f64)>) -> Self {
+        Self::base(
+            SeriesKind::Area,
+            SeriesSource::Points(points.into_iter().collect()),
+        )
+    }
+
+    /// Creates an area series sampled from `f` across the visible x window,
+    /// filled down to the baseline.
+    #[must_use]
+    pub fn area_function(f: impl Fn(f64) -> f64 + 'static) -> Self {
+        Self::base(SeriesKind::Area, SeriesSource::Function(Rc::new(f)))
+    }
+
+    /// Creates a bubble series from `(x, y, weight)` triples.
+    ///
+    /// Each marker's radius interpolates between the
+    /// [`Self::with_radius_range`] endpoints by the square root of the
+    /// weight's normalized position in the series' finite weight range, so
+    /// bubble area tracks the value; a flat range paints every bubble at the
+    /// maximum radius. Non-finite points or weights are skipped. Every bubble
+    /// paints, without decimation.
+    #[must_use]
+    pub fn bubble(points: impl IntoIterator<Item = (f64, f64, f64)>) -> Self {
+        Self::base(
+            SeriesKind::Bubble,
+            SeriesSource::Bubbles(points.into_iter().collect()),
+        )
     }
 
     /// Returns this series with a legend label.
@@ -227,6 +308,63 @@ impl PlotSeries {
             "plot series width must be finite and positive"
         );
         self.width = width;
+        self
+    }
+
+    /// Returns this scatter series with an explicit marker radius in logical
+    /// pixels (default 3). Ignored by other kinds.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `radius` is not finite or not positive.
+    #[must_use]
+    pub fn with_radius(mut self, radius: f32) -> Self {
+        assert!(
+            radius.is_finite() && radius > 0.0,
+            "scatter marker radius must be finite and positive"
+        );
+        self.radius = radius;
+        self
+    }
+
+    /// Returns this bubble series with explicit minimum and maximum marker
+    /// radii in logical pixels (default `3..=14`). A reversed pair is swapped;
+    /// a non-finite pair falls back to the default. Ignored by other kinds.
+    #[must_use]
+    pub fn with_radius_range(mut self, min: f32, max: f32) -> Self {
+        self.radius_range = if min.is_finite() && max.is_finite() {
+            if min <= max {
+                (min.max(0.5), max.max(0.5))
+            } else {
+                (max.max(0.5), min.max(0.5))
+            }
+        } else {
+            (3.0, 14.0)
+        };
+        self
+    }
+
+    /// Returns this area series filled down to `baseline` in data coordinates
+    /// (default `0.0`); a non-finite baseline falls back to `0.0`. A baseline
+    /// outside the view fills to the nearest area edge. Ignored by other
+    /// kinds.
+    #[must_use]
+    pub fn with_baseline(mut self, baseline: f64) -> Self {
+        self.baseline = if baseline.is_finite() { baseline } else { 0.0 };
+        self
+    }
+
+    /// Returns this area series with the fill's alpha factor, clamped to
+    /// `0.0..=1.0` (default 0.25): the fill paints the series color at
+    /// `alpha * factor`. A non-finite factor falls back to 0.25. Ignored by
+    /// other kinds.
+    #[must_use]
+    pub fn with_fill_alpha(mut self, factor: f32) -> Self {
+        self.fill_alpha = if factor.is_finite() {
+            factor.clamp(0.0, 1.0)
+        } else {
+            0.25
+        };
         self
     }
 
@@ -296,7 +434,8 @@ impl PlotHandle {
 
 /// An interactive XY plot with axes, grid, and anchored pan/zoom.
 ///
-/// The plot draws [`PlotSeries`] curves — sampled points or live functions —
+/// The plot draws [`PlotSeries`] curves — sampled points or live functions,
+/// rendered as lines, scatter markers, filled areas, or size-scaled bubbles —
 /// inside a [`PlotView`] window. Drag to pan, wheel to zoom around the
 /// pointer (Shift zooms x only, Control zooms y only), arrows pan, `+`/`-`
 /// zoom, and `Home` or `0` restores the home view. Hovering shows a crosshair
@@ -327,6 +466,7 @@ pub struct Plot {
     area: Rect,
     prepared: Vec<Vec<Point>>,
     prepared_colors: Vec<Color>,
+    prepared_radii: Vec<Vec<f32>>,
     prepared_key: Option<(u64, PlotView, Size)>,
     x_ticks: Vec<(f64, TextLayout)>,
     y_ticks: Vec<(f64, TextLayout)>,
@@ -363,6 +503,7 @@ impl Plot {
             area: Rect::new(Point::ZERO, Size::ZERO),
             prepared: Vec::new(),
             prepared_colors: Vec::new(),
+            prepared_radii: Vec::new(),
             prepared_key: None,
             x_ticks: Vec::new(),
             y_ticks: Vec::new(),
@@ -686,14 +827,33 @@ impl Plot {
             return;
         }
         let data = self.data.borrow();
-        self.prepared = data
-            .series
-            .iter()
-            .map(|series| match &series.source {
-                SeriesSource::Points(points) => prepare_points(points, self.area.size, view),
-                SeriesSource::Function(f) => prepare_function(f.as_ref(), self.area.size, view),
-            })
-            .collect();
+        let extent = self.area.size;
+        let mut prepared = Vec::with_capacity(data.series.len());
+        let mut radii = Vec::with_capacity(data.series.len());
+        for series in &data.series {
+            let (points, bubble_radii) = match (series.kind, &series.source) {
+                (SeriesKind::Line, SeriesSource::Points(points)) => {
+                    (prepare_points(points, extent, view), Vec::new())
+                }
+                (SeriesKind::Scatter, SeriesSource::Points(points)) => {
+                    (prepare_all_points(points, extent, view), Vec::new())
+                }
+                (SeriesKind::Area, SeriesSource::Points(points)) => {
+                    (prepare_area_points(points, extent, view), Vec::new())
+                }
+                (SeriesKind::Bubble, SeriesSource::Bubbles(triples)) => {
+                    prepare_bubbles(triples, extent, view, series.radius_range)
+                }
+                (_, SeriesSource::Function(f)) => {
+                    (prepare_function(f.as_ref(), extent, view), Vec::new())
+                }
+                _ => (Vec::new(), Vec::new()),
+            };
+            prepared.push(points);
+            radii.push(bubble_radii);
+        }
+        self.prepared = prepared;
+        self.prepared_radii = radii;
         self.prepared_key = Some(key);
     }
 }
@@ -841,8 +1001,64 @@ impl Widget for Plot {
                         .get(index)
                         .copied()
                         .unwrap_or_else(|| theme.accent());
-                    let width = data.series.get(index).map_or(2.0, PlotSeries::line_width);
-                    paint_polyline(context, points, width, color);
+                    let series = data.series.get(index);
+                    let width = series.map_or(2.0, PlotSeries::line_width);
+                    match series.map_or(SeriesKind::Line, |series| series.kind) {
+                        SeriesKind::Line => paint_polyline(context, points, width, color),
+                        SeriesKind::Scatter => {
+                            let radius = series.map_or(3.0, |series| series.radius);
+                            for &point in points {
+                                paint_dot(context, point, radius, color);
+                            }
+                        }
+                        SeriesKind::Area => {
+                            let baseline = series.map_or(0.0, |series| series.baseline);
+                            let factor = series.map_or(0.25, |series| series.fill_alpha);
+                            let base = (map_y(baseline, view, area) - area.origin.y)
+                                .clamp(0.0, area.size.height());
+                            let fill = color.with_alpha(color.alpha * factor);
+                            for &point in points {
+                                if !point.y.is_finite() {
+                                    continue;
+                                }
+                                let height = (point.y - base).abs();
+                                if height > 0.0 {
+                                    context.fill_rect(
+                                        Rect::new(
+                                            Point::new(point.x, point.y.min(base)),
+                                            size(1.0, height),
+                                        ),
+                                        fill,
+                                    );
+                                }
+                            }
+                            paint_polyline(context, points, width, color);
+                        }
+                        SeriesKind::Bubble => {
+                            let radii = self
+                                .prepared_radii
+                                .get(index)
+                                .map_or(&[][..], Vec::as_slice);
+                            let fill = color.with_alpha(color.alpha * 0.55);
+                            for (&point, &radius) in points.iter().zip(radii) {
+                                if radius <= 0.0 {
+                                    continue;
+                                }
+                                paint_dot(context, point, radius, fill);
+                                if point.x.is_finite() && point.y.is_finite() {
+                                    context.stroke_rounded_rect(
+                                        Rect::new(
+                                            Point::new(point.x - radius, point.y - radius),
+                                            size(radius * 2.0, radius * 2.0),
+                                        ),
+                                        radius,
+                                        1.0,
+                                        color,
+                                    );
+                                }
+                            }
+                        }
+                    }
                 }
             });
             if self.crosshair
@@ -1276,6 +1492,128 @@ fn prepare_function(f: &dyn Fn(f64) -> f64, extent: Size, view: PlotView) -> Vec
         .collect()
 }
 
+/// Maps every point without decimation, for scatter markers. Non-finite
+/// points become NaN sentinels that paint nothing.
+fn prepare_all_points(points: &[(f64, f64)], extent: Size, view: PlotView) -> Vec<Point> {
+    points
+        .iter()
+        .map(|&(x, y)| {
+            if x.is_finite() && y.is_finite() {
+                map_local(x, y, view, extent)
+            } else {
+                Point::new(f32::NAN, f32::NAN)
+            }
+        })
+        .collect()
+}
+
+/// Samples an area curve once per pixel column, interpolating between the
+/// mapped points. Each column keeps the last segment that covers it, so the
+/// fill never double-blends; non-finite points leave NaN gaps.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss
+)]
+fn prepare_area_points(points: &[(f64, f64)], extent: Size, view: PlotView) -> Vec<Point> {
+    let columns = (extent.width() as usize).max(1);
+    let mut ys = vec![f32::NAN; columns + 1];
+    let mut previous: Option<Point> = None;
+    for &(x, y) in points {
+        if !x.is_finite() || !y.is_finite() {
+            previous = None;
+            continue;
+        }
+        let local = map_local(x, y, view, extent);
+        let column = (local.x.round().max(0.0) as usize).min(columns);
+        ys[column] = local.y;
+        if let Some(a) = previous {
+            let (lo, hi) = if a.x <= local.x {
+                (a, local)
+            } else {
+                (local, a)
+            };
+            let start = (lo.x.floor().max(0.0) as usize).min(columns);
+            let end = (hi.x.ceil().max(0.0) as usize).min(columns);
+            let span = hi.x - lo.x;
+            for (column, slot) in ys.iter_mut().enumerate().take(end + 1).skip(start) {
+                let t = if span <= f32::EPSILON {
+                    1.0
+                } else {
+                    ((column as f32 - lo.x) / span).clamp(0.0, 1.0)
+                };
+                *slot = lo.y + (hi.y - lo.y) * t;
+            }
+        }
+        previous = Some(local);
+    }
+    ys.into_iter()
+        .enumerate()
+        .map(|(column, y)| Point::new(column as f32, y))
+        .collect()
+}
+
+/// Maps bubble centers and scales each radius between `range` endpoints by
+/// the square root of the weight's normalized position, so bubble area tracks
+/// the value. A flat weight range paints every bubble at the maximum radius;
+/// non-finite weights get radius zero and paint nothing.
+#[allow(clippy::cast_possible_truncation)]
+fn prepare_bubbles(
+    triples: &[(f64, f64, f64)],
+    extent: Size,
+    view: PlotView,
+    range: (f32, f32),
+) -> (Vec<Point>, Vec<f32>) {
+    let mut lo = f64::INFINITY;
+    let mut hi = f64::NEG_INFINITY;
+    for &(_, _, weight) in triples {
+        if weight.is_finite() {
+            lo = lo.min(weight);
+            hi = hi.max(weight);
+        }
+    }
+    let points = triples
+        .iter()
+        .map(|&(x, y, weight)| {
+            if x.is_finite() && y.is_finite() && weight.is_finite() {
+                map_local(x, y, view, extent)
+            } else {
+                Point::new(f32::NAN, f32::NAN)
+            }
+        })
+        .collect();
+    let radii = triples
+        .iter()
+        .map(|&(_, _, weight)| {
+            if !weight.is_finite() || lo > hi {
+                return 0.0;
+            }
+            let fraction = if hi - lo <= f64::EPSILON {
+                1.0
+            } else {
+                ((weight - lo) / (hi - lo)) as f32
+            };
+            range.0 + (range.1 - range.0) * fraction.clamp(0.0, 1.0).sqrt()
+        })
+        .collect();
+    (points, radii)
+}
+
+/// Paints one circular marker as a rounded rect with a half-side radius.
+fn paint_dot(context: &mut PaintContext<'_>, center: Point, radius: f32, color: Color) {
+    if !center.x.is_finite() || !center.y.is_finite() || radius <= 0.0 {
+        return;
+    }
+    context.fill_rounded_rect(
+        Rect::new(
+            Point::new(center.x - radius, center.y - radius),
+            size(radius * 2.0, radius * 2.0),
+        ),
+        radius,
+        color,
+    );
+}
+
 /// Paints one line segment as a rotated rounded rectangle, the same
 /// backend-neutral technique the spinner uses for its ring segments.
 pub(crate) fn paint_segment(
@@ -1644,5 +1982,274 @@ mod tests {
                 rect.origin.x.is_finite() && rect.origin.y.is_finite(),
             _ => true,
         }));
+    }
+
+    fn painted(plot: Plot, width: f32, height: f32) -> (UiRuntime, DisplayList) {
+        let mut runtime = UiRuntime::new(plot);
+        runtime
+            .layout(viewport(width, height))
+            .expect("plot layout succeeds");
+        let mut list = DisplayList::new();
+        runtime
+            .paint(&mut PaintContext::new(&mut list))
+            .expect("plot paint succeeds");
+        (runtime, list)
+    }
+
+    /// Square rounded fills are markers; the card background is not square.
+    fn marker_rects(list: &DisplayList) -> Vec<Rect> {
+        list.commands()
+            .iter()
+            .filter_map(|command| match command {
+                DisplayCommand::FillRoundedRect { rect, .. }
+                    if (rect.size.width() - rect.size.height()).abs() < f32::EPSILON =>
+                {
+                    Some(*rect)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// One-pixel-wide fills shorter than the tallest one are area strips;
+    /// grid and axis lines span the full area height.
+    fn area_strips(list: &DisplayList) -> Vec<Rect> {
+        let columns: Vec<Rect> = list
+            .commands()
+            .iter()
+            .filter_map(|command| match command {
+                DisplayCommand::FillRect { rect, .. }
+                    if (rect.size.width() - 1.0).abs() < f32::EPSILON =>
+                {
+                    Some(*rect)
+                }
+                _ => None,
+            })
+            .collect();
+        let full = columns
+            .iter()
+            .map(|rect| rect.size.height())
+            .fold(0.0_f32, f32::max);
+        columns
+            .into_iter()
+            .filter(|rect| rect.size.height() > 1.0 && rect.size.height() < full - 1.0)
+            .collect()
+    }
+
+    #[test]
+    fn scatter_paints_one_marker_per_finite_point() {
+        let plot = Plot::new()
+            .with_series(PlotSeries::scatter([
+                (0.0, 0.0),
+                (1.0, 1.0),
+                (f64::NAN, 0.0),
+            ]))
+            .with_view(PlotView::new(-2.0, 2.0, -2.0, 2.0));
+        let (_, list) = painted(plot, 400.0, 300.0);
+        let markers = marker_rects(&list);
+        assert_eq!(markers.len(), 2);
+        assert!(
+            (markers[0].size.width() - 6.0).abs() < f32::EPSILON,
+            "the default marker radius is 3"
+        );
+    }
+
+    #[test]
+    fn scatter_keeps_every_point_without_decimation() {
+        let points: Vec<(f64, f64)> = (0..300)
+            .map(|index| (f64::from(index) / 300.0, f64::from(index % 7)))
+            .collect();
+        let plot = Plot::new()
+            .with_series(PlotSeries::scatter(points))
+            .with_view(PlotView::new(-0.1, 1.1, -1.0, 7.0));
+        let (_, list) = painted(plot, 100.0, 80.0);
+        assert_eq!(marker_rects(&list).len(), 300);
+    }
+
+    #[test]
+    fn scatter_radius_builder_sets_the_marker_size() {
+        let plot = Plot::new()
+            .with_series(PlotSeries::scatter([(0.0, 0.0)]).with_radius(5.0))
+            .with_view(PlotView::new(-1.0, 1.0, -1.0, 1.0));
+        let (_, list) = painted(plot, 200.0, 150.0);
+        let markers = marker_rects(&list);
+        assert_eq!(markers.len(), 1);
+        assert!((markers[0].size.width() - 10.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn area_fills_one_strip_per_column_to_the_baseline() {
+        let plot = Plot::new()
+            .with_series(PlotSeries::area([(0.0, 1.0), (1.0, 1.0)]))
+            .with_view(PlotView::new(0.0, 1.0, 0.0, 2.0));
+        let (_, list) = painted(plot, 400.0, 300.0);
+        let strips = area_strips(&list);
+        assert!(strips.len() > 100, "one strip per pixel column");
+        // The constant curve sits mid-view, so every strip is the same height.
+        let first = strips[0].size.height();
+        assert!(
+            strips
+                .iter()
+                .all(|rect| (rect.size.height() - first).abs() < 2.0)
+        );
+    }
+
+    #[test]
+    fn area_gaps_follow_non_finite_points() {
+        let view = PlotView::new(0.0, 1.0, 0.0, 2.0);
+        let solid = Plot::new()
+            .with_series(PlotSeries::area([(0.0, 1.0), (1.0, 1.0)]))
+            .with_view(view);
+        let gapped = Plot::new()
+            .with_series(PlotSeries::area([
+                (0.0, 1.0),
+                (0.4, 1.0),
+                (f64::NAN, f64::NAN),
+                (0.6, 1.0),
+                (1.0, 1.0),
+            ]))
+            .with_view(view);
+        let (_, solid_list) = painted(solid, 400.0, 300.0);
+        let (_, gapped_list) = painted(gapped, 400.0, 300.0);
+        assert!(area_strips(&gapped_list).len() < area_strips(&solid_list).len());
+    }
+
+    #[test]
+    fn a_curve_on_the_baseline_fills_nothing() {
+        let plot = Plot::new()
+            .with_series(PlotSeries::area([(0.0, 1.0), (1.0, 1.0)]).with_baseline(1.0))
+            .with_view(PlotView::new(0.0, 1.0, 0.0, 2.0));
+        let (_, list) = painted(plot, 400.0, 300.0);
+        assert_eq!(area_strips(&list).len(), 0);
+    }
+
+    #[test]
+    fn area_function_samples_per_column() {
+        let plot = Plot::new()
+            .with_series(PlotSeries::area_function(|_| 1.0))
+            .with_view(PlotView::new(0.0, 1.0, 0.0, 2.0));
+        let (_, list) = painted(plot, 400.0, 300.0);
+        assert!(area_strips(&list).len() > 100);
+    }
+
+    #[test]
+    fn bubble_radii_track_the_weight_range() {
+        let plot = Plot::new()
+            .with_series(
+                PlotSeries::bubble([(0.0, 0.0, 1.0), (1.0, 1.0, 4.0)]).with_radius_range(2.0, 10.0),
+            )
+            .with_view(PlotView::new(-1.0, 2.0, -1.0, 2.0));
+        let (_, list) = painted(plot, 400.0, 300.0);
+        let mut sides: Vec<f32> = marker_rects(&list)
+            .iter()
+            .map(|rect| rect.size.width())
+            .collect();
+        sides.sort_by(f32::total_cmp);
+        assert_eq!(sides.len(), 2);
+        assert!(
+            (sides[0] - 4.0).abs() < 1e-3,
+            "the minimum weight maps to 2"
+        );
+        assert!(
+            (sides[1] - 20.0).abs() < 1e-3,
+            "the maximum weight maps to 10"
+        );
+    }
+
+    #[test]
+    fn flat_bubble_weights_paint_the_maximum_radius() {
+        let plot = Plot::new()
+            .with_series(
+                PlotSeries::bubble([(0.0, 0.0, 4.0), (1.0, 1.0, 4.0)]).with_radius_range(2.0, 10.0),
+            )
+            .with_view(PlotView::new(-1.0, 2.0, -1.0, 2.0));
+        let (_, list) = painted(plot, 400.0, 300.0);
+        let markers = marker_rects(&list);
+        assert_eq!(markers.len(), 2);
+        assert!(
+            markers
+                .iter()
+                .all(|rect| (rect.size.width() - 20.0).abs() < 1e-3)
+        );
+    }
+
+    #[test]
+    fn bubble_fills_are_translucent_with_solid_rims() {
+        let color = Color::rgba8(10, 20, 30, 255);
+        let plot = Plot::new()
+            .with_series(PlotSeries::bubble([(0.0, 0.0, 1.0)]).with_color(color))
+            .with_view(PlotView::new(-1.0, 1.0, -1.0, 1.0));
+        let (_, list) = painted(plot, 200.0, 150.0);
+        let fill = list
+            .commands()
+            .iter()
+            .find_map(|command| match command {
+                DisplayCommand::FillRoundedRect { rect, color, .. }
+                    if (rect.size.width() - rect.size.height()).abs() < f32::EPSILON =>
+                {
+                    Some(*color)
+                }
+                _ => None,
+            })
+            .expect("the bubble fill paints");
+        let rim = list
+            .commands()
+            .iter()
+            .find_map(|command| match command {
+                DisplayCommand::StrokeRoundedRect { rect, color, .. }
+                    if (rect.size.width() - rect.size.height()).abs() < f32::EPSILON =>
+                {
+                    Some(*color)
+                }
+                _ => None,
+            })
+            .expect("the bubble rim paints");
+        assert!(fill.alpha < rim.alpha);
+        assert_eq!(rim, color);
+    }
+
+    #[test]
+    fn series_builders_normalize_their_values() {
+        let bubble = PlotSeries::bubble([]).with_radius_range(10.0, 2.0);
+        assert_eq!(bubble.radius_range, (2.0, 10.0));
+        let bubble = PlotSeries::bubble([]).with_radius_range(f32::NAN, 5.0);
+        assert_eq!(bubble.radius_range, (3.0, 14.0));
+        let area = PlotSeries::area([])
+            .with_baseline(f64::NAN)
+            .with_fill_alpha(2.0);
+        assert_eq!(area.baseline, 0.0);
+        assert_eq!(area.fill_alpha, 1.0);
+        let area = PlotSeries::area([]).with_fill_alpha(f32::NAN);
+        assert_eq!(area.fill_alpha, 0.25);
+    }
+
+    #[test]
+    fn handle_replacement_updates_bubble_radii() {
+        let plot = Plot::new()
+            .with_series(
+                PlotSeries::bubble([(0.0, 0.0, 1.0), (1.0, 1.0, 4.0)]).with_radius_range(2.0, 10.0),
+            )
+            .with_view(PlotView::new(-1.0, 2.0, -1.0, 2.0));
+        let handle = plot.handle();
+        let (mut runtime, _) = painted(plot, 400.0, 300.0);
+        handle.set_series(vec![
+            PlotSeries::bubble([(0.0, 0.0, 1.0), (1.0, 1.0, 1.0)]).with_radius_range(2.0, 10.0),
+        ]);
+        runtime.invalidate_layout();
+        runtime
+            .layout(viewport(400.0, 300.0))
+            .expect("plot relayout succeeds");
+        let mut list = DisplayList::new();
+        runtime
+            .paint(&mut PaintContext::new(&mut list))
+            .expect("plot repaint succeeds");
+        let markers = marker_rects(&list);
+        assert_eq!(markers.len(), 2);
+        assert!(
+            markers
+                .iter()
+                .all(|rect| (rect.size.width() - 20.0).abs() < 1e-3),
+            "flat weights repaint at the maximum radius"
+        );
     }
 }

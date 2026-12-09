@@ -294,6 +294,17 @@ in the headings because the version itself must stay valid semver; see
   reads the platform clock. Day cells are native rounded rects; a cloneable
   `CalendarHeatmapHandle` replaces day values. Both share the tabular
   heatmap's color-scale helpers and are re-exported through the facade.
+- Extended `PlotSeries` beyond lines with three new kinds, all sharing the
+  plot's pan/zoom, crosshair, legend, and view binding: `scatter` paints one
+  marker per finite point without decimation (`with_radius`, default 3);
+  `area` and `area_function` fill one native strip per pixel column between
+  the curve and `with_baseline` (default 0, clamped to the area edge) at
+  `with_fill_alpha` strength (default 0.25) and stroke the curve on top, with
+  NaN gaps; `bubble` takes `(x, y, weight)` triples and scales each radius
+  between `with_radius_range` endpoints (default 3..=14) by the square root of
+  the normalized weight so bubble area tracks the value, painting translucent
+  fills with solid rims. Scatter and bubble keep every point, so keep them to
+  a few thousand markers.
 
 ### System notifications
 
