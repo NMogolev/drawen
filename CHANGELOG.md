@@ -220,6 +220,21 @@ in the headings because the version itself must stay valid semver; see
   vanished expansion ids and selections at layout while a selection hidden by
   collapse keeps its id. Sort cycling, column resize, inline editing, and row
   actions are deliberately omitted — tree order belongs to the application.
+- Added `PropertyGrid` (alias `Inspector`): a two-column property inspector
+  with typed inline editors, sized to dock inside a `DockArea` item or any
+  layout. Entries are plain `PropertyEntry` data (stable id, label,
+  `PropertyValue`, read-only flag); values normalize on every write including
+  handle copies (`Number` rejects non-finite input, `Choice` clamps its
+  index). `Bool` toggles on click or Space, `Choice` cycles on click (Shift
+  reverses), Space, or Left/Right, and `Text`/`Number` open an inline editor
+  on double-click or Enter — Enter commits, Escape cancels, unparseable
+  numbers revert, and read-only entries refuse every edit. User edits apply
+  to the grid's own entries and emit user-only `changed()` with
+  `(id, PropertyValue)` for application write-back; the selection is a
+  `Property<Option<String>>` with user-only `selection_changed()`. The body
+  virtualizes like `VirtualTable` (bounded key-reuse cache, bindable
+  `offset()`), and a cloneable `PropertyGridHandle` replaces entries or single
+  values, pruning vanished selections and discarding stale edits at layout.
 - Everything is re-exported through the facade (`SortDirection`, `TableSort`
   included). Recipes 21–26 in `docs/RECIPES.md` and new facts plus a table Q&A
   in `docs/AI_GUIDE.md` document the patterns.

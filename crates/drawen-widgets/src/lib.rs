@@ -95,6 +95,7 @@ mod player;
 mod plot;
 mod popover;
 mod progress_bar;
+mod property_grid;
 mod radial_progress;
 mod radio_button;
 mod range_slider;
@@ -206,6 +207,9 @@ pub use player::{
 pub use plot::{Plot, PlotHandle, PlotSeries, PlotView};
 pub use popover::{Popover, PopoverTrigger};
 pub use progress_bar::ProgressBar;
+pub use property_grid::{
+    Inspector, PropertyEntry, PropertyGrid, PropertyGridHandle, PropertyValue,
+};
 pub use radial_progress::{RadialProgress, RadialProgressCacheStats};
 pub use radio_button::{RadioButton, RadioGroup};
 pub use range_slider::RangeSlider;
