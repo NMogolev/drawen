@@ -126,6 +126,7 @@ mod title_bar;
 mod toast;
 mod toolbar;
 mod tooltip;
+mod tree_table;
 mod tree_view;
 #[cfg(feature = "media")]
 mod video;
@@ -235,6 +236,7 @@ pub use title_bar::{TitleBar, TitleBarStyle, WindowChromeState, WindowControl};
 pub use toast::{Toast, ToastCorner, ToastHandle, ToastHost, ToastTone};
 pub use toolbar::Toolbar;
 pub use tooltip::Tooltip;
+pub use tree_table::{TreeTable, TreeTableHandle, TreeTableRow};
 pub use tree_view::{TreeNode, TreeView};
 #[cfg(feature = "media")]
 pub use video::Video;

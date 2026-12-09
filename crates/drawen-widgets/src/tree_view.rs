@@ -655,7 +655,12 @@ impl TreeView {
 }
 
 /// Paints an 8x8 disclosure triangle: down when expanded, right when closed.
-fn paint_twisty(context: &mut PaintContext<'_>, origin: Point, expanded: bool, color: Color) {
+pub(crate) fn paint_twisty(
+    context: &mut PaintContext<'_>,
+    origin: Point,
+    expanded: bool,
+    color: Color,
+) {
     for step in 0u8..4 {
         let (width, height) = if expanded {
             (8.0 - 2.0 * f32::from(step), 1.0)

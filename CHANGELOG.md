@@ -206,6 +206,20 @@ in the headings because the version itself must stay valid semver; see
   editor on double-click/Enter (Enter commits, Escape cancels, `cell_edited()`
   emits the text for application write-back), and `with_row_actions` paints a
   hover action strip emitting `row_action()`. The table owns no row order.
+- Added `TreeTable`: a virtualized table whose first column is an expandable
+  tree. Rows are plain `TreeTableRow` data (stable id, optional parent id, one
+  cell text per column) in application-owned display order; only visible rows
+  are shaped and painted, the header stays pinned, and columns scale
+  proportionally. The first column indents by depth and paints a disclosure
+  twisty; clicking it toggles the branch, clicking elsewhere selects.
+  `selected()` is a `Property<Option<String>>` addressed by row id, with
+  user-only `changed()`, `activated()` (double-click/Enter), and `toggled()`
+  signals; arrows walk the tree (Right expands or steps in, Left collapses or
+  steps to the parent), Space toggles, Home/End jump, and the wheel scrolls a
+  bindable `offset()`. A cloneable `TreeTableHandle` replaces rows, pruning
+  vanished expansion ids and selections at layout while a selection hidden by
+  collapse keeps its id. Sort cycling, column resize, inline editing, and row
+  actions are deliberately omitted — tree order belongs to the application.
 - Everything is re-exported through the facade (`SortDirection`, `TableSort`
   included). Recipes 21–26 in `docs/RECIPES.md` and new facts plus a table Q&A
   in `docs/AI_GUIDE.md` document the patterns.
