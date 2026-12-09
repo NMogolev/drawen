@@ -701,7 +701,7 @@ struct TaskDemo {
     sender: RefCell<Option<UiSender<TaskMessage>>>,
     handle: RefCell<Option<TaskHandle<()>>>,
     progress: Property<f32>,
-    status: Rc<RefCell<String>>,
+    status: Property<String>,
     busy: Cell<bool>,
 }
 
@@ -712,7 +712,7 @@ impl TaskDemo {
             sender: RefCell::new(None),
             handle: RefCell::new(None),
             progress: Property::new(0.0),
-            status: Rc::new(RefCell::new("Idle — run the checksum job.".to_owned())),
+            status: Property::new("Idle — run the checksum job.".to_owned()),
             busy: Cell::new(false),
         }
     }
@@ -722,10 +722,10 @@ impl TaskDemo {
             return;
         }
         self.progress.set(0.0);
-        "Running on a worker thread…".clone_into(&mut self.status.borrow_mut());
+        self.status.set("Running on a worker thread…".to_owned());
         let Some(sender) = self.sender.borrow().clone() else {
             self.busy.set(false);
-            "No dispatcher attached yet.".clone_into(&mut self.status.borrow_mut());
+            self.status.set("No dispatcher attached yet.".to_owned());
             return;
         };
 
@@ -758,7 +758,7 @@ impl TaskDemo {
     fn cancel(&self) {
         if let Some(handle) = self.handle.borrow().as_ref() {
             handle.cancel();
-            "Cancelling…".clone_into(&mut self.status.borrow_mut());
+            self.status.set("Cancelling…".to_owned());
         }
     }
 }
@@ -786,15 +786,12 @@ struct StyleShowcase {
     #[cfg(feature = "agent")]
     agent_observation_requested: Rc<Cell<bool>>,
     #[cfg(feature = "agent")]
-    agent_report: Rc<RefCell<String>>,
+    agent_report: Property<String>,
     toast_queue: Rc<RefCell<Vec<ToastTone>>>,
     toast_handle: Option<ToastHandle>,
     task_demo: Rc<TaskDemo>,
     task_dispatcher: Option<UiDispatcher<TaskMessage>>,
-    task_status_id: Option<drawen::WidgetId>,
-    diagnostics: Rc<RefCell<String>>,
-    diagnostics_id: Option<drawen::WidgetId>,
-    diagnostics_cache: String,
+    diagnostics: Property<String>,
     // One lightweight empty host per tab; heavy content mounts on first
     // activation, so hidden pages cost no widgets, shaping, or image memory.
     page_hosts: Vec<drawen::WidgetId>,
@@ -839,15 +836,15 @@ impl StyleShowcase {
         #[cfg(feature = "agent")]
         let agent_observation_requested = Rc::new(Cell::new(false));
         #[cfg(feature = "agent")]
-        let agent_report = Rc::new(RefCell::new(
+        let agent_report = Property::new(
             "Press \"Capture semantic tree\" to inspect this retained UI through drawen-agent."
                 .to_owned(),
-        ));
+        );
         let toast_queue = Rc::new(RefCell::new(Vec::new()));
         let task_demo = Rc::new(TaskDemo::new());
-        let diagnostics = Rc::new(RefCell::new(
+        let diagnostics = Property::new(
             "Interact with the lab — counters sample on every input event.".to_owned(),
-        ));
+        );
         #[cfg(feature = "media")]
         let media_import_requested = Rc::new(Cell::new(None));
         #[cfg(feature = "cubex")]
@@ -969,10 +966,7 @@ impl StyleShowcase {
             toast_handle: None,
             task_demo,
             task_dispatcher: None,
-            task_status_id: None,
             diagnostics,
-            diagnostics_id: None,
-            diagnostics_cache: String::new(),
             page_hosts,
             pages: (0..PAGE_COUNT).map(|_| None).collect(),
             page_request,
@@ -1085,18 +1079,14 @@ impl StyleShowcase {
                     host,
                 ));
             }
-            11 => {
-                let (task_status, diagnostics) = append_runtime_page(
-                    &mut self.runtime,
-                    &mut subscriptions,
-                    &self.task_demo,
-                    &self.diagnostics,
-                    &mut bindings,
-                    host,
-                );
-                self.task_status_id = Some(task_status);
-                self.diagnostics_id = Some(diagnostics);
-            }
+            11 => append_runtime_page(
+                &mut self.runtime,
+                &mut subscriptions,
+                &self.task_demo,
+                &self.diagnostics,
+                &mut bindings,
+                host,
+            ),
             12 => append_agent_page(
                 &mut self.runtime,
                 &mut subscriptions,
@@ -1160,10 +1150,6 @@ impl StyleShowcase {
                 self.cubex_view = None;
             }
             10 => self.toast_handle = None,
-            11 => {
-                self.task_status_id = None;
-                self.diagnostics_id = None;
-            }
             _ => {}
         }
     }
@@ -1206,19 +1192,22 @@ impl StyleShowcase {
                 }
                 TaskMessage::Finished(checksum) => {
                     self.task_demo.busy.set(false);
-                    *self.task_demo.status.borrow_mut() = format!("Done · checksum {checksum}");
+                    self.task_demo
+                        .status
+                        .set(format!("Done · checksum {checksum}"));
                 }
                 TaskMessage::Cancelled => {
                     self.task_demo.busy.set(false);
-                    "Cancelled.".clone_into(&mut self.task_demo.status.borrow_mut());
+                    self.task_demo.status.set("Cancelled.".to_owned());
                 }
             }
         }
         true
     }
 
-    /// Samples the runtime's frame diagnostics into the live readout. Only a
-    /// changed report invalidates, and only the readout's own region.
+    /// Samples the runtime's frame diagnostics into the watched readout
+    /// property. Equal reports are silent; a changed report invalidates
+    /// through the watch installed when the page mounted.
     fn capture_diagnostics(&mut self) {
         let stats = self.runtime.stats();
         let damage = match self.runtime.frame_damage() {
@@ -1266,13 +1255,7 @@ impl StyleShowcase {
             text_cache.misses,
             text_cache.evictions,
         );
-        if text != self.diagnostics_cache {
-            self.diagnostics_cache.clone_from(&text);
-            *self.diagnostics.borrow_mut() = text;
-            if let Some(id) = self.diagnostics_id {
-                self.runtime.invalidate_paint_for(id);
-            }
-        }
+        self.diagnostics.set(text);
     }
 
     #[cfg(feature = "audio")]
@@ -1390,11 +1373,7 @@ impl WindowApplication for StyleShowcase {
                 }
                 #[cfg(feature = "cubex")]
                 let cubex_started = self.start_cubex_demo();
-                if self.drain_tasks()
-                    && let Some(id) = self.task_status_id
-                {
-                    self.runtime.invalidate_paint_for(id);
-                }
+                self.drain_tasks();
                 let toasts: Vec<ToastTone> = self.toast_queue.borrow_mut().drain(..).collect();
                 if !toasts.is_empty() {
                     for tone in toasts {
@@ -1413,8 +1392,8 @@ impl WindowApplication for StyleShowcase {
                 #[cfg(feature = "agent")]
                 if self.agent_observation_requested.replace(false) {
                     let snapshot = drawen::agent::Agent::new().observe(&self.runtime);
-                    *self.agent_report.borrow_mut() = compact_agent_report(&snapshot.to_text());
-                    self.runtime.invalidate_layout();
+                    self.agent_report
+                        .set(compact_agent_report(&snapshot.to_text()));
                 }
                 #[cfg(feature = "media")]
                 if let Some(import) = self.media_import_requested.replace(None) {
@@ -1456,10 +1435,8 @@ impl WindowApplication for StyleShowcase {
             }
             WindowEvent::Notification(_) => WindowAction::None,
             WindowEvent::RedrawRequested => {
-                if self.drain_tasks() {
-                    if let Some(id) = self.task_status_id {
-                        self.runtime.invalidate_paint_for(id);
-                    }
+                self.drain_tasks();
+                if self.runtime.take_redraw_request() {
                     WindowAction::RequestRedraw
                 } else {
                     WindowAction::None
@@ -1939,14 +1916,20 @@ impl Widget for Label {
     }
 }
 
-/// Live, clipped report text. It owns only a string, never the UI tree.
+/// Live, clipped report text over a shared `Property<String>`.
+///
+/// Like [`Label`], this readout reshapes against the live semantic theme,
+/// which the standard [`Text`] widget's fixed color cannot follow. The string
+/// itself is application state: the page installs `runtime.watch_layout` on
+/// the property, so every changed write invalidates by itself — no manual
+/// cache, dirty flag, or region bookkeeping. Equal writes are silent.
 struct LiveText {
-    text: Rc<RefCell<String>>,
+    text: Property<String>,
     memo: MemoText,
 }
 
 impl LiveText {
-    fn new(text: Rc<RefCell<String>>) -> Self {
+    fn new(text: Property<String>) -> Self {
         Self {
             text,
             memo: MemoText::default(),
@@ -1961,13 +1944,15 @@ impl Widget for LiveText {
         constraints: Constraints,
     ) -> LayoutResult {
         let size = available_size(constraints);
-        self.memo.resolve_live(
-            context.environment(),
-            &self.text.borrow(),
-            0.82,
-            context.environment().theme().foreground(),
-            Some((size.width() - 24.0).max(0.0)),
-        );
+        self.text.with(|text| {
+            self.memo.resolve_live(
+                context.environment(),
+                text,
+                0.82,
+                context.environment().theme().foreground(),
+                Some((size.width() - 24.0).max(0.0)),
+            );
+        });
         LayoutResult::new(size)
     }
 
@@ -4584,10 +4569,15 @@ fn append_runtime_page(
     runtime: &mut UiRuntime,
     subscriptions: &mut Vec<Subscription>,
     task_demo: &Rc<TaskDemo>,
-    diagnostics: &Rc<RefCell<String>>,
+    diagnostics: &Property<String>,
     bindings: &mut Vec<Binding>,
     tabs: drawen::WidgetId,
-) -> (drawen::WidgetId, drawen::WidgetId) {
+) {
+    // The readouts share the application's state properties; watching them
+    // turns every changed write into invalidation. Watching is idempotent,
+    // so remounting the page never stacks duplicate watchers.
+    runtime.watch_layout(&task_demo.status);
+    runtime.watch_layout(diagnostics);
     let stack = append_scroll_page(runtime, tabs);
 
     let task_card = append_card(
@@ -4631,21 +4621,21 @@ fn append_runtime_page(
     let status_frame = runtime
         .append_child(task_card, FixedHeight::new(56.0))
         .expect("task card exists");
-    let task_status_id = runtime
-        .append_child(status_frame, LiveText::new(Rc::clone(&task_demo.status)))
+    runtime
+        .append_child(status_frame, LiveText::new(task_demo.status.clone()))
         .expect("status frame exists");
 
     let diag_card = append_card(
         runtime,
         stack,
         "Frame diagnostics",
-        "UiRuntime::stats reports layout/paint passes, timings, command counts, and cache reuse. The readout below is sampled after every input event and only invalidates its own region when the text changes.",
+        "UiRuntime::stats reports layout/paint passes, timings, command counts, and cache reuse. The readout below is a watched Property sampled after every input event: equal reports are silent, and a changed report invalidates through the watch.",
     );
     let diag_frame = runtime
         .append_child(diag_card, FixedHeight::new(120.0))
         .expect("diagnostics card exists");
-    let diagnostics_id = runtime
-        .append_child(diag_frame, LiveText::new(Rc::clone(diagnostics)))
+    runtime
+        .append_child(diag_frame, LiveText::new(diagnostics.clone()))
         .expect("diagnostics frame exists");
 
     let damage_card = append_card(
@@ -4662,8 +4652,6 @@ fn append_runtime_page(
     ] {
         append_label(runtime, damage_card, line, 0.9, TextTone::Muted);
     }
-
-    (task_status_id, diagnostics_id)
 }
 
 // ---------------------------------------------------------------------------
@@ -4675,9 +4663,10 @@ fn append_agent_page(
     runtime: &mut UiRuntime,
     subscriptions: &mut Vec<Subscription>,
     observation_requested: &Rc<Cell<bool>>,
-    report: &Rc<RefCell<String>>,
+    report: &Property<String>,
     tabs: drawen::WidgetId,
 ) {
+    runtime.watch_layout(report);
     let stack = append_scroll_page(runtime, tabs);
     let card = append_card(
         runtime,
@@ -4704,7 +4693,7 @@ fn append_agent_page(
         .append_child(card, FixedHeight::new(260.0))
         .expect("agent card exists");
     runtime
-        .append_child(frame, LiveText::new(Rc::clone(report)))
+        .append_child(frame, LiveText::new(report.clone()))
         .expect("agent report frame exists");
     append_label(
         runtime,

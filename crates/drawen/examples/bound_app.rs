@@ -1,12 +1,12 @@
 //! Declarative property bindings on top of the canonical state pattern.
 //!
 //! Application state lives in `Property` cells. Widget signals write into
-//! those cells, property subscriptions derive validity, and
-//! `UiRuntime::bind` copies validity into `Button::enabled`, a quantity into
-//! `NumberInput::value`, and an interval pair into `RangeSlider::value`.
-//! Watched and bound properties wake the runtime
-//! themselves, so the event loop needs no dirty flag: `take_redraw_request`
-//! already reports every property change.
+//! those cells, property subscriptions derive validity and a display string,
+//! and `UiRuntime::bind` copies validity into `Button::enabled`, a quantity
+//! into `NumberInput::value`, an interval pair into `RangeSlider::value`, and
+//! the derived string into a `Text` label's property. Watched and bound
+//! properties wake the runtime themselves, so the event loop needs no dirty
+//! flag: `take_redraw_request` already reports every property change.
 //!
 //! Run it with `cargo run -p drawen --example bound_app`.
 
@@ -32,6 +32,7 @@ struct FormState {
     span: Property<(f32, f32)>,
     is_valid: Property<bool>,
     submissions: Property<u32>,
+    submissions_label: Property<String>,
 }
 
 impl FormState {
@@ -43,6 +44,7 @@ impl FormState {
             span: Property::new((20.0, 80.0)),
             is_valid: Property::new(false),
             submissions: Property::new(0),
+            submissions_label: Property::new(String::from("Submissions: 0")),
         }
     }
 
@@ -65,9 +67,24 @@ impl Widget for FormView {
     ) -> LayoutResult {
         let size = available_size(constraints);
         let field_width = (size.width() - 48.0).max(0.0);
+        let child_count = context.child_count();
         let mut children = Vec::new();
         let mut y = 96.0;
-        for index in 0..context.child_count() {
+        for index in 0..child_count {
+            // The last child is the live submissions label, pinned under the
+            // title; the form controls stack below it.
+            if index + 1 == child_count {
+                let (id, _) = context
+                    .layout_child(
+                        index,
+                        Constraints::loose(
+                            Size::new(size.width(), size.height()).expect("valid child size"),
+                        ),
+                    )
+                    .expect("form view owns its children");
+                children.push(ChildLayout::new(id, Point::new(24.0, 48.0)));
+                continue;
+            }
             // The text field and the range slider stretch to the form width;
             // the remaining children keep their natural size.
             let width = if index == 0 || index == 3 {
@@ -96,13 +113,6 @@ impl Widget for FormView {
         context.draw_text(
             title,
             Point::new(bounds.origin.x + 24.0, bounds.origin.y + 24.0),
-        );
-
-        let count = format!("Submissions: {}", self.state.submissions.get());
-        let count = shaper.layout(&count, &TextStyle::new(24.0, Color::BLACK), None);
-        context.draw_text(
-            count,
-            Point::new(bounds.origin.x + 24.0, bounds.origin.y + 48.0),
         );
 
         let quantity = format!("Quantity: {}", self.state.quantity.get());
@@ -145,6 +155,7 @@ struct BoundApp {
 }
 
 impl BoundApp {
+    #[allow(clippy::too_many_lines)]
     fn new() -> Self {
         let state = Rc::new(FormState::new());
         let mut runtime = UiRuntime::new(FormView {
@@ -226,6 +237,15 @@ impl BoundApp {
             )
             .expect("button exists");
 
+        // A live label: the subscription derives a display string from the
+        // counter, and bind_layout copies it into the Text property. Text
+        // changes the label's size, so the binding invalidates layout.
+        let counter = Text::styled("Submissions: 0", TextStyle::new(24.0, Color::BLACK));
+        let counter_text = counter.text().expect("styled text is property-driven");
+        runtime
+            .append_child(runtime.root(), counter)
+            .expect("root exists");
+
         // Property subscriptions derive validity; the binding drives the
         // widget. Both wake redraws without an application dirty flag.
         let mut subscriptions = vec![
@@ -243,10 +263,16 @@ impl BoundApp {
             let state = Rc::clone(&state);
             move |_| state.revalidate()
         }));
+        subscriptions.push(state.submissions.subscribe({
+            let state = Rc::clone(&state);
+            move |count| {
+                state.submissions_label.set(format!("Submissions: {count}"));
+            }
+        }));
         let binding = runtime.bind(&enabled, &state.is_valid);
         let quantity_binding = runtime.bind(&number_value, &state.quantity);
         let span_binding = runtime.bind(&range_value, &state.span);
-        runtime.watch(&state.submissions);
+        let counter_binding = runtime.bind_layout(&counter_text, &state.submissions_label);
         runtime.watch(&state.quantity);
         runtime.watch(&state.span);
 
@@ -258,7 +284,7 @@ impl BoundApp {
         Self {
             runtime,
             size,
-            _bindings: vec![binding, quantity_binding, span_binding],
+            _bindings: vec![binding, quantity_binding, span_binding, counter_binding],
             _subscriptions: subscriptions,
         }
     }

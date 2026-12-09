@@ -6,6 +6,30 @@ in the headings because the version itself must stay valid semver; see
 
 ## Unreleased
 
+### Property-driven text
+
+- `Text::styled` and `Text::wrapping` now expose their string as a bindable
+  `text() -> Option<Property<String>>`, and `set_text` writes the same
+  property. The label reconciles the property at layout through the existing
+  memoized shaping request: a changed string reshapes and clears any
+  read-only selection, equal writes keep the cached layout. Bind application
+  state with `runtime.bind_layout` — text changes the label's size. A label
+  built from a pre-shaped `TextLayout` (`Text::new`) stays fixed: it has no
+  property, and `set_text` panics.
+- The style showcase's live readouts (task status, frame diagnostics, agent
+  report) are shared `Property<String>` values watched with `watch_layout`
+  instead of `Rc<RefCell<String>>` cells with a manual cache and
+  `invalidate_paint_for` bookkeeping; equal samples are silent and changed
+  reports invalidate through the watch. The bound-form example derives its
+  submissions counter into a string property and binds it into a `Text`
+  label, replacing the painted counter.
+- The AI guide declares the uniform state contract — state is a `Property`,
+  user intent is a user-only `Signal`, builders are `with_*`, and `&mut`
+  setters write the same property — together with the invalidation semantics
+  (watched/bound properties wake redraws themselves; a direct `set` on an
+  unwatched property is silent; `widget_mut` invalidates layout). Recipe 13
+  and the agent non-negotiables mirror it.
+
 ### SQL data access
 
 - Added the `drawen-sql` crate: a driver-neutral SQL layer shaped after Qt's

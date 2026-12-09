@@ -14,6 +14,9 @@ Non-negotiables:
   typed signals, `EventContext` redraw/layout requests,
   `Widget::advance_animation`, and `UiRuntime::next_frame_in`.
 - `Button::new()` takes no label. Append a `Text` child.
+- `Text::styled`/`Text::wrapping` expose a bindable `text()` property — bind it
+  with `bind_layout` (text changes the label's size); `set_text` writes the
+  same property. Pre-shaped `Text::new(layout)` is fixed and has no property.
 - State is plain Rust. On a state change, invalidate paint and return
   `WindowAction::RequestRedraw`; invalidate layout only when geometry changes.
   Prefer `invalidate_paint_for(id)` / `invalidate_rect(rect)` for local changes

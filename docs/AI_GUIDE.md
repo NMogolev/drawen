@@ -76,7 +76,8 @@ Who invalidates, and when:
 | `button.on_click(...)` | `button.activated().subscribe(...)`, keep the `Subscription` |
 | `Text::new("hello")` | `Text::styled("hello", TextStyle::new(px, color))`, or `Text::new(prepared_layout)` |
 | `use drawen::TextStyle` | `TextStyle` is in `drawen::render`; `TextLayout` and shapers are there too |
-| `text.set_text("...")` | Rebuild the label from application state, or use `TextField::set_text` for editable text |
+| `text.set_text("...")` on a pre-shaped label | `Text::styled`/`Text::wrapping` have `set_text` and a bindable `text()` property; pre-shaped `Text::new(layout)` is fixed |
+| `label.text = state.label` | `runtime.bind_layout(&label.text().expect("styled text"), &state.label)` — text changes the label's size; capture the property before appending |
 | React hooks, `use_state`, virtual DOM | Plain Rust state; retained widgets are updated explicitly |
 | `Widget::new().build()` | Widgets are values appended with `UiRuntime::append_child` |
 | CSS sibling selectors, animations | DSS combinators, structural states, and typed properties only |
@@ -413,6 +414,30 @@ Ctrl+C to copy, Ctrl+A to select everything, and Escape to clear. The selection
 paints with the theme selection color; the text is never edited and the widget
 reports a read-only, focusable label to accessibility. Use a `TextEdit` instead
 when the user must change the text.
+
+### "Show a label that follows application state."
+
+`Text::styled` and `Text::wrapping` expose their string as a
+`Property<String>`. Capture it before appending the label and bind it with
+`bind_layout` — text changes the label's size:
+
+```rust
+let status = Property::new(String::from("Idle"));
+let label = Text::styled("Idle", TextStyle::new(14.0, color));
+let text = label.text().expect("styled text is property-driven");
+let label = runtime.append_child(parent, label)?;
+let _binding = runtime.bind_layout(&text, &status);
+// later, from any UI-thread code:
+status.set(String::from("Done"));
+```
+
+The binding reshapes the label on the next layout pass and wakes redraws by
+itself; equal writes keep the memoized shaping, and an external change clears
+any read-only selection. `label.set_text("...")` writes the same property for
+code that holds the widget before appending it. A label built from a
+pre-shaped `TextLayout` (`Text::new`) is fixed: it has no property, and
+`set_text` panics. The runnable binding shape is in
+[`bound_app.rs`](../crates/drawen/examples/bound_app.rs).
 
 ### "Add a numeric input with up/down steppers."
 

@@ -9,7 +9,7 @@ use drawen_core::{
 use drawen_render::{Font, FontdueTextShaper, PaintContext, TextLayout, TextShaper, TextStyle};
 use drawen_ui::{
     Accessibility, AccessibilityRole, AccessibilityState, DssStyle, EventContext, EventPhase,
-    EventStatus, LayoutContext, LayoutResult, StyleTarget, UiEnvironment, Widget,
+    EventStatus, LayoutContext, LayoutResult, Property, StyleTarget, UiEnvironment, Widget,
 };
 
 const DOUBLE_CLICK_INTERVAL: Duration = Duration::from_millis(400);
@@ -24,9 +24,18 @@ const DOUBLE_CLICK_INTERVAL: Duration = Duration::from_millis(400);
 /// [`Self::selectable`] to let the reader drag a selection, double-click a word,
 /// and copy it with Ctrl+C (Ctrl+A selects everything). A selectable label still
 /// never edits its text.
+///
+/// The string of a [`Self::styled`] or [`Self::wrapping`] label is a
+/// [`Property`]: bind application state to it with
+/// `runtime.bind_layout(&label.text().expect("styled text"), &state.label)`.
+/// Text changes the label's size, so use `bind_layout`. A binding copy
+/// reshapes on the next layout pass and clears any read-only selection; equal
+/// writes keep the memoized shaping. A label built from a pre-shaped layout
+/// ([`Self::new`]) is fixed and has no property.
 pub struct Text {
     layout: TextLayout,
     source: Option<TextSource>,
+    content: Option<Property<String>>,
     selectable: bool,
     selection: Range<usize>,
     anchor: usize,
@@ -55,6 +64,7 @@ impl Text {
         Self {
             layout,
             source: None,
+            content: None,
             selectable: false,
             selection: 0..0,
             anchor: 0,
@@ -74,11 +84,12 @@ impl Text {
         Self {
             layout,
             source: Some(TextSource {
-                text,
+                text: text.clone(),
                 shaper: Some(shaper),
                 style,
                 last_layout: None,
             }),
+            content: Some(Property::new(text)),
             selectable: false,
             selection: 0..0,
             anchor: 0,
@@ -99,17 +110,49 @@ impl Text {
         Self {
             layout,
             source: Some(TextSource {
-                text,
+                text: text.clone(),
                 shaper: None,
                 style,
                 last_layout: None,
             }),
+            content: Some(Property::new(text)),
             selectable: false,
             selection: 0..0,
             anchor: 0,
             dragging: None,
             last_click: None,
         }
+    }
+
+    /// Returns the text property shared with this label, if any.
+    ///
+    /// [`Self::styled`] and [`Self::wrapping`] expose their string as a
+    /// `Property<String>`: capture it before appending the label and bind
+    /// application state with `runtime.bind_layout`, or write it directly.
+    /// The property's `changed()` fires on every write. A label built from a
+    /// pre-shaped layout ([`Self::new`]) is fixed and returns `None`.
+    #[must_use]
+    pub fn text(&self) -> Option<Property<String>> {
+        self.content.clone()
+    }
+
+    /// Replaces the text of a styled or wrapping label.
+    ///
+    /// Writes the shared [`Self::text`] property; the new string is shaped on
+    /// the next layout pass. Emits `text().changed()` when the value differs
+    /// and clears any read-only selection when it does. Bind the property
+    /// with `runtime.bind_layout` to follow application state — text changes
+    /// the label's size.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the label was built from a pre-shaped [`TextLayout`]
+    /// ([`Self::new`]), which has no string state to update.
+    pub fn set_text(&mut self, text: impl Into<String>) {
+        self.content
+            .as_ref()
+            .expect("pre-shaped Text::new(layout) has no text property; use Text::styled")
+            .set(text.into());
     }
 
     /// Returns the pre-shaped text layout.
@@ -138,6 +181,26 @@ impl Text {
 
     fn byte_at(&self, position: Point) -> usize {
         self.layout.byte_at_point(position)
+    }
+
+    /// Applies an external property write (for example a binding copy) to the
+    /// shaped text. Equal values keep the memoized layout; a changed string
+    /// reshapes on this pass and clears any read-only selection.
+    fn reconcile_text(&mut self) {
+        let Some(source) = &mut self.source else {
+            return;
+        };
+        let Some(property) = &self.content else {
+            return;
+        };
+        // Compare without cloning; only an external write diverges from the
+        // shaped source, and only then do we clone and reshape.
+        if property.with(|stored| stored != &source.text) {
+            source.text = property.get();
+            source.last_layout = None;
+            self.selection = 0..0;
+            self.anchor = 0;
+        }
     }
 
     fn set_selection(&mut self, anchor: usize, focus: usize) {
@@ -201,6 +264,7 @@ impl Widget for Text {
         context: &mut LayoutContext<'_>,
         constraints: Constraints,
     ) -> LayoutResult {
+        self.reconcile_text();
         let style = context.style();
         if let Some(source) = &mut self.source {
             let max_width = constraints.max().width();
@@ -370,7 +434,7 @@ mod tests {
         DisplayCommand, DisplayList, FontdueTextShaper, PaintContext, TextLayout, TextShaper,
         TextStyle,
     };
-    use drawen_ui::{UiEnvironment, UiRuntime};
+    use drawen_ui::{Property, UiEnvironment, UiRuntime};
 
     use super::Text;
 
@@ -462,6 +526,106 @@ mod tests {
             .expect("resized layout succeeds");
         assert_eq!(calls.get(), 2);
     }
+
+    fn painted_text(runtime: &mut UiRuntime) -> String {
+        let mut list = DisplayList::new();
+        runtime
+            .paint(&mut PaintContext::new(&mut list))
+            .expect("text paint succeeds");
+        let DisplayCommand::DrawText { layout, .. } = &list.commands()[0] else {
+            panic!("text paints a DrawText command");
+        };
+        layout.text().to_owned()
+    }
+
+    #[test]
+    fn a_watched_text_property_reshapes_on_the_next_frame() {
+        let label = Text::styled("short", TextStyle::new(16.0, Color::BLACK));
+        let text = label.text().expect("styled text has a property");
+        let mut runtime = UiRuntime::new(label);
+        runtime.watch_layout(&text);
+        runtime
+            .layout(Constraints::UNBOUNDED)
+            .expect("first layout succeeds");
+        assert_eq!(painted_text(&mut runtime), "short");
+
+        assert!(text.set("a much longer label".to_owned()));
+        assert!(runtime.take_redraw_request());
+        assert_eq!(painted_text(&mut runtime), "a much longer label");
+    }
+
+    #[test]
+    fn a_binding_copies_state_into_the_label() {
+        let state = Property::new(String::from("idle"));
+        let label = Text::styled("idle", TextStyle::new(16.0, Color::BLACK));
+        let text = label.text().expect("styled text has a property");
+        let mut runtime = UiRuntime::new(label);
+        let _binding = runtime.bind_layout(&text, &state);
+        runtime
+            .layout(Constraints::UNBOUNDED)
+            .expect("first layout succeeds");
+
+        assert!(state.set(String::from("busy")));
+        assert!(runtime.take_redraw_request());
+        assert_eq!(painted_text(&mut runtime), "busy");
+        // The paint above re-ran layout, which raises its own redraw request.
+        let _ = runtime.take_redraw_request();
+
+        // An equal source write is silent and keeps the shaped label.
+        assert!(!state.set(String::from("busy")));
+        assert!(!runtime.take_redraw_request());
+    }
+
+    #[test]
+    fn equal_text_writes_do_not_reshape() {
+        let calls = Rc::new(Cell::new(0));
+        let mut environment = UiEnvironment::default();
+        environment.set_text_shaper(CountingTextShaper {
+            calls: Rc::clone(&calls),
+            inner: FontdueTextShaper::ubuntu_light(),
+        });
+        let label = Text::styled("cached", TextStyle::new(16.0, Color::BLACK));
+        let text = label.text().expect("styled text has a property");
+        let mut runtime = UiRuntime::with_environment(label, environment);
+        runtime.watch_layout(&text);
+        runtime
+            .layout(Constraints::UNBOUNDED)
+            .expect("first layout succeeds");
+        assert_eq!(calls.get(), 1);
+
+        assert!(!text.set(String::from("cached")));
+        let _ = painted_text(&mut runtime);
+        assert_eq!(calls.get(), 1);
+
+        assert!(text.set(String::from("changed")));
+        assert_eq!(painted_text(&mut runtime), "changed");
+        assert_eq!(calls.get(), 2);
+
+        assert!(!text.set(String::from("changed")));
+        let _ = painted_text(&mut runtime);
+        assert_eq!(calls.get(), 2);
+    }
+
+    #[test]
+    fn pre_shaped_text_has_no_property() {
+        let layout = FontdueTextShaper::ubuntu_light().layout(
+            "fixed",
+            &TextStyle::new(12.0, Color::BLACK),
+            None,
+        );
+        assert!(Text::new(layout).text().is_none());
+    }
+
+    #[test]
+    #[should_panic(expected = "pre-shaped")]
+    fn set_text_panics_for_pre_shaped_text() {
+        let layout = FontdueTextShaper::ubuntu_light().layout(
+            "fixed",
+            &TextStyle::new(12.0, Color::BLACK),
+            None,
+        );
+        Text::new(layout).set_text("nope");
+    }
 }
 
 #[cfg(test)]
@@ -472,7 +636,9 @@ mod selection_tests {
         Clipboard, Color, Constraints, InputEvent, Key, KeyCode, Modifiers, NamedKey, Point,
         PointerButton, PointerButtons, PointerEvent, PointerId, Size,
     };
-    use drawen_render::{FontdueTextShaper, TextLayout, TextStyle};
+    use drawen_render::{
+        DisplayCommand, DisplayList, FontdueTextShaper, PaintContext, TextLayout, TextStyle,
+    };
     use drawen_ui::UiRuntime;
 
     use super::Text;
@@ -596,6 +762,46 @@ mod selection_tests {
         let _ = runtime.dispatch_event(&named(NamedKey::Escape));
         let _ = runtime.dispatch_event(&command("c"));
         assert!(clipboard.0.borrow().is_empty());
+    }
+
+    #[test]
+    fn an_external_text_change_clears_the_selection() {
+        let label = Text::styled("hello world", TextStyle::new(16.0, Color::BLACK)).selectable();
+        let text = label.text().expect("styled text has a property");
+        let mut runtime = UiRuntime::new(label);
+        runtime.watch_layout(&text);
+        runtime
+            .layout(Constraints::loose(
+                Size::new(400.0, 100.0).expect("valid constraints"),
+            ))
+            .expect("layout succeeds");
+        runtime
+            .focus_widget(runtime.root())
+            .expect("selectable text accepts focus");
+        let _ = runtime.dispatch_event(&command("a"));
+        let mut list = DisplayList::new();
+        runtime
+            .paint(&mut PaintContext::new(&mut list))
+            .expect("paint succeeds");
+        assert!(
+            list.commands()
+                .iter()
+                .any(|command| matches!(command, DisplayCommand::FillRect { .. })),
+            "the selection paints highlight rects"
+        );
+
+        assert!(text.set(String::from("bye")));
+        let mut list = DisplayList::new();
+        runtime
+            .paint(&mut PaintContext::new(&mut list))
+            .expect("paint succeeds");
+        assert!(
+            !list
+                .commands()
+                .iter()
+                .any(|command| matches!(command, DisplayCommand::FillRect { .. })),
+            "an external text change clears the selection"
+        );
     }
 
     #[test]

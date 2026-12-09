@@ -889,7 +889,9 @@ Rules that keep bindings thin:
   `Dropdown::selected()` return `Property<Option<usize>>`;
   `RadioGroup::selected()` returns `Property<Option<T>>`; `TextField::text()`,
   `TextEdit::text()`, `Autocomplete::query()`, and `CommandPalette::query()`
-  return `Property<String>`. A disabled button ignores activation, skips focus,
+  return `Property<String>`; `Text::styled`/`Text::wrapping` expose
+  `text() -> Option<Property<String>>` (`None` for a pre-shaped label).
+  A disabled button ignores activation, skips focus,
   and matches `button:disabled` in DSS.
 
 ### Binding toggles and sliders
@@ -1045,6 +1047,31 @@ reconciliation is a no-op and the caret survives:
 let _to_field = runtime.bind_layout(&text, &name); // state -> field
 let _to_name = runtime.bind(&name, &text); // field -> state
 ```
+
+A read-only label follows state the same way. `Text::styled` and
+`Text::wrapping` expose their string as `text() -> Option<Property<String>>`
+(`None` for a pre-shaped `Text::new(layout)`, which is fixed). Capture the
+property before appending and bind it with `bind_layout` — text changes the
+label's size:
+
+```rust
+use drawen::{Property, Text, render::TextStyle};
+
+let status = Property::new(String::from("Idle"));
+let label = Text::styled("Idle", TextStyle::new(14.0, color));
+let text = label.text().expect("styled text is property-driven");
+let label = runtime.append_child(runtime.root(), label)?;
+let _binding = runtime.bind_layout(&text, &status);
+status.set(String::from("Done")); // reshapes on the next layout pass
+```
+
+The label reconciles the property at layout: a changed string reshapes
+through the existing memoized request and clears any read-only selection,
+while equal writes keep the cached shaping. `label.set_text("...")` writes
+the same property for code holding the widget before appending it; it panics
+for a pre-shaped label. Derive display strings in plain Rust subscriptions
+and bind the result, as the live counter in
+[`bound_app.rs`](../crates/drawen/examples/bound_app.rs) does.
 
 `ScrollView::offset()` and `ListView::offset()` are `Property<f32>` bound with
 `bind_layout` (the offset positions the child or the visible rows). Their upper
