@@ -494,9 +494,12 @@ impl SoftwareRenderer {
                 // raster; the bitmap then blits 1:1 with no resampling blur.
                 let (base_x, phase_x) = quantize_subpixel(pen_x);
                 let (base_y, phase_y) = quantize_subpixel(pen_y);
-                let bitmap =
-                    run.font()
-                        .rasterize_cached_subpixel(glyph.glyph_id(), raster_size, phase_x, phase_y);
+                let bitmap = run.font().rasterize_cached_subpixel(
+                    glyph.glyph_id(),
+                    raster_size,
+                    phase_x,
+                    phase_y,
+                );
                 #[allow(clippy::cast_precision_loss)]
                 let anchor_x = dest_x.floor() + base_x + bitmap.offset_x() as f32;
                 #[allow(clippy::cast_precision_loss)]

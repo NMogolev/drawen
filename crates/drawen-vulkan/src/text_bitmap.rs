@@ -149,9 +149,12 @@ pub(crate) fn compose_text_bitmap(
             // below is a 1:1 copy with no resampling blur.
             let (base_x, phase_x) = quantize_subpixel(pen_x);
             let (base_y, phase_y) = quantize_subpixel(pen_y);
-            let bitmap =
-                run.font()
-                    .rasterize_cached_subpixel(glyph.glyph_id(), raster_size, phase_x, phase_y);
+            let bitmap = run.font().rasterize_cached_subpixel(
+                glyph.glyph_id(),
+                raster_size,
+                phase_x,
+                phase_y,
+            );
             let origin_x = base_x + i32_to_f32(bitmap.offset_x());
             let origin_y = base_y + i32_to_f32(bitmap.offset_y());
             for (index, coverage) in bitmap.coverage().iter().copied().enumerate() {
@@ -174,7 +177,7 @@ pub(crate) fn compose_text_bitmap(
                     .unwrap_or(usize::MAX)
                     .saturating_mul(usize::try_from(width).unwrap_or(usize::MAX))
                     .saturating_add(usize::try_from(x).unwrap_or(usize::MAX)))
-                    .saturating_mul(4);
+                .saturating_mul(4);
                 if offset + 3 >= pixels.len() {
                     continue;
                 }

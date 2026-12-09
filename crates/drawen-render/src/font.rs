@@ -771,7 +771,8 @@ impl FontFace {
         if let Some(bitmap) = cache.subpixel_entries.get(&key) {
             return Arc::clone(bitmap);
         }
-        let bitmap = Arc::new(self.rasterize_subpixel_uncached(glyph_id, font_size, phase_x, phase_y));
+        let bitmap =
+            Arc::new(self.rasterize_subpixel_uncached(glyph_id, font_size, phase_x, phase_y));
         let bytes = bitmap.bitmap.coverage.len();
         while !cache.insertion_order.is_empty()
             && (cache.entries.len() + cache.subpixel_entries.len() >= GLYPH_RASTER_CACHE_CAPACITY
@@ -802,10 +803,8 @@ impl FontFace {
         phase_x: u8,
         phase_y: u8,
     ) -> SubpixelGlyphBitmap {
-        let position = ab_glyph::point(
-            f32::from(phase_x & 3) * 0.25,
-            f32::from(phase_y & 3) * 0.25,
-        );
+        let position =
+            ab_glyph::point(f32::from(phase_x & 3) * 0.25, f32::from(phase_y & 3) * 0.25);
         let outlined = match &self.inner {
             FaceBackend::Lazy(lazy) => outlined_at(&lazy.font, glyph_id, font_size, position),
             FaceBackend::Fontdue(_) => {
