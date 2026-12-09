@@ -19,9 +19,14 @@ Non-negotiables:
   Prefer `invalidate_paint_for(id)` / `invalidate_rect(rect)` for local changes
   and forward `UiRuntime::frame_damage` from `WindowApplication::frame_damage`
   so backends repaint only the damaged region.
-- `Property<T>` stores state with a change signal; `UiRuntime::bind(&target,
-  &source)` is a thin one-way copy that wakes redraws. Keep the `Binding`
-  alive. No dependency graph, no two-way magic.
+- State is a `Property<T>`, user intent is a user-only `Signal<T>`, builders
+  are `with_*`, and `&mut` setters write the same property (normalized like a
+  binding copy, never the user-only signal). `UiRuntime::bind(&target,
+  &source)` is a thin one-way copy that wakes redraws; keep the `Binding`
+  alive. Watched/bound properties invalidate themselves; a direct `set` on an
+  unwatched property is silent — watch, bind, or invalidate explicitly. No
+  dependency graph, no two-way magic. See the AI guide's "State, intent, and
+  builders" section.
 - DSS is a typed subset: type/id/class/state selectors, descendant and child
   combinators, structural pseudo-classes, `var()`/`calc()`, and `!important`.
   No sibling combinators, animations, or full browser CSS.

@@ -28,6 +28,46 @@ application state -> widgets -> layout -> input -> paint -> DisplayList -> rende
   `Resized -> layout`, `Input -> dispatch_event`, widget request -> redraw,
   `redraw -> paint`, `CloseRequested -> Exit`.
 
+## State, intent, and builders
+
+One contract governs how application state reaches the tree. Every standard
+widget follows it, and new widgets must too.
+
+- **State is a `Property<T>`.** Every value a retained widget must follow
+  over time is exposed as a property: a value cell whose clones share one
+  value and whose `set` emits `changed` only when the value differs.
+  Aggregate application models may stay plain Rust (`Rc<RefCell<State>>`),
+  but a value that changes while a widget is retained belongs in a
+  `Property`.
+- **Intent is a `Signal<T>`.** Widget signals such as `activated()`,
+  `toggled()`, and `changed()` report user interaction only; they never fire
+  for programmatic writes. A property's own `changed()` fires on every write
+  and is the binding channel, not the user-intent channel.
+- **Builders are `with_*`.** Constructors configure shape and domain
+  (`with_range`, `with_items`, `with_debounce`); they take no callbacks.
+- **`&mut` setters are doors into the same property.** `set_text`,
+  `set_selected`, and friends write the widget's property, normalized exactly
+  like a binding copy, and emit the property's `changed()` — never the
+  user-only widget signal. They are conveniences for code that already holds
+  the widget (before appending it, or through `UiRuntime::widget_mut`), not a
+  second state system.
+
+Who invalidates, and when:
+
+- `bind` / `bind_layout` watch the target property and copy every source
+  change; `watch` / `watch_layout` watch a property a custom widget reads at
+  paint or layout time. Watched changes drain into `take_redraw_request`,
+  `tick`, and `paint` by themselves — no application dirty flag.
+- A direct `Property::set` on a property nobody watches is silent by design:
+  the property layer knows nothing about runtimes. Watch it, bind it, or
+  invalidate explicitly (`invalidate_paint` / `invalidate_layout`).
+- `UiRuntime::widget_mut` invalidates layout, so a setter called through it
+  repaints even when the property is unwatched.
+- User input invalidates through `EventContext` requests inside
+  `handle_event`; widgets never call the runtime directly.
+- Equal writes are silent everywhere, so opposite bindings converge instead
+  of looping. There is no dependency graph and no two-way magic.
+
 ## Facts models commonly get wrong
 
 | Wrong guess | What Drawen actually has |

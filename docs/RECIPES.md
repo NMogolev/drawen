@@ -861,6 +861,14 @@ Rules that keep bindings thin:
 - Bound and watched properties wake the runtime themselves: the change drains
   into `take_redraw_request`, `tick`, and `paint`. An event loop whose painted
   state is all properties can drop the manual dirty flag from recipe 3.
+- The state contract is uniform: state is a `Property<T>`, user intent is a
+  user-only `Signal<T>`, builders are `with_*`, and `&mut` setters
+  (`set_text`, `set_selected`, …) are conveniences over the same property —
+  they normalize like a binding copy and emit the property's `changed()`,
+  never the user-only widget signal. A direct `set` on an unwatched property
+  is silent: watch or bind it, or invalidate explicitly. `widget_mut` already
+  invalidates layout for setters called through it. See the AI guide's
+  "State, intent, and builders" section.
 - Drawen does not auto-track dependencies: reading `prop.get()` in `paint` or
   `layout` subscribes nothing. Use `runtime.watch(&property)` for state a widget
   reads at paint time without a widget property to bind. Use `bind_layout` /
