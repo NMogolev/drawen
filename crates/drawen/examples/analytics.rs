@@ -1,4 +1,5 @@
-//! The analytics dashboard example: `Plot`, `Sparkline`, `BarChart`, `Histogram`.
+//! The analytics dashboard example: `Plot`, `Sparkline`, `BarChart`, `Histogram`,
+//! `PieChart`, `Legend`.
 //!
 //! State lives in the application. The slider rebuilds the plot's model curve
 //! through a `PlotHandle`, chart selections flow into application properties
@@ -14,8 +15,8 @@ use std::{
 
 use drawen::{
     Bar, BarChart, Binding, ChildLayout, Color, Constraints, Histogram, LayoutContext,
-    LayoutResult, Plot, PlotSeries, PlotView, Point, Property, Rect, Size, Slider, Sparkline,
-    Subscription, Text, UiEnvironment, UiRuntime, Widget, WidgetId,
+    LayoutResult, Legend, LegendItem, PieChart, Plot, PlotSeries, PlotView, Point, Property, Rect,
+    Size, Slice, Slider, Sparkline, Subscription, Text, UiEnvironment, UiRuntime, Widget, WidgetId,
     platform::{WindowAction, WindowApplication, WindowEvent, WindowOptions, WindowPresentation},
     render::{DisplayList, FontdueTextShaper, FrameDamage, PaintContext, TextStyle},
 };
@@ -103,7 +104,8 @@ impl Widget for Readout {
 }
 
 /// Places the dashboard children: plot, slider, and sparkline on the left,
-/// bar chart and histogram on the right, readout across the top.
+/// bar chart, histogram, and a donut with its legend on the right, readout
+/// across the top.
 struct Dashboard;
 
 impl Widget for Dashboard {
@@ -125,8 +127,11 @@ impl Widget for Dashboard {
         let left_w = ((inner_w - gap) * 0.62).max(0.0);
         let right_w = (inner_w - gap - left_w).max(0.0);
         let plot_h = (content_h - 2.0 * gap - label_h - slider_h - spark_h).max(0.0);
-        let bar_h = ((content_h - gap) / 2.0).max(0.0);
+        let bar_h = ((content_h - 2.0 * gap) / 3.0).max(0.0);
         let right_x = pad + left_w + gap;
+        let pie_w = (right_w * 0.55).max(0.0);
+        let legend_w = (right_w - pie_w - gap).max(0.0);
+        let pie_y = content_y + 2.0 * (bar_h + gap);
 
         let (readout, _) = context
             .layout_child(5, tight(inner_w, readout_h))
@@ -149,6 +154,12 @@ impl Widget for Dashboard {
         let (histogram, _) = context
             .layout_child(4, tight(right_w, bar_h))
             .expect("dashboard owns the histogram");
+        let (pie, _) = context
+            .layout_child(7, tight(pie_w, bar_h))
+            .expect("dashboard owns the pie chart");
+        let (legend, _) = context
+            .layout_child(8, tight(legend_w, bar_h))
+            .expect("dashboard owns the legend");
 
         let slider_y = content_y + plot_h + gap + label_h;
         LayoutResult::with_children(
@@ -159,6 +170,8 @@ impl Widget for Dashboard {
                 ChildLayout::new(sparkline, Point::new(pad, slider_y + slider_h + gap)),
                 ChildLayout::new(bars, Point::new(right_x, content_y)),
                 ChildLayout::new(histogram, Point::new(right_x, content_y + bar_h + gap)),
+                ChildLayout::new(pie, Point::new(right_x, pie_y)),
+                ChildLayout::new(legend, Point::new(right_x + pie_w + gap, pie_y)),
                 ChildLayout::new(readout, Point::new(pad, pad)),
                 ChildLayout::new(label, Point::new(pad, content_y + plot_h + gap)),
             ],
@@ -296,6 +309,41 @@ impl AnalyticsApp {
                     TextStyle::new(12.0, Color::rgba8(120, 130, 140, 255)),
                 ),
             )
+            .expect("root exists");
+
+        // Donut chart: traffic sources, with a companion legend. The legend's
+        // user selection flows into an application property, then mirrors onto
+        // the pie's own selection through a second one-way binding.
+        let sources = [
+            ("organic", 46.0),
+            ("direct", 24.0),
+            ("referral", 18.0),
+            ("social", 12.0),
+        ];
+        let pie = PieChart::donut(
+            sources
+                .iter()
+                .map(|&(label, value)| Slice::new(label, value))
+                .collect(),
+        )
+        .with_percentages(true)
+        .with_label("Traffic sources");
+        let legend = Legend::new(
+            sources
+                .iter()
+                .map(|&(label, _)| LegendItem::new(label))
+                .collect(),
+        )
+        .with_vertical(true)
+        .with_label("Traffic legend");
+        let picked_source = Property::new(None::<usize>);
+        bindings.push(runtime.bind(&picked_source, &legend.selected()));
+        bindings.push(runtime.bind(&pie.selected(), &picked_source));
+        runtime
+            .append_child(runtime.root(), pie)
+            .expect("root exists");
+        runtime
+            .append_child(runtime.root(), legend)
             .expect("root exists");
 
         let size = Size::new(980.0, 640.0).expect("window size is valid");

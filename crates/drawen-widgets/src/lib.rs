@@ -70,6 +70,7 @@ mod grid;
 mod histogram;
 mod image;
 mod image_viewer;
+mod legend;
 mod list_view;
 #[cfg(feature = "media")]
 mod media;
@@ -83,6 +84,7 @@ mod padding;
 mod pagination;
 #[cfg(feature = "media")]
 mod paleo_session;
+mod pie_chart;
 #[cfg(feature = "media")]
 mod player;
 mod plot;
@@ -168,6 +170,7 @@ pub use grid::Grid;
 pub use histogram::{Histogram, HistogramBin, HistogramHandle};
 pub use image::{Image, ImageFit};
 pub use image_viewer::ImageViewer;
+pub use legend::{Legend, LegendHandle, LegendItem};
 pub use list_view::ListView;
 #[cfg(feature = "media")]
 pub use media::{
@@ -184,6 +187,7 @@ pub use padding::Padding;
 pub use pagination::Pagination;
 #[cfg(feature = "media")]
 pub use paleo_session::PaleoSession;
+pub use pie_chart::{PieChart, PieChartCacheStats, PieChartHandle, Slice};
 #[cfg(feature = "media")]
 pub use player::{
     AudioControls, AudioPlayerLayout, PlayerBehavior, PlayerTheme, PlayerTimeDisplay, RepeatMode,

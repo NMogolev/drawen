@@ -236,6 +236,25 @@ in the headings because the version itself must stay valid semver; see
   `analytics.rs` (slider-driven model curve, bound selections, crosshair
   readout) and recipe 20 in `docs/RECIPES.md`; `docs/AI_GUIDE.md` documents the
   patterns.
+- Added `PieChart`: a pie and donut chart with single selection. Slices start at
+  twelve o'clock and run clockwise by share of the total; `PieChart::donut`
+  presets a 0.6 hole and `with_inner_radius` tunes it. Clicking a slice selects
+  it, arrow keys wrap around the circle, and `Home`/`End` jump to the ends.
+  `with_percentages` prints each share as native text inside its slice (tiny
+  slices skip the label). The circle renders into one procedural `RasterImage`
+  capped at 256 pixels per side (a 256 KiB byte budget) with replacement
+  eviction keyed by the quantized slices, colors, hole, size, selection, and
+  hover; `cache_stats()` reports hits, misses, and bytes. Negative values clamp
+  to zero and an empty total paints a placeholder ring. Data updates go through
+  a cloneable `PieChartHandle`.
+- Added `Legend`: a reusable companion for any chart. Each `LegendItem` shows a
+  color swatch and label, defaulting to the shared series palette so it matches
+  a `Plot`, `BarChart`, or `PieChart` placed beside it. Entries wrap within the
+  offered width or stack in one column with `with_vertical`; clicking selects,
+  arrow keys move, and `Home`/`End` jump. The selection is a
+  `Property<Option<usize>>` to mirror onto a chart's own selection, `changed()`
+  fires on user interaction only, and a cloneable `LegendHandle` replaces items.
+  Both are re-exported through the facade and shown in `analytics.rs`.
 
 ### System notifications
 
