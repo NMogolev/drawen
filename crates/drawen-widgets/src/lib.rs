@@ -9,7 +9,8 @@
 //! (`Sidebar`, `NavigationRail`, `NavigationSplitView`, `Breadcrumbs`,
 //! `Pagination`), step progress (`Stepper`, `Wizard`), data-driven virtual
 //! lists and tables, analytics charts (`Plot`, `Sparkline`, `BarChart`,
-//! `Histogram`), custom paint (`Canvas`/`CustomPaint`), decorative backgrounds
+//! `Histogram`, `PieChart`, `Legend`, `Gauge`, `RadialProgress`, `Heatmap`,
+//! `CalendarHeatmap`), custom paint (`Canvas`/`CustomPaint`), decorative backgrounds
 //! (`Background`), forms (`Form`, `FormField`), floating menus
 //! (`ContextMenu`), edge-anchored overlays (`Drawer`, `BottomSheet`), docking,
 //! a bottom status line (`StatusBar`), and semantic status widgets

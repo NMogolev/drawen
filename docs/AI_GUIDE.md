@@ -550,9 +550,11 @@ let _binding = runtime.bind_layout(&view, &state.window);
 Drag pans, the wheel zooms around the pointer (Shift x only, Control y only),
 arrows pan, `+`/`-` zoom, and `Home` resets. `view_changed()` fires on user
 interaction only; `cursor_moved()` emits data coordinates for your own readout
-text. After `handle.set_series(...)`, call `runtime.invalidate_layout()`. For
-compact trends use `Sparkline`, for categories `BarChart`, for distributions
-`Histogram` — their `selected()` is a `Property<Option<usize>>`. See
+text. After `handle.set_series(...)`, call `runtime.invalidate_layout()`.
+`PlotSeries` also paints `scatter` markers, `area` / `area_function` fills, and
+`bubble` triples scaled by weight. For compact trends use `Sparkline`, for
+categories `BarChart`, for distributions `Histogram` — their `selected()` is a
+`Property<Option<usize>>`. See
 [RECIPES.md](RECIPES.md#20-plots-and-analytics-widgets).
 
 ### "Let the user pick several options or edit tags."
@@ -665,6 +667,63 @@ explicit `with_size` wins, then shrink-wrap the child, then fill bounded
 space. Hit-test transparent. See
 [RECIPES.md](RECIPES.md#40-background-gradients-and-patterns).
 
+### "Show shares as a pie or donut with a legend."
+
+```rust
+let pie = PieChart::donut(vec![Slice::new("paint", 58.0), Slice::new("layout", 31.0)]);
+let legend = Legend::new(vec![LegendItem::new("paint"), LegendItem::new("layout")]);
+let selected = pie.selected(); // Property<Option<usize>>
+let pie = runtime.append_child(parent, pie)?;
+let _binding = runtime.bind(&selected, &state.slice);
+```
+
+Slices paint into one budgeted procedural raster (256 px per side, 256 KiB,
+replacement eviction, `cache_stats()`); percentages are native text. Clicking
+a slice selects it; `changed()` fires on user picks only. `Legend` defaults to
+the shared series palette so item i matches slice i, takes explicit
+`LegendItem::with_color`, and mirrors a selection through its own
+`Property<Option<usize>>`. Replace data with `PieChartHandle::set_slices` /
+`LegendHandle::set_items`, then `runtime.invalidate_layout()`. See
+[RECIPES.md](RECIPES.md#41-pie-charts-gauges-and-heatmaps).
+
+### "Show a gauge or a circular progress ring."
+
+```rust
+let gauge = Gauge::with_value(0.0, 100.0, 42.0).with_units("°C");
+let ring = RadialProgress::with_value(0.62).with_percentage(true);
+let busy = RadialProgress::new(); // indeterminate
+let gauge = runtime.append_child(parent, gauge)?;
+let _value = runtime.bind_layout(&gauge.value(), &state.temperature);
+```
+
+Both are passive indicators over budgeted arc rasters shared with the pie
+technique. `Gauge` clamps its `Property<f64>` into `min..=max` on every write,
+sweeps 270° by default (`with_sweep`), and paints native ticks and a needle.
+`RadialProgress` is `Property<Option<f32>>`: `Some` clamps to `0.0..=1.0`,
+`None` rotates an arc through `advance_animation` — it freezes while hidden
+and schedules no frames once determinate. Center text is shaped in layout, so
+bind values with `bind_layout`. See
+[RECIPES.md](RECIPES.md#41-pie-charts-gauges-and-heatmaps).
+
+### "Show a heatmap over a grid or a calendar."
+
+```rust
+let map = Heatmap::new(rows, columns, values).with_values(true);
+let cell = map.selected(); // Property<Option<(usize, usize)>>
+let calendar = CalendarHeatmap::with_values(start, end, day_values);
+let day = calendar.selected(); // Property<Option<Date>>
+```
+
+Cells are native rounded rects colored between a low and a high color by the
+value's position in the auto or `with_range` range; `NaN` and missing cells
+paint as empty. Not virtualized — keep grids to a few hundred cells and
+calendar ranges to a few years. Clicking selects, arrows move, `Home`/`End`
+jump; `changed()` fires on user interaction only. The calendar is Monday-first
+week columns over an explicit range and never reads the platform clock.
+Replace data through `HeatmapHandle` / `CalendarHeatmapHandle`, then
+`runtime.invalidate_layout()`. See
+[RECIPES.md](RECIPES.md#41-pie-charts-gauges-and-heatmaps).
+
 ### "Copy from my native window never reaches the OS clipboard."
 
 The runtime starts with an in-memory clipboard. The winit adapter delivers an
@@ -775,7 +834,8 @@ Copy the event loop and media policy from:
 - [`system_notifications.rs`](../crates/drawen/examples/system_notifications.rs)
   — OS-level notifications, correlation ids, and click routing.
 - [`analytics.rs`](../crates/drawen/examples/analytics.rs) — plots, sparklines,
-  bar charts, histograms, handles, and a crosshair readout.
+  bar charts, histograms, a donut with a legend, handles, and a crosshair
+  readout.
 - [`RECIPES.md`](RECIPES.md) — the canonical application patterns.
 - [`MEDIA.md`](MEDIA.md) — sessions, clocks, backends, lifecycle policy.
 - [`SQL.md`](SQL.md) — driver contract, prepared queries, snapshots, and the

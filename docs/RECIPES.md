@@ -1446,6 +1446,12 @@ let histogram = Histogram::new(latencies, 14).with_counts(true);
 - Function series re-sample once per pixel column over the visible window;
   large point series decimate to the minimum and maximum per pixel column so
   spikes survive. Non-finite values break the line instead of poisoning it.
+- `PlotSeries` also paints `scatter` (one marker per point, `with_radius`),
+  `area` / `area_function` (a fill between the curve and `with_baseline`,
+  `with_fill_alpha`), and `bubble` (`(x, y, weight)` triples scaled by
+  `with_radius_range`). Scatter and bubble keep every point — no decimation —
+  so keep them to a few thousand markers. See
+  [recipe 41](#41-pie-charts-gauges-and-heatmaps) for the chart companions.
 
 Updating retained widgets follows the `VirtualListHandle` pattern — write
 through the cloneable UI-thread handle, then wake layout once per batch:
@@ -2299,3 +2305,90 @@ Rules for backgrounds:
   space offered and collapses on unbounded axes. The child is painted on top by
   the runtime, and the background never absorbs pointer input.
 - The style target is `background`.
+
+## 41. Pie charts, gauges, and heatmaps
+
+The chart companions cover shares, radial readouts, and value-density grids.
+They are ordinary retained widgets: values are normalized properties, data
+updates go through cloneable UI-thread handles, and colors resolve from the
+theme or DSS.
+
+```rust
+use drawen::{
+    CalendarHeatmap, Date, Gauge, Heatmap, Legend, LegendItem, PieChart, RadialProgress, Slice,
+};
+
+// Shares as a donut with a companion legend:
+let pie = PieChart::donut(vec![
+    Slice::new("paint", 58.0),
+    Slice::new("layout", 31.0),
+    Slice::new("other", 11.0),
+]);
+let legend = Legend::new(vec![
+    LegendItem::new("paint"),
+    LegendItem::new("layout"),
+    LegendItem::new("other"),
+])
+.with_vertical(true);
+let selected = pie.selected(); // Property<Option<usize>>
+let pie = runtime.append_child(parent, pie)?;
+let _binding = runtime.bind(&selected, &state.slice);
+// Legend defaults to the shared series palette, so item i matches slice i.
+
+// A radial readout and a progress ring:
+let gauge = Gauge::with_value(0.0, 100.0, 42.0).with_units("°C");
+let ring = RadialProgress::with_value(0.62).with_percentage(true);
+let _value = runtime.bind_layout(&gauge.value(), &state.temperature);
+let _fraction = runtime.bind_layout(&ring.value(), &state.fraction);
+let busy = RadialProgress::new(); // None = indeterminate rotating arc
+
+// A tabular heatmap and a GitHub-style calendar:
+let map = Heatmap::new(
+    vec!["Mon".into(), "Tue".into()],
+    vec!["00".into(), "06".into(), "12".into(), "18".into()],
+    vec![vec![1.0, 4.0, 9.0, 3.0], vec![2.0, 7.0, 5.0, 1.0]],
+)
+.with_values(true);
+let start = Date::new(2024, 1, 1).unwrap();
+let end = Date::new(2024, 12, 31).unwrap();
+let calendar = CalendarHeatmap::with_values(start, end, commits_per_day);
+```
+
+Rules for the chart companions:
+
+- `PieChart` paints slices into one procedural raster capped at 256 pixels per
+  side (a 256 KiB byte budget) with replacement eviction keyed by the
+  quantized shares and colors; percentages are native text. `donut` is
+  `with_inner_radius(0.6)`; clicking a slice selects it and `changed()` fires
+  on user picks only. `Gauge` and `RadialProgress` share the same budgeted
+  arc-raster technique for their track and value arcs; gauge ticks and the
+  needle stay native rotated rects, sharp at any size. `cache_stats()` on each
+  reports hits, misses, and bytes.
+- Value properties normalize on every write including bind copies: pie shares
+  clamp non-negative, `Gauge::value()` clamps into `min..=max`, and
+  `RadialProgress::value()` is `Property<Option<f32>>` — `Some` clamps to
+  `0.0..=1.0`, `None` is indeterminate. Center labels and readouts are shaped
+  in layout, so bind them with `bind_layout`.
+- `RadialProgress`'s indeterminate arc rotates through `advance_animation`:
+  it freezes while hidden or offscreen and schedules no frames once
+  determinate. Do not force frames for it.
+- `Heatmap` and `CalendarHeatmap` paint cells as native rounded rects — one
+  command per cell, no raster — so they are not virtualized: keep grids to a
+  few hundred cells and calendar ranges to a few years. Each cell colors
+  between a low and a high color by its value's position in the auto-derived
+  or `with_range`-fixed range; `NaN` and missing cells paint as empty.
+- Heatmap selections are properties: `Property<Option<(usize, usize)>>` for
+  the table, `Property<Option<Date>>` for the calendar. Clicking selects,
+  arrows move, `Home`/`End` jump, and `changed()` fires on user interaction
+  only. The calendar never reads the platform clock — the range and values
+  come from the application.
+- Data updates follow the handle pattern: `PieChartHandle::set_slices`,
+  `LegendHandle::set_items`, `HeatmapHandle::set_values` / `set_data`,
+  `CalendarHeatmapHandle::set_values`, then `runtime.invalidate_layout()` once
+  per batch. Selections beyond the new data resolve to `None` on the next
+  layout.
+- Style targets are `pie-chart`, `legend`, `gauge`, `radial-progress`,
+  `heatmap`, and `calendar-heatmap`.
+
+The donut and legend are shown in
+[`analytics.rs`](../crates/drawen/examples/analytics.rs).

@@ -50,7 +50,16 @@ Non-negotiables:
   data updated through cloneable UI-thread handles (`PlotHandle::set_series`,
   then `runtime.invalidate_layout()`). Bind `Plot::view()` with `bind_layout`
   because tick labels are shaped in layout, and present crosshair values from
-  `cursor_moved()` in application text, not inside the plot.
+  `cursor_moved()` in application text, not inside the plot. `PlotSeries` also
+  paints `scatter`, `area`/`area_function`, and `bubble` kinds; scatter and
+  bubble keep every point, so keep them modest.
+- Chart companions (`PieChart`, `Legend`, `Gauge`, `RadialProgress`, `Heatmap`,
+  `CalendarHeatmap`) normalize value properties on every write including bind
+  copies. Pie slices and gauge/ring arcs render into budgeted procedural
+  rasters with `cache_stats()`; heatmap cells are native rects and not
+  virtualized. Center labels and readouts are shaped in layout — bind them
+  with `bind_layout`. `RadialProgress::new()` is indeterminate and animates
+  only while visible; the calendar never reads the platform clock.
 - Layout primitives (`Grid`, `Wrap`, `Center`, `AspectRatio`, `Spacer`) are
   plain containers, not virtualized. `Spacer::new()` only fills bounded space;
   `Row`/`Column` have an unbounded main axis, so use `Spacer::horizontal` /
