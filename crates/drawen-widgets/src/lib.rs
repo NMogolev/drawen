@@ -79,6 +79,7 @@ mod image_viewer;
 mod legend;
 mod list_view;
 mod log_view;
+mod markdown_view;
 #[cfg(feature = "media")]
 mod media;
 mod menu;
@@ -187,6 +188,7 @@ pub use image_viewer::ImageViewer;
 pub use legend::{Legend, LegendHandle, LegendItem};
 pub use list_view::ListView;
 pub use log_view::{ConsoleView, LogEntry, LogLevel, LogView, LogViewHandle};
+pub use markdown_view::{MarkdownCacheStats, MarkdownView, MarkdownViewHandle};
 #[cfg(feature = "media")]
 pub use media::{
     MediaClock, MediaError, MediaFrame, MediaFrameScheduler, MediaMetadata, MediaSession,

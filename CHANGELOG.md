@@ -261,6 +261,19 @@ in the headings because the version itself must stay valid semver; see
   the selection emits user-only `selection_changed()` with Ctrl/Cmd+C
   copying the selected row. Only the visible window is shaped into a
   bounded key-reuse cache.
+- Added `MarkdownView`: a read-only rendered Markdown document over a modest
+  subset — ATX headings, paragraphs with soft breaks, fenced code blocks,
+  bullet/numbered lists, block quotes, horizontal rules, and inline bold,
+  italic, code, and links with backslash escapes (no tables, nested lists,
+  images, or HTML). Source replaces through a cloneable `MarkdownViewHandle`;
+  block heights measure once per source or width change, only the visible
+  window paints, and shaped blocks live in a bounded cache with
+  `cache_stats()` that evicts down to the visible window. Code blocks use a
+  monospace family request with fallback and clip horizontally, quotes paint
+  a native bar, and links paint accent-colored with an underline and emit
+  user-only `link_activated()` on click — the application owns navigation.
+  The wheel scrolls a bindable `offset()`, PageUp/PageDown/Home/End navigate,
+  and Ctrl/Cmd+C copies the raw source; there is no text selection.
 - Everything is re-exported through the facade (`SortDirection`, `TableSort`
   included). Recipes 21–26 in `docs/RECIPES.md` and new facts plus a table Q&A
   in `docs/AI_GUIDE.md` document the patterns.
