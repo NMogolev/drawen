@@ -70,6 +70,18 @@ Non-negotiables:
   decorative surfaces with one optional action child. `VirtualTable` reports
   sort, resize, edit, and row-action intent through signals — the application
   owns row order and writes committed edits back into its source.
+- Tooling surfaces (`TreeTable`, `PropertyGrid`/`Inspector`,
+  `LogView`/`ConsoleView`, `DiffView`, `MarkdownView`, `CodeView`) are retained
+  widgets over plain data with cloneable handles and bounded caches.
+  `TreeTable` rows are flat values with stable ids and `with_parent`;
+  `PropertyGrid` edits typed `PropertyValue`s and `changed()` fires on user
+  edits only — the application owns the model. `LogView` filters through
+  bindable `min_level()`/`query()` and never reads the platform clock;
+  timestamps are application-formatted strings. `DiffView` runs a bounded
+  Myers line diff with a replace-block fallback; `MarkdownView` links emit
+  user-only `link_activated(url)` — the application navigates; `CodeView`
+  highlights per bindable `CodeLanguage` with a line-number gutter. Their
+  scrollable bodies expose a bindable `offset()` — bind it with `bind_layout`.
 - Navigation surfaces (`Sidebar`, `NavigationRail`, `NavigationSplitView`) are
   data-driven by stable ids: `selected()` is `Property<Option<String>>`,
   `changed()` fires on user picks only, and `set_items` prunes a vanished

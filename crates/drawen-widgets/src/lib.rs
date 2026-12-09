@@ -8,7 +8,9 @@
 //! search field (`SearchField`), text and media views, navigation chrome
 //! (`Sidebar`, `NavigationRail`, `NavigationSplitView`, `Breadcrumbs`,
 //! `Pagination`), step progress (`Stepper`, `Wizard`), data-driven virtual
-//! lists and tables, analytics charts (`Plot`, `Sparkline`, `BarChart`,
+//! lists and tables, tooling surfaces (`TreeTable`, `PropertyGrid`/`Inspector`,
+//! `LogView`/`ConsoleView`, `DiffView`, `MarkdownView`, `CodeView`), analytics
+//! charts (`Plot`, `Sparkline`, `BarChart`,
 //! `Histogram`, `PieChart`, `Legend`, `Gauge`, `RadialProgress`, `Heatmap`,
 //! `CalendarHeatmap`), custom paint (`Canvas`/`CustomPaint`), decorative backgrounds
 //! (`Background`), forms (`Form`, `FormField`), floating menus

@@ -2392,3 +2392,126 @@ Rules for the chart companions:
 
 The donut and legend are shown in
 [`analytics.rs`](../crates/drawen/examples/analytics.rs).
+
+## 42. Tooling surfaces: tree tables, inspectors, logs, diffs, Markdown, code
+
+Developer-tool surfaces are ordinary retained widgets over plain data: rows
+and entries replace through cloneable UI-thread handles, selections are
+properties, and user intent arrives through user-only signals. All six
+virtualize or bound their caches, so long documents stay cheap.
+
+```rust
+use drawen::{
+    CodeLanguage, CodeView, DiffMode, DiffView, Inspector, LogEntry, LogLevel, LogView,
+    MarkdownView, PropertyEntry, PropertyValue, TableColumn, TreeTable, TreeTableRow,
+};
+
+// A hierarchical table: flat rows with parent ids, twisties expand.
+let tree = TreeTable::new(
+    vec![TableColumn::new("Name", 240.0), TableColumn::new("Size", 100.0)],
+    vec![
+        TreeTableRow::new("src", vec!["src".into(), "—".into()]),
+        TreeTableRow::new("main", vec!["main.rs".into(), "4 KiB".into()]).with_parent("src"),
+    ],
+);
+let selected = tree.selected(); // Property<Option<String>> of row ids
+let tree = runtime.append_child(parent, tree)?;
+let _binding = runtime.bind(&selected, &state.row);
+// tree.toggled() emits (id, expanded); tree.activated() on Enter/double-click.
+
+// An inspector: typed values pick their own editors.
+let grid = Inspector::new(vec![
+    PropertyEntry::new("name", "Name", PropertyValue::Text("widget".into())),
+    PropertyEntry::new("width", "Width", PropertyValue::Number(240.0)),
+    PropertyEntry::new("visible", "Visible", PropertyValue::Bool(true)),
+    PropertyEntry::new(
+        "align",
+        "Align",
+        PropertyValue::choice(vec!["start".into(), "center".into(), "end".into()], 1),
+    ),
+]);
+let grid = runtime.append_child(parent, grid)?;
+let _subscription = grid.changed().subscribe(|(id, value)| {
+    // User edits only; apply to application state, then write back
+    // through PropertyGridHandle::set_value if state normalizes.
+});
+
+// A log console: push entries, filter by level and query, follow the tail.
+let log = LogView::new().with_capacity(10_000);
+let handle = log.handle();
+let min_level = log.min_level(); // Property<LogLevel>, bind with bind_layout
+let log = runtime.append_child(parent, log)?;
+handle.push(LogEntry::new(LogLevel::Info, "ready").with_timestamp("12:00:01"));
+runtime.invalidate_layout();
+let _level = runtime.bind_layout(&min_level, &state.min_level);
+// Timestamps are application-formatted strings; the widget never reads the clock.
+
+// A diff: Myers line diff, unified or side-by-side.
+let diff = DiffView::new(old_text, new_text).with_mode(DiffMode::Unified);
+let mode = diff.mode(); // Property<DiffMode>, bind with bind_layout
+let diff = runtime.append_child(parent, diff)?;
+// diff.stats() reports added/removed/unchanged counts.
+
+// Rendered Markdown: links emit intent, the application navigates.
+let markdown = MarkdownView::new(readme_source);
+let links = markdown.link_activated(); // Signal<String> of raw URLs
+let markdown = runtime.append_child(parent, markdown)?;
+let _subscription = links.subscribe(|url| state.open_url(url));
+
+// Highlighted code with line numbers.
+let code = CodeView::new(source).with_language(CodeLanguage::Rust);
+let language = code.language(); // Property<CodeLanguage>, bind with bind_layout
+let code = runtime.append_child(parent, code)?;
+let _binding = runtime.bind_layout(&language, &state.language);
+```
+
+Notes:
+
+- `TreeTable` takes flat `TreeTableRow`s with stable ids and optional
+  `with_parent`; expansion state lives in the widget (`expand`, `collapse`,
+  `expand_all`, `collapse_all`, `is_expanded`). `selected()` is
+  `Property<Option<String>>`, `changed()` fires on user picks only,
+  `activated()` on Enter or double-click, `toggled()` on twisty clicks.
+  Rows replace through `TreeTableHandle::set_rows`, then
+  `runtime.invalidate_layout()`.
+- `PropertyGrid` (alias `Inspector`) edits typed `PropertyValue`s: `Text` and
+  `Number` open an inline editor (double-click or Enter; unparseable numbers
+  revert), `Bool` toggles on click or Space, `Choice` cycles options. Values
+  normalize on every write including handle copies. `changed()` emits
+  `(id, PropertyValue)` on user edits only — the application owns the model
+  and writes normalized values back through `PropertyGridHandle::set_value`.
+  `with_read_only` entries never edit.
+- `LogView` (alias `ConsoleView`) stores `LogEntry { level, message,
+  timestamp }` with a capacity (default 10 000) that trims the oldest entries.
+  `min_level()` and `query()` are bindable filter properties applied at
+  layout — compose your own controls, there is no built-in chrome.
+  `follow()` (default on) sticks to the tail; scrolling up pauses it and
+  returning to the bottom resumes. Selection indexes filtered rows;
+  Ctrl/Cmd+C copies the message. Timestamps are application-formatted
+  strings; the widget never reads the platform clock.
+- `DiffView` runs an in-house Myers line diff bounded to 4000 total lines and
+  1024 edits; beyond that it falls back to a whole-file replace block.
+  `DiffMode::Unified`/`SideBySide` is a bindable property; side-by-side pairs
+  delete/insert runs into change rows. `stats()` reports
+  `DiffStats { added, removed, unchanged }`. Texts replace through
+  `DiffViewHandle::set_texts`; Ctrl/Cmd+C copies the selected row.
+- `MarkdownView` renders a modest subset: ATX headings, paragraphs with soft
+  breaks, fenced code, single-level lists, quotes, rules, and inline bold,
+  italic, code, and links with backslash escapes — no tables, nested lists,
+  images, or HTML. Block heights measure once per source or width change;
+  shaped blocks live in a bounded cache with `cache_stats()` that evicts down
+  to the visible window. Links paint accent-colored with an underline and
+  emit user-only `link_activated()` with the raw URL — the application owns
+  navigation. Ctrl/Cmd+C copies the raw source; there is no text selection.
+- `CodeView` tokenizes per `CodeLanguage` (Rust, Python, JavaScript, JSON,
+  TOML, plain): keywords, strings, numbers, comments (block comments carry
+  across lines), and capitalized type names; multi-line strings are not
+  tracked. Rows are fixed-height and virtualized with a right-aligned muted
+  line-number gutter and a monospace family request with fallback; long
+  lines clip. The selection emits user-only `selection_changed()`, Ctrl/Cmd+C
+  copies the selected line, and Up/Down/Home/End/PageUp/PageDown navigate.
+- Every scrollable body here exposes a bindable `offset()` — bind it with
+  `bind_layout` because the offset selects the visible window and the upper
+  bound clamps at layout.
+- Style targets are `tree-table`, `property-grid`, `log-view`, `diff-view`,
+  `markdown-view`, and `code-view`.
