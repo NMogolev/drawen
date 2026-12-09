@@ -17,6 +17,17 @@ Non-negotiables:
 - `Text::styled`/`Text::wrapping` expose a bindable `text()` property — bind it
   with `bind_layout` (text changes the label's size); `set_text` writes the
   same property. Pre-shaped `Text::new(layout)` is fixed and has no property.
+- Repeated compositions are `Stratagem` recipes over `Slots`: `Slots::add`
+  returns a typed `SlotKey<T>`, so recipe reads and `gem.fork(&key, value)`
+  are compile-time checked (string names stay a dynamic escape hatch
+  validated at placement). A `Gem` is a cheap placeable value;
+  `UiRuntime::place(parent, gem)` expands the recipe once into ordinary
+  widgets. Read heavy slot data with `context.slot_rc` (shared, no clone); a
+  `Property` slot is read at expansion and is reactive only if the recipe
+  binds it and keeps the `Binding` alive. Recipes expose per-instance signals
+  via `context.set_output` / `placed.output::<T>()`; `stratagem.slots()`
+  introspects names and types. No live re-templating, no second widget tree.
+  See `docs/STRATAGEM.md`.
 - State is plain Rust. On a state change, invalidate paint and return
   `WindowAction::RequestRedraw`; invalidate layout only when geometry changes.
   Prefer `invalidate_paint_for(id)` / `invalidate_rect(rect)` for local changes
@@ -150,9 +161,11 @@ Canonical files:
 - `crates/drawen/examples/minimal_window.rs`
 - `crates/drawen/examples/stateful_app.rs`
 - `crates/drawen/examples/bound_app.rs`
+- `crates/drawen/examples/stratagem_app.rs`
 - `crates/drawen/examples/analytics.rs`
 - `crates/drawen/examples/cubex_showcase.rs`
 - `docs/RECIPES.md`
+- `docs/STRATAGEM.md`
 - `docs/MEDIA.md`
 - `docs/CUBEX.md`
 - `docs/SQL.md`

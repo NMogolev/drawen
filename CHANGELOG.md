@@ -6,6 +6,39 @@ in the headings because the version itself must stay valid semver; see
 
 ## Unreleased
 
+### Stratagems: reusable widget recipes
+
+- Added the stratagem mechanism in `drawen-ui`, re-exported by the facade:
+  a `Stratagem` declares a composed widget once as a recipe closure over
+  named slots; a `Gem` is a cheap cloneable value holding the recipe plus
+  per-instance `fork` overrides; `UiRuntime::place(parent, gem)` is the
+  framework calling the gem, expanding it into ordinary widgets through the
+  same arena as `append_child`. After placement nothing stratagem-specific is
+  retained per frame — no second widget tree, no live re-templating.
+- Slots are declared through `Slots::add`, which returns a typed `SlotKey<T>`:
+  recipe reads (`context.slot(&key)`) and forks (`gem.fork(&key, value)`)
+  through keys are checked at compile time. String names remain a dynamic
+  escape hatch validated eagerly at placement (name and exact type), and
+  `Stratagem::key::<T>` extracts a typed key from an existing declaration.
+  Slots live in a flat vector sized to the typical two-to-five-slot profile.
+- `GemContext::slot_rc` reads a slot as a shared `Rc<T>` with no `Clone` bound
+  and no copy, so heavy slot data costs one pointer per placement; `slot`
+  keeps the owned-clone read for small values. A `Property` slot is a binding
+  source read at expansion: the widget follows it only when the recipe binds
+  it and keeps the `Binding` alive, documented as an explicit warning.
+- Recipes expose per-instance handles through `GemContext::set_output`, read
+  back typed with `PlacedGem::output::<T>()`, so placed instances never share
+  intent signals. Nested gems expand through `GemContext::place`/`place_at`,
+  bounded by `MAX_EXPANSION_DEPTH` (32) against recipe cycles; the depth
+  counter recovers after a failed expansion.
+- Declarations are inspectable: `Stratagem::slots()` iterates name/type pairs,
+  `has_slot` probes names, and the stratagem types implement `Debug`.
+- Documented in `docs/STRATAGEM.md` (including why typed keys instead of a
+  derive macro), mirrored in the AI guide and the agent non-negotiables, with
+  the canonical `stratagem_app` example (one icon-button stratagem, forked
+  toolbar gems, per-instance signals, a bound readout) and facade integration
+  tests exercising real clicks and property slots.
+
 ### Property-driven text
 
 - `Text::styled` and `Text::wrapping` now expose their string as a bindable

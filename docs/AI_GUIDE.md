@@ -73,6 +73,7 @@ Who invalidates, and when:
 | Wrong guess | What Drawen actually has |
 | --- | --- |
 | `Button::new("Save")` | `Button::new()` then append a `Text` child |
+| Hand-copying a composed widget for every button | A `Stratagem` recipe with typed `Slots`/`SlotKey`; place cheap `Gem` values, `fork` overrides a slot per instance — see [STRATAGEM.md](STRATAGEM.md) |
 | `button.on_click(...)` | `button.activated().subscribe(...)`, keep the `Subscription` |
 | `Text::new("hello")` | `Text::styled("hello", TextStyle::new(px, color))`, or `Text::new(prepared_layout)` |
 | `use drawen::TextStyle` | `TextStyle` is in `drawen::render`; `TextLayout` and shapers are there too |
@@ -180,6 +181,36 @@ runtime.
 `Text`, `Row`, an icon, a spinner, or a composed widget. This is composition,
 not an omission. Put labels in the child; put padding, border, hover, pressed,
 and focus styling on the button.
+
+### "I keep repeating the same composed widget."
+
+Declare a [`Stratagem`](STRATAGEM.md) once and place cheap `Gem` values:
+
+```rust
+let mut slots = Slots::new();
+let label = slots.add("label", String::from("Save"));
+let save_button = Stratagem::new("save-button", slots, move |context| {
+    let label = context.slot(&label)?; // String, inferred from the typed key
+    let button = context.append(Button::new())?;
+    context.append_to(button, Text::styled(label, TextStyle::new(16.0, Color::BLACK)))?;
+    Ok(button)
+});
+
+let placed = runtime.place(toolbar, save_button.gem())?;
+let forked = runtime.place(toolbar, save_button.gem().fork(&label, String::from("Save as…")))?;
+```
+
+A gem is a value holding the recipe plus fork overrides; `UiRuntime::place`
+expands it into ordinary widgets once. `Slots::add` returns a typed
+`SlotKey<T>`: reads and forks through keys are compile-time checked, string
+names remain a dynamic escape hatch validated at placement. Heavy slot data
+is read with `context.slot_rc` (shared `Rc<T>`, no clone); a `Property` slot
+is read at expansion and becomes reactive only when the recipe binds it and
+keeps the `Binding` alive. Recipes expose per-instance signals through
+`context.set_output(...)`, read back with `placed.output::<T>()`;
+`stratagem.slots()` introspects names and types. There is no live
+re-templating and no second widget tree. See [STRATAGEM.md](STRATAGEM.md) and
+[`stratagem_app.rs`](../crates/drawen/examples/stratagem_app.rs).
 
 ### "Add application state and update the UI."
 

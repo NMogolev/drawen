@@ -452,6 +452,7 @@ file import controls.
 ## Documentation
 
 - [Common recipes](https://github.com/NMogolev/drawen/blob/main/docs/RECIPES.md)
+- [Stratagems: reusable widget recipes](https://github.com/NMogolev/drawen/blob/main/docs/STRATAGEM.md)
   for copyable patterns: buttons, forms, state, stylesheets, lists, docking, and
   media.
 - [Tutorial: build, lay out, paint, and test a Drawen UI](https://github.com/NMogolev/drawen/blob/main/docs/TUTORIAL.md)
