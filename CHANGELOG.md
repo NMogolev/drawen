@@ -249,6 +249,18 @@ in the headings because the version itself must stay valid semver; see
   filtered rows with user-only `selection_changed()`, Ctrl/Cmd+C copies the
   selected message, and Up/Down/Home/End/PageUp/PageDown plus a bindable
   `offset()` navigate the body.
+- Added `DiffView`: a virtualized diff viewer over two texts with bindable
+  `DiffMode::Unified` and `DiffMode::SideBySide` presentations (switching
+  modes clears the selection because row indices differ). The line diff is
+  a Myers edit script computed once per text replacement, bounded to 4 000
+  total lines and 1 024 edits — larger or farther-apart inputs fall back to
+  a whole-file replace block. Unified rows carry `DiffKind` and both line
+  numbers; side-by-side pairs delete/insert runs into change rows with
+  success/danger tints and native gutters. Texts replace through a cloneable
+  `DiffViewHandle`, `stats()` reports added/removed/unchanged counts, and
+  the selection emits user-only `selection_changed()` with Ctrl/Cmd+C
+  copying the selected row. Only the visible window is shaped into a
+  bounded key-reuse cache.
 - Everything is re-exported through the facade (`SortDirection`, `TableSort`
   included). Recipes 21–26 in `docs/RECIPES.md` and new facts plus a table Q&A
   in `docs/AI_GUIDE.md` document the patterns.
