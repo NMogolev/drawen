@@ -77,6 +77,7 @@ mod image;
 mod image_viewer;
 mod legend;
 mod list_view;
+mod log_view;
 #[cfg(feature = "media")]
 mod media;
 mod menu;
@@ -183,6 +184,7 @@ pub use image::{Image, ImageFit};
 pub use image_viewer::ImageViewer;
 pub use legend::{Legend, LegendHandle, LegendItem};
 pub use list_view::ListView;
+pub use log_view::{ConsoleView, LogEntry, LogLevel, LogView, LogViewHandle};
 #[cfg(feature = "media")]
 pub use media::{
     MediaClock, MediaError, MediaFrame, MediaFrameScheduler, MediaMetadata, MediaSession,

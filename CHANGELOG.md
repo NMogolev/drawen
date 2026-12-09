@@ -235,6 +235,20 @@ in the headings because the version itself must stay valid semver; see
   virtualizes like `VirtualTable` (bounded key-reuse cache, bindable
   `offset()`), and a cloneable `PropertyGridHandle` replaces entries or single
   values, pruning vanished selections and discarding stale edits at layout.
+- Added `LogView` (alias `ConsoleView`): a virtualized log console with level
+  tags (`LogLevel` Trace through Error, theme-colored), application-formatted
+  timestamps (the widget never reads the platform clock), and messages.
+  Entries append through a cloneable `LogViewHandle` (`push`/`extend`/`clear`)
+  with a bounded capacity (default 10 000) trimming the oldest; only the
+  visible window is shaped into a bounded key-reuse cache. Two bindable
+  properties filter at layout — `min_level()` and a case-insensitive
+  substring `query()` — composed with application controls like
+  `SegmentedControl` and `SearchField`. `follow()` (default on) scrolls to
+  the newest entry on every data change; wheel or keyboard scrolling up
+  pauses it and reaching the bottom resumes it. The selection indexes the
+  filtered rows with user-only `selection_changed()`, Ctrl/Cmd+C copies the
+  selected message, and Up/Down/Home/End/PageUp/PageDown plus a bindable
+  `offset()` navigate the body.
 - Everything is re-exported through the facade (`SortDirection`, `TableSort`
   included). Recipes 21–26 in `docs/RECIPES.md` and new facts plus a table Q&A
   in `docs/AI_GUIDE.md` document the patterns.
