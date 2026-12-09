@@ -255,6 +255,26 @@ in the headings because the version itself must stay valid semver; see
   `Property<Option<usize>>` to mirror onto a chart's own selection, `changed()`
   fires on user interaction only, and a cloneable `LegendHandle` replaces items.
   Both are re-exported through the facade and shown in `analytics.rs`.
+- Added `RadialProgress`: a circular progress ring with a faint full track and
+  an accent arc from twelve o'clock clockwise. The value is a normalized
+  `Property<Option<f32>>` — `Some` clamps to `0.0..=1.0` on every write
+  including bind copies, `None` is indeterminate: a rotating arc driven by
+  `advance_animation` that freezes while hidden and schedules no frames once
+  determinate. `with_percentage` prints the rounded share in the center
+  (shaped in layout, so bind with `bind_layout`), `with_thickness` tunes the
+  ring, and `cache_stats()` reports the raster cache.
+- Added `Gauge`: a passive radial gauge over a finite `min..=max` range with a
+  270° swept arc (gap centered at the bottom, `with_sweep` clamps to
+  60°..=360°), tick marks including both ends (`with_ticks`, 0..=24), a needle
+  and hub (`with_needle`), and a centered value readout with optional
+  `with_units` suffix. The value is a clamped `Property<f64>` normalized into
+  the range on every write; the readout is shaped in layout, so bind with
+  `bind_layout`.
+- Both share a private arc-raster module: track and value arcs composite in
+  straight sRGBA into one procedural `RasterImage` capped at 256 pixels per
+  side (a 256 KiB byte budget) with replacement eviction keyed by quantized
+  geometry and colors; ticks and needles stay native rotated rects. Both are
+  re-exported through the facade.
 
 ### System notifications
 
