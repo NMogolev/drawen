@@ -20,9 +20,10 @@ use drawen_signals::{Binding, Property, PropertyDamage};
 
 use crate::{
     AccessibilityAction, AccessibilityActions, AccessibilityRole, AccessibilityState,
-    DismissPolicy, DssStyle, EventContext, EventPhase, EventStatus, KeyboardCommand, LayoutResult,
-    OverlayOptions, OverlaySide, PseudoClass, SemanticTree, SemanticsBuilder, StyleTarget,
-    UiEnvironment, Widget, WindowCommand, event, overlay,
+    DismissPolicy, DssStyle, EventContext, EventPhase, EventStatus, Gem, KeyboardCommand,
+    LayoutResult, OverlayOptions, OverlaySide, PlacedGem, PseudoClass, SemanticTree,
+    SemanticsBuilder, StratagemError, StyleTarget, UiEnvironment, Widget, WindowCommand, event,
+    overlay, stratagem::MAX_EXPANSION_DEPTH,
 };
 use event::{EventEffects, FocusRequest};
 
@@ -546,6 +547,9 @@ pub struct UiRuntime {
     /// through a shared handle without going through the advance pass.
     animating_widgets: Vec<WidgetId>,
     animation_discovery_pending: Cell<bool>,
+    /// Current gem expansion nesting, incremented around each stratagem
+    /// recipe so a recipe cycle fails instead of recursing forever.
+    gem_expansion_depth: u32,
 }
 
 struct ArenaSlot {
@@ -778,6 +782,7 @@ impl UiRuntime {
             presented: true,
             animating_widgets: Vec::new(),
             animation_discovery_pending: Cell::new(true),
+            gem_expansion_depth: 0,
         };
         runtime.root = runtime.insert_node(Box::new(root), None);
         runtime
@@ -1467,6 +1472,48 @@ impl UiRuntime {
             .push(id);
         self.invalidate_layout();
         Ok(id)
+    }
+
+    /// Expands a gem into a fresh widget subtree under `parent`.
+    ///
+    /// This is the framework calling the gem: the stratagem's recipe runs
+    /// once, appending ordinary widgets through the same arena as
+    /// [`Self::append_child`], and returns the subtree root plus the
+    /// per-instance output the recipe stored. After placement the subtree is
+    /// indistinguishable from hand-built code; nothing stratagem-specific is
+    /// retained per frame.
+    ///
+    /// `gem` accepts a [`Gem`] or a `&Stratagem` (which places an un-forked
+    /// instance). Fork overrides are validated against the declared slots
+    /// before the recipe runs.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StratagemError::Runtime`] when `parent` is stale or the
+    /// recipe returns a root outside `parent`, [`StratagemError::UnknownSlot`]
+    /// or [`StratagemError::SlotType`] for invalid forks or slot reads, and
+    /// [`StratagemError::ExpansionTooDeep`] when nested expansion exceeds
+    /// [`crate::MAX_EXPANSION_DEPTH`].
+    pub fn place(
+        &mut self,
+        parent: WidgetId,
+        gem: impl Into<Gem>,
+    ) -> Result<PlacedGem, StratagemError> {
+        gem.into().expand(self, parent)
+    }
+
+    /// Guards one gem expansion level; pairs with [`Self::end_gem_expansion`].
+    pub(crate) fn begin_gem_expansion(&mut self) -> Result<(), StratagemError> {
+        if self.gem_expansion_depth >= MAX_EXPANSION_DEPTH {
+            return Err(StratagemError::ExpansionTooDeep);
+        }
+        self.gem_expansion_depth += 1;
+        Ok(())
+    }
+
+    /// Releases one gem expansion level, including after a failed expansion.
+    pub(crate) fn end_gem_expansion(&mut self) {
+        self.gem_expansion_depth = self.gem_expansion_depth.saturating_sub(1);
     }
 
     /// Removes `node` and all of its descendants, invalidating their handles.

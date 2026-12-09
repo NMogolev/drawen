@@ -22,6 +22,7 @@ mod layout;
 mod overlay;
 mod row;
 mod runtime;
+mod stratagem;
 mod style;
 mod styled;
 mod theme;
@@ -54,6 +55,10 @@ pub use overlay::{
 };
 pub use row::Row;
 pub use runtime::{FrameDiagnostics, LayoutContext, RuntimeStats, UiRuntime, UiRuntimeError};
+pub use stratagem::{
+    Gem, GemContext, MAX_EXPANSION_DEPTH, PlacedGem, SlotInfo, SlotKey, SlotRef, Slots, Stratagem,
+    StratagemError,
+};
 pub use style::{Border, SurfaceStyle};
 pub use styled::Styled;
 pub use theme::{DarkTheme, LightTheme, SystemAppearance, SystemTheme, Theme};
