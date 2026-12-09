@@ -275,6 +275,25 @@ in the headings because the version itself must stay valid semver; see
   side (a 256 KiB byte budget) with replacement eviction keyed by quantized
   geometry and colors; ticks and needles stay native rotated rects. Both are
   re-exported through the facade.
+- Added `Heatmap`: a tabular cell grid with row and column labels and
+  single-cell selection. Each cell colors between a low and a high color by
+  its value's position in the range — auto-derived from the finite values or
+  fixed with `with_range`; `NaN` and missing cells paint as empty. Clicking
+  selects, arrow keys move, `Home`/`End` jump to the corners, and the selection
+  is a `Property<Option<(usize, usize)>>` with a user-only `changed()`.
+  `with_values` prints each value when it fits its cell. Cells are native
+  rounded rects (one command per cell, no raster), so the grid is not
+  virtualized; a cloneable `HeatmapHandle` replaces values or the whole
+  labeled grid.
+- Added `CalendarHeatmap`: GitHub-style day cells over an explicit inclusive
+  date range, weeks as Monday-first columns. Month names label the columns
+  where the month changes, Mon/Wed/Fri label the rows, and days outside the
+  range paint nothing. Clicking selects a day, left/right move a day, up/down
+  a week, `Home`/`End` jump to the range ends (all clamped); the selection is
+  a `Property<Option<Date>>` with a user-only `changed()`. The widget never
+  reads the platform clock. Day cells are native rounded rects; a cloneable
+  `CalendarHeatmapHandle` replaces day values. Both share the tabular
+  heatmap's color-scale helpers and are re-exported through the facade.
 
 ### System notifications
 
