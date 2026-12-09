@@ -1,0 +1,1367 @@
+//! A read-only code viewer with syntax highlighting and line numbers.
+
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::rc::Rc;
+use std::sync::Arc;
+
+use drawen_core::{
+    Constraints, InputEvent, Key, Modifiers, NamedKey, Point, PointerButton, Rect, Size, WheelDelta,
+};
+use drawen_render::{FontFamily, PaintContext, TextLayout, TextStyle};
+use drawen_ui::{
+    Accessibility, AccessibilityRole, AccessibilityState, DssStyle, EventContext, EventPhase,
+    EventStatus, LayoutContext, LayoutResult, Property, Signal, StyleTarget, UiEnvironment, Widget,
+};
+
+const DEFAULT_WIDTH: f32 = 560.0;
+const DEFAULT_HEIGHT: f32 = 280.0;
+const ROW_HEIGHT: f32 = 22.0;
+const NUMBER_GAP: f32 = 8.0;
+const OVERSCAN: usize = 1;
+const CACHE_LIMIT: usize = 2048;
+
+/// The language whose syntax a [`CodeView`] highlights.
+///
+/// Highlighting is a modest line-based tokenizer: keywords, strings,
+/// numbers, comments (including block comments carried across lines), and
+/// capitalized type names. Multi-line strings are not tracked.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash)]
+pub enum CodeLanguage {
+    /// No highlighting; every token is plain.
+    #[default]
+    Plain,
+    /// Rust, including char literals and macro names.
+    Rust,
+    /// Python with `#` comments.
+    Python,
+    /// JavaScript with `//` and `/* */` comments.
+    JavaScript,
+    /// JSON literals, strings, and numbers.
+    Json,
+    /// TOML with `#` comments.
+    Toml,
+}
+
+/// The role of one highlighted token.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+enum TokenKind {
+    Plain,
+    Keyword,
+    String,
+    Number,
+    Comment,
+    Type,
+}
+
+/// One highlighted run of a source line.
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct Token {
+    text: String,
+    kind: TokenKind,
+}
+
+/// The tokenizer configuration of a language.
+struct Syntax {
+    line_comment: Option<&'static str>,
+    block_comment: Option<(&'static str, &'static str)>,
+    keywords: &'static [&'static str],
+    single_quotes: bool,
+    char_literals: bool,
+    macros: bool,
+}
+
+const RUST_KEYWORDS: &[&str] = &[
+    "as", "async", "await", "break", "const", "continue", "crate", "dyn", "else", "enum", "extern",
+    "false", "fn", "for", "if", "impl", "in", "let", "loop", "match", "mod", "move", "mut", "pub",
+    "ref", "return", "self", "Self", "static", "struct", "super", "trait", "true", "type",
+    "unsafe", "use", "where", "while", "yield",
+];
+const PYTHON_KEYWORDS: &[&str] = &[
+    "and", "as", "assert", "async", "await", "break", "class", "continue", "def", "del", "elif",
+    "else", "except", "False", "finally", "for", "from", "global", "if", "import", "in", "is",
+    "lambda", "None", "nonlocal", "not", "or", "pass", "raise", "return", "True", "try", "while",
+    "with", "yield",
+];
+const JAVASCRIPT_KEYWORDS: &[&str] = &[
+    "async",
+    "await",
+    "break",
+    "case",
+    "catch",
+    "class",
+    "const",
+    "continue",
+    "debugger",
+    "default",
+    "delete",
+    "do",
+    "else",
+    "export",
+    "extends",
+    "false",
+    "finally",
+    "for",
+    "function",
+    "if",
+    "import",
+    "in",
+    "instanceof",
+    "let",
+    "new",
+    "null",
+    "return",
+    "static",
+    "super",
+    "switch",
+    "this",
+    "throw",
+    "true",
+    "try",
+    "typeof",
+    "var",
+    "void",
+    "while",
+    "with",
+    "yield",
+];
+const JSON_KEYWORDS: &[&str] = &["true", "false", "null"];
+const TOML_KEYWORDS: &[&str] = &["true", "false"];
+
+/// Returns the tokenizer configuration of `language`.
+fn syntax_for(language: CodeLanguage) -> Syntax {
+    match language {
+        CodeLanguage::Plain => Syntax {
+            line_comment: None,
+            block_comment: None,
+            keywords: &[],
+            single_quotes: false,
+            char_literals: false,
+            macros: false,
+        },
+        CodeLanguage::Rust => Syntax {
+            line_comment: Some("//"),
+            block_comment: Some(("/*", "*/")),
+            keywords: RUST_KEYWORDS,
+            single_quotes: false,
+            char_literals: true,
+            macros: true,
+        },
+        CodeLanguage::Python => Syntax {
+            line_comment: Some("#"),
+            block_comment: None,
+            keywords: PYTHON_KEYWORDS,
+            single_quotes: true,
+            char_literals: false,
+            macros: false,
+        },
+        CodeLanguage::JavaScript => Syntax {
+            line_comment: Some("//"),
+            block_comment: Some(("/*", "*/")),
+            keywords: JAVASCRIPT_KEYWORDS,
+            single_quotes: true,
+            char_literals: false,
+            macros: false,
+        },
+        CodeLanguage::Json => Syntax {
+            line_comment: None,
+            block_comment: None,
+            keywords: JSON_KEYWORDS,
+            single_quotes: false,
+            char_literals: false,
+            macros: false,
+        },
+        CodeLanguage::Toml => Syntax {
+            line_comment: Some("#"),
+            block_comment: None,
+            keywords: TOML_KEYWORDS,
+            single_quotes: true,
+            char_literals: false,
+            macros: false,
+        },
+    }
+}
+
+/// The source shared between a [`CodeView`] and its [`CodeViewHandle`].
+struct CodeData {
+    source: String,
+    revision: u64,
+}
+
+/// A UI-thread handle for replacing the source of a retained [`CodeView`].
+///
+/// Write through the handle and call `UiRuntime::invalidate_layout`; the
+/// source retokenizes on the next layout and a selection beyond the new
+/// line count resolves to `None`.
+#[derive(Clone)]
+pub struct CodeViewHandle {
+    data: Rc<RefCell<CodeData>>,
+}
+
+impl CodeViewHandle {
+    /// Replaces the source text.
+    pub fn set_source(&self, source: impl Into<String>) {
+        let mut data = self.data.borrow_mut();
+        data.source = source.into();
+        data.revision += 1;
+    }
+}
+
+/// One shaped token fragment positioned within a row.
+#[derive(Clone)]
+struct Fragment {
+    layout: Arc<TextLayout>,
+    kind: TokenKind,
+    x: f32,
+}
+
+/// Shaped visuals of one line: the gutter number and token fragments.
+type LineVisual = (Arc<TextLayout>, Vec<Fragment>);
+
+/// A visible line positioned for paint.
+struct VisibleLine {
+    index: usize,
+    key: u64,
+    number: Arc<TextLayout>,
+    fragments: Vec<Fragment>,
+    y: f32,
+}
+
+/// A read-only code viewer with syntax highlighting and line numbers.
+///
+/// The source is plain text tokenized once per source or language change
+/// into keywords, strings, numbers, comments, and capitalized type names
+/// for [`CodeLanguage`] presets (Rust, Python, JavaScript, JSON, TOML, or
+/// plain). Block comments carry across lines; multi-line strings are not
+/// tracked. The language is a bindable property — bind it with
+/// `bind_layout`.
+///
+/// Rows are fixed-height and virtualized like `VirtualTable`: only the
+/// visible window is shaped into a bounded key-reuse cache, with a
+/// right-aligned muted line-number gutter sized to the digit count and a
+/// monospace family request with fallback. Long lines clip horizontally.
+/// Replace the source through the cloneable [`CodeViewHandle`] followed by
+/// `runtime.invalidate_layout()`.
+///
+/// The selection is a [`Property<Option<usize>>`] over line indices with
+/// user-only [`Self::selection_changed`]; Ctrl/Cmd+C copies the selected
+/// line. Up/Down move the selection, Home/End jump, PageUp/PageDown scroll
+/// a page, and the wheel scrolls a bindable `offset()` (bind it with
+/// `bind_layout`).
+pub struct CodeView {
+    data: Rc<RefCell<CodeData>>,
+    language: Property<CodeLanguage>,
+    lines: Vec<String>,
+    lines_revision: Option<u64>,
+    tokens: Vec<Vec<Token>>,
+    tokens_key: Option<(u64, CodeLanguage)>,
+    selection: Property<Option<usize>>,
+    selection_changed: Signal<Option<usize>>,
+    offset: Property<f32>,
+    viewport: Size,
+    gutter: f32,
+    visible: Vec<VisibleLine>,
+    cache: HashMap<u64, LineVisual>,
+    cursor: Option<usize>,
+    keyboard_focus: bool,
+    label: Option<String>,
+}
+
+impl CodeView {
+    /// Creates a plain-text view over `source`.
+    #[must_use]
+    pub fn new(source: impl Into<String>) -> Self {
+        let mut view = Self {
+            data: Rc::new(RefCell::new(CodeData {
+                source: source.into(),
+                revision: 0,
+            })),
+            language: Property::new(CodeLanguage::Plain),
+            lines: Vec::new(),
+            lines_revision: None,
+            tokens: Vec::new(),
+            tokens_key: None,
+            selection: Property::new(None),
+            selection_changed: Signal::new(),
+            offset: Property::normalized(0.0, normalize_offset),
+            viewport: Size::ZERO,
+            gutter: 0.0,
+            visible: Vec::new(),
+            cache: HashMap::new(),
+            cursor: None,
+            keyboard_focus: false,
+            label: None,
+        };
+        view.rebuild();
+        view
+    }
+
+    /// Returns this view highlighting `language`.
+    #[must_use]
+    pub fn with_language(self, language: CodeLanguage) -> Self {
+        self.language.set(language);
+        self
+    }
+
+    /// Returns this view with an accessible name.
+    #[must_use]
+    pub fn with_label(mut self, label: impl Into<String>) -> Self {
+        self.label = Some(label.into());
+        self
+    }
+
+    /// Returns the language property shared with this view.
+    ///
+    /// The language selects the tokenizer, so bind application state with
+    /// `bind_layout`.
+    pub fn language(&self) -> Property<CodeLanguage> {
+        self.language.clone()
+    }
+
+    /// Returns the selection property shared with this view.
+    ///
+    /// The stored value indexes source lines. Every write fires the
+    /// property's `changed` signal; [`Self::selection_changed`] fires only
+    /// on user interaction. A selection beyond the line count resolves to
+    /// `None` on the next layout.
+    pub fn selection(&self) -> Property<Option<usize>> {
+        self.selection.clone()
+    }
+
+    /// Returns a signal emitted when the user selects a line.
+    #[must_use]
+    pub fn selection_changed(&self) -> Signal<Option<usize>> {
+        self.selection_changed.clone()
+    }
+
+    /// Returns the scroll offset property shared with this view.
+    ///
+    /// The stored value is finite and non-negative; the upper bound depends
+    /// on the line count and viewport and is applied on the next layout.
+    /// The offset selects the visible rows, so bind state with `bind_layout`.
+    pub fn offset(&self) -> Property<f32> {
+        self.offset.clone()
+    }
+
+    /// Returns a handle for replacing the source on the retained widget.
+    #[must_use]
+    pub fn handle(&self) -> CodeViewHandle {
+        CodeViewHandle {
+            data: Rc::clone(&self.data),
+        }
+    }
+
+    /// Replaces the source text and retokenizes. Invalidate layout
+    /// afterwards when the widget is retained by a runtime.
+    pub fn set_source(&mut self, source: impl Into<String>) {
+        self.handle().set_source(source);
+        self.rebuild();
+    }
+
+    /// Returns the number of source lines.
+    #[must_use]
+    pub fn line_count(&self) -> usize {
+        self.lines.len()
+    }
+
+    /// Returns the number of lines shaped for the current viewport.
+    #[must_use]
+    pub fn visible_line_count(&self) -> usize {
+        self.visible.len()
+    }
+
+    /// Returns the number of shaped lines retained for key-based reuse.
+    #[must_use]
+    pub fn cached_line_count(&self) -> usize {
+        self.cache.len()
+    }
+
+    /// Selects a line without emitting the user-only
+    /// [`Self::selection_changed`]. `None` clears the selection.
+    pub fn set_selection(&mut self, line: Option<usize>) {
+        self.selection.set(line);
+        self.cursor = line;
+    }
+
+    /// Resplits and retokenizes the source when it or the language changed.
+    fn rebuild(&mut self) {
+        let revision = self.data.borrow().revision;
+        if self.lines_revision != Some(revision) {
+            let data = self.data.borrow();
+            self.lines = data.source.lines().map(str::to_string).collect();
+            self.lines_revision = Some(revision);
+            self.tokens_key = None;
+            if self
+                .selection
+                .get()
+                .is_some_and(|line| line >= self.lines.len())
+            {
+                self.selection.set(None);
+            }
+            if self.cursor.is_some_and(|cursor| cursor >= self.lines.len()) {
+                self.cursor = self.lines.len().checked_sub(1);
+            }
+        }
+        let language = self.language.get();
+        if self.tokens_key != Some((revision, language)) {
+            let data = self.data.borrow();
+            self.tokens = tokenize(&data.source, language);
+            self.tokens_key = Some((revision, language));
+        }
+    }
+
+    #[allow(clippy::cast_precision_loss)]
+    fn max_scroll(&self) -> f32 {
+        (self.lines.len() as f32 * ROW_HEIGHT - self.viewport.height()).max(0.0)
+    }
+
+    fn first_visible(&self) -> usize {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let row = (self.offset.get() / ROW_HEIGHT) as usize;
+        row.saturating_sub(OVERSCAN).min(self.lines.len())
+    }
+
+    fn last_visible(&self) -> usize {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let row = ((self.offset.get() + self.viewport.height()) / ROW_HEIGHT).ceil() as usize;
+        (row + OVERSCAN + 1).min(self.lines.len())
+    }
+
+    /// Shapes the visible lines, reusing cached visuals keyed by content.
+    fn refresh_visible(&mut self, environment: &UiEnvironment, text_style: &TextStyle) {
+        self.visible.clear();
+        let first = self.first_visible();
+        let last = self.last_visible();
+        let language = self.language.get();
+        let shaper = environment.text_shaper();
+        for (index, line) in self
+            .lines
+            .iter()
+            .enumerate()
+            .skip(first)
+            .take(last.saturating_sub(first))
+        {
+            let key = line_key(line, language, index);
+            let (number, fragments) = if let Some(visual) = self.cache.get(&key) {
+                visual.clone()
+            } else {
+                let number = Arc::new(shaper.layout(&(index + 1).to_string(), text_style, None));
+                let mut fragments = Vec::new();
+                let mut x = 0.0;
+                for token in &self.tokens[index] {
+                    let layout = shaper.layout(&token.text, text_style, None);
+                    let width = layout.size().width();
+                    fragments.push(Fragment {
+                        layout: Arc::new(layout),
+                        kind: token.kind,
+                        x,
+                    });
+                    x += width;
+                }
+                self.cache
+                    .insert(key, (Arc::clone(&number), fragments.clone()));
+                (number, fragments)
+            };
+            self.visible.push(VisibleLine {
+                index,
+                key,
+                number,
+                fragments,
+                y: index_offset(index) - self.offset.get(),
+            });
+        }
+        if self.cache.len() > CACHE_LIMIT {
+            let visible: HashSet<u64> = self.visible.iter().map(|line| line.key).collect();
+            self.cache.retain(|key, _| visible.contains(key));
+        }
+    }
+
+    fn row_at(&self, position: Point) -> Option<usize> {
+        if position.y < 0.0 {
+            return None;
+        }
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let index = ((position.y + self.offset.get()) / ROW_HEIGHT) as usize;
+        (index < self.lines.len()).then_some(index)
+    }
+
+    fn select_row(&mut self, index: usize, context: &mut EventContext<'_>, user: bool) {
+        self.cursor = Some(index);
+        if self.selection.get() != Some(index) {
+            self.selection.set(Some(index));
+            if user {
+                self.selection_changed.emit(&Some(index));
+            }
+        }
+        if self.ensure_visible(index) {
+            context.request_layout();
+        } else {
+            context.request_redraw();
+        }
+    }
+
+    /// Scrolls so the row at `index` is fully visible. Returns whether the
+    /// offset changed; the caller wakes layout in that case.
+    fn ensure_visible(&mut self, index: usize) -> bool {
+        let top = index_offset(index);
+        let bottom = top + ROW_HEIGHT;
+        let offset = self.offset.get();
+        let target = if top < offset {
+            top
+        } else if bottom > offset + self.viewport.height() {
+            (bottom - self.viewport.height()).min(self.max_scroll())
+        } else {
+            offset
+        };
+        self.offset.set(target)
+    }
+
+    fn handle_key(
+        &mut self,
+        context: &mut EventContext<'_>,
+        key: &drawen_core::KeyEvent,
+    ) -> EventStatus {
+        let command =
+            key.modifiers.contains(Modifiers::CONTROL) || key.modifiers.contains(Modifiers::META);
+        if let Key::Character(character) = &key.key
+            && command
+            && character.eq_ignore_ascii_case("c")
+        {
+            if let Some(line) = self.selection.get()
+                && let Some(text) = self.lines.get(line)
+            {
+                let text = text.clone();
+                context.write_clipboard(&text);
+            }
+            return EventStatus::Handled;
+        }
+        if self.lines.is_empty() {
+            return EventStatus::Ignored;
+        }
+        let cursor = self
+            .cursor
+            .filter(|&cursor| cursor < self.lines.len())
+            .unwrap_or(0);
+        // Keyboard navigation implies selection of the cursor row.
+        self.select_row(cursor, context, true);
+        match key.key {
+            Key::Named(NamedKey::ArrowUp) => {
+                self.select_row(cursor.saturating_sub(1), context, true);
+                EventStatus::Handled
+            }
+            Key::Named(NamedKey::ArrowDown) => {
+                self.select_row((cursor + 1).min(self.lines.len() - 1), context, true);
+                EventStatus::Handled
+            }
+            Key::Named(NamedKey::Home) => {
+                self.select_row(0, context, true);
+                EventStatus::Handled
+            }
+            Key::Named(NamedKey::End) => {
+                self.select_row(self.lines.len() - 1, context, true);
+                EventStatus::Handled
+            }
+            Key::Named(NamedKey::PageUp) => self.scroll_page(-self.viewport.height(), context),
+            Key::Named(NamedKey::PageDown) => self.scroll_page(self.viewport.height(), context),
+            _ => EventStatus::Ignored,
+        }
+    }
+
+    fn scroll_page(&mut self, delta: f32, context: &mut EventContext<'_>) -> EventStatus {
+        let old = self.offset.get();
+        self.offset.set((old + delta).clamp(0.0, self.max_scroll()));
+        if (self.offset.get() - old).abs() <= f32::EPSILON {
+            return EventStatus::Ignored;
+        }
+        context.request_layout();
+        EventStatus::Handled
+    }
+}
+
+impl Widget for CodeView {
+    fn style_target(&self) -> StyleTarget {
+        StyleTarget::new("code-view")
+    }
+
+    fn layout(
+        &mut self,
+        context: &mut LayoutContext<'_>,
+        constraints: Constraints,
+    ) -> LayoutResult {
+        let style = context.style();
+        let environment = context.environment();
+        self.rebuild();
+
+        let max = constraints.max();
+        let width = if max.width().is_finite() {
+            max.width()
+        } else {
+            DEFAULT_WIDTH
+        };
+        let height = if max.height().is_finite() {
+            max.height()
+        } else {
+            DEFAULT_HEIGHT
+        };
+        self.viewport = constraints.constrain(size(width, height));
+        self.offset.set(self.offset.get().min(self.max_scroll()));
+
+        let mut font = environment.font_for(&style);
+        font.set_families([
+            FontFamily::new("Consolas"),
+            FontFamily::new("Menlo"),
+            FontFamily::new("DejaVu Sans Mono"),
+            FontFamily::new("monospace"),
+        ]);
+        let text_style =
+            TextStyle::new_with_font(font, style.foreground_or(environment.theme().foreground()));
+        let digit_width = environment
+            .text_shaper()
+            .layout("0", &text_style, None)
+            .size()
+            .width();
+        let digits = self.lines.len().max(1).to_string().len();
+        #[allow(clippy::cast_precision_loss)]
+        {
+            self.gutter = digits as f32 * digit_width + 2.0 * NUMBER_GAP;
+        }
+        self.refresh_visible(environment, &text_style);
+        LayoutResult::new(self.viewport)
+    }
+
+    fn paint(&self, context: &mut PaintContext<'_>, environment: &UiEnvironment, bounds: Rect) {
+        self.paint_styled(context, environment, bounds, &DssStyle::default());
+    }
+
+    fn paint_styled(
+        &self,
+        context: &mut PaintContext<'_>,
+        environment: &UiEnvironment,
+        bounds: Rect,
+        style: &DssStyle,
+    ) {
+        let theme = environment.theme();
+        let foreground = style.foreground_or(theme.foreground());
+        let accent = style.accent_or(theme.accent());
+        context.fill_rounded_rect(
+            bounds,
+            style.corner_radius_or(theme.corner_radius()),
+            style.background_or(theme.surface()),
+        );
+        let selection = self.selection.get();
+        context.with_clip(bounds, |context| {
+            for line in &self.visible {
+                let row_bounds = Rect::new(
+                    Point::new(bounds.origin.x, bounds.origin.y + line.y),
+                    size(bounds.size.width(), ROW_HEIGHT),
+                );
+                if selection == Some(line.index) {
+                    context.fill_rect(row_bounds, accent.with_alpha(0.22));
+                } else if self.keyboard_focus && self.cursor == Some(line.index) {
+                    context.stroke_rect(row_bounds, 1.0, accent.with_alpha(0.5));
+                }
+                let y = row_bounds.origin.y + (ROW_HEIGHT - line.number.size().height()) / 2.0;
+                let number = tinted(&line.number, theme.muted_foreground());
+                let number_x =
+                    row_bounds.origin.x + self.gutter - NUMBER_GAP - number.size().width();
+                context.draw_text(number, Point::new(number_x, y));
+                let text_x = row_bounds.origin.x + self.gutter;
+                let cell = Rect::new(
+                    Point::new(text_x, row_bounds.origin.y),
+                    size(
+                        (row_bounds.origin.x + row_bounds.size.width() - text_x).max(0.0),
+                        ROW_HEIGHT,
+                    ),
+                );
+                context.with_clip(cell, |context| {
+                    for fragment in &line.fragments {
+                        let color = match fragment.kind {
+                            TokenKind::Keyword => accent,
+                            TokenKind::String => theme.success(),
+                            TokenKind::Number => theme.warning(),
+                            TokenKind::Comment => theme.muted_foreground(),
+                            TokenKind::Type => theme.danger(),
+                            TokenKind::Plain => foreground,
+                        };
+                        context.draw_text(
+                            tinted(&fragment.layout, color),
+                            Point::new(text_x + fragment.x, y),
+                        );
+                    }
+                });
+            }
+        });
+    }
+
+    fn handle_event(&mut self, context: &mut EventContext<'_>, event: &InputEvent) -> EventStatus {
+        if context.phase() != EventPhase::Target {
+            return EventStatus::Ignored;
+        }
+        match event {
+            InputEvent::PointerDown(pointer) if pointer.button == Some(PointerButton::Primary) => {
+                context.request_focus();
+                let Some(index) = self.row_at(pointer.position) else {
+                    return EventStatus::Ignored;
+                };
+                self.select_row(index, context, true);
+                EventStatus::Handled
+            }
+            InputEvent::Wheel(wheel) => {
+                let vertical = match wheel.delta {
+                    WheelDelta::Pixels(delta) => delta.y,
+                    WheelDelta::Lines(delta) => delta.y * ROW_HEIGHT * 3.0,
+                };
+                let status = self.scroll_page(-vertical, context);
+                if status == EventStatus::Handled {
+                    // Consumed the scroll; do not also scroll an ancestor.
+                    context.stop_propagation();
+                }
+                status
+            }
+            InputEvent::KeyDown(key) => self.handle_key(context, key),
+            InputEvent::FocusChanged(focus) => {
+                self.keyboard_focus = focus.focused == Some(context.current_target());
+                context.request_redraw();
+                EventStatus::Handled
+            }
+            _ => EventStatus::Ignored,
+        }
+    }
+
+    fn accepts_focus(&self) -> bool {
+        true
+    }
+
+    fn accessibility(&self) -> Accessibility {
+        let value = self
+            .selection
+            .get()
+            .and_then(|line| self.lines.get(line).cloned())
+            .unwrap_or_else(|| format!("{} lines", self.lines.len()));
+        let accessibility = Accessibility::new(AccessibilityRole::List)
+            .with_value(value)
+            .with_states(AccessibilityState::FOCUSABLE);
+        match &self.label {
+            Some(label) => accessibility.with_label(label.clone()),
+            None => accessibility,
+        }
+    }
+}
+
+/// Returns the layout recolored when needed; recoloring clones cheaply.
+fn tinted(layout: &Arc<TextLayout>, color: drawen_core::Color) -> Arc<TextLayout> {
+    if layout.color() == color {
+        Arc::clone(layout)
+    } else {
+        Arc::new((**layout).clone().with_color(color))
+    }
+}
+
+/// Tokenizes the whole source, carrying block-comment state across lines.
+fn tokenize(source: &str, language: CodeLanguage) -> Vec<Vec<Token>> {
+    if language == CodeLanguage::Plain {
+        return source
+            .lines()
+            .map(|line| {
+                if line.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![Token {
+                        text: line.to_string(),
+                        kind: TokenKind::Plain,
+                    }]
+                }
+            })
+            .collect();
+    }
+    let syntax = syntax_for(language);
+    let mut lines = Vec::new();
+    let mut in_block = false;
+    for line in source.lines() {
+        let (tokens, still_open) = tokenize_line(line, &syntax, in_block);
+        in_block = still_open;
+        lines.push(tokens);
+    }
+    lines
+}
+
+/// Tokenizes one line; returns the tokens and whether a block comment stays
+/// open at the end of the line.
+fn tokenize_line(line: &str, syntax: &Syntax, mut in_block: bool) -> (Vec<Token>, bool) {
+    let chars: Vec<char> = line.chars().collect();
+    let mut tokens: Vec<Token> = Vec::new();
+    let mut plain = String::new();
+    let mut index = 0;
+    while index < chars.len() {
+        if in_block {
+            let end = syntax
+                .block_comment
+                .and_then(|(_, close)| find_marker(&chars, index, close).map(|pos| (pos, close)));
+            let stop = end.map_or(chars.len(), |(pos, close)| pos + close.chars().count());
+            flush_plain(&mut tokens, &mut plain);
+            tokens.push(Token {
+                text: chars[index..stop].iter().collect(),
+                kind: TokenKind::Comment,
+            });
+            index = stop;
+            in_block = end.is_none();
+            continue;
+        }
+        if let Some(marker) = syntax.line_comment
+            && starts_with(&chars, index, marker)
+        {
+            flush_plain(&mut tokens, &mut plain);
+            tokens.push(Token {
+                text: chars[index..].iter().collect(),
+                kind: TokenKind::Comment,
+            });
+            break;
+        }
+        if let Some((open, close)) = syntax.block_comment
+            && starts_with(&chars, index, open)
+        {
+            flush_plain(&mut tokens, &mut plain);
+            let from = index + open.chars().count();
+            if let Some(pos) = find_marker(&chars, from, close) {
+                let stop = pos + close.chars().count();
+                tokens.push(Token {
+                    text: chars[index..stop].iter().collect(),
+                    kind: TokenKind::Comment,
+                });
+                index = stop;
+            } else {
+                tokens.push(Token {
+                    text: chars[index..].iter().collect(),
+                    kind: TokenKind::Comment,
+                });
+                index = chars.len();
+                in_block = true;
+            }
+            continue;
+        }
+        let character = chars[index];
+        if let Some(stop) = quoted_stop(&chars, index, syntax) {
+            flush_plain(&mut tokens, &mut plain);
+            tokens.push(Token {
+                text: chars[index..stop].iter().collect(),
+                kind: TokenKind::String,
+            });
+            index = stop;
+            continue;
+        }
+        if character.is_ascii_digit()
+            || (character == '.' && chars.get(index + 1).is_some_and(char::is_ascii_digit))
+        {
+            flush_plain(&mut tokens, &mut plain);
+            let mut stop = index;
+            while stop < chars.len()
+                && (chars[stop].is_ascii_alphanumeric() || chars[stop] == '_' || chars[stop] == '.')
+            {
+                stop += 1;
+            }
+            tokens.push(Token {
+                text: chars[index..stop].iter().collect(),
+                kind: TokenKind::Number,
+            });
+            index = stop;
+            continue;
+        }
+        if character.is_alphabetic() || character == '_' {
+            let (token, stop) = scan_identifier(&chars, index, syntax);
+            flush_plain(&mut tokens, &mut plain);
+            tokens.push(token);
+            index = stop;
+            continue;
+        }
+        plain.push(character);
+        index += 1;
+    }
+    flush_plain(&mut tokens, &mut plain);
+    (tokens, in_block)
+}
+
+/// Returns the end of a string or char literal starting at `index`.
+fn quoted_stop(chars: &[char], index: usize, syntax: &Syntax) -> Option<usize> {
+    let character = chars[index];
+    if character == '"' || (syntax.single_quotes && character == '\'') {
+        return Some(scan_string(chars, index, character));
+    }
+    if syntax.char_literals && character == '\'' && is_char_literal(chars, index) {
+        return Some(scan_string(chars, index, '\''));
+    }
+    None
+}
+
+/// Scans an identifier, classifying keywords, macros, and type names.
+fn scan_identifier(chars: &[char], index: usize, syntax: &Syntax) -> (Token, usize) {
+    let mut stop = index;
+    while stop < chars.len() && (chars[stop].is_alphanumeric() || chars[stop] == '_') {
+        stop += 1;
+    }
+    let mut word: String = chars[index..stop].iter().collect();
+    let mut kind = if syntax.keywords.contains(&word.as_str()) {
+        TokenKind::Keyword
+    } else if word.chars().next().is_some_and(char::is_uppercase) {
+        TokenKind::Type
+    } else {
+        TokenKind::Plain
+    };
+    if syntax.macros && chars.get(stop) == Some(&'!') {
+        word.push('!');
+        kind = TokenKind::Keyword;
+        stop += 1;
+    }
+    (Token { text: word, kind }, stop)
+}
+
+/// Pushes the accumulated plain text as a token when non-empty.
+fn flush_plain(tokens: &mut Vec<Token>, plain: &mut String) {
+    if !plain.is_empty() {
+        tokens.push(Token {
+            text: std::mem::take(plain),
+            kind: TokenKind::Plain,
+        });
+    }
+}
+
+/// Scans a quoted string with escapes, stopping at the closing quote or
+/// the end of the line.
+fn scan_string(chars: &[char], start: usize, quote: char) -> usize {
+    let mut index = start + 1;
+    while index < chars.len() {
+        if chars[index] == '\\' {
+            index += 2;
+            continue;
+        }
+        if chars[index] == quote {
+            return index + 1;
+        }
+        index += 1;
+    }
+    chars.len()
+}
+
+/// Returns whether a single quote at `start` opens a short char literal
+/// rather than a lifetime.
+fn is_char_literal(chars: &[char], start: usize) -> bool {
+    if chars.get(start + 2) == Some(&'\'') {
+        return true;
+    }
+    chars.get(start + 1) == Some(&'\\')
+        && (start + 2..chars.len().min(start + 6)).any(|index| chars[index] == '\'')
+}
+
+/// Returns whether `marker` starts at `index`.
+fn starts_with(chars: &[char], index: usize, marker: &str) -> bool {
+    chars[index..]
+        .iter()
+        .zip(marker.chars())
+        .all(|(a, b)| *a == b)
+        && chars.len() - index >= marker.chars().count()
+}
+
+/// Finds the next occurrence of `marker` at or after `from`.
+fn find_marker(chars: &[char], from: usize, marker: &str) -> Option<usize> {
+    (from..chars.len()).find(|&index| starts_with(chars, index, marker))
+}
+
+/// Hashes the painted identity of a line: content, language, and position.
+fn line_key(line: &str, language: CodeLanguage, index: usize) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    line.hash(&mut hasher);
+    language.hash(&mut hasher);
+    index.hash(&mut hasher);
+    hasher.finish()
+}
+
+#[allow(clippy::cast_precision_loss)]
+fn index_offset(index: usize) -> f32 {
+    index as f32 * ROW_HEIGHT
+}
+
+/// Keeps a scroll offset finite and non-negative; the dynamic upper bound is
+/// applied at layout once the content and viewport are measured.
+fn normalize_offset(offset: f32) -> f32 {
+    if offset.is_finite() {
+        offset.max(0.0)
+    } else {
+        0.0
+    }
+}
+
+fn size(width: f32, height: f32) -> Size {
+    Size::new(width.max(0.0), height.max(0.0)).expect("code view sizes are non-negative and finite")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use drawen_core::{
+        Clipboard, KeyCode, Modifiers, PointerButtons, PointerEvent, WheelDelta, WheelEvent,
+    };
+    use drawen_render::{DisplayCommand, DisplayList};
+    use drawen_ui::UiRuntime;
+
+    use super::*;
+
+    #[derive(Clone, Default)]
+    struct SharedClipboard(Rc<RefCell<String>>);
+
+    impl Clipboard for SharedClipboard {
+        fn read_text(&mut self) -> Option<String> {
+            let text = self.0.borrow();
+            (!text.is_empty()).then(|| text.clone())
+        }
+
+        fn write_text(&mut self, text: &str) {
+            text.clone_into(&mut self.0.borrow_mut());
+        }
+    }
+
+    fn viewport(width: f32, height: f32) -> Constraints {
+        Constraints::tight(size(width, height)).expect("valid viewport constraints")
+    }
+
+    fn key_event(key: NamedKey) -> InputEvent {
+        InputEvent::KeyDown(drawen_core::KeyEvent {
+            key: Key::Named(key),
+            code: KeyCode::Unidentified,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        })
+    }
+
+    fn painted(view: CodeView, width: f32, height: f32) -> (UiRuntime, DisplayList) {
+        let mut runtime = UiRuntime::new(view);
+        runtime
+            .layout(viewport(width, height))
+            .expect("code view layout succeeds");
+        let mut list = DisplayList::new();
+        runtime
+            .paint(&mut PaintContext::new(&mut list))
+            .expect("code view paint succeeds");
+        (runtime, list)
+    }
+
+    fn painted_texts(list: &DisplayList) -> Vec<String> {
+        list.commands()
+            .iter()
+            .filter_map(|command| match command {
+                DisplayCommand::DrawText { layout, .. } => Some(layout.text().to_string()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn colored_texts(list: &DisplayList) -> Vec<(String, drawen_core::Color)> {
+        list.commands()
+            .iter()
+            .filter_map(|command| match command {
+                DisplayCommand::DrawText { layout, .. } => {
+                    Some((layout.text().to_string(), layout.color()))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn kinds(tokens: &[Token]) -> Vec<TokenKind> {
+        tokens.iter().map(|token| token.kind).collect()
+    }
+
+    fn numbered_lines(count: usize) -> String {
+        use std::fmt::Write;
+        let mut source = String::new();
+        for index in 0..count {
+            let _ = writeln!(source, "let value_{index} = {index};");
+        }
+        source
+    }
+
+    #[test]
+    fn rust_tokens_cover_keywords_strings_numbers_comments_and_types() {
+        let tokens = tokenize(
+            "let x: Vec<u8> = Vec::new(); // note\nprintln!(\"hi {}\", 42);",
+            CodeLanguage::Rust,
+        );
+        let first = &tokens[0];
+        assert!(
+            first
+                .iter()
+                .any(|t| t.text == "let" && t.kind == TokenKind::Keyword)
+        );
+        assert!(
+            first
+                .iter()
+                .any(|t| t.text == "Vec" && t.kind == TokenKind::Type)
+        );
+        assert!(
+            first
+                .iter()
+                .any(|t| t.text == "// note" && t.kind == TokenKind::Comment)
+        );
+        let second = &tokens[1];
+        assert!(
+            second
+                .iter()
+                .any(|t| t.text == "println!" && t.kind == TokenKind::Keyword)
+        );
+        assert!(
+            second
+                .iter()
+                .any(|t| t.text == "\"hi {}\"" && t.kind == TokenKind::String)
+        );
+        assert!(
+            second
+                .iter()
+                .any(|t| t.text == "42" && t.kind == TokenKind::Number)
+        );
+    }
+
+    #[test]
+    fn block_comments_carry_across_lines() {
+        let tokens = tokenize("/* open\nstill comment\n*/ let x = 1;", CodeLanguage::Rust);
+        assert_eq!(kinds(&tokens[0]), vec![TokenKind::Comment]);
+        assert_eq!(kinds(&tokens[1]), vec![TokenKind::Comment]);
+        assert_eq!(tokens[2][0].kind, TokenKind::Comment);
+        assert_eq!(tokens[2][0].text, "*/");
+        assert!(
+            tokens[2]
+                .iter()
+                .any(|t| t.text == "let" && t.kind == TokenKind::Keyword)
+        );
+    }
+
+    #[test]
+    fn python_comments_and_keywords_highlight() {
+        let tokens = tokenize("def f(x):\n    return True  # yes", CodeLanguage::Python);
+        assert!(
+            tokens[0]
+                .iter()
+                .any(|t| t.text == "def" && t.kind == TokenKind::Keyword)
+        );
+        assert!(
+            tokens[1]
+                .iter()
+                .any(|t| t.text == "True" && t.kind == TokenKind::Keyword)
+        );
+        assert!(
+            tokens[1]
+                .iter()
+                .any(|t| t.text == "# yes" && t.kind == TokenKind::Comment)
+        );
+    }
+
+    #[test]
+    fn json_literals_and_strings_highlight() {
+        let tokens = tokenize("{\"a\": true, \"b\": 1.5}", CodeLanguage::Json);
+        let line = &tokens[0];
+        assert!(
+            line.iter()
+                .any(|t| t.text == "\"a\"" && t.kind == TokenKind::String)
+        );
+        assert!(
+            line.iter()
+                .any(|t| t.text == "true" && t.kind == TokenKind::Keyword)
+        );
+        assert!(
+            line.iter()
+                .any(|t| t.text == "1.5" && t.kind == TokenKind::Number)
+        );
+    }
+
+    #[test]
+    fn rust_char_literals_are_strings_but_lifetimes_are_not() {
+        let tokens = tokenize("let c = 'x'; fn f<'a>(x: &'a str) {}", CodeLanguage::Rust);
+        let line = &tokens[0];
+        assert!(
+            line.iter()
+                .any(|t| t.text == "'x'" && t.kind == TokenKind::String)
+        );
+        assert!(
+            !line
+                .iter()
+                .any(|t| t.kind == TokenKind::String && t.text.contains("'a"))
+        );
+    }
+
+    #[test]
+    fn plain_language_keeps_everything_plain() {
+        let tokens = tokenize("let x = 1; // note", CodeLanguage::Plain);
+        assert!(
+            kinds(&tokens[0])
+                .iter()
+                .all(|&kind| kind == TokenKind::Plain)
+        );
+    }
+
+    #[test]
+    fn paints_line_numbers_and_token_fragments() {
+        let view = CodeView::new("fn main() {}\nlet x = 1;").with_language(CodeLanguage::Rust);
+        assert_eq!(view.line_count(), 2);
+        let (_, list) = painted(view, 560.0, 280.0);
+        let texts = painted_texts(&list);
+        assert!(texts.contains(&"1".to_string()));
+        assert!(texts.contains(&"2".to_string()));
+        assert!(texts.contains(&"fn".to_string()));
+        assert!(texts.contains(&"main".to_string()));
+    }
+
+    #[test]
+    fn language_property_retokenizes_and_recolors() {
+        let view = CodeView::new("let x = 1;").with_language(CodeLanguage::Rust);
+        let language = view.language();
+        let state = Property::new(CodeLanguage::Rust);
+        let mut runtime = UiRuntime::new(view);
+        let _binding = runtime.bind_layout(&language, &state);
+        runtime
+            .layout(viewport(560.0, 280.0))
+            .expect("code view layout succeeds");
+        let mut list = DisplayList::new();
+        runtime
+            .paint(&mut PaintContext::new(&mut list))
+            .expect("code view paint succeeds");
+        let rust_color = colored_texts(&list)
+            .into_iter()
+            .find(|(text, _)| text == "let")
+            .expect("let is painted")
+            .1;
+        state.set(CodeLanguage::Plain);
+        runtime.invalidate_layout();
+        runtime
+            .layout(viewport(560.0, 280.0))
+            .expect("code view relayout succeeds");
+        let mut list = DisplayList::new();
+        runtime
+            .paint(&mut PaintContext::new(&mut list))
+            .expect("code view repaint succeeds");
+        let plain_color = colored_texts(&list)
+            .into_iter()
+            .find(|(text, _)| text.contains("let"))
+            .expect("the line is painted")
+            .1;
+        assert_ne!(rust_color, plain_color);
+    }
+
+    #[test]
+    fn handle_replacement_prunes_the_selection() {
+        let mut view = CodeView::new("a\nb\nc");
+        view.set_selection(Some(2));
+        let handle = view.handle();
+        let selection = view.selection();
+        let (mut runtime, _) = painted(view, 560.0, 280.0);
+        handle.set_source("only one line");
+        runtime.invalidate_layout();
+        runtime
+            .layout(viewport(560.0, 280.0))
+            .expect("code view relayout succeeds");
+        assert_eq!(selection.get(), None);
+        let mut list = DisplayList::new();
+        runtime
+            .paint(&mut PaintContext::new(&mut list))
+            .expect("code view repaint succeeds");
+        assert!(painted_texts(&list).contains(&"only one line".to_string()));
+    }
+
+    #[test]
+    fn clicking_a_line_selects_it_and_emits() {
+        let view = CodeView::new("a\nb\nc");
+        let selection = view.selection();
+        let observed = Rc::new(RefCell::new(Vec::new()));
+        let _subscription = view.selection_changed().subscribe({
+            let observed = Rc::clone(&observed);
+            move |line| observed.borrow_mut().push(*line)
+        });
+        let (mut runtime, _) = painted(view, 560.0, 280.0);
+        let down = InputEvent::PointerDown(PointerEvent {
+            pointer_id: drawen_core::PointerId(1),
+            position: Point::new(200.0, ROW_HEIGHT * 1.5),
+            button: Some(PointerButton::Primary),
+            buttons: PointerButtons::PRIMARY,
+            modifiers: Modifiers::NONE,
+        });
+        assert_eq!(runtime.dispatch_event(&down), EventStatus::Handled);
+        assert_eq!(selection.get(), Some(1));
+        assert_eq!(*observed.borrow(), vec![Some(1)]);
+    }
+
+    #[test]
+    fn keyboard_selects_and_ctrl_c_copies_the_line() {
+        let view = CodeView::new("first\nsecond\nthird");
+        let selection = view.selection();
+        let mut runtime = UiRuntime::new(view);
+        let mut clipboard = SharedClipboard::default();
+        runtime.set_clipboard(clipboard.clone());
+        runtime
+            .layout(viewport(560.0, 280.0))
+            .expect("code view layout succeeds");
+        runtime
+            .focus_widget(runtime.root())
+            .expect("code view accepts focus");
+        runtime.dispatch_event(&key_event(NamedKey::ArrowDown));
+        assert_eq!(selection.get(), Some(1));
+        let copy = InputEvent::KeyDown(drawen_core::KeyEvent {
+            key: Key::Character("c".into()),
+            code: KeyCode::Unidentified,
+            repeat: false,
+            modifiers: Modifiers::CONTROL,
+        });
+        assert_eq!(runtime.dispatch_event(&copy), EventStatus::Handled);
+        assert_eq!(clipboard.read_text().as_deref(), Some("second"));
+    }
+
+    #[test]
+    fn wheel_scrolls_and_clamps_at_the_ends() {
+        let view = CodeView::new(numbered_lines(100));
+        let offset = view.offset();
+        let (mut runtime, _) = painted(view, 560.0, 100.0);
+        let down = InputEvent::Wheel(WheelEvent {
+            position: Point::new(200.0, 50.0),
+            delta: WheelDelta::Pixels(Point::new(0.0, -100_000.0)),
+            modifiers: Modifiers::NONE,
+        });
+        assert_eq!(runtime.dispatch_event(&down), EventStatus::Handled);
+        let max = 100.0 * ROW_HEIGHT - 100.0;
+        assert!((offset.get() - max).abs() < f32::EPSILON);
+        runtime
+            .layout(viewport(560.0, 100.0))
+            .expect("code view relayout succeeds");
+        let up = InputEvent::Wheel(WheelEvent {
+            position: Point::new(200.0, 50.0),
+            delta: WheelDelta::Pixels(Point::new(0.0, 100_000.0)),
+            modifiers: Modifiers::NONE,
+        });
+        runtime.dispatch_event(&up);
+        assert_eq!(offset.get(), 0.0);
+    }
+
+    #[test]
+    fn virtualization_shapes_only_the_visible_window() {
+        let view = CodeView::new(numbered_lines(1000)).with_language(CodeLanguage::Rust);
+        let (_, list) = painted(view, 560.0, 100.0);
+        let texts = painted_texts(&list);
+        assert!(texts.len() <= 60, "only the visible window is shaped");
+        assert!(!texts.iter().any(|text| text.contains("value_999")));
+    }
+
+    #[test]
+    fn long_lines_clip_without_wrapping() {
+        let long = "x".repeat(5000);
+        let view = CodeView::new(long);
+        let (_, list) = painted(view, 200.0, 100.0);
+        // One number plus one token fragment; the row stays single-height.
+        assert_eq!(painted_texts(&list).len(), 2);
+    }
+
+    #[test]
+    fn accessibility_reports_the_selected_line() {
+        let mut view = CodeView::new("a\nb").with_label("Source");
+        view.set_selection(Some(1));
+        let accessibility = view.accessibility();
+        assert_eq!(accessibility.label.as_deref(), Some("Source"));
+        assert_eq!(accessibility.value.as_deref(), Some("b"));
+    }
+}

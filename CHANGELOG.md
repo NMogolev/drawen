@@ -274,6 +274,19 @@ in the headings because the version itself must stay valid semver; see
   user-only `link_activated()` on click — the application owns navigation.
   The wheel scrolls a bindable `offset()`, PageUp/PageDown/Home/End navigate,
   and Ctrl/Cmd+C copies the raw source; there is no text selection.
+- Added `CodeView`: a read-only code viewer with syntax highlighting and
+  line numbers. A modest line-based tokenizer covers `CodeLanguage` presets
+  (Rust with char literals and macros, Python, JavaScript, JSON, TOML, and
+  plain): keywords, strings, numbers, comments (block comments carry across
+  lines), and capitalized type names; multi-line strings are not tracked.
+  The language is a bindable property read at layout. Rows are fixed-height
+  and virtualized like `VirtualTable` with a bounded key-reuse cache, a
+  right-aligned muted gutter sized to the digit count, and a monospace
+  family request with fallback; long lines clip horizontally. Source
+  replaces through a cloneable `CodeViewHandle`, pruning vanished selections;
+  the selection emits user-only `selection_changed()`, Ctrl/Cmd+C copies the
+  selected line, and Up/Down/Home/End/PageUp/PageDown plus a bindable
+  `offset()` navigate the body.
 - Everything is re-exported through the facade (`SortDirection`, `TableSort`
   included). Recipes 21–26 in `docs/RECIPES.md` and new facts plus a table Q&A
   in `docs/AI_GUIDE.md` document the patterns.
