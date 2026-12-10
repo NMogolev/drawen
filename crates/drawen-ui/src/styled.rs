@@ -92,6 +92,14 @@ where
         self.inner.layout(context, constraints)
     }
 
+    fn as_any(&self) -> &dyn std::any::Any {
+        self.inner.as_any()
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self.inner.as_any_mut()
+    }
+
     fn style_target(&self) -> StyleTarget {
         let mut target = self.inner.style_target();
         if let Some(id) = &self.id {
@@ -210,6 +218,14 @@ mod tests {
     }
 
     impl Widget for HookWidget {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+
         fn layout(
             &mut self,
             _context: &mut LayoutContext<'_>,

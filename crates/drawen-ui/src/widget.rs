@@ -1,4 +1,4 @@
-use std::{rc::Rc, time::Duration};
+use std::{any::Any, rc::Rc, time::Duration};
 
 use drawen_core::{Constraints, InputEvent, Rect};
 use drawen_render::PaintContext;
@@ -53,6 +53,21 @@ pub trait Widget {
     /// Lays out this widget and positions its direct runtime-owned children.
     fn layout(&mut self, context: &mut LayoutContext<'_>, constraints: Constraints)
     -> LayoutResult;
+
+    /// Returns this widget as [`Any`] for runtime downcasting.
+    ///
+    /// Implementations return `self`. The runtime exposes the typed form as
+    /// [`crate::UiRuntime::widget_as`] and [`crate::UiRuntime::widget_mut_as`];
+    /// wrapper widgets forward to the inner widget so a downcast reaches the
+    /// widget an application actually configured.
+    fn as_any(&self) -> &dyn Any;
+
+    /// Returns this widget as mutable [`Any`] for runtime downcasting.
+    ///
+    /// Implementations return `self`; wrapper widgets forward to the inner
+    /// widget. Prefer [`crate::UiRuntime::widget_mut_as`], which also
+    /// invalidates the retained layout.
+    fn as_any_mut(&mut self) -> &mut dyn Any;
 
     /// Returns the style metadata used to resolve this node's DSS cascade.
     ///
@@ -279,6 +294,14 @@ where
         constraints: Constraints,
     ) -> LayoutResult {
         (**self).layout(context, constraints)
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        (**self).as_any()
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        (**self).as_any_mut()
     }
 
     fn style_target(&self) -> StyleTarget {

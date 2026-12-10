@@ -1429,6 +1429,14 @@ impl WindowApplication for EmberStyleShowcase {
 struct ShowcaseShell;
 
 impl Widget for ShowcaseShell {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+
     fn layout(
         &mut self,
         context: &mut LayoutContext<'_>,
@@ -1489,6 +1497,14 @@ impl Widget for ShowcaseShell {
 struct Page;
 
 impl Widget for Page {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+
     fn layout(
         &mut self,
         context: &mut LayoutContext<'_>,
@@ -1539,6 +1555,14 @@ impl VStack {
 }
 
 impl Widget for VStack {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+
     fn layout(
         &mut self,
         context: &mut LayoutContext<'_>,
@@ -1604,6 +1628,14 @@ impl HStack {
 }
 
 impl Widget for HStack {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+
     fn layout(
         &mut self,
         context: &mut LayoutContext<'_>,
@@ -1674,6 +1706,14 @@ impl SurfaceCard {
 }
 
 impl Widget for SurfaceCard {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+
     fn layout(
         &mut self,
         context: &mut LayoutContext<'_>,
@@ -1730,6 +1770,14 @@ impl FixedHeight {
 }
 
 impl Widget for FixedHeight {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+
     fn layout(
         &mut self,
         context: &mut LayoutContext<'_>,
@@ -1770,6 +1818,14 @@ impl MaxWidth {
 }
 
 impl Widget for MaxWidth {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+
     fn layout(
         &mut self,
         context: &mut LayoutContext<'_>,
@@ -1841,6 +1897,14 @@ impl Label {
 }
 
 impl Widget for Label {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+
     fn layout(
         &mut self,
         context: &mut LayoutContext<'_>,
@@ -1886,6 +1950,14 @@ impl LiveText {
 }
 
 impl Widget for LiveText {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+
     fn layout(
         &mut self,
         context: &mut LayoutContext<'_>,
@@ -1951,6 +2023,14 @@ impl Chips {
 }
 
 impl Widget for Chips {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+
     fn layout(
         &mut self,
         context: &mut LayoutContext<'_>,
@@ -2033,6 +2113,14 @@ impl StatCard {
 }
 
 impl Widget for StatCard {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+
     fn layout(
         &mut self,
         context: &mut LayoutContext<'_>,
@@ -2092,6 +2180,14 @@ impl Widget for StatCard {
 struct PalettePreview;
 
 impl Widget for PalettePreview {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+
     fn layout(&mut self, _: &mut LayoutContext<'_>, constraints: Constraints) -> LayoutResult {
         let max = constraints.max();
         let width = if max.width().is_finite() {
@@ -2264,6 +2360,14 @@ impl FormRow {
 }
 
 impl Widget for FormRow {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+
     fn layout(
         &mut self,
         context: &mut LayoutContext<'_>,
@@ -3822,6 +3926,14 @@ fn append_workspace_page(runtime: &mut UiRuntime, tabs: drawen::WidgetId) {
 struct WorkspacePage;
 
 impl Widget for WorkspacePage {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+
     fn layout(
         &mut self,
         context: &mut LayoutContext<'_>,
@@ -4567,6 +4679,14 @@ impl PanelCard {
 }
 
 impl Widget for PanelCard {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+
     fn layout(
         &mut self,
         context: &mut LayoutContext<'_>,
@@ -4640,6 +4760,14 @@ struct ListRow {
 }
 
 impl Widget for ListRow {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+
     fn layout(&mut self, _: &mut LayoutContext<'_>, constraints: Constraints) -> LayoutResult {
         LayoutResult::new(available_size(constraints))
     }
@@ -4702,6 +4830,14 @@ impl StatusBar {
 }
 
 impl Widget for StatusBar {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+
     fn layout(&mut self, _: &mut LayoutContext<'_>, constraints: Constraints) -> LayoutResult {
         let max = constraints.max();
         LayoutResult::new(constraints.constrain(valid_size(

@@ -57,6 +57,10 @@ widget follows it, and new widgets must too.
   appearance, `properties.layout(&prop)` when the widget reads or reconciles
   it during layout. The runtime calls the hook once when the widget enters
   the tree; wrapper widgets forward it to the inner widget.
+- **New widgets support downcasting.** Implement `Widget::as_any` and
+  `as_any_mut` returning `self`; wrapper widgets forward them to the inner
+  widget. This is what lets `UiRuntime::widget_as::<T>` and `widget_mut_as::<T>`
+  reach a concrete widget through its `WidgetId`.
 
 Who invalidates, and when:
 
@@ -79,7 +83,11 @@ Who invalidates, and when:
   it, bind it into a widget property, or invalidate explicitly
   (`invalidate_paint` / `invalidate_layout`).
 - `UiRuntime::widget_mut` invalidates layout, so a setter called through it
-  repaints even when the property is unwatched.
+  repaints even when the property is unwatched. Prefer the typed forms:
+  `widget_as::<Button>(id)` reads without invalidating, and
+  `widget_mut_as::<Button>(id)` invalidates layout and hands back the concrete
+  widget (`None` for a stale handle or a type mismatch). `Styled` and `Box<W>`
+  forward the downcast to the inner widget.
 - User input invalidates through `EventContext` requests inside
   `handle_event`; widgets never call the runtime directly.
 - Equal writes are silent everywhere, so opposite bindings converge instead

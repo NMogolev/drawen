@@ -21,6 +21,14 @@ impl SizedBox {
 }
 
 impl Widget for SizedBox {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+
     fn style_target(&self) -> StyleTarget {
         StyleTarget::new("sized-box")
     }

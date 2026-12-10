@@ -859,7 +859,15 @@ impl<D: VirtualDataSource> VirtualList<D> {
     }
 }
 
-impl<D: VirtualDataSource> Widget for VirtualList<D> {
+impl<D: VirtualDataSource + 'static> Widget for VirtualList<D> {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+
     fn register_properties(&self, properties: &PropertyRegistration<'_>) {
         properties.layout(&self.offset);
     }
@@ -2068,7 +2076,15 @@ impl<D: VirtualTableSource> VirtualTable<D> {
     }
 }
 
-impl<D: VirtualTableSource> Widget for VirtualTable<D> {
+impl<D: VirtualTableSource + 'static> Widget for VirtualTable<D> {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+
     fn register_properties(&self, properties: &PropertyRegistration<'_>) {
         properties.layout(&self.offset);
         properties.layout(&self.h_offset);

@@ -1610,6 +1610,35 @@ impl UiRuntime {
         self.node_mut(node)?.widget.as_deref_mut()
     }
 
+    /// Returns a live node's widget downcast to `T`, without invalidating.
+    ///
+    /// Returns `None` when the handle is stale or the widget is not a `T`.
+    /// Wrappers such as [`crate::Styled`] forward the downcast to the inner
+    /// widget, so `widget_as::<Button>` also finds a `Styled<Button>`.
+    pub fn widget_as<T: Widget + 'static>(&self, node: WidgetId) -> Option<&T> {
+        self.node(node)?
+            .widget
+            .as_deref()?
+            .as_any()
+            .downcast_ref::<T>()
+    }
+
+    /// Returns mutable access to a live node's widget downcast to `T`.
+    ///
+    /// Like [`Self::widget_mut`], this invalidates the retained layout even
+    /// when the handle is stale or the downcast fails, so a setter called
+    /// through it always repaints. Returns `None` when the handle is stale or
+    /// the widget is not a `T`; wrappers forward the downcast to the inner
+    /// widget.
+    pub fn widget_mut_as<T: Widget + 'static>(&mut self, node: WidgetId) -> Option<&mut T> {
+        self.invalidate_layout();
+        self.node_mut(node)?
+            .widget
+            .as_deref_mut()?
+            .as_any_mut()
+            .downcast_mut::<T>()
+    }
+
     /// Returns mutable access to the root widget and invalidates the retained layout.
     ///
     /// # Panics
@@ -3667,6 +3696,14 @@ mod tests {
     struct TypedRecorder;
 
     impl Widget for TypedRecorder {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+
         fn layout(&mut self, _: &mut LayoutContext<'_>, constraints: Constraints) -> LayoutResult {
             LayoutResult::new(constraints.constrain(Size::ZERO))
         }
@@ -3732,6 +3769,14 @@ mod tests {
     }
 
     impl Widget for EnvironmentRecorder {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+
         fn layout(
             &mut self,
             context: &mut LayoutContext<'_>,
@@ -3756,6 +3801,14 @@ mod tests {
     }
 
     impl Widget for RepeatedlyPanickingWidget {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+
         fn layout(&mut self, _: &mut LayoutContext<'_>, _: Constraints) -> LayoutResult {
             self.panic_count.set(self.panic_count.get() + 1);
             panic!("repeated application failure")
@@ -3763,6 +3816,14 @@ mod tests {
     }
 
     impl Widget for PaintRecorder {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+
         fn layout(&mut self, _: &mut LayoutContext<'_>, constraints: Constraints) -> LayoutResult {
             LayoutResult::new(constraints.constrain(Size::ZERO))
         }
@@ -3773,6 +3834,14 @@ mod tests {
     }
 
     impl Widget for PropertyView {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+
         fn layout(&mut self, _: &mut LayoutContext<'_>, constraints: Constraints) -> LayoutResult {
             LayoutResult::new(constraints.constrain(Size::ZERO))
         }
@@ -3784,6 +3853,14 @@ mod tests {
     }
 
     impl Widget for SizedByProperty {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+
         fn layout(&mut self, _: &mut LayoutContext<'_>, constraints: Constraints) -> LayoutResult {
             let width = f32::from(u16::try_from(self.width.get()).expect("test width fits"));
             LayoutResult::new(
@@ -3800,6 +3877,14 @@ mod tests {
     }
 
     impl Widget for RegisteredProperties {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+
         fn layout(&mut self, _: &mut LayoutContext<'_>, constraints: Constraints) -> LayoutResult {
             self.layouts.set(self.layouts.get() + 1);
             let width = f32::from(u16::try_from(self.width.get()).expect("test width fits"));
@@ -3820,6 +3905,14 @@ mod tests {
     }
 
     impl Widget for CountingPaintRecorder {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+
         fn layout(&mut self, _: &mut LayoutContext<'_>, constraints: Constraints) -> LayoutResult {
             LayoutResult::new(constraints.constrain(Size::ZERO))
         }
@@ -3831,6 +3924,14 @@ mod tests {
     }
 
     impl Widget for TransitionRecorder {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+
         fn layout(&mut self, _: &mut LayoutContext<'_>, constraints: Constraints) -> LayoutResult {
             LayoutResult::new(constraints.constrain(Size::ZERO))
         }
@@ -3864,6 +3965,14 @@ mod tests {
     }
 
     impl Widget for TimelineRecorder {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+
         fn layout(&mut self, _: &mut LayoutContext<'_>, constraints: Constraints) -> LayoutResult {
             LayoutResult::new(constraints.constrain(Size::ZERO))
         }
@@ -3886,6 +3995,14 @@ mod tests {
     }
 
     impl Widget for Recorder {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+
         fn layout(
             &mut self,
             context: &mut LayoutContext<'_>,
@@ -4320,6 +4437,14 @@ mod tests {
         struct CaretReporter;
 
         impl Widget for OffsetHost {
+            fn as_any(&self) -> &dyn std::any::Any {
+                self
+            }
+
+            fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+                self
+            }
+
             fn layout(
                 &mut self,
                 context: &mut LayoutContext<'_>,
@@ -4336,6 +4461,14 @@ mod tests {
         }
 
         impl Widget for CaretReporter {
+            fn as_any(&self) -> &dyn std::any::Any {
+                self
+            }
+
+            fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+                self
+            }
+
             fn layout(
                 &mut self,
                 _: &mut LayoutContext<'_>,
@@ -4379,6 +4512,14 @@ mod tests {
     }
 
     impl Widget for Surface {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+
         fn layout(
             &mut self,
             context: &mut LayoutContext<'_>,
@@ -4430,6 +4571,14 @@ mod tests {
     struct Action;
 
     impl Widget for Action {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+
         fn layout(&mut self, _: &mut LayoutContext<'_>, constraints: Constraints) -> LayoutResult {
             LayoutResult::new(constraints.constrain(size(40.0, 10.0)))
         }
@@ -4521,12 +4670,21 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn a_removed_opener_falls_back_to_the_root_for_focus() {
         use std::cell::Cell;
 
         struct Host;
 
         impl Widget for Host {
+            fn as_any(&self) -> &dyn std::any::Any {
+                self
+            }
+
+            fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+                self
+            }
+
             fn layout(
                 &mut self,
                 context: &mut LayoutContext<'_>,
@@ -4552,6 +4710,14 @@ mod tests {
         struct Focusable;
 
         impl Widget for Focusable {
+            fn as_any(&self) -> &dyn std::any::Any {
+                self
+            }
+
+            fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+                self
+            }
+
             fn layout(
                 &mut self,
                 _: &mut LayoutContext<'_>,
@@ -4570,6 +4736,14 @@ mod tests {
         }
 
         impl Widget for OverlayHost {
+            fn as_any(&self) -> &dyn std::any::Any {
+                self
+            }
+
+            fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+                self
+            }
+
             fn layout(
                 &mut self,
                 context: &mut LayoutContext<'_>,
@@ -4640,6 +4814,14 @@ mod tests {
         struct TallHost;
 
         impl Widget for TallHost {
+            fn as_any(&self) -> &dyn std::any::Any {
+                self
+            }
+
+            fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+                self
+            }
+
             fn layout(
                 &mut self,
                 context: &mut LayoutContext<'_>,
@@ -4668,6 +4850,14 @@ mod tests {
         struct TallContent;
 
         impl Widget for TallContent {
+            fn as_any(&self) -> &dyn std::any::Any {
+                self
+            }
+
+            fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+                self
+            }
+
             fn layout(
                 &mut self,
                 _: &mut LayoutContext<'_>,
@@ -4834,6 +5024,14 @@ mod tests {
             offset: Rc<Cell<Point>>,
         }
         impl Widget for OffsetHost {
+            fn as_any(&self) -> &dyn std::any::Any {
+                self
+            }
+
+            fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+                self
+            }
+
             fn layout(
                 &mut self,
                 context: &mut LayoutContext<'_>,
@@ -5089,6 +5287,14 @@ mod tests {
     }
 
     impl Widget for SizedPaintCounter {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+
         fn layout(&mut self, _: &mut LayoutContext<'_>, constraints: Constraints) -> LayoutResult {
             LayoutResult::new(constraints.constrain(self.size))
         }
@@ -5217,6 +5423,14 @@ mod tests {
     struct PanelHost;
 
     impl Widget for PanelHost {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+
         fn layout(
             &mut self,
             context: &mut LayoutContext<'_>,
@@ -5238,6 +5452,14 @@ mod tests {
     }
 
     impl Widget for AnimationProbe {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+
         fn layout(&mut self, _: &mut LayoutContext<'_>, constraints: Constraints) -> LayoutResult {
             LayoutResult::new(constraints.constrain(size(20.0, 20.0)))
         }
@@ -5516,6 +5738,14 @@ mod tests {
     }
 
     impl Widget for DeferredProbe {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+
         fn layout(&mut self, _: &mut LayoutContext<'_>, constraints: Constraints) -> LayoutResult {
             LayoutResult::new(constraints.constrain(Size::ZERO))
         }
@@ -5836,6 +6066,62 @@ mod tests {
     }
 
     #[test]
+    fn widget_as_downcasts_a_live_node() {
+        let (runtime, _tone, _width, _painted, _layouts, id) = registered_view();
+        let view = runtime
+            .widget_as::<RegisteredProperties>(id)
+            .expect("view is live");
+        assert_eq!(view.tone.get(), 1);
+        assert!(runtime.widget_as::<Row>(id).is_none(), "wrong type");
+        let stale = WidgetId::new(999, 0);
+        assert!(runtime.widget_as::<RegisteredProperties>(stale).is_none());
+    }
+
+    #[test]
+    fn widget_mut_as_downcasts_through_styled_and_invalidates_layout() {
+        let mut runtime = UiRuntime::new(Row::new());
+        let id = runtime
+            .append_child(
+                runtime.root(),
+                crate::Styled::new(RegisteredProperties {
+                    tone: Property::new(1_u32),
+                    width: Property::new(10_u32),
+                    painted: Rc::new(Cell::new(0)),
+                    layouts: Rc::new(Cell::new(0)),
+                }),
+            )
+            .expect("root exists");
+        runtime
+            .layout(Constraints::UNBOUNDED)
+            .expect("layout succeeds");
+        assert!(
+            (runtime.bounds(id).expect("view is laid out").size.width() - 10.0).abs()
+                < f32::EPSILON
+        );
+        assert!(runtime.take_redraw_request());
+
+        let view = runtime
+            .widget_mut_as::<RegisteredProperties>(id)
+            .expect("Styled forwards the downcast");
+        view.width.set(48);
+
+        runtime
+            .paint(&mut PaintContext::new(&mut DisplayList::new()))
+            .expect("mutated paint succeeds");
+        assert!(
+            (runtime.bounds(id).expect("view is laid out").size.width() - 48.0).abs()
+                < f32::EPSILON
+        );
+        assert!(runtime.widget_mut_as::<Row>(id).is_none(), "wrong type");
+        let stale = WidgetId::new(999, 0);
+        assert!(
+            runtime
+                .widget_mut_as::<RegisteredProperties>(stale)
+                .is_none()
+        );
+    }
+
+    #[test]
     fn bind_synchronizes_now_and_follows_source_changes() {
         let source = Property::new(7_u32);
         let target = Property::new(0_u32);
@@ -6052,6 +6338,14 @@ mod tests {
             live: Rc<Cell<bool>>,
         }
         impl Widget for SharedClock {
+            fn as_any(&self) -> &dyn std::any::Any {
+                self
+            }
+
+            fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+                self
+            }
+
             fn layout(
                 &mut self,
                 _: &mut LayoutContext<'_>,
@@ -6070,6 +6364,14 @@ mod tests {
             live: Rc<Cell<bool>>,
         }
         impl Widget for Starter {
+            fn as_any(&self) -> &dyn std::any::Any {
+                self
+            }
+
+            fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+                self
+            }
+
             fn layout(
                 &mut self,
                 context: &mut LayoutContext<'_>,
@@ -6147,6 +6449,14 @@ mod tests {
             ticks: Rc<Cell<u32>>,
         }
         impl Widget for Clock {
+            fn as_any(&self) -> &dyn std::any::Any {
+                self
+            }
+
+            fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+                self
+            }
+
             fn layout(
                 &mut self,
                 _: &mut LayoutContext<'_>,
@@ -6174,6 +6484,14 @@ mod tests {
             b: Rc<Cell<bool>>,
         }
         impl Widget for Starter {
+            fn as_any(&self) -> &dyn std::any::Any {
+                self
+            }
+
+            fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+                self
+            }
+
             fn layout(
                 &mut self,
                 context: &mut LayoutContext<'_>,
@@ -6346,6 +6664,14 @@ mod tests {
     }
 
     impl Widget for WakeLoop {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+
         fn layout(&mut self, _: &mut LayoutContext<'_>, constraints: Constraints) -> LayoutResult {
             LayoutResult::new(constraints.constrain(size(40.0, 40.0)))
         }
@@ -6397,6 +6723,14 @@ mod tests {
     }
 
     impl Widget for VisibilityLoop {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+
         fn layout(&mut self, _: &mut LayoutContext<'_>, constraints: Constraints) -> LayoutResult {
             LayoutResult::new(constraints.constrain(size(40.0, 40.0)))
         }
@@ -6420,6 +6754,14 @@ mod tests {
     }
 
     impl Widget for ClipHost {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+
         fn layout(
             &mut self,
             context: &mut LayoutContext<'_>,
@@ -6445,6 +6787,14 @@ mod tests {
     }
 
     impl Widget for CollapseHost {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+
         fn layout(
             &mut self,
             context: &mut LayoutContext<'_>,
@@ -6583,6 +6933,14 @@ mod tests {
     }
 
     impl Widget for ScrimHost {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+
         fn layout(
             &mut self,
             context: &mut LayoutContext<'_>,
@@ -6722,6 +7080,14 @@ mod tests {
     }
 
     impl Widget for Solid {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+
         fn layout(&mut self, _: &mut LayoutContext<'_>, constraints: Constraints) -> LayoutResult {
             LayoutResult::new(constraints.constrain(self.size))
         }
@@ -6747,6 +7113,14 @@ mod tests {
     struct FloatingProbe;
 
     impl Widget for FloatingProbe {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+
         fn layout(
             &mut self,
             context: &mut LayoutContext<'_>,
@@ -6865,6 +7239,14 @@ mod tests {
     struct FloatingStack;
 
     impl Widget for FloatingStack {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+
         fn layout(
             &mut self,
             context: &mut LayoutContext<'_>,
@@ -6886,6 +7268,14 @@ mod tests {
     struct FloatingBadge;
 
     impl Widget for FloatingBadge {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+
         fn layout(&mut self, _: &mut LayoutContext<'_>, _: Constraints) -> LayoutResult {
             LayoutResult::new(size(20.0, 20.0))
         }
@@ -6950,6 +7340,14 @@ mod tests {
     }
 
     impl Widget for ClipBox {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+
         fn layout(
             &mut self,
             context: &mut LayoutContext<'_>,
@@ -6975,6 +7373,14 @@ mod tests {
     struct FocusLeaf;
 
     impl Widget for FocusLeaf {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+
         fn layout(&mut self, _: &mut LayoutContext<'_>, _: Constraints) -> LayoutResult {
             LayoutResult::new(size(80.0, 80.0))
         }
@@ -7048,6 +7454,14 @@ mod tests {
     }
 
     impl Widget for ModalProbe {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+
         fn layout(
             &mut self,
             context: &mut LayoutContext<'_>,
@@ -7196,6 +7610,14 @@ mod tests {
     }
 
     impl Widget for TwoPopupsProbe {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+
         fn layout(
             &mut self,
             context: &mut LayoutContext<'_>,
@@ -7323,6 +7745,14 @@ mod tests {
     }
 
     impl Widget for StackingProbe {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+
         fn layout(
             &mut self,
             context: &mut LayoutContext<'_>,

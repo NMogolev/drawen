@@ -66,6 +66,14 @@ impl Spacer {
 }
 
 impl Widget for Spacer {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+
     fn layout(&mut self, _: &mut LayoutContext<'_>, constraints: Constraints) -> LayoutResult {
         let max = constraints.max();
         let width = self.width.unwrap_or_else(|| bounded(max.width()));

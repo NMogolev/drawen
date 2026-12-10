@@ -71,6 +71,14 @@ struct Readout {
 }
 
 impl Widget for Readout {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+
     fn layout(&mut self, _: &mut LayoutContext<'_>, constraints: Constraints) -> LayoutResult {
         LayoutResult::new(available_size(constraints))
     }
@@ -109,6 +117,14 @@ impl Widget for Readout {
 struct Dashboard;
 
 impl Widget for Dashboard {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+
     fn layout(
         &mut self,
         context: &mut LayoutContext<'_>,

@@ -207,6 +207,14 @@ impl WindowApplication for WorkspaceDemo {
 struct WorkspaceShell;
 
 impl Widget for WorkspaceShell {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+
     fn layout(
         &mut self,
         context: &mut LayoutContext<'_>,
@@ -262,6 +270,14 @@ struct Panel {
 }
 
 impl Widget for Panel {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+
     fn layout(
         &mut self,
         context: &mut LayoutContext<'_>,

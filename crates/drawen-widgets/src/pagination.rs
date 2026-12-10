@@ -276,6 +276,14 @@ impl Default for Pagination {
 }
 
 impl Widget for Pagination {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+
     fn register_properties(&self, properties: &PropertyRegistration<'_>) {
         properties.layout(&self.current);
     }

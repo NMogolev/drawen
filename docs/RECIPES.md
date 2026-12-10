@@ -869,8 +869,10 @@ Rules that keep bindings thin:
   automatically (see the next rule), so a direct `set` on them invalidates by
   itself; a direct `set` on application state nobody watches or binds is
   silent — watch or bind it, or invalidate explicitly. `widget_mut` already
-  invalidates layout for setters called through it. See the AI guide's
-  "State, intent, and builders" section.
+  invalidates layout for setters called through it, and the typed
+  `widget_mut_as::<Button>(id)` does the same while handing back the concrete
+  widget (`widget_as::<Button>(id)` reads without invalidating). See the AI
+  guide's "State, intent, and builders" section.
 - Mounted widget properties watch themselves: when a widget enters the tree
   (`append_child`, gem placement, overlay mount), the runtime calls
   `Widget::register_properties` and standard widgets declare every bindable

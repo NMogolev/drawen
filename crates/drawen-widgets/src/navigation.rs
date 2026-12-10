@@ -399,6 +399,14 @@ impl Default for Sidebar {
 }
 
 impl Widget for Sidebar {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+
     fn register_properties(&self, properties: &PropertyRegistration<'_>) {
         properties.paint(&self.selection.selected);
     }
@@ -708,6 +716,14 @@ impl Default for NavigationRail {
 }
 
 impl Widget for NavigationRail {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+
     fn register_properties(&self, properties: &PropertyRegistration<'_>) {
         properties.paint(&self.selection.selected);
     }
@@ -955,6 +971,14 @@ impl Default for NavigationSplitView {
 }
 
 impl Widget for NavigationSplitView {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+
     fn register_properties(&self, properties: &PropertyRegistration<'_>) {
         properties.layout(&self.sidebar_width);
     }

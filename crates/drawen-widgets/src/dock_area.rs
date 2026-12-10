@@ -137,6 +137,14 @@ impl DockArea {
 }
 
 impl Widget for DockArea {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+
     fn layout(
         &mut self,
         context: &mut LayoutContext<'_>,
@@ -612,6 +620,14 @@ mod tests {
     struct Fill(Color);
 
     impl Widget for Fill {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+
         fn layout(&mut self, _: &mut LayoutContext<'_>, constraints: Constraints) -> LayoutResult {
             LayoutResult::new(constraints.constrain(Size::ZERO))
         }
@@ -629,6 +645,14 @@ mod tests {
     struct EventFill(Rc<Cell<u32>>);
 
     impl Widget for EventFill {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+
         fn layout(&mut self, _: &mut LayoutContext<'_>, constraints: Constraints) -> LayoutResult {
             LayoutResult::new(constraints.constrain(Size::ZERO))
         }

@@ -6,6 +6,20 @@ in the headings because the version itself must stay valid semver; see
 
 ## Unreleased
 
+### Typed widget access
+
+- `Widget` now requires `as_any`/`as_any_mut` (implementations return `self`;
+  `Styled` and `Box<W>` forward to the inner widget), and the runtime exposes
+  typed accessors over a `WidgetId`: `UiRuntime::widget_as::<T>(id)` reads a
+  live node's concrete widget without invalidating, and
+  `UiRuntime::widget_mut_as::<T>(id)` invalidates the retained layout like
+  `widget_mut` and hands back `Option<&mut T>` — `None` for a stale handle or
+  a type mismatch. Applications no longer need their own side maps from ids
+  to concrete widgets to call `&mut` setters after mounting. Every widget in
+  the workspace implements the new methods; the generic virtual sources gain
+  the `'static` bound the downcast requires. The AI guide's new-widget
+  contract and recipe 13 document the typed forms.
+
 ### Self-watching widget properties
 
 - New `Widget::register_properties` hook: when a widget enters the tree —

@@ -40,9 +40,11 @@ Non-negotiables:
   alive. Mounted widget properties watch themselves: declare every public
   property in `Widget::register_properties` (`paint` vs `layout`), so a direct
   `set` on a mounted widget's property invalidates. Application state nobody
-  watches or binds is silent — watch, bind, or invalidate explicitly. No
-  dependency graph, no two-way magic. See the AI guide's "State, intent, and
-  builders" section.
+  watches or binds is silent — watch, bind, or invalidate explicitly. For
+  setters after mounting use `UiRuntime::widget_mut_as::<T>(id)` (typed,
+  invalidates layout; widgets implement `as_any`/`as_any_mut` returning
+  `self`). No dependency graph, no two-way magic. See the AI guide's "State,
+  intent, and builders" section.
 - DSS is a typed subset: type/id/class/state selectors, descendant and child
   combinators, structural pseudo-classes, `var()`/`calc()`, and `!important`.
   No sibling combinators, animations, or full browser CSS.

@@ -88,6 +88,14 @@ fn normalize_offset(offset: f32) -> f32 {
 }
 
 impl Widget for ScrollView {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+
     fn register_properties(&self, properties: &PropertyRegistration<'_>) {
         properties.layout(&self.offset);
     }
@@ -294,6 +302,14 @@ mod tests {
             bubbled: Rc<Cell<u32>>,
         }
         impl Widget for WheelSpy {
+            fn as_any(&self) -> &dyn std::any::Any {
+                self
+            }
+
+            fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+                self
+            }
+
             fn layout(
                 &mut self,
                 context: &mut LayoutContext<'_>,

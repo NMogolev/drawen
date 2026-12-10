@@ -288,6 +288,14 @@ fn microseconds(duration: Duration) -> f64 {
 struct FillScene;
 
 impl Widget for FillScene {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+
     fn layout(
         &mut self,
         _: &mut drawen::LayoutContext<'_>,
@@ -308,6 +316,14 @@ impl Widget for FillScene {
 struct GridScene;
 
 impl Widget for GridScene {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+
     fn layout(
         &mut self,
         _: &mut drawen::LayoutContext<'_>,
@@ -343,6 +359,14 @@ impl Widget for GridScene {
 struct AnimationWall;
 
 impl Widget for AnimationWall {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+
     #[allow(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
@@ -381,6 +405,14 @@ impl Widget for AnimationWall {
 struct StaticLeaf;
 
 impl Widget for StaticLeaf {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+
     fn layout(
         &mut self,
         _: &mut drawen::LayoutContext<'_>,
@@ -399,6 +431,14 @@ struct BenchmarkLoop {
 }
 
 impl Widget for BenchmarkLoop {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+
     fn layout(
         &mut self,
         _: &mut drawen::LayoutContext<'_>,

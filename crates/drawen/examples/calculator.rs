@@ -302,6 +302,14 @@ struct StudioShell {
 }
 
 impl Widget for StudioShell {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+
     fn layout(
         &mut self,
         context: &mut LayoutContext<'_>,
@@ -366,6 +374,14 @@ struct MetricsPanel {
 }
 
 impl Widget for MetricsPanel {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+
     fn layout(&mut self, _: &mut LayoutContext<'_>, constraints: Constraints) -> LayoutResult {
         LayoutResult::new(available_size(constraints))
     }
@@ -435,6 +451,14 @@ struct ThemePanel {
 }
 
 impl Widget for ThemePanel {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+
     fn layout(&mut self, _: &mut LayoutContext<'_>, constraints: Constraints) -> LayoutResult {
         self.size = available_size(constraints);
         LayoutResult::new(self.size)
@@ -800,6 +824,14 @@ impl Calculator {
 }
 
 impl Widget for Calculator {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+
     fn layout(&mut self, _: &mut LayoutContext<'_>, constraints: Constraints) -> LayoutResult {
         self.size = available_size(constraints);
         LayoutResult::new(self.size)

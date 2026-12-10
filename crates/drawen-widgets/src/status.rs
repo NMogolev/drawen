@@ -325,6 +325,14 @@ impl Default for EmptyState {
 }
 
 impl Widget for EmptyState {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+
     fn style_target(&self) -> StyleTarget {
         StyleTarget::new("empty-state")
     }
@@ -431,6 +439,14 @@ impl Default for ErrorState {
 }
 
 impl Widget for ErrorState {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+
     fn style_target(&self) -> StyleTarget {
         StyleTarget::new("error-state")
     }

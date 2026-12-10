@@ -87,6 +87,14 @@ fn normalize_offset(offset: f32) -> f32 {
 }
 
 impl Widget for ListView {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+
     fn register_properties(&self, properties: &PropertyRegistration<'_>) {
         properties.layout(&self.offset);
     }
@@ -215,6 +223,14 @@ mod tests {
     }
 
     impl Widget for Row {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+
         fn layout(&mut self, _: &mut LayoutContext<'_>, constraints: Constraints) -> LayoutResult {
             self.layouts.set(self.layouts.get() + 1);
             LayoutResult::new(constraints.constrain(Size::ZERO))
