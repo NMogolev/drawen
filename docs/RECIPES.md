@@ -1607,12 +1607,14 @@ The canonical runnable example is
 
 `Spacer`, `Center`, `AspectRatio`, `Wrap`, and `Grid` compose children without
 custom layout code. They are plain containers: no virtualization, no signals,
-geometry comes from the constraints they receive.
+geometry comes from the constraints they receive. `Row` and `Column` measure
+children naturally by default; `Flexible` and the flex builders opt into
+free-space distribution (the contract lives in the AI guide).
 
 ```rust
 use drawen::{AspectRatio, Center, Grid, Spacer, Wrap};
 
-// Fixed gaps inside a Row or Column, whose main axis is unbounded.
+// Fixed gaps inside a Row or Column, whose main axis is unbounded by default.
 let row = runtime.append_child(parent, drawen::Row::new())?;
 runtime.append_child(row, left)?;
 runtime.append_child(row, Spacer::horizontal(12.0))?;
@@ -1636,16 +1638,63 @@ let tags = runtime.append_child(parent, Wrap::new().with_spacing(8.0).with_run_s
 let cells = runtime.append_child(parent, Grid::new(3).with_spacing(8.0).with_run_spacing(8.0))?;
 ```
 
+Flex turns a bounded `Row`/`Column` into a space distributor. Append the real
+child inside a `Flexible` slot; the slot forwards constraints and reports the
+child's size:
+
+```rust
+use drawen::{AlignItems, Flexible, JustifyContent, Spacer};
+
+// A toolbar: fixed buttons, a search field that fills the middle.
+let toolbar = runtime.append_child(
+    parent,
+    drawen::Row::new().with_gap(8.0).with_align(AlignItems::Center),
+)?;
+runtime.append_child(toolbar, back_button)?;
+let search_slot = runtime.append_child(toolbar, Flexible::expanded())?;
+runtime.append_child(search_slot, search_field)?;
+runtime.append_child(toolbar, settings_button)?;
+
+// Weighted split: one third and two thirds of the bounded width.
+let split = runtime.append_child(parent, drawen::Row::new())?;
+let tree_slot = runtime.append_child(split, Flexible::new().grow(1.0))?;
+runtime.append_child(tree_slot, tree)?;
+let editor_slot = runtime.append_child(split, Flexible::new().grow(2.0))?;
+runtime.append_child(editor_slot, editor)?;
+
+// Push siblings apart without a wrapper; justify spreads leftover space.
+let bar = runtime.append_child(parent, drawen::Row::new())?;
+runtime.append_child(bar, title)?;
+runtime.append_child(bar, Spacer::expanded())?;
+runtime.append_child(bar, close)?;
+let footer = runtime.append_child(
+    parent,
+    drawen::Row::new().with_justify(JustifyContent::SpaceBetween),
+)?;
+```
+
 Rules for layout primitives:
 
 - `Spacer::new()` fills the bounded maximum and collapses to zero on unbounded
-  axes. `Row` and `Column` measure children along an unbounded main axis, so
-  use `Spacer::horizontal(width)` / `Spacer::vertical(height)` for gaps there.
+  axes. `Row` and `Column` measure children along an unbounded main axis by
+  default, so use `Spacer::horizontal(width)` / `Spacer::vertical(height)` for
+  fixed gaps there — or `Spacer::expanded()` / `Flexible::expanded()` to fill
+  the remainder once the container's main axis is bounded.
+- Flex is opt-in: `grow` shares positive free space proportionally, `shrink`
+  absorbs overflow weighted by `shrink * basis` and **defaults to 0** (not the
+  CSS 1), `basis` overrides the natural starting size. Without parameters,
+  gap, justify, or align the layout is byte-for-byte the natural sum/max.
+- `with_justify` places leftover space no grow consumed; `with_align` positions
+  children on the cross axis (`Stretch` fills the bounded cross extent);
+  `with_gap` adds fixed gaps that DSS `spacing` overrides.
+- After mounting, change a slot through `runtime.widget_mut_as::<Flexible>(id)`
+  (`set_grow`/`set_shrink`/`set_basis`) so the container relayouts.
 - `Grid` cells are uniform and non-virtualized — every child is laid out. Long
   or growing collections belong in `VirtualList` or `VirtualTable`.
 - `Wrap` aligns runs with `with_alignment` and items within a run with
   `with_cross_alignment`; both reuse the shared `Alignment` values.
-- Style targets are `spacer`, `center`, `aspect-ratio`, `wrap`, and `grid`.
+- Style targets are `spacer`, `center`, `aspect-ratio`, `wrap`, `grid`, and
+  `flexible`.
 
 ## 22. Custom painting with Canvas
 

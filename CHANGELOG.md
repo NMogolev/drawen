@@ -6,6 +6,39 @@ in the headings because the version itself must stay valid semver; see
 
 ## Unreleased
 
+### Flex layout contract for Row and Column
+
+- `Row` and `Column` gain opt-in flex layout behind one shared free-space
+  distribution contract (`drawen-ui/src/flex.rs`), so the semantics are defined
+  once instead of per container. A child declares `FlexParams`
+  (grow/shrink/basis) through the new `Widget::flex_params` hook (default
+  `NONE`, forwarded by `Box` and `Styled`), and the container reads it with the
+  new `LayoutContext::child_flex(index)` — no downcast, no node-level layout
+  fields. The `Flexible` single-child wrapper is the ergonomic slot
+  (`grow`/`shrink`/`basis` builders, `Flexible::expanded()` for `grow = 1`,
+  `set_*` setters for `widget_mut_as` after mounting), and `Spacer::expanded()`
+  declares the same grow so a spacer finally stretches inside a bounded
+  Row/Column. On a bounded main axis, positive free space is shared
+  proportionally to grow weights and flexed children are re-measured tight
+  (text reflows); overflow is absorbed proportionally to `shrink * basis`,
+  clamped at zero — **shrink defaults to 0** (opt-in), not the CSS 1, so an
+  overflowing container keeps natural child sizes and clamps itself exactly as
+  before. `with_justify` (`JustifyContent`: Start/Center/End/SpaceBetween/
+  SpaceAround/SpaceEvenly) places leftover space no grow consumed, `with_align`
+  (`AlignItems`: Start/Center/End/Stretch) positions children on the cross axis
+  with Stretch re-measuring tight at the bounded cross extent, and `with_gap`
+  adds fixed gaps that DSS `spacing` overrides and that count into the
+  free-space sum. A container with grow/shrink or non-Start justify fills the
+  bounded main extent; an unbounded main axis ignores grow/shrink (an explicit
+  basis still fixes the slot's main size). With no
+  parameters, gap, justify, or align the measurement and result are
+  byte-for-byte the pre-flex natural sum/max layout. Adds the `FlexParams`,
+  `JustifyContent`, `AlignItems`, and `Flexible` facade exports, 21 contract
+  and widget tests (proportional grow, weighted shrink, default-shrink
+  overflow, justify/align/gap, unbounded silence, basis override, Column
+  parity, post-mount `set_grow` relayout, expanded spacer), and documents the
+  contract in the AI guide, recipe 21, and AGENTS.md.
+
 ### Inline icons in rich text
 
 - Rich text gains inline icons. `TextIcon` pairs a U+FFFC object-replacement

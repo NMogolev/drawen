@@ -221,6 +221,22 @@ impl LayoutContext<'_> {
             .map_or(0, |node| node.children.len())
     }
 
+    /// Returns the flex parameters declared by the child at `index`.
+    ///
+    /// A flex container ([`crate::Row`], [`crate::Column`]) reads this before
+    /// measuring to resolve grow/shrink/basis. An out-of-range index or a child
+    /// that declares nothing yields [`crate::FlexParams::NONE`], keeping the
+    /// natural layout.
+    #[must_use]
+    pub fn child_flex(&self, index: usize) -> crate::FlexParams {
+        self.runtime
+            .node(self.parent)
+            .and_then(|node| node.children.get(index))
+            .and_then(|id| self.runtime.node(*id))
+            .and_then(|node| node.widget.as_ref())
+            .map_or(crate::FlexParams::NONE, crate::Widget::flex_params)
+    }
+
     /// Measures the child at `index` and returns its stable handle and result.
     ///
     /// The widget must include each direct child once in its [`LayoutResult`].

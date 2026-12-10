@@ -316,7 +316,7 @@ mod tests {
     fn a_nested_modal_centers_in_the_window_not_the_parent_flow() {
         let modal = Modal::new();
         let handle = modal.handle();
-        let mut runtime = UiRuntime::new(drawen_ui::Column);
+        let mut runtime = UiRuntime::new(drawen_ui::Column::new());
         let root = runtime.root();
         runtime
             .append_child(root, crate::SizedBox::new(Some(200.0), Some(400.0)))
@@ -350,7 +350,7 @@ mod tests {
         let mut runtime = UiRuntime::new(crate::ScrollView::vertical());
         let root = runtime.root();
         let column = runtime
-            .append_child(root, drawen_ui::Column)
+            .append_child(root, drawen_ui::Column::new())
             .expect("scroll content");
         runtime
             .append_child(column, crate::SizedBox::new(Some(200.0), Some(900.0)))
@@ -409,7 +409,7 @@ mod tests {
         let modal = runtime.append_child(root, modal).expect("modal host");
         let panel = runtime.append_child(modal, Dialog::new()).expect("panel");
         let content = runtime
-            .append_child(panel, drawen_ui::Column)
+            .append_child(panel, drawen_ui::Column::new())
             .expect("content");
         let first = runtime
             .append_child(content, Button::new())
@@ -511,7 +511,7 @@ mod tests {
         let modal = runtime.append_child(root, modal).expect("modal host");
         let panel = runtime.append_child(modal, Dialog::new()).expect("panel");
         let column = runtime
-            .append_child(panel, drawen_ui::Column)
+            .append_child(panel, drawen_ui::Column::new())
             .expect("column");
         let popover = runtime.append_child(column, popover).expect("popover");
         let anchor = runtime

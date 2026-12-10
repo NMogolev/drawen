@@ -1,20 +1,73 @@
-use drawen_core::{Constraints, Point, Size};
+use drawen_core::Constraints;
 
-use crate::{ChildLayout, LayoutContext, LayoutResult, Widget};
+use crate::flex::{Axis, layout_line};
+use crate::{AlignItems, JustifyContent, LayoutContext, LayoutResult, Widget};
 
 /// A container that positions its runtime-owned children top-to-bottom.
 ///
-/// Children receive the column's maximum width and an unbounded height. The
-/// column uses the largest child width and the sum of child heights, then
-/// constrains that size to its own constraints.
+/// By default children receive the column's maximum width and an unbounded
+/// height, and the column uses the largest child width and the sum of child
+/// heights — the natural layout. Declaring flex parameters on a child, setting a
+/// [`JustifyContent`], an [`AlignItems`], or a gap opts the column into
+/// free-space distribution along its bounded height. With no opt-in the result
+/// is byte-for-byte the natural layout.
 #[derive(Default)]
-pub struct Column;
+pub struct Column {
+    justify: JustifyContent,
+    align: AlignItems,
+    gap: f32,
+}
 
 impl Column {
     /// Creates a column without children.
     #[must_use]
     pub const fn new() -> Self {
-        Self
+        Self {
+            justify: JustifyContent::Start,
+            align: AlignItems::Start,
+            gap: 0.0,
+        }
+    }
+
+    /// Returns this column with a main-axis justification for leftover space.
+    #[must_use]
+    pub const fn with_justify(mut self, justify: JustifyContent) -> Self {
+        self.justify = justify;
+        self
+    }
+
+    /// Returns this column with a cross-axis alignment.
+    #[must_use]
+    pub const fn with_align(mut self, align: AlignItems) -> Self {
+        self.align = align;
+        self
+    }
+
+    /// Returns this column with a fixed gap between children in logical pixels.
+    ///
+    /// DSS `spacing` overrides this when present. Negative/NaN become zero.
+    #[must_use]
+    pub fn with_gap(mut self, gap: f32) -> Self {
+        self.gap = if gap.is_finite() { gap.max(0.0) } else { 0.0 };
+        self
+    }
+
+    /// Returns the main-axis justification.
+    #[must_use]
+    pub const fn justify(&self) -> JustifyContent {
+        self.justify
+    }
+
+    /// Returns the cross-axis alignment.
+    #[must_use]
+    pub const fn align(&self) -> AlignItems {
+        self.align
+    }
+
+    /// Returns the gap between children.
+    #[must_use]
+    pub const fn gap(&self) -> f32 {
+        self.gap
     }
 }
 
@@ -32,25 +85,14 @@ impl Widget for Column {
         context: &mut LayoutContext<'_>,
         constraints: Constraints,
     ) -> LayoutResult {
-        let child_constraints = Constraints::loose(size(constraints.max().width(), f32::INFINITY));
-        let mut width = 0.0_f32;
-        let mut height = 0.0_f32;
-        let mut children = Vec::with_capacity(context.child_count());
-
-        for index in 0..context.child_count() {
-            let (id, result) = context
-                .layout_child(index, child_constraints)
-                .expect("runtime child index is valid");
-            let child_size = result.size();
-            children.push(ChildLayout::new(id, Point::new(0.0, height)));
-            width = width.max(child_size.width());
-            height += child_size.height();
-        }
-
-        LayoutResult::with_children(constraints.constrain(size(width, height)), children)
+        let gap = context.style().spacing_or(self.gap);
+        layout_line(
+            context,
+            constraints,
+            Axis::Vertical,
+            self.justify,
+            self.align,
+            gap,
+        )
     }
-}
-
-fn size(width: f32, height: f32) -> Size {
-    Size::new(width, height).expect("column layout sizes are non-negative and not NaN")
 }

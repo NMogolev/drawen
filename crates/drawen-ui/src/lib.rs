@@ -18,6 +18,7 @@ mod command;
 mod dss;
 mod environment;
 mod event;
+mod flex;
 mod layout;
 mod overlay;
 mod row;
@@ -48,6 +49,7 @@ pub use dss::{
 };
 pub use environment::{StyleCacheStats, UiEnvironment};
 pub use event::{EventContext, EventPhase, EventStatus, ResizeEdge, WindowCommand};
+pub use flex::{AlignItems, FlexParams, JustifyContent};
 pub use layout::{ChildLayout, LayoutResult};
 pub use overlay::{
     DismissPolicy, OverlayAlign, OverlayOptions, OverlayPlacement, OverlaySide, ResolvedOverlay,

@@ -1,6 +1,6 @@
 use drawen_core::{Constraints, Size};
 use drawen_ui::{
-    Accessibility, AccessibilityRole, LayoutContext, LayoutResult, StyleTarget, Widget,
+    Accessibility, AccessibilityRole, FlexParams, LayoutContext, LayoutResult, StyleTarget, Widget,
 };
 
 /// An empty leaf that stretches to fill the space its parent offers.
@@ -16,6 +16,7 @@ use drawen_ui::{
 pub struct Spacer {
     width: Option<f32>,
     height: Option<f32>,
+    expanded: bool,
 }
 
 impl Spacer {
@@ -25,6 +26,23 @@ impl Spacer {
         Self {
             width: None,
             height: None,
+            expanded: false,
+        }
+    }
+
+    /// Creates a spacer that fills leftover main-axis space in a bounded
+    /// [`drawen_ui::Row`] or [`drawen_ui::Column`] (`grow = 1`).
+    ///
+    /// Unlike [`Self::new`], which collapses on the unbounded main axis those
+    /// containers offer by default, an expanded spacer declares a flex grow
+    /// weight, so the container distributes the remainder into it and it pushes
+    /// its siblings apart.
+    #[must_use]
+    pub const fn expanded() -> Self {
+        Self {
+            width: None,
+            height: None,
+            expanded: true,
         }
     }
 
@@ -36,6 +54,7 @@ impl Spacer {
         Self {
             width: Some(finite_extent(width)),
             height: None,
+            expanded: false,
         }
     }
 
@@ -47,6 +66,7 @@ impl Spacer {
         Self {
             width: None,
             height: Some(finite_extent(height)),
+            expanded: false,
         }
     }
 
@@ -83,6 +103,14 @@ impl Widget for Spacer {
 
     fn style_target(&self) -> StyleTarget {
         StyleTarget::new("spacer")
+    }
+
+    fn flex_params(&self) -> FlexParams {
+        if self.expanded {
+            FlexParams::NONE.with_grow(1.0)
+        } else {
+            FlexParams::NONE
+        }
     }
 
     fn participates_in_hit_test(&self) -> bool {
@@ -157,5 +185,51 @@ mod tests {
             .layout(Constraints::loose(size(60.0, f32::INFINITY)))
             .expect("spacer layout succeeds");
         assert_eq!(result.size(), size(60.0, 12.0));
+    }
+
+    #[test]
+    fn expanded_spacer_fills_the_remainder_in_a_row() {
+        use drawen_ui::Row;
+
+        use crate::SizedBox;
+
+        let mut runtime = UiRuntime::new(Row::new());
+        runtime
+            .append_child(runtime.root(), SizedBox::new(Some(50.0), Some(20.0)))
+            .expect("row exists");
+        let gap = runtime
+            .append_child(runtime.root(), Spacer::expanded())
+            .expect("row exists");
+        runtime
+            .append_child(runtime.root(), SizedBox::new(Some(30.0), Some(20.0)))
+            .expect("row exists");
+        let result = runtime
+            .layout(Constraints::loose(size(200.0, 100.0)))
+            .expect("layout succeeds");
+        assert_eq!(result.size().width(), 200.0);
+        let bounds = runtime.bounds(gap).expect("spacer live");
+        assert_eq!(bounds.origin, drawen_core::Point::new(50.0, 0.0));
+        assert_eq!(bounds.size.width(), 120.0);
+    }
+
+    #[test]
+    fn plain_spacer_still_collapses_in_an_unbounded_row() {
+        use drawen_ui::Row;
+
+        use crate::SizedBox;
+
+        let mut runtime = UiRuntime::new(Row::new());
+        runtime
+            .append_child(runtime.root(), SizedBox::new(Some(50.0), Some(20.0)))
+            .expect("row exists");
+        runtime
+            .append_child(runtime.root(), Spacer::new())
+            .expect("row exists");
+        let result = runtime
+            .layout(Constraints::loose(size(200.0, 100.0)))
+            .expect("layout succeeds");
+        // A plain spacer declares no grow, so the row stays at the natural sum
+        // along the main axis (the spacer collapses to zero width).
+        assert_eq!(result.size().width(), 50.0);
     }
 }

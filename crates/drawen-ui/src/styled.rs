@@ -169,6 +169,10 @@ where
         self.inner.clips_children()
     }
 
+    fn flex_params(&self) -> crate::FlexParams {
+        self.inner.flex_params()
+    }
+
     fn register_properties(&self, properties: &PropertyRegistration<'_>) {
         self.inner.register_properties(properties);
     }

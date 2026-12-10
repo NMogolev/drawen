@@ -5,7 +5,7 @@ use drawen_render::PaintContext;
 
 use crate::{
     Accessibility, AccessibilityAction, AccessibilityRole, DssStyle, EventContext, EventStatus,
-    LayoutContext, LayoutResult, Property, PropertyDamage, StyleTarget, UiEnvironment,
+    FlexParams, LayoutContext, LayoutResult, Property, PropertyDamage, StyleTarget, UiEnvironment,
 };
 
 /// Declares a widget's bindable properties for automatic watching.
@@ -268,6 +268,17 @@ pub trait Widget {
         false
     }
 
+    /// Returns this widget's flex parameters for a [`crate::Row`] or
+    /// [`crate::Column`] parent.
+    ///
+    /// The default [`FlexParams::NONE`] keeps the child's natural size, so a
+    /// container of ordinary widgets lays out exactly as before. Wrap a child in
+    /// a flex wrapper (or override this) to declare grow/shrink/basis. The parent
+    /// reads it through [`crate::LayoutContext::child_flex`].
+    fn flex_params(&self) -> FlexParams {
+        FlexParams::NONE
+    }
+
     /// Declares this widget's bindable properties for automatic watching.
     ///
     /// The runtime calls this once when the widget enters the tree — through
@@ -385,6 +396,10 @@ where
 
     fn clips_children(&self) -> bool {
         (**self).clips_children()
+    }
+
+    fn flex_params(&self) -> FlexParams {
+        (**self).flex_params()
     }
 
     fn register_properties(&self, properties: &PropertyRegistration<'_>) {

@@ -157,6 +157,7 @@ Who invalidates, and when:
 | A virtualized table with columns | `VirtualTable::new(source, vec![TableColumn::new("Name", 240.0), ...])`; `TableColumn` is the facade alias for table column metadata, while `Column` stays the vertical layout container |
 | A sortable, editable data table | `VirtualTable` headers cycle sort (`sort_changed()`), dragging a boundary resizes, `TableColumn::with_pinned(true)`/`with_editable(true)` pin and edit; commits emit `cell_edited()`, `with_row_actions` emits `row_action()`. The application owns row order and writes edits back into its source |
 | Flutter-style layout helpers | `Spacer`, `Center`, `AspectRatio::new(ratio)`, `Wrap`, `Grid::new(columns)`; plain containers, not virtualized — long data belongs in `VirtualList`/`VirtualTable` |
+| A row that fills the width / splits space | `Flexible::expanded()` (append the child inside) or `Spacer::expanded()`; weights via `Flexible::new().grow(..).shrink(..).basis(..)`, placement via `Row::with_justify`/`with_align`/`with_gap` — see the flex layout contract; `shrink` defaults to 0, not the CSS 1 |
 | `canvas.on_paint(...)` | `Canvas::new(\|context, bounds, environment\| ...)` paints behind an optional child; `CustomPaint` is the same widget, `with_size`/`with_width`/`with_height` fix the extent |
 | Hand-built empty/error placeholders | `EmptyState`/`ErrorState` with `with_title`/`with_message` and one optional action child centered below |
 | Manual label/error stacks | `Form` stacks `FormField`s; `FormField::with_label`/`with_hint`/`with_required`, `error()` is a `Property<Option<String>>` bound with `bind_layout` |
@@ -187,6 +188,44 @@ Who invalidates, and when:
 | Rendered Markdown | `MarkdownView::new(source)`; a modest subset, links emit user-only `link_activated(url)` — the application navigates; no text selection |
 | Syntax-highlighted code | `CodeView::new(source).with_language(CodeLanguage::Rust)`; virtualized rows with line numbers, `language()` is bindable, Ctrl+C copies the selected line |
 | Emitting a signal from `advance_animation` | Forbidden — animation ticks must not run application code. Queue the delivery and flush it from `Widget::deliver_deferred` at a frame boundary (the `SearchField` debounce idiom) |
+
+## The flex layout contract
+
+`Row` and `Column` share one free-space distribution contract. The default is
+the natural layout: children are measured along an unbounded main axis, and the
+container is the sum of child main sizes and the largest cross size. Flex is
+opt-in per child and per container; without it the result is byte-for-byte the
+natural layout.
+
+- A child declares `FlexParams` through `Widget::flex_params` (default
+  `FlexParams::NONE`). The ergonomic way is the `Flexible` wrapper — append the
+  real child inside it: `Flexible::new().grow(1.0).shrink(1.0).basis(px)`.
+  `Flexible::expanded()` is `grow = 1`; `Spacer::expanded()` declares the same
+  grow without a wrapper.
+- The container reads parameters with `LayoutContext::child_flex(index)`; no
+  downcast and no node-level layout fields.
+- On a bounded main axis, `free = available - sum(bases) - gaps`, where a basis
+  is the explicit `basis` or the natural measured main size.
+  - `free > 0`: every child with `grow > 0` receives `free * grow / sum(grow)`
+    extra and is re-measured tight at its resolved main size (text reflows).
+  - `free < 0`: every child with `shrink > 0` loses
+    `overflow * (shrink * basis) / sum(shrink * basis)`, clamped at zero.
+    **`shrink` defaults to 0** (opt-in), not the CSS 1: an overflowing
+    container keeps natural child sizes and clamps itself, exactly as before.
+  - An unbounded main axis ignores grow/shrink; an explicit basis still fixes
+    the slot's main size.
+- Leftover space that no grow consumed goes to `with_justify`
+  (`JustifyContent::Start` default, `Center`, `End`, `SpaceBetween`,
+  `SpaceAround`, `SpaceEvenly`).
+- `with_align` (`AlignItems::Start` default, `Center`, `End`, `Stretch`)
+  positions children on the cross axis; `Stretch` re-measures children tight
+  at the bounded cross extent.
+- `with_gap` inserts fixed gaps between children; DSS `spacing` overrides the
+  builder value. Gaps count into the free-space sum.
+- Container size: with any grow/shrink or a non-`Start` justify on a bounded
+  main axis the container fills the available main extent; otherwise it stays
+  the natural sum. The cross extent is the largest child, or the bounded cross
+  extent under `Stretch`.
 
 ## Q&A
 

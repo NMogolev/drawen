@@ -1,20 +1,74 @@
-use drawen_core::{Constraints, Point, Size};
+use drawen_core::Constraints;
 
-use crate::{ChildLayout, LayoutContext, LayoutResult, Widget};
+use crate::flex::{Axis, layout_line};
+use crate::{AlignItems, JustifyContent, LayoutContext, LayoutResult, Widget};
 
 /// A container that positions its runtime-owned children left-to-right.
 ///
-/// Children receive an unbounded width and the row's maximum height. The row
-/// uses the sum of child widths and the largest child height, then constrains
-/// that size to its own constraints.
+/// By default children receive an unbounded width and the row's maximum height,
+/// and the row uses the sum of child widths and the largest child height — the
+/// natural layout. Declaring flex parameters on a child (wrap it in a flex
+/// wrapper), setting a [`JustifyContent`], an [`AlignItems`], or a gap opts the
+/// row into free-space distribution along its bounded width: `grow` shares the
+/// leftover, `shrink` absorbs overflow, and `justify` places the remainder. With
+/// no opt-in the result is byte-for-byte the natural layout.
 #[derive(Default)]
-pub struct Row;
+pub struct Row {
+    justify: JustifyContent,
+    align: AlignItems,
+    gap: f32,
+}
 
 impl Row {
     /// Creates a row without children.
     #[must_use]
     pub const fn new() -> Self {
-        Self
+        Self {
+            justify: JustifyContent::Start,
+            align: AlignItems::Start,
+            gap: 0.0,
+        }
+    }
+
+    /// Returns this row with a main-axis justification for leftover space.
+    #[must_use]
+    pub const fn with_justify(mut self, justify: JustifyContent) -> Self {
+        self.justify = justify;
+        self
+    }
+
+    /// Returns this row with a cross-axis alignment.
+    #[must_use]
+    pub const fn with_align(mut self, align: AlignItems) -> Self {
+        self.align = align;
+        self
+    }
+
+    /// Returns this row with a fixed gap between children in logical pixels.
+    ///
+    /// DSS `spacing` overrides this when present. Negative/NaN become zero.
+    #[must_use]
+    pub fn with_gap(mut self, gap: f32) -> Self {
+        self.gap = if gap.is_finite() { gap.max(0.0) } else { 0.0 };
+        self
+    }
+
+    /// Returns the main-axis justification.
+    #[must_use]
+    pub const fn justify(&self) -> JustifyContent {
+        self.justify
+    }
+
+    /// Returns the cross-axis alignment.
+    #[must_use]
+    pub const fn align(&self) -> AlignItems {
+        self.align
+    }
+
+    /// Returns the gap between children.
+    #[must_use]
+    pub const fn gap(&self) -> f32 {
+        self.gap
     }
 }
 
@@ -32,25 +86,14 @@ impl Widget for Row {
         context: &mut LayoutContext<'_>,
         constraints: Constraints,
     ) -> LayoutResult {
-        let child_constraints = Constraints::loose(size(f32::INFINITY, constraints.max().height()));
-        let mut width = 0.0_f32;
-        let mut height = 0.0_f32;
-        let mut children = Vec::with_capacity(context.child_count());
-
-        for index in 0..context.child_count() {
-            let (id, result) = context
-                .layout_child(index, child_constraints)
-                .expect("runtime child index is valid");
-            let child_size = result.size();
-            children.push(ChildLayout::new(id, Point::new(width, 0.0)));
-            width += child_size.width();
-            height = height.max(child_size.height());
-        }
-
-        LayoutResult::with_children(constraints.constrain(size(width, height)), children)
+        let gap = context.style().spacing_or(self.gap);
+        layout_line(
+            context,
+            constraints,
+            Axis::Horizontal,
+            self.justify,
+            self.align,
+            gap,
+        )
     }
-}
-
-fn size(width: f32, height: f32) -> Size {
-    Size::new(width, height).expect("row layout sizes are non-negative and not NaN")
 }

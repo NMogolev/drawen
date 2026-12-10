@@ -101,10 +101,16 @@ Non-negotiables:
   with `bind_layout`. `RadialProgress::new()` is indeterminate and animates
   only while visible; the calendar never reads the platform clock.
 - Layout primitives (`Grid`, `Wrap`, `Center`, `AspectRatio`, `Spacer`) are
-  plain containers, not virtualized. `Spacer::new()` only fills bounded space;
-  `Row`/`Column` have an unbounded main axis, so use `Spacer::horizontal` /
-  `Spacer::vertical` for gaps there. `Canvas` (alias `CustomPaint`) runs a
-  painter closure behind an optional child and stays hit-test transparent.
+  plain containers, not virtualized. `Row`/`Column` measure children naturally
+  (unbounded main axis) by default; flex is opt-in through `Widget::flex_params`
+  — the `Flexible` wrapper (`grow`/`shrink`/`basis`, `Flexible::expanded()`) or
+  `Spacer::expanded()` — plus `with_justify`/`with_align`/`with_gap`. One shared
+  contract distributes free space: grow shares the remainder proportionally,
+  shrink (default 0, opt-in) absorbs overflow weighted by basis, justify places
+  what no grow consumed; without opt-in the layout is byte-identical. Use
+  `Spacer::horizontal` / `Spacer::vertical` for fixed gaps. `Canvas` (alias
+  `CustomPaint`) runs a painter closure behind an optional child and stays
+  hit-test transparent.
 - `Form`/`FormField` keep validation in application state: bind
   `FormField::error()` with `bind_layout`. `EmptyState`/`ErrorState` are
   decorative surfaces with one optional action child. `VirtualTable` reports
