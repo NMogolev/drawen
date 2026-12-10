@@ -5,11 +5,12 @@
 //! The showcase follows the Qt/AUI idea of a directly configurable interface:
 //! the "Appearance" page edits the same semantic theme that every standard
 //! widget resolves during layout and paint, so palette, typography, density,
-//! corner radius, and animation changes apply live. Fourteen pages cover the
+//! corner radius, and animation changes apply live. Nineteen pages cover the
 //! full surface of the toolkit: controls, data entry, virtualized data views,
 //! layout primitives, docking, media, software 3D, DSS styling, overlays,
-//! background tasks and frame diagnostics, the agent bridge, and Servo
-//! interop.
+//! background tasks and frame diagnostics, the agent bridge, Servo interop,
+//! analytics charts, developer tooling surfaces, navigation, modern inputs,
+//! and decorative surfaces with rich text.
 
 use std::{
     cell::{Cell, RefCell},
@@ -19,24 +20,34 @@ use std::{
 };
 
 use drawen::{
-    Alert, AlertTone, Align, Alignment, AspectRatio, Autocomplete, Avatar, AvatarStatus, Badge,
-    BadgeTone, Binding, Box as DrawenBox, Button, Canvas, Card, CardStyle, Center, Checkbox,
-    ChildLayout, Clipboard, Color, CommandPalette, Constraints, Date, DatePicker, Divider,
-    DockArea, DockAxis, Dropdown, Expander, Font, Form, FormField, Grid, Image, ImageViewer,
-    Insets, LayoutContext, LayoutNode, LayoutResult, ListView, Menu, MenuBar, MenuEntry, Modal,
-    NumberInput, Padding, PaletteCommand, PanelId, Point, Popover, PopoverTrigger, ProgressBar,
-    Property, RadioButton, RadioGroup, RangeSlider, Rect, Row, ScrollView, SegmentedControl,
-    SelectionMode, Size, SizedBox, Skeleton, Slider, Spinner, SplitAxis, SplitButton, Splitter,
-    Stack, Styled, Subscription, SurfaceStyle, Switch, TabBar, Text, TextEdit, TextField, Theme,
-    TitleBar, TitleBarStyle, Toast, ToastHandle, ToastHost, ToastTone, Toolbar, Tooltip, TreeNode,
-    TreeView, UiEnvironment, UiRuntime, VirtualDataSource, VirtualList, VirtualTable,
-    VirtualTableSource, Widget, WindowChromeState, WindowControl, WindowFrame, WorkspaceLayout,
-    Wrap,
+    Alert, AlertTone, Align, AlignItems, Alignment, AspectRatio, Autocomplete, Avatar,
+    AvatarStatus, Background, Badge, BadgeTone, Bar, BarChart, Binding, BottomSheet,
+    Box as DrawenBox, BreadcrumbItem, Breadcrumbs, Button, CalendarHeatmap, Canvas, Card,
+    CardStyle, Center, Checkbox, ChildLayout, Chip, Clipboard, CodeLanguage, CodeView, Color,
+    ColorPicker, ColorSwatch, CommandPalette, Constraints, ContextMenu, Date, DatePicker,
+    DateRangePicker, DiffMode, DiffView, Divider, DockArea, DockAxis, Drawer, DrawerEdge, Dropdown,
+    EmptyState, ErrorState, Expander, Flexible, Font, Form, FormField, Gauge, GradientStop, Grid,
+    Heatmap, Histogram, Image, ImageViewer, Insets, Inspector, JustifyContent, LayoutContext,
+    LayoutNode, LayoutResult, Legend, LegendItem, ListView, LogEntry, LogLevel, LogView,
+    MarkdownView, Menu, MenuBar, MenuEntry, Modal, MultiSelect, NavigationItem, NavigationRail,
+    NavigationSplitView, NumberInput, Padding, Pagination, PaletteCommand, PanelId, PatternKind,
+    PieChart, Plot, PlotSeries, PlotView, Point, Popover, PopoverTrigger, ProgressBar, Property,
+    PropertyEntry, PropertyValue, RadialProgress, RadioButton, RadioGroup, RangeSlider, Rating,
+    Rect, Row, ScrollView, SearchField, SegmentedControl, SelectionMode, Sidebar, Size, SizedBox,
+    Skeleton, Slice, Slider, Spacer, Sparkline, Spinner, SplitAxis, SplitButton, Splitter, Stack,
+    Stepper, StepperStep, Styled, Subscription, SurfaceStyle, Switch, TabBar, TagInput, Text,
+    TextEdit, TextField, Theme, Time, TimePicker, TitleBar, TitleBarStyle, Toast, ToastHandle,
+    ToastHost, ToastTone, Toolbar, Tooltip, TreeNode, TreeTable, TreeTableRow, TreeView,
+    UiEnvironment, UiRuntime, VirtualDataSource, VirtualList, VirtualTable, VirtualTableSource,
+    Widget, WindowChromeState, WindowControl, WindowFrame, Wizard, WorkspaceLayout, Wrap,
     platform::{
         WindowAction, WindowApplication, WindowEvent, WindowOptions, WindowPresentation,
         WindowWaker, action_for,
     },
-    render::{DisplayList, FrameDamage, PaintContext, RasterImage, TextLayout, TextStyle},
+    render::{
+        DisplayList, FrameDamage, PaintContext, RasterImage, TextIcon, TextLayout, TextSpan,
+        TextStyle,
+    },
     tasks::{TaskHandle, TaskPool, UiDispatcher, UiSender},
 };
 
@@ -66,7 +77,7 @@ const TITLE_BAR_HEIGHT: f32 = 42.0;
 const PAGE_PADDING: f32 = 24.0;
 const BASE_FONT_SIZE: f32 = 14.0;
 const BASE_SPACING: f32 = 8.0;
-const PAGE_COUNT: usize = 14;
+const PAGE_COUNT: usize = 19;
 
 /// Pages that must stay mounted while inactive. Inactive pages are unmounted by
 /// default so only the tab the user is on costs widgets, shaping, and memory.
@@ -326,6 +337,11 @@ fn write_snapshots() {
         "runtime",
         "agents",
         "servo",
+        "charts",
+        "tooling",
+        "navigation",
+        "inputs",
+        "surfaces",
     ]
     .iter()
     .enumerate()
@@ -912,20 +928,8 @@ impl StyleShowcase {
         }
 
         let mut tabs = TabBar::new([
-            "Overview",
-            "Components",
-            "Entry",
-            "Data",
-            "Layout",
-            "Workspace",
-            "Media",
-            "3D",
-            "Appearance",
-            "DSS",
-            "Overlays",
-            "Runtime",
-            "Agents",
-            "Servo",
+            "Home", "Widgets", "Entry", "Data", "Layout", "Dock", "Media", "3D", "Theme", "DSS",
+            "Layers", "Runtime", "Agents", "Servo", "Charts", "Tools", "Nav", "Inputs", "Extras",
         ]);
         tabs.set_selected(Some(selected_tab.min(PAGE_COUNT - 1)));
         let page_request = Rc::new(Cell::new(None));
@@ -1097,6 +1101,13 @@ impl StyleShowcase {
                 host,
             ),
             13 => append_servo_page(&mut self.runtime, host),
+            14 => append_charts_page(&mut self.runtime, &mut subscriptions, &mut bindings, host),
+            15 => append_tooling_page(&mut self.runtime, &mut subscriptions, &mut bindings, host),
+            16 => {
+                append_navigation_page(&mut self.runtime, &mut subscriptions, &mut bindings, host);
+            }
+            17 => append_inputs_page(&mut self.runtime, &mut subscriptions, &mut bindings, host),
+            18 => append_surfaces_page(&mut self.runtime, &mut subscriptions, &self.dirty, host),
             _ => unreachable!("page index is bounded by PAGE_COUNT"),
         }
         self.pages[index] = Some(MountedPage {
@@ -3927,6 +3938,60 @@ fn append_layout_page(runtime: &mut UiRuntime, tabs: drawen::WidgetId) {
             .with_label("Custom painted accent line"),
         )
         .expect("aspect ratio exists");
+
+    let flex_card = append_card(
+        runtime,
+        stack,
+        "Flex layout and spacers",
+        "Flex is opt-in through Widget::flex_params. Flexible::expanded() and Spacer::expanded() grow into bounded space, with_justify places leftover space, and with_gap adds fixed gaps. Without flex parameters the natural measurement is unchanged.",
+    );
+    let toolbar = runtime
+        .append_child(
+            flex_card,
+            Row::new().with_gap(10.0).with_align(AlignItems::Center),
+        )
+        .expect("flex card exists");
+    let back = runtime
+        .append_child(toolbar, Button::new())
+        .expect("toolbar exists");
+    append_label(runtime, back, "Back", 0.94, TextTone::Primary);
+    let search_slot = runtime
+        .append_child(toolbar, Flexible::expanded())
+        .expect("toolbar exists");
+    runtime
+        .append_child(
+            search_slot,
+            SearchField::new().with_placeholder("Flexible::expanded() fills the middle"),
+        )
+        .expect("search slot exists");
+    let settings = runtime
+        .append_child(toolbar, Button::new())
+        .expect("toolbar exists");
+    append_label(runtime, settings, "Settings", 0.94, TextTone::Primary);
+    append_label(
+        runtime,
+        flex_card,
+        "The search field grows; the two buttons keep their natural width. Drag the window edge to watch the row re-measure.",
+        0.86,
+        TextTone::Muted,
+    );
+
+    let spread = runtime
+        .append_child(flex_card, Row::new().with_gap(8.0))
+        .expect("flex card exists");
+    append_label(runtime, spread, "Left", 0.94, TextTone::Primary);
+    runtime
+        .append_child(spread, Spacer::expanded())
+        .expect("spread row exists");
+    append_label(runtime, spread, "Right", 0.94, TextTone::Primary);
+    let spaced = runtime
+        .append_child(
+            flex_card,
+            Row::new().with_justify(JustifyContent::SpaceBetween),
+        )
+        .expect("flex card exists");
+    append_label(runtime, spaced, "SpaceBetween", 0.9, TextTone::Muted);
+    append_label(runtime, spaced, "leftover space", 0.9, TextTone::Muted);
 }
 
 // ---------------------------------------------------------------------------
@@ -4901,6 +4966,1417 @@ fn append_servo_page(runtime: &mut UiRuntime, tabs: drawen::WidgetId) {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Page content: analytics charts
+// ---------------------------------------------------------------------------
+
+#[allow(clippy::too_many_lines)]
+fn append_charts_page(
+    runtime: &mut UiRuntime,
+    subscriptions: &mut Vec<Subscription>,
+    bindings: &mut Vec<Binding>,
+    tabs: drawen::WidgetId,
+) {
+    let stack = append_scroll_page(runtime, tabs);
+
+    let plot_card = append_card(
+        runtime,
+        stack,
+        "Plot",
+        "An XY chart with point, area, and scatter series on one view. Drag to pan, wheel to zoom around the pointer, and press Home or 0 to reset. The crosshair reports data coordinates through cursor_moved(); the application owns the readout.",
+    );
+    let markers: Vec<(f64, f64)> = (0..=11)
+        .map(|index| {
+            #[allow(clippy::cast_precision_loss)]
+            let x = -6.0 + 1.1 * f64::from(index);
+            (x, (x * 0.9).cos())
+        })
+        .collect();
+    let plot = Plot::new()
+        .with_series(
+            PlotSeries::points(chart_samples())
+                .with_label("samples")
+                .with_color(Color::rgba8(90, 170, 210, 255)),
+        )
+        .with_series(
+            PlotSeries::area_function(|x| 0.34 + 0.12 * (x * 1.7).sin())
+                .with_label("band")
+                .with_baseline(-1.25)
+                .with_fill_alpha(0.18),
+        )
+        .with_series(
+            PlotSeries::scatter(markers)
+                .with_label("markers")
+                .with_radius(3.0),
+        )
+        .with_view(PlotView::new(-6.0, 6.0, -1.5, 1.5))
+        .with_x_label("x")
+        .with_y_label("y");
+    subscriptions.push(plot.view_changed().subscribe(|view| {
+        println!(
+            "Plot: view x {:.2}..{:.2}, y {:.2}..{:.2}",
+            view.x_min(),
+            view.x_max(),
+            view.y_min(),
+            view.y_max()
+        );
+    }));
+    subscriptions.push(plot.cursor_moved().subscribe(|position| {
+        if let Some((x, y)) = *position {
+            println!("Plot: cursor ({x:.3}, {y:.3})");
+        }
+    }));
+    let plot_frame = runtime
+        .append_child(plot_card, FixedHeight::new(300.0))
+        .expect("plot card exists");
+    runtime
+        .append_child(plot_frame, plot)
+        .expect("plot frame exists");
+
+    let trends_card = append_card(
+        runtime,
+        stack,
+        "Sparkline, BarChart, and Histogram",
+        "Compact analytics widgets over plain data. Bars and buckets expose a Property<Option<usize>> selection and emit changed() only on user picks; the handles replace data without rebuilding the tree.",
+    );
+    let trend_row = runtime
+        .append_child(trends_card, HStack::new(18.0).with_equal(true))
+        .expect("trends card exists");
+    let spark_column = runtime
+        .append_child(trend_row, VStack::new(8.0))
+        .expect("trends row exists");
+    append_label(runtime, spark_column, "Sparkline", 1.0, TextTone::Primary);
+    let spark_frame = runtime
+        .append_child(spark_column, FixedHeight::new(94.0))
+        .expect("spark column exists");
+    runtime
+        .append_child(
+            spark_frame,
+            Sparkline::new(histogram_samples())
+                .with_area(true)
+                .with_label("Latency trend"),
+        )
+        .expect("spark frame exists");
+    append_label(
+        runtime,
+        spark_column,
+        "A single inline curve with no axes.",
+        0.84,
+        TextTone::Muted,
+    );
+
+    let bar_column = runtime
+        .append_child(trend_row, VStack::new(8.0))
+        .expect("trends row exists");
+    append_label(runtime, bar_column, "BarChart", 1.0, TextTone::Primary);
+    let bar_frame = runtime
+        .append_child(bar_column, FixedHeight::new(210.0))
+        .expect("bar column exists");
+    let bars = BarChart::new(vec![
+        Bar::new("paint", 58.0),
+        Bar::new("layout", 31.0),
+        Bar::new("events", 19.0),
+        Bar::new("idle", 7.0),
+    ])
+    .with_values(true);
+    subscriptions.push(bars.changed().subscribe(|selection| {
+        println!("BarChart: selected {selection:?}");
+    }));
+    runtime
+        .append_child(bar_frame, bars)
+        .expect("bar frame exists");
+    append_label(
+        runtime,
+        bar_column,
+        "Click a bar or use the arrow keys to select.",
+        0.84,
+        TextTone::Muted,
+    );
+
+    let histogram_column = runtime
+        .append_child(trend_row, VStack::new(8.0))
+        .expect("trends row exists");
+    append_label(
+        runtime,
+        histogram_column,
+        "Histogram",
+        1.0,
+        TextTone::Primary,
+    );
+    let histogram_frame = runtime
+        .append_child(histogram_column, FixedHeight::new(210.0))
+        .expect("histogram column exists");
+    let histogram = Histogram::new(histogram_samples(), 16).with_counts(true);
+    subscriptions.push(histogram.changed().subscribe(|selection| {
+        println!("Histogram: bucket {selection:?}");
+    }));
+    runtime
+        .append_child(histogram_frame, histogram)
+        .expect("histogram frame exists");
+    append_label(
+        runtime,
+        histogram_column,
+        "Values are re-binned when the data changes.",
+        0.84,
+        TextTone::Muted,
+    );
+
+    let share_card = append_card(
+        runtime,
+        stack,
+        "PieChart and Legend",
+        "A donut with percentages and a companion legend. The legend's selection is bound one-way to the chart's, so a slice click highlights its legend row. Slice and legend colors come from the shared series palette.",
+    );
+    let share_row = runtime
+        .append_child(share_card, HStack::new(18.0).with_equal(true))
+        .expect("share card exists");
+    let pie_frame = runtime
+        .append_child(share_row, FixedHeight::new(250.0))
+        .expect("share row exists");
+    let pie = PieChart::donut(vec![
+        Slice::new("paint", 58.0),
+        Slice::new("layout", 31.0),
+        Slice::new("events", 11.0),
+    ])
+    .with_percentages(true);
+    let pie_selection = pie.selected();
+    subscriptions.push(pie.changed().subscribe(|selection| {
+        println!("PieChart: selected slice {selection:?}");
+    }));
+    runtime
+        .append_child(pie_frame, pie)
+        .expect("pie frame exists");
+    let legend_frame = runtime
+        .append_child(share_row, FixedHeight::new(250.0))
+        .expect("share row exists");
+    let legend = Legend::new(vec![
+        LegendItem::new("paint"),
+        LegendItem::new("layout"),
+        LegendItem::new("events"),
+    ])
+    .with_vertical(true);
+    bindings.push(runtime.bind(&legend.selected(), &pie_selection));
+    subscriptions.push(legend.changed().subscribe(|selection| {
+        println!("Legend: selected item {selection:?}");
+    }));
+    runtime
+        .append_child(legend_frame, legend)
+        .expect("legend frame exists");
+
+    let radial_card = append_card(
+        runtime,
+        stack,
+        "Gauge and RadialProgress",
+        "Radial readouts render budgeted procedural arc rasters; ticks and needles stay native rotated rects, so they remain sharp at any size. Both expose normalized value properties and cache_stats() budgets.",
+    );
+    let radial_row = runtime
+        .append_child(radial_card, HStack::new(18.0).with_equal(true))
+        .expect("radial card exists");
+    let gauge_column = runtime
+        .append_child(radial_row, VStack::new(8.0))
+        .expect("radial row exists");
+    append_label(runtime, gauge_column, "Gauge", 1.0, TextTone::Primary);
+    let gauge_frame = runtime
+        .append_child(gauge_column, FixedHeight::new(230.0))
+        .expect("gauge column exists");
+    runtime
+        .append_child(
+            gauge_frame,
+            Gauge::with_value(0.0, 100.0, 42.0)
+                .with_units("\u{00B0}C")
+                .with_sweep(240.0)
+                .with_ticks(9)
+                .with_label("Temperature gauge"),
+        )
+        .expect("gauge frame exists");
+    append_label(
+        runtime,
+        gauge_column,
+        "A 240-degree arc with a needle and nine ticks.",
+        0.84,
+        TextTone::Muted,
+    );
+
+    let ring_column = runtime
+        .append_child(radial_row, VStack::new(8.0))
+        .expect("radial row exists");
+    append_label(
+        runtime,
+        ring_column,
+        "RadialProgress",
+        1.0,
+        TextTone::Primary,
+    );
+    let ring_frame = runtime
+        .append_child(ring_column, FixedHeight::new(230.0))
+        .expect("ring column exists");
+    runtime
+        .append_child(
+            ring_frame,
+            RadialProgress::with_value(0.62)
+                .with_percentage(true)
+                .with_label("Completion ring"),
+        )
+        .expect("ring frame exists");
+    append_label(
+        runtime,
+        ring_column,
+        "A determinate ring with a percentage center label.",
+        0.84,
+        TextTone::Muted,
+    );
+
+    let heat_card = append_card(
+        runtime,
+        stack,
+        "Heatmap",
+        "A tabular value-density grid painted as native rounded rects. Click a cell or use the arrows; the selected cell is a normalized property.",
+    );
+    let heat_frame = runtime
+        .append_child(heat_card, FixedHeight::new(300.0))
+        .expect("heat card exists");
+    let heatmap = Heatmap::new(
+        vec![
+            "Mon".to_owned(),
+            "Tue".to_owned(),
+            "Wed".to_owned(),
+            "Thu".to_owned(),
+            "Fri".to_owned(),
+        ],
+        vec![
+            "00".to_owned(),
+            "06".to_owned(),
+            "12".to_owned(),
+            "18".to_owned(),
+        ],
+        vec![
+            vec![1.0, 4.0, 9.0, 3.0],
+            vec![2.0, 7.0, 5.0, 1.0],
+            vec![6.0, 8.0, 11.0, 4.0],
+            vec![0.0, 3.0, 7.0, 9.0],
+            vec![5.0, 6.0, 8.0, 2.0],
+        ],
+    )
+    .with_values(true)
+    .with_label("Requests by weekday and hour");
+    subscriptions.push(heatmap.changed().subscribe(|cell| {
+        println!("Heatmap: selected cell {cell:?}");
+    }));
+    runtime
+        .append_child(heat_frame, heatmap)
+        .expect("heat frame exists");
+
+    let calendar_card = append_card(
+        runtime,
+        stack,
+        "CalendarHeatmap",
+        "A GitHub-style calendar. The application supplies the date range and values; the widget never reads the platform clock.",
+    );
+    let start = Date::new(2024, 1, 1).expect("demo date is valid");
+    let end = Date::new(2024, 12, 31).expect("demo date is valid");
+    let calendar_frame = runtime
+        .append_child(calendar_card, FixedHeight::new(210.0))
+        .expect("calendar card exists");
+    let calendar = CalendarHeatmap::with_values(start, end, calendar_activity(start))
+        .with_label("Commits in 2024");
+    subscriptions.push(calendar.changed().subscribe(|day| {
+        println!("CalendarHeatmap: selected {day:?}");
+    }));
+    runtime
+        .append_child(calendar_frame, calendar)
+        .expect("calendar frame exists");
+}
+
+// ---------------------------------------------------------------------------
+// Page content: developer tooling
+// ---------------------------------------------------------------------------
+
+const CODE_VIEW_SAMPLE: &str = r#"use drawen::{Button, Text, UiRuntime};
+
+fn append_button(runtime: &mut UiRuntime, label: &str) {
+    let button = Button::new();
+    runtime
+        .append_child(runtime.root(), button)
+        .expect("root exists");
+    // Every widget is retained; text stays a child of the button.
+    let _ = Text::styled(label, TextStyle::new(13.0, Color::WHITE));
+}
+
+fn main() {
+    println!("tooling surfaces keep documents virtualized");
+}
+"#;
+
+const MARKDOWN_SAMPLE: &str = r"# Drawen tooling surfaces
+
+A modest Markdown subset rendered over a **bounded** block cache.
+
+- Headings, quotes, lists, and fenced code
+- Inline *emphasis*, `code`, and [links](https://drawen.dev/docs)
+- Links emit intent; the application navigates
+
+> The application owns the document and the navigation.
+
+```rust
+let view = MarkdownView::new(source);
+```
+";
+
+const DIFF_OLD_SAMPLE: &str =
+    "fn main() {\n    let theme = Theme::dark();\n    render(theme);\n}\n";
+const DIFF_NEW_SAMPLE: &str =
+    "fn main() {\n    let theme = Theme::light();\n    render(theme);\n    trace(\"ready\");\n}\n";
+
+#[allow(clippy::too_many_lines)]
+fn append_tooling_page(
+    runtime: &mut UiRuntime,
+    subscriptions: &mut Vec<Subscription>,
+    bindings: &mut Vec<Binding>,
+    tabs: drawen::WidgetId,
+) {
+    let stack = append_scroll_page(runtime, tabs);
+
+    let code_card = append_card(
+        runtime,
+        stack,
+        "CodeView",
+        "Syntax-highlighted, fixed-row, virtualized code with a line-number gutter. The language is a bindable property; long lines clip and selection emits user-only intent.",
+    );
+    let code = CodeView::new(CODE_VIEW_SAMPLE).with_language(CodeLanguage::Rust);
+    subscriptions.push(code.selection_changed().subscribe(|line| {
+        println!("CodeView: selected line {line:?}");
+    }));
+    let code_frame = runtime
+        .append_child(code_card, FixedHeight::new(300.0))
+        .expect("code card exists");
+    runtime
+        .append_child(code_frame, code)
+        .expect("code frame exists");
+
+    let diff_card = append_card(
+        runtime,
+        stack,
+        "DiffView",
+        "An in-house Myers line diff bounded to 4000 lines and 1024 edits. The mode is bindable; stats() reports added, removed, and unchanged rows.",
+    );
+    let diff = DiffView::new(DIFF_OLD_SAMPLE, DIFF_NEW_SAMPLE).with_mode(DiffMode::SideBySide);
+    subscriptions.push(diff.selection_changed().subscribe(|row| {
+        println!("DiffView: selected row {row:?}");
+    }));
+    let diff_frame = runtime
+        .append_child(diff_card, FixedHeight::new(260.0))
+        .expect("diff card exists");
+    runtime
+        .append_child(diff_frame, diff)
+        .expect("diff frame exists");
+
+    let markdown_card = append_card(
+        runtime,
+        stack,
+        "MarkdownView",
+        "Rendered Markdown with shaped blocks in a bounded cache. Links paint with an underline and emit link_activated(); the application owns navigation.",
+    );
+    let markdown = MarkdownView::new(MARKDOWN_SAMPLE);
+    subscriptions.push(
+        markdown
+            .link_activated()
+            .subscribe(|url| println!("MarkdownView: navigate to {url}")),
+    );
+    let markdown_frame = runtime
+        .append_child(markdown_card, FixedHeight::new(320.0))
+        .expect("markdown card exists");
+    runtime
+        .append_child(markdown_frame, markdown)
+        .expect("markdown frame exists");
+
+    let tree_card = append_card(
+        runtime,
+        stack,
+        "TreeTable",
+        "Hierarchical rows stored flat with stable ids and parent links. Expansion lives in the widget; selection, activation, and twisty toggles are reported as intent.",
+    );
+    let tree = TreeTable::new(
+        vec![
+            drawen::TableColumn::new("Name", 260.0),
+            drawen::TableColumn::new("Size", 100.0),
+            drawen::TableColumn::new("Kind", 140.0),
+        ],
+        vec![
+            TreeTableRow::new(
+                "src",
+                vec!["src".into(), "\u{2014}".into(), "folder".into()],
+            ),
+            TreeTableRow::new(
+                "main",
+                vec!["main.rs".into(), "4 KiB".into(), "source".into()],
+            )
+            .with_parent("src"),
+            TreeTableRow::new(
+                "lib",
+                vec!["lib.rs".into(), "18 KiB".into(), "source".into()],
+            )
+            .with_parent("src"),
+            TreeTableRow::new(
+                "assets",
+                vec!["assets".into(), "\u{2014}".into(), "folder".into()],
+            ),
+            TreeTableRow::new(
+                "logo",
+                vec!["logo.png".into(), "2 KiB".into(), "image".into()],
+            )
+            .with_parent("assets"),
+            TreeTableRow::new(
+                "readme",
+                vec!["README.md".into(), "6 KiB".into(), "document".into()],
+            ),
+        ],
+    )
+    .with_label("Workspace files");
+    subscriptions.push(tree.changed().subscribe(|id| {
+        println!("TreeTable: selected {id:?}");
+    }));
+    subscriptions.push(
+        tree.activated()
+            .subscribe(|id| println!("TreeTable: activated {id}")),
+    );
+    subscriptions.push(tree.toggled().subscribe(|(id, expanded)| {
+        println!("TreeTable: {id} expanded={expanded}");
+    }));
+    let tree_frame = runtime
+        .append_child(tree_card, FixedHeight::new(250.0))
+        .expect("tree card exists");
+    runtime
+        .append_child(tree_frame, tree)
+        .expect("tree frame exists");
+
+    let grid_card = append_card(
+        runtime,
+        stack,
+        "Inspector (PropertyGrid)",
+        "Typed property values pick their own editors: text and number edit inline, booleans toggle, choices cycle. changed() fires on user edits only and the application owns the model.",
+    );
+    let grid = Inspector::new(vec![
+        PropertyEntry::new("name", "Name", PropertyValue::Text("drawen".into())),
+        PropertyEntry::new("width", "Width", PropertyValue::Number(240.0)),
+        PropertyEntry::new("visible", "Visible", PropertyValue::Bool(true)),
+        PropertyEntry::new(
+            "align",
+            "Align",
+            PropertyValue::choice(vec!["start".into(), "center".into(), "end".into()], 1),
+        ),
+        PropertyEntry::new("path", "Path", PropertyValue::Text("/src/lib.rs".into()))
+            .with_read_only(true),
+    ])
+    .with_label("Widget properties");
+    subscriptions.push(grid.changed().subscribe(|(id, value)| {
+        println!("Inspector: {id} = {value:?}");
+    }));
+    let grid_frame = runtime
+        .append_child(grid_card, FixedHeight::new(250.0))
+        .expect("grid card exists");
+    runtime
+        .append_child(grid_frame, grid)
+        .expect("grid frame exists");
+
+    let log_card = append_card(
+        runtime,
+        stack,
+        "LogView",
+        "A bounded console that follows the tail. The filter field below is bound to the log's query property with bind_layout, because filtering changes the visible row count. Timestamps are application strings.",
+    );
+    let filter = SearchField::new().with_placeholder("Filter log entries\u{2026}");
+    let log = LogView::with_entries(vec![
+        LogEntry::new(LogLevel::Info, "window created at 1440x860").with_timestamp("12:00:01"),
+        LogEntry::new(LogLevel::Debug, "layout pass 1: 318 nodes").with_timestamp("12:00:01"),
+        LogEntry::new(LogLevel::Info, "bound 6 properties").with_timestamp("12:00:02"),
+        LogEntry::new(LogLevel::Warn, "animations disabled in snapshot mode")
+            .with_timestamp("12:00:03"),
+        LogEntry::new(LogLevel::Error, "media element has no source").with_timestamp("12:00:04"),
+        LogEntry::new(LogLevel::Info, "frame damage: 4 regions").with_timestamp("12:00:04"),
+        LogEntry::new(LogLevel::Debug, "cache hits 97.4%").with_timestamp("12:00:05"),
+        LogEntry::new(LogLevel::Info, "ready").with_timestamp("12:00:06"),
+    ])
+    .with_capacity(2_000);
+    let log_query = log.query();
+    bindings.push(runtime.bind_layout(&log_query, &filter.query()));
+    append_form(
+        runtime,
+        log_card,
+        FormRow::new("Query")
+            .with_description("Typing filters the visible rows; Enter or Escape keeps the query.")
+            .without_stretch(),
+        filter,
+    );
+    let log_frame = runtime
+        .append_child(log_card, FixedHeight::new(240.0))
+        .expect("log card exists");
+    runtime
+        .append_child(log_frame, log)
+        .expect("log frame exists");
+}
+
+// ---------------------------------------------------------------------------
+// Page content: navigation and progression
+// ---------------------------------------------------------------------------
+
+#[allow(clippy::too_many_lines)]
+fn append_navigation_page(
+    runtime: &mut UiRuntime,
+    subscriptions: &mut Vec<Subscription>,
+    bindings: &mut Vec<Binding>,
+    tabs: drawen::WidgetId,
+) {
+    let stack = append_scroll_page(runtime, tabs);
+
+    let surfaces_card = append_card(
+        runtime,
+        stack,
+        "Sidebar and NavigationRail",
+        "Data-driven navigation addressed by stable ids. Sections paint headers, glyphs paint rail icons, and disabled entries are skipped. changed() fires only on user picks.",
+    );
+    let surfaces_row = runtime
+        .append_child(surfaces_card, HStack::new(18.0).with_equal(true))
+        .expect("surfaces card exists");
+    let sidebar_column = runtime
+        .append_child(surfaces_row, VStack::new(8.0))
+        .expect("surfaces row exists");
+    append_label(runtime, sidebar_column, "Sidebar", 1.0, TextTone::Primary);
+    let sidebar_frame = runtime
+        .append_child(sidebar_column, SizedBox::new(Some(300.0), Some(280.0)))
+        .expect("sidebar column exists");
+    let sidebar = Sidebar::new().with_items(vec![
+        NavigationItem::section("Library"),
+        NavigationItem::new("books", "Books").with_glyph("B"),
+        NavigationItem::new("authors", "Authors").with_glyph("A"),
+        NavigationItem::section("System"),
+        NavigationItem::new("settings", "Settings").with_enabled(false),
+        NavigationItem::new("about", "About"),
+    ]);
+    subscriptions.push(sidebar.changed().subscribe(|id| {
+        println!("Sidebar: selected {id:?}");
+    }));
+    runtime
+        .append_child(sidebar_frame, sidebar)
+        .expect("sidebar frame exists");
+
+    let rail_column = runtime
+        .append_child(surfaces_row, VStack::new(8.0))
+        .expect("surfaces row exists");
+    append_label(
+        runtime,
+        rail_column,
+        "NavigationRail",
+        1.0,
+        TextTone::Primary,
+    );
+    let rail_frame = runtime
+        .append_child(rail_column, SizedBox::new(Some(200.0), Some(280.0)))
+        .expect("rail column exists");
+    let rail = NavigationRail::new()
+        .with_items(vec![
+            NavigationItem::new("home", "Home").with_glyph("H"),
+            NavigationItem::new("search", "Search").with_glyph("S"),
+            NavigationItem::new("library", "Library").with_glyph("L"),
+            NavigationItem::new("profile", "Profile").with_glyph("P"),
+        ])
+        .with_labels(true);
+    subscriptions.push(rail.changed().subscribe(|id| {
+        println!("NavigationRail: selected {id:?}");
+    }));
+    runtime
+        .append_child(rail_frame, rail)
+        .expect("rail frame exists");
+
+    let split_card = append_card(
+        runtime,
+        stack,
+        "NavigationSplitView",
+        "Exactly two children: the master pane first and the detail pane second. Drag the divider to resize; resized() fires only for pointer drags and sidebar_width() is a clamped bindable property.",
+    );
+    let split_frame = runtime
+        .append_child(split_card, FixedHeight::new(300.0))
+        .expect("split card exists");
+    let split = NavigationSplitView::new().with_sidebar_width(230.0);
+    subscriptions.push(split.resized().subscribe(|width| {
+        println!("NavigationSplitView: sidebar width {width:.0}");
+    }));
+    let split = runtime
+        .append_child(split_frame, split)
+        .expect("split frame exists");
+    let master = runtime
+        .append_child(
+            split,
+            Sidebar::new().with_items(vec![
+                NavigationItem::section("Inbox"),
+                NavigationItem::new("today", "Today").with_glyph("T"),
+                NavigationItem::new("starred", "Starred").with_glyph("S"),
+                NavigationItem::new("archive", "Archive").with_glyph("A"),
+            ]),
+        )
+        .expect("split exists");
+    let _ = master;
+    let detail = runtime
+        .append_child(split, VStack::new(10.0).with_padding(Insets::all(18.0)))
+        .expect("split exists");
+    append_label(runtime, detail, "Detail pane", 1.3, TextTone::Primary);
+    append_label(
+        runtime,
+        detail,
+        "The master width is an ordinary property: drag the divider, or bind it with bind_layout to persist the size. Zero collapses the master pane entirely.",
+        0.9,
+        TextTone::Muted,
+    );
+    append_badge(runtime, detail, BadgeTone::Accent, "resizable");
+
+    let crumbs_card = append_card(
+        runtime,
+        stack,
+        "Breadcrumbs",
+        "A navigation trail where the last item is the current page and never emits. When space runs out the trail collapses to [first, ellipsis, current]; the ellipsis reports overflow().",
+    );
+    let crumbs = Breadcrumbs::new()
+        .with_items(vec![
+            BreadcrumbItem::new("home", "Home"),
+            BreadcrumbItem::new("projects", "Projects"),
+            BreadcrumbItem::new("drawen", "Drawen"),
+            BreadcrumbItem::new("docs", "Documentation"),
+            BreadcrumbItem::new("navigation", "Navigation"),
+            BreadcrumbItem::new("crumbs", "Breadcrumbs"),
+        ])
+        .with_separator("/");
+    subscriptions.push(
+        crumbs
+            .navigated()
+            .subscribe(|id| println!("Breadcrumbs: navigate to {id}")),
+    );
+    subscriptions.push(
+        crumbs
+            .overflow()
+            .subscribe(|()| println!("Breadcrumbs: overflow menu requested")),
+    );
+    runtime
+        .append_child(crumbs_card, crumbs)
+        .expect("crumbs card exists");
+
+    let flow_card = append_card(
+        runtime,
+        stack,
+        "Stepper and Wizard",
+        "Stepper reports step intent; Wizard lays out exactly one page child. Both are bound to the same application-owned step property, while Back/Next drive a WizardHandle.",
+    );
+    let stepper = Stepper::new([
+        StepperStep::new("Account"),
+        StepperStep::new("Profile").with_description("Name and avatar"),
+        StepperStep::new("Review"),
+    ]);
+    let step = Property::new(0_usize);
+    bindings.push(runtime.bind(&stepper.current(), &step));
+    subscriptions.push(stepper.step_clicked().subscribe({
+        let step = step.clone();
+        move |index| {
+            step.set(*index);
+        }
+    }));
+    runtime
+        .append_child(flow_card, stepper)
+        .expect("flow card exists");
+
+    let wizard = Wizard::new();
+    let handle = wizard.handle();
+    bindings.push(runtime.bind_layout(&wizard.current(), &step));
+    subscriptions.push(handle.step_changed().subscribe({
+        let step = step.clone();
+        move |index| {
+            step.set(*index);
+        }
+    }));
+    subscriptions.push(
+        handle
+            .finished()
+            .subscribe(|()| println!("Wizard: submitted on the last step")),
+    );
+    let wizard_frame = runtime
+        .append_child(flow_card, FixedHeight::new(170.0))
+        .expect("flow card exists");
+    let wizard = runtime
+        .append_child(wizard_frame, wizard)
+        .expect("wizard frame exists");
+    for (title, message) in [
+        (
+            "Step 1 \u{2014} Account",
+            "Create the account. The wizard only lays out the active page.",
+        ),
+        (
+            "Step 2 \u{2014} Profile",
+            "Pick a display name and an avatar. Validation stays in application state.",
+        ),
+        (
+            "Step 3 \u{2014} Review",
+            "Confirm the details. Next on the last step emits finished().",
+        ),
+    ] {
+        let page = runtime
+            .append_child(wizard, VStack::new(8.0).with_padding(Insets::all(18.0)))
+            .expect("wizard exists");
+        append_label(runtime, page, title, 1.15, TextTone::Primary);
+        append_label(runtime, page, message, 0.9, TextTone::Muted);
+    }
+    let controls = runtime
+        .append_child(flow_card, HStack::new(10.0))
+        .expect("flow card exists");
+    append_action_button(runtime, subscriptions, controls, "Back", {
+        let handle = handle.clone();
+        move || handle.back()
+    });
+    append_action_button(runtime, subscriptions, controls, "Next", {
+        let handle = handle.clone();
+        move || handle.next()
+    });
+    append_label(
+        runtime,
+        flow_card,
+        "Back and Next call WizardHandle; the step_changed subscription writes the shared property, and the bind_layout copy switches the visible page.",
+        0.86,
+        TextTone::Muted,
+    );
+
+    let pager_card = append_card(
+        runtime,
+        stack,
+        "Pagination",
+        "A compact page navigator for non-virtualized data. User clicks and arrow keys move current and emit page_changed(); the application slices its own data and binds current with bind_layout.",
+    );
+    let pager = Pagination::new()
+        .with_total_items(240)
+        .with_page_size(20)
+        .with_current(2);
+    subscriptions.push(pager.page_changed().subscribe(|page| {
+        println!("Pagination: page {}", page + 1);
+    }));
+    runtime
+        .append_child(pager_card, pager)
+        .expect("pager card exists");
+}
+
+// ---------------------------------------------------------------------------
+// Page content: modern inputs
+// ---------------------------------------------------------------------------
+
+#[allow(clippy::too_many_lines)]
+fn append_inputs_page(
+    runtime: &mut UiRuntime,
+    subscriptions: &mut Vec<Subscription>,
+    bindings: &mut Vec<Binding>,
+    tabs: drawen::WidgetId,
+) {
+    let stack = append_scroll_page(runtime, tabs);
+
+    let search_card = append_card(
+        runtime,
+        stack,
+        "SearchField",
+        "A dedicated search input, not a TextField variant: magnifier, clear button, and a debounce timer that keeps elapsing while hidden and schedules no frames when idle.",
+    );
+    let search = SearchField::with_query("drawen")
+        .with_placeholder("Search documentation\u{2026}")
+        .with_debounce(Duration::from_millis(300));
+    subscriptions.push(
+        search
+            .changed()
+            .subscribe(|query| println!("SearchField: {query}")),
+    );
+    subscriptions.push(
+        search
+            .debounced()
+            .subscribe(|query| println!("SearchField debounced: {query}")),
+    );
+    subscriptions.push(
+        search
+            .submitted()
+            .subscribe(|query| println!("SearchField submitted: {query}")),
+    );
+    subscriptions.push(
+        search
+            .cleared()
+            .subscribe(|previous| println!("SearchField cleared: {previous}")),
+    );
+    append_form(
+        runtime,
+        search_card,
+        FormRow::new("Query")
+            .with_description("Typing updates immediately; the debounced signal fires after 300 ms of quiet, and Enter submits.")
+            .without_stretch(),
+        search,
+    );
+
+    let multi_card = append_card(
+        runtime,
+        stack,
+        "MultiSelect",
+        "A compact control whose options carry checkboxes. The list expands inline like Dropdown, and selected() normalizes sorted, deduplicated, in-range indices on every write.",
+    );
+    let multi = MultiSelect::new(["Rust", "wgpu", "Vulkan", "Software", "Servo"])
+        .with_placeholder("Renderer backends");
+    subscriptions.push(multi.changed().subscribe(|indices| {
+        println!("MultiSelect: selected {indices:?}");
+    }));
+    append_form(
+        runtime,
+        multi_card,
+        FormRow::new("Backends")
+            .with_description("Click the header to expand, then toggle any number of options.")
+            .without_stretch(),
+        multi,
+    );
+
+    let tag_card = append_card(
+        runtime,
+        stack,
+        "Chips and TagInput",
+        "Chip is a selectable filter toggle or a removable token; TagInput turns typed text into trimmed, deduplicated chips. The pending text keeps selection, clipboard, and undo.",
+    );
+    let chip_row = runtime
+        .append_child(tag_card, HStack::new(8.0))
+        .expect("tag card exists");
+    for (index, label) in ["Stable", "Experimental", "Deprecated"].iter().enumerate() {
+        let chip = Chip::new(*label)
+            .with_selectable(true)
+            .with_selected(index == 0);
+        subscriptions.push(chip.toggled().subscribe(move |on| {
+            println!("Chip {label}: toggled {on}");
+        }));
+        runtime
+            .append_child(chip_row, chip)
+            .expect("chip row exists");
+    }
+    let removable = Chip::new("Windows")
+        .with_removable(true)
+        .with_selected(true);
+    subscriptions.push(
+        removable
+            .removed()
+            .subscribe(|()| println!("Chip Windows: removed")),
+    );
+    runtime
+        .append_child(chip_row, removable)
+        .expect("chip row exists");
+    let tag_input = TagInput::new()
+        .with_tags(["retained", "frugal"])
+        .with_placeholder("Add a tag\u{2026}");
+    subscriptions.push(tag_input.changed().subscribe(|tags| {
+        println!("TagInput: {tags:?}");
+    }));
+    append_form(
+        runtime,
+        tag_card,
+        FormRow::new("Tags")
+            .with_description(
+                "Enter or comma commits a tag; Backspace on an empty editor removes the last one.",
+            )
+            .without_stretch(),
+        tag_input,
+    );
+
+    let clock_card = append_card(
+        runtime,
+        stack,
+        "TimePicker and DateRangePicker",
+        "Neither widget reads the platform clock: the application supplies the initial time and month. Time steps by the active hour or minute column; the range picker takes two clicks for an inclusive start-end range.",
+    );
+    let clock_row = runtime
+        .append_child(clock_card, HStack::new(18.0).with_equal(true))
+        .expect("clock card exists");
+    let time_column = runtime
+        .append_child(clock_row, VStack::new(8.0))
+        .expect("clock row exists");
+    append_label(runtime, time_column, "TimePicker", 1.0, TextTone::Primary);
+    let time =
+        TimePicker::with_time(Time::new(9, 30).expect("demo time is valid")).with_minute_step(5);
+    subscriptions.push(
+        time.changed()
+            .subscribe(|value| println!("TimePicker: {value}")),
+    );
+    append_form(
+        runtime,
+        time_column,
+        FormRow::new("Alarm")
+            .with_description(
+                "Arrows and the wheel step the focused column; typing digits edits it.",
+            )
+            .without_stretch(),
+        time,
+    );
+    append_label(
+        runtime,
+        time_column,
+        "Minutes step by five; hours wrap at 24.",
+        0.84,
+        TextTone::Muted,
+    );
+
+    let range_column = runtime
+        .append_child(clock_row, VStack::new(8.0))
+        .expect("clock row exists");
+    append_label(
+        runtime,
+        range_column,
+        "DateRangePicker",
+        1.0,
+        TextTone::Primary,
+    );
+    let range = DateRangePicker::with_month(2026, 11).with_range(
+        Date::new(2026, 11, 20).expect("demo date is valid"),
+        Date::new(2026, 11, 27).expect("demo date is valid"),
+    );
+    subscriptions.push(range.changed().subscribe(|range| {
+        println!("DateRangePicker: {range:?}");
+    }));
+    let range_width = runtime
+        .append_child(range_column, MaxWidth::new(380.0))
+        .expect("range column exists");
+    runtime
+        .append_child(range_width, range)
+        .expect("range width exists");
+    append_label(
+        runtime,
+        range_column,
+        "The first click anchors the start, the second completes the range.",
+        0.84,
+        TextTone::Muted,
+    );
+
+    let color_card = append_card(
+        runtime,
+        stack,
+        "ColorPicker, ColorSwatch, and Rating",
+        "The picker edits saturation/value, hue, alpha, a hex field, and a palette. Swatches preview alpha over a checkerboard; Rating quantizes stars (the embedded font has no star glyphs, so stars are cached procedural rasters).",
+    );
+    let color_row = runtime
+        .append_child(color_card, HStack::new(18.0).with_equal(true))
+        .expect("color card exists");
+    let picker_column = runtime
+        .append_child(color_row, VStack::new(8.0))
+        .expect("color row exists");
+    append_label(
+        runtime,
+        picker_column,
+        "ColorPicker",
+        1.0,
+        TextTone::Primary,
+    );
+    let picker = ColorPicker::with_color(Color::rgba(0.2, 0.55, 0.85, 0.9));
+    let color = picker.color();
+    subscriptions.push(
+        picker
+            .changed()
+            .subscribe(|color| println!("ColorPicker: {color:?}")),
+    );
+    let picker_frame = runtime
+        .append_child(picker_column, FixedHeight::new(320.0))
+        .expect("picker column exists");
+    runtime
+        .append_child(picker_frame, picker)
+        .expect("picker frame exists");
+
+    let swatch_column = runtime
+        .append_child(color_row, VStack::new(12.0))
+        .expect("color row exists");
+    append_label(
+        runtime,
+        swatch_column,
+        "ColorSwatch (bound)",
+        1.0,
+        TextTone::Primary,
+    );
+    let swatches = runtime
+        .append_child(swatch_column, HStack::new(10.0))
+        .expect("swatch column exists");
+    let swatch = ColorSwatch::new(Color::rgba(0.2, 0.55, 0.85, 0.9)).with_size(96.0, 42.0);
+    bindings.push(runtime.bind(&swatch.color(), &color));
+    runtime
+        .append_child(swatches, swatch)
+        .expect("swatches row exists");
+    let opaque = ColorSwatch::new(Color::rgba(0.2, 0.55, 0.85, 1.0))
+        .with_size(96.0, 42.0)
+        .with_corner_radius(6.0);
+    bindings.push(runtime.bind(&opaque.color(), &color));
+    runtime
+        .append_child(swatches, opaque)
+        .expect("swatches row exists");
+    append_label(
+        runtime,
+        swatch_column,
+        "Both swatches follow the picker through one-way bindings; the left one shows alpha over a checkerboard.",
+        0.86,
+        TextTone::Muted,
+    );
+    append_label(runtime, swatch_column, "Rating", 1.0, TextTone::Primary);
+    let rating = Rating::new()
+        .with_max(5)
+        .with_half_steps(true)
+        .with_value(3.5);
+    subscriptions.push(
+        rating
+            .changed()
+            .subscribe(|value| println!("Rating: {value:.1}")),
+    );
+    runtime
+        .append_child(swatch_column, rating)
+        .expect("swatch column exists");
+    append_label(
+        runtime,
+        swatch_column,
+        "Click a star half for half steps; arrows, Home, and End work from the keyboard.",
+        0.86,
+        TextTone::Muted,
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Page content: decorative surfaces and rich text
+// ---------------------------------------------------------------------------
+
+#[allow(clippy::too_many_lines)]
+fn append_surfaces_page(
+    runtime: &mut UiRuntime,
+    subscriptions: &mut Vec<Subscription>,
+    dirty: &Rc<Cell<bool>>,
+    tabs: drawen::WidgetId,
+) {
+    let stack = append_scroll_page(runtime, tabs);
+
+    let background_card = append_card(
+        runtime,
+        stack,
+        "Background gradients and patterns",
+        "One decorative widget for gradients and tiles. Gradients paint as first-class FillGradient commands (sharp at any size, corner radius honored); patterns render into one budgeted cached raster. Backgrounds never absorb pointer input.",
+    );
+    let background_row = runtime
+        .append_child(
+            background_card,
+            Wrap::new().with_spacing(14.0).with_run_spacing(14.0),
+        )
+        .expect("background card exists");
+    let gradients: [(&str, Background); 4] = [
+        (
+            "Linear 135\u{00B0}",
+            Background::new().with_linear_gradient(
+                135.0,
+                GradientStop::even(&[
+                    Color::rgba(0.10, 0.24, 0.42, 1.0),
+                    Color::rgba(0.38, 0.12, 0.42, 1.0),
+                ]),
+            ),
+        ),
+        (
+            "Radial glow",
+            Background::new()
+                .with_radial_gradient(GradientStop::even(&[
+                    Color::rgba(0.36, 0.92, 0.84, 0.9),
+                    Color::rgba(0.10, 0.13, 0.24, 1.0),
+                ]))
+                .with_center(0.35, 0.3)
+                .with_radius(0.9),
+        ),
+        (
+            "Dots",
+            Background::new().with_pattern(
+                PatternKind::Dots,
+                Color::rgba(1.0, 1.0, 1.0, 0.16),
+                Color::rgba(0.09, 0.12, 0.2, 1.0),
+                12.0,
+            ),
+        ),
+        (
+            "Grid",
+            Background::new().with_pattern(
+                PatternKind::Grid,
+                Color::rgba(0.37, 0.92, 0.82, 0.24),
+                Color::rgba(0.09, 0.12, 0.2, 1.0),
+                16.0,
+            ),
+        ),
+    ];
+    for (label, background) in gradients {
+        let background = runtime
+            .append_child(background_row, background.with_size(280.0, 120.0))
+            .expect("background row exists");
+        let padding = runtime
+            .append_child(background, Padding::new(Insets::new(16.0, 16.0, 0.0, 0.0)))
+            .expect("background exists");
+        append_label(runtime, padding, label, 1.0, TextTone::OnAccent);
+    }
+
+    let states_card = append_card(
+        runtime,
+        stack,
+        "EmptyState and ErrorState",
+        "Centered glyph, title, and message blocks with room for one action child. The first child keeps its input; the decorative glyph and text stay transparent to hit-testing.",
+    );
+    let states_row = runtime
+        .append_child(states_card, HStack::new(18.0).with_equal(true))
+        .expect("states card exists");
+    let empty_frame = runtime
+        .append_child(states_row, FixedHeight::new(250.0))
+        .expect("states row exists");
+    let empty = runtime
+        .append_child(
+            empty_frame,
+            EmptyState::new()
+                .with_title("No matching widgets")
+                .with_message("Try a broader search or clear the active filters."),
+        )
+        .expect("empty frame exists");
+    append_action_button(runtime, subscriptions, empty, "Clear filters", || {
+        println!("EmptyState: clear filters");
+    });
+    let error_frame = runtime
+        .append_child(states_row, FixedHeight::new(250.0))
+        .expect("states row exists");
+    let error = runtime
+        .append_child(
+            error_frame,
+            ErrorState::new()
+                .with_title("Could not load the report")
+                .with_message("The renderer did not respond. Check the device and try again."),
+        )
+        .expect("error frame exists");
+    append_action_button(runtime, subscriptions, error, "Retry", || {
+        println!("ErrorState: retry");
+    });
+
+    let context_card = append_card(
+        runtime,
+        stack,
+        "ContextMenu",
+        "Right-click anywhere inside the target to float this menu at the pointer. A primary press outside, Escape, or losing focus closes it; placement flips at the screen edge.",
+    );
+    let context = ContextMenu::new();
+    subscriptions.push(
+        context
+            .opened()
+            .subscribe(|()| println!("ContextMenu: opened")),
+    );
+    subscriptions.push(
+        context
+            .closed()
+            .subscribe(|()| println!("ContextMenu: closed")),
+    );
+    let context = runtime
+        .append_child(context_card, context)
+        .expect("context card exists");
+    let target_frame = runtime
+        .append_child(context, FixedHeight::new(96.0))
+        .expect("context exists");
+    let target = runtime
+        .append_child(
+            target_frame,
+            DrawenBox::new()
+                .with_background(Color::rgba(0.5, 0.55, 0.65, 0.16))
+                .with_corner_radius(10.0),
+        )
+        .expect("context exists");
+    let target_pad = runtime
+        .append_child(target, Padding::new(Insets::all(18.0)))
+        .expect("target exists");
+    append_label(
+        runtime,
+        target_pad,
+        "Right-click this region for a context menu.",
+        0.96,
+        TextTone::Primary,
+    );
+    let menu = Menu::new([
+        MenuEntry::item("Rename").with_shortcut("F2"),
+        MenuEntry::item("Duplicate").with_shortcut("Ctrl+D"),
+        MenuEntry::separator(),
+        MenuEntry::item("Delete").with_shortcut("Del"),
+    ]);
+    subscriptions.push(
+        menu.selected()
+            .subscribe(|index| println!("ContextMenu: command {index}")),
+    );
+    runtime.append_child(context, menu).expect("context exists");
+
+    let overlay_card = append_card(
+        runtime,
+        stack,
+        "Drawer and BottomSheet",
+        "Edge-anchored modal panels on the runtime overlay layer: themed scrim, input blocking, focus trap and restore, and light dismissal. The child owns its surface.",
+    );
+    let button_row = runtime
+        .append_child(overlay_card, HStack::new(10.0))
+        .expect("overlay card exists");
+    let drawer = Drawer::new(DrawerEdge::Left);
+    let drawer_handle = drawer.handle();
+    subscriptions.push(
+        drawer_handle
+            .opened()
+            .subscribe(|()| println!("Drawer: opened")),
+    );
+    subscriptions.push(
+        drawer_handle
+            .closed()
+            .subscribe(|()| println!("Drawer: closed")),
+    );
+    let drawer = runtime
+        .append_child(overlay_card, drawer)
+        .expect("overlay card exists");
+    let panel = runtime
+        .append_child(drawer, Card::new())
+        .expect("drawer exists");
+    let panel_column = runtime
+        .append_child(panel, VStack::new(10.0))
+        .expect("panel exists");
+    append_label(
+        runtime,
+        panel_column,
+        "Left drawer",
+        1.25,
+        TextTone::Primary,
+    );
+    append_label(
+        runtime,
+        panel_column,
+        "Scrim click, Escape, or focus loss closes this panel and restores focus to the opener.",
+        0.9,
+        TextTone::Muted,
+    );
+    append_action_button(runtime, subscriptions, panel_column, "Close drawer", {
+        let handle = drawer_handle.clone();
+        let dirty = Rc::clone(dirty);
+        move || {
+            handle.close();
+            dirty.set(true);
+        }
+    });
+    append_action_button(runtime, subscriptions, button_row, "Open drawer", {
+        let handle = drawer_handle;
+        let dirty = Rc::clone(dirty);
+        move || {
+            handle.open();
+            dirty.set(true);
+        }
+    });
+
+    let sheet = BottomSheet::new();
+    let sheet_handle = sheet.handle();
+    let sheet = runtime
+        .append_child(overlay_card, sheet)
+        .expect("overlay card exists");
+    let sheet_panel = runtime
+        .append_child(sheet, Card::new())
+        .expect("sheet exists");
+    let sheet_column = runtime
+        .append_child(sheet_panel, VStack::new(10.0))
+        .expect("sheet panel exists");
+    append_label(
+        runtime,
+        sheet_column,
+        "Bottom sheet",
+        1.25,
+        TextTone::Primary,
+    );
+    append_label(
+        runtime,
+        sheet_column,
+        "The bottom edge hosts a sheet instead of a side panel; the same handle and dismissal rules apply.",
+        0.9,
+        TextTone::Muted,
+    );
+    append_action_button(runtime, subscriptions, sheet_column, "Close sheet", {
+        let handle = sheet_handle.clone();
+        let dirty = Rc::clone(dirty);
+        move || {
+            handle.close();
+            dirty.set(true);
+        }
+    });
+    append_action_button(runtime, subscriptions, button_row, "Open sheet", {
+        let handle = sheet_handle;
+        let dirty = Rc::clone(dirty);
+        move || {
+            handle.open();
+            dirty.set(true);
+        }
+    });
+
+    let text_card = append_card(
+        runtime,
+        stack,
+        "Rich text: spans, links, icons, and selection",
+        "TextSpan recolors or refonts byte ranges when the label reshapes; TextLink underlines ranges and emits link_activated() on click; TextIcon fills a U+FFFC placeholder with an inline image. Selection is drivable programmatically.",
+    );
+    let base_style = TextStyle::new(BASE_FONT_SIZE, Color::rgba8(148, 163, 184, 255));
+    let link_source = "Open the release notes or browse the changelog for the full story.";
+    let notes = link_source
+        .find("release notes")
+        .expect("sample text contains the link label");
+    let changelog = link_source
+        .find("changelog")
+        .expect("sample text contains the link label");
+    let rich = Text::styled(link_source, base_style.clone())
+        .with_link(
+            notes..notes + "release notes".len(),
+            "https://drawen.dev/releases",
+        )
+        .with_link(
+            changelog..changelog + "changelog".len(),
+            "https://drawen.dev/changelog",
+        )
+        .selectable();
+    subscriptions.push(
+        rich.link_activated()
+            .subscribe(|url| println!("Text link: navigate to {url}")),
+    );
+    runtime
+        .append_child(text_card, rich)
+        .expect("text card exists");
+
+    let span_source = "Colored spans and a linked phrase, shaped once.";
+    let linked = span_source
+        .find("linked phrase")
+        .expect("sample text contains the link label");
+    let spans = Text::styled(span_source, base_style.clone())
+        .with_spans(vec![
+            TextSpan::colored(0..13, Color::rgba8(94, 234, 212, 255)),
+            TextSpan::colored(18..33, Color::rgba8(167, 139, 250, 255)),
+        ])
+        .with_link(
+            linked..linked + "linked phrase".len(),
+            "https://drawen.dev/text",
+        );
+    runtime
+        .append_child(text_card, spans)
+        .expect("text card exists");
+
+    let icon_source = "Release readiness \u{FFFC} verified by the runtime suite.";
+    let icon_byte = icon_source
+        .find('\u{FFFC}')
+        .expect("sample text contains an icon placeholder");
+    let icon = TextIcon::new(
+        icon_byte,
+        Arc::new(drawen_logo()),
+        Size::new(18.0, 18.0).expect("icon size is valid"),
+    );
+    runtime
+        .append_child(
+            text_card,
+            Text::styled(icon_source, base_style.clone()).with_icons(vec![icon]),
+        )
+        .expect("text card exists");
+
+    let mut selected = Text::styled(
+        "This paragraph highlights its first four words programmatically.",
+        base_style,
+    )
+    .selectable();
+    let _ = selected.select(0.."This".len());
+    runtime
+        .append_child(text_card, selected)
+        .expect("text card exists");
+}
+
 /// A theme-tinted information panel used by the splitter and dock areas.
 struct PanelCard {
     title: &'static str,
@@ -5221,6 +6697,22 @@ fn append_button(
     append_label(runtime, button, text, 0.98, TextTone::Primary);
 }
 
+/// Appends a standard button that runs `action` when activated.
+fn append_action_button(
+    runtime: &mut UiRuntime,
+    subscriptions: &mut Vec<Subscription>,
+    parent: drawen::WidgetId,
+    text: &str,
+    action: impl Fn() + 'static,
+) {
+    let button = Button::new();
+    subscriptions.push(button.activated().subscribe(move |()| action()));
+    let button = runtime
+        .append_child(parent, button)
+        .expect("button parent exists");
+    append_label(runtime, button, text, 0.96, TextTone::Primary);
+}
+
 fn append_tool_button(
     runtime: &mut UiRuntime,
     subscriptions: &mut Vec<Subscription>,
@@ -5351,6 +6843,47 @@ impl MemoText {
         }
         self.layout.as_ref().expect("memo resolves a layout")
     }
+}
+
+/// Deterministic measurement samples: a damped sine with a small ripple.
+fn chart_samples() -> Vec<(f64, f64)> {
+    (0..=240)
+        .map(|index| {
+            #[allow(clippy::cast_precision_loss)]
+            let x = -6.0 + 12.0 * f64::from(index) / 240.0;
+            let y = x.sin() * (-x * x / 18.0).exp() + 0.08 * (7.0 * x).sin();
+            (x, y)
+        })
+        .collect()
+}
+
+/// A deterministic bell-shaped distribution from a small LCG.
+fn histogram_samples() -> Vec<f64> {
+    let mut seed = 0x2545_F491_u64;
+    (0..400)
+        .map(|_| {
+            let mut sum = 0.0;
+            for _ in 0..3 {
+                seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+                #[allow(clippy::cast_precision_loss)]
+                {
+                    sum += ((seed >> 40) as f64) / 16_777_216.0;
+                }
+            }
+            sum * 10.0
+        })
+        .collect()
+}
+
+/// One year of deterministic calendar activity starting at `start`.
+fn calendar_activity(start: Date) -> Vec<(Date, f64)> {
+    (0..366)
+        .filter_map(|offset| {
+            start
+                .add_days(offset)
+                .map(|day| (day, f64::from((offset * 7) % 13)))
+        })
+        .collect()
 }
 
 fn layout_text(

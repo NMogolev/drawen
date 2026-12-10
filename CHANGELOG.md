@@ -505,6 +505,9 @@ in the headings because the version itself must stay valid semver; see
   side (256 KiB budget, replacement eviction, `cache_stats()`); solid colors
   paint directly. Sizing follows `CustomPaint`, the child paints on top, and
   the widget is hit-test transparent.
+- Fixed `TagInput` chip labels: the vertical centering used the editor's
+  text-layout height instead of the shaped tag label, so the lower half of every
+  tag was clipped by the widget bounds.
 - Everything is re-exported through the facade. Recipes 33–40 in
   `docs/RECIPES.md` and new facts plus selection, time/range, color/rating,
   search, and background Q&As in `docs/AI_GUIDE.md` document the patterns.

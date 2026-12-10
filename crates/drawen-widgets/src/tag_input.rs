@@ -420,11 +420,12 @@ impl Widget for TagInput {
                     &text_style,
                     Some((width - 2.0 * CHIP_HPAD - REMOVE_WIDTH).max(0.0)),
                 );
+                let label_height = label.size().height();
                 context.draw_text(
                     label,
                     Point::new(
                         chip.origin.x + CHIP_HPAD,
-                        chip.origin.y + (self.chip_height - self.text_layout.size().height()) / 2.0,
+                        chip.origin.y + (self.chip_height - label_height) / 2.0,
                     ),
                 );
                 let cross_style =
