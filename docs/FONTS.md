@@ -314,6 +314,42 @@ The shaper and the environment should agree on DPI. `UiEnvironment` exposes
 `dpi()`/`set_dpi()`. Point sizes are converted with `points * dpi / 72.0`;
 pixel sizes are unaffected.
 
+### Rich text spans
+
+`TextSpan` is a byte range with an optional font and/or color override.
+`FontdueTextShaper::layout_rich(text, style, width, &spans)` (and the
+`TextShaper::layout_rich` trait method) shapes spanned text:
+
+```rust
+let red = Color::rgb(0.8, 0.1, 0.1);
+let layout = shaper.layout_rich(
+    "hello world",
+    &TextStyle::new(16.0, Color::BLACK),
+    None,
+    &[TextSpan::colored(0..5, red)],
+);
+```
+
+Spans are an opt-in overlay. With no spans the result is byte-for-byte the plain
+layout and shares the bounded layout cache. A span font varies family, weight,
+and style — the pixel size stays the style's size — and is resolved once per
+distinct font, with coverage fallback still applying. Overlapping spans resolve
+later-wins, and ranges clamp to whole UTF-8 characters. Typography, wrapping, and
+measurement all consult the span fonts.
+
+`TextLayout::run_colors()` returns per-run paint colors parallel to
+`glyph_runs()`, or `None` for a plain single-color layout; runs split at color
+boundaries as well as font boundaries. Both executors honor per-run color, so
+spanned text paints identically on CPU and GPU. Rich layouts are shaped fresh and
+not retained in the shared cache (span fonts may be system fallbacks and would
+bloat the key); a content-hash identity keeps renderer bitmap caches stable across
+repaints. `with_color` on a rich layout recolors only the base; re-shape through
+`layout_rich` to change the unspanned text's color.
+
+On the widget, `Text::styled`/`Text::wrapping` accept spans via
+`with_spans`/`set_spans` and links via `with_link`/`with_links`/`set_links`; see
+the AI guide's rich-text recipe.
+
 ## Application and per-node defaults
 
 `UiEnvironment` mirrors `QApplication::font()` and the widget-level font

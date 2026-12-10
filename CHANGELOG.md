@@ -6,6 +6,23 @@ in the headings because the version itself must stay valid semver; see
 
 ## Unreleased
 
+### Rich text spans and links on Text
+
+- `Text` gains rich-text spans and clickable links. `with_spans` / `set_spans`
+  attach `TextSpan` font/color overrides that the label applies when it reshapes
+  (styled and wrapping labels); an equal span write is silent, and clearing the
+  spans restores the plain single-color layout. Spans are widget state, not a
+  bound property, so after mounting the application writes them through
+  `runtime.widget_mut_as::<Text>(id)`. `with_link` / `with_links` / `set_links`
+  attach `TextLink` ranges (byte range plus URL); the label underlines each range
+  in its base color, becomes hit-testable even when not selectable, and emits the
+  user-only `link_activated()` signal with the URL on click — the application owns
+  navigation. A click on a link activates it instead of starting a selection, and
+  links do not affect shaping. Adds the `TextLink` type, widget tests for span
+  recoloring, reshape-on-set, link activation with and without a selectable label,
+  click-outside silence, underline painting, and link replacement, and documents
+  the API in the AI guide, recipe 14, and FONTS.md.
+
 ### Rich text shaping and per-run color
 
 - `drawen-render` gains `TextSpan` (a byte range with an optional font and/or

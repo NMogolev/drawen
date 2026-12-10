@@ -1218,6 +1218,29 @@ normalizes a reversed range, and moves the anchor to the range start; an equal
 write is silent. The highlight paints only for a `.selectable()` label, and an
 external text change clears the selection.
 
+For rich text, attach `TextSpan` font/color overrides and `TextLink` ranges:
+
+```rust
+let label = Text::styled("Read the docs for details", TextStyle::new(14.0, color))
+    .with_spans(vec![TextSpan::colored(9..13, link_color)])
+    .with_link(9..13, "https://example.com/docs");
+let links = label.link_activated();
+let label = runtime.append_child(parent, label)?;
+let _sub = links.subscribe(|url| { /* the application navigates */ });
+```
+
+Rules for rich text:
+
+- Spans apply on reshape, so they work on `styled`/`wrapping` labels, not a
+  pre-shaped `Text::new(layout)`. With no spans the label is byte-for-byte plain.
+- Spans and links are widget state, not bound properties; after mounting write
+  them through `runtime.widget_mut_as::<Text>(id)`. An equal span write is silent.
+- A span font varies family, weight, and style; the pixel size stays the style's
+  size. Overlapping spans resolve later-wins and clamp to whole characters.
+- Links underline their range in the label's base color and make the label
+  hit-testable even when not selectable; color the link text with a matching span.
+  A click on a link emits `link_activated` instead of starting a selection.
+
 ## 15. A number input
 
 `NumberInput` is a single-line numeric entry control with stacked increment and

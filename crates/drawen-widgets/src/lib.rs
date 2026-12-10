@@ -242,7 +242,7 @@ pub use stepper::{Stepper, StepperOrientation, StepperStep, Wizard, WizardHandle
 pub use switch::Switch;
 pub use tab_bar::TabBar;
 pub use tag_input::TagInput;
-pub use text::Text;
+pub use text::{Text, TextLink};
 pub use text_edit::TextEdit;
 pub use text_field::TextField;
 pub use time_picker::{Time, TimePicker};

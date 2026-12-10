@@ -4,19 +4,53 @@ use std::{
 };
 
 use drawen_core::{
-    Constraints, InputEvent, Key, Modifiers, NamedKey, Point, PointerButton, PointerId, Rect,
+    Constraints, InputEvent, Key, Modifiers, NamedKey, Point, PointerButton, PointerId, Rect, Size,
 };
 use drawen_render::{
     Font, FontdueTextShaper, LineHeight, PaintContext, TextAlign, TextLayout, TextOverflow,
-    TextShaper, TextStyle,
+    TextShaper, TextSpan, TextStyle,
 };
 use drawen_ui::{
     Accessibility, AccessibilityRole, AccessibilityState, DssStyle, EventContext, EventPhase,
-    EventStatus, LayoutContext, LayoutResult, Property, PropertyRegistration, StyleTarget,
+    EventStatus, LayoutContext, LayoutResult, Property, PropertyRegistration, Signal, StyleTarget,
     UiEnvironment, Widget,
 };
 
 const DOUBLE_CLICK_INTERVAL: Duration = Duration::from_millis(400);
+
+/// A clickable hyperlink over a byte range of a [`Text`] label.
+///
+/// The label underlines the range and emits user-only [`Text::link_activated`]
+/// with the URL when the reader clicks it; the application owns navigation.
+/// Ranges are byte offsets into the label's text.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextLink {
+    range: Range<usize>,
+    url: String,
+}
+
+impl TextLink {
+    /// Creates a link covering `range` that activates `url`.
+    #[must_use]
+    pub fn new(range: Range<usize>, url: impl Into<String>) -> Self {
+        Self {
+            range,
+            url: url.into(),
+        }
+    }
+
+    /// Returns the source bytes this link covers.
+    #[must_use]
+    pub fn range(&self) -> Range<usize> {
+        self.range.clone()
+    }
+
+    /// Returns the URL emitted when the link is activated.
+    #[must_use]
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+}
 
 /// A widget that paints text.
 ///
@@ -45,6 +79,9 @@ pub struct Text {
     anchor: usize,
     dragging: Option<PointerId>,
     last_click: Option<(Instant, Point)>,
+    spans: Vec<TextSpan>,
+    links: Vec<TextLink>,
+    link_activated: Signal<String>,
 }
 
 struct TextSource {
@@ -69,7 +106,7 @@ struct TextLayoutRequest {
 impl Text {
     /// Creates a text widget from a pre-shaped layout.
     #[must_use]
-    pub const fn new(layout: TextLayout) -> Self {
+    pub fn new(layout: TextLayout) -> Self {
         Self {
             layout,
             source: None,
@@ -79,6 +116,9 @@ impl Text {
             anchor: 0,
             dragging: None,
             last_click: None,
+            spans: Vec::new(),
+            links: Vec::new(),
+            link_activated: Signal::new(),
         }
     }
 
@@ -104,6 +144,9 @@ impl Text {
             anchor: 0,
             dragging: None,
             last_click: None,
+            spans: Vec::new(),
+            links: Vec::new(),
+            link_activated: Signal::new(),
         }
     }
 
@@ -130,6 +173,9 @@ impl Text {
             anchor: 0,
             dragging: None,
             last_click: None,
+            spans: Vec::new(),
+            links: Vec::new(),
+            link_activated: Signal::new(),
         }
     }
 
@@ -233,6 +279,87 @@ impl Text {
     #[must_use]
     pub fn selected_text(&self) -> Option<&str> {
         (!self.selection.is_empty()).then(|| &self.layout.text()[self.selection.clone()])
+    }
+
+    /// Returns this label with rich-text span overrides for font and color.
+    ///
+    /// Spans apply to [`Self::styled`] and [`Self::wrapping`] labels, which
+    /// reshape during layout; a pre-shaped [`Self::new`] label keeps its fixed
+    /// layout. With no spans the label shapes exactly as before. See
+    /// [`TextSpan`].
+    #[must_use]
+    pub fn with_spans(mut self, spans: Vec<TextSpan>) -> Self {
+        self.spans = spans;
+        if let Some(source) = &mut self.source {
+            source.last_layout = None;
+        }
+        self
+    }
+
+    /// Replaces the rich-text spans, forcing a reshape on the next layout pass.
+    ///
+    /// An equal write is silent. After mounting, call through
+    /// `runtime.widget_mut_as::<Text>(id)` so the change relayouts and repaints.
+    /// Spans are widget state, not a bound property.
+    pub fn set_spans(&mut self, spans: Vec<TextSpan>) {
+        if self.spans != spans {
+            self.spans = spans;
+            if let Some(source) = &mut self.source {
+                source.last_layout = None;
+            }
+        }
+    }
+
+    /// Returns the rich-text spans.
+    #[must_use]
+    pub fn spans(&self) -> &[TextSpan] {
+        &self.spans
+    }
+
+    /// Returns this label with a clickable link over `range`.
+    ///
+    /// The label underlines the range and emits [`Self::link_activated`] with
+    /// the URL on click. Color the link text with a matching [`TextSpan`].
+    #[must_use]
+    pub fn with_link(mut self, range: Range<usize>, url: impl Into<String>) -> Self {
+        self.links.push(TextLink::new(range, url));
+        self
+    }
+
+    /// Returns this label with the given clickable links.
+    #[must_use]
+    pub fn with_links(mut self, links: Vec<TextLink>) -> Self {
+        self.links = links;
+        self
+    }
+
+    /// Replaces the clickable links.
+    ///
+    /// Links affect painting and hit testing, not shaping. After mounting, call
+    /// through `runtime.widget_mut_as::<Text>(id)` so the underlines repaint.
+    pub fn set_links(&mut self, links: Vec<TextLink>) {
+        self.links = links;
+    }
+
+    /// Returns the clickable links.
+    #[must_use]
+    pub fn links(&self) -> &[TextLink] {
+        &self.links
+    }
+
+    /// Returns the user-only signal emitted with a link's URL when the reader
+    /// clicks it. The application owns navigation.
+    #[must_use]
+    pub fn link_activated(&self) -> Signal<String> {
+        self.link_activated.clone()
+    }
+
+    fn link_at(&self, position: Point) -> Option<&str> {
+        let byte = self.byte_at(position);
+        self.links
+            .iter()
+            .find(|link| link.range.contains(&byte))
+            .map(TextLink::url)
     }
 
     fn byte_at(&self, position: Point) -> usize {
@@ -362,7 +489,8 @@ impl Widget for Text {
                     .clone()
                     .with_font(request.font.clone())
                     .with_color(color);
-                self.layout = shaper.layout(&source.text, &text_style, request.width);
+                self.layout =
+                    shaper.layout_rich(&source.text, &text_style, request.width, &self.spans);
                 source.last_layout = Some(request);
             } else if self.layout.color() != color {
                 self.layout = self.layout.clone().with_color(color);
@@ -409,11 +537,44 @@ impl Widget for Text {
                 );
             }
         }
+        // Underline each link range in the label's base color; the link text
+        // itself is usually colored with a matching span.
+        if !self.links.is_empty() {
+            let underline_color = layout.color();
+            for link in &self.links {
+                for rect in layout.selection_rects(link.range.clone()) {
+                    let Ok(size) = Size::new(rect.size.width(), 1.0) else {
+                        continue;
+                    };
+                    let y = rect.origin.y + rect.size.height() - 1.0;
+                    context.fill_rect(
+                        Rect::new(
+                            Point::new(rect.origin.x + bounds.origin.x, y + bounds.origin.y),
+                            size,
+                        ),
+                        underline_color,
+                    );
+                }
+            }
+        }
         context.draw_text(layout, bounds.origin);
     }
 
     fn handle_event(&mut self, context: &mut EventContext<'_>, event: &InputEvent) -> EventStatus {
-        if !self.selectable || context.phase() != EventPhase::Target {
+        if context.phase() != EventPhase::Target {
+            return EventStatus::Ignored;
+        }
+        // Link activation works whether or not the label is selectable, and a
+        // click on a link activates it instead of starting a selection.
+        if let InputEvent::PointerDown(pointer) = event
+            && pointer.button == Some(PointerButton::Primary)
+            && let Some(url) = self.link_at(pointer.position)
+        {
+            let url = url.to_string();
+            self.link_activated.emit(&url);
+            return EventStatus::Handled;
+        }
+        if !self.selectable {
             return EventStatus::Ignored;
         }
         match event {
@@ -484,7 +645,7 @@ impl Widget for Text {
     }
 
     fn participates_in_hit_test(&self) -> bool {
-        self.selectable
+        self.selectable || !self.links.is_empty()
     }
 
     fn accepts_focus(&self) -> bool {
@@ -1106,5 +1267,199 @@ mod selection_tests {
                 .any(|command| matches!(command, DisplayCommand::FillRect { .. })),
             "a decorative label never paints a selection highlight"
         );
+    }
+}
+
+#[cfg(test)]
+mod rich_text_tests {
+    use std::{cell::RefCell, rc::Rc};
+
+    use drawen_core::{
+        Color, Constraints, InputEvent, Modifiers, Point, PointerButton, PointerButtons,
+        PointerEvent, PointerId, Size,
+    };
+    use drawen_render::{DisplayCommand, DisplayList, PaintContext, TextSpan, TextStyle};
+    use drawen_ui::UiRuntime;
+
+    use super::{Text, TextLink};
+
+    fn pointer_down(position: Point) -> InputEvent {
+        InputEvent::PointerDown(PointerEvent {
+            pointer_id: PointerId(1),
+            position,
+            button: Some(PointerButton::Primary),
+            buttons: PointerButtons::PRIMARY,
+            modifiers: Modifiers::NONE,
+        })
+    }
+
+    fn mount(widget: Text) -> UiRuntime {
+        let mut runtime = UiRuntime::new(widget);
+        runtime
+            .layout(Constraints::loose(
+                Size::new(400.0, 100.0).expect("valid constraints"),
+            ))
+            .expect("layout succeeds");
+        runtime
+    }
+
+    fn relayout(runtime: &mut UiRuntime) {
+        runtime
+            .layout(Constraints::loose(
+                Size::new(400.0, 100.0).expect("valid constraints"),
+            ))
+            .expect("layout succeeds");
+    }
+
+    #[test]
+    fn spans_recolor_the_shaped_label() {
+        let red = Color::rgb(1.0, 0.0, 0.0);
+        let runtime = mount(
+            Text::styled("hello world", TextStyle::new(16.0, Color::BLACK))
+                .with_spans(vec![TextSpan::colored(0..5, red)]),
+        );
+        let label = runtime
+            .widget_as::<Text>(runtime.root())
+            .expect("the root is the label");
+        let colors = label
+            .text_layout()
+            .run_colors()
+            .expect("spans produce run colors");
+        assert_eq!(colors[0], red);
+        assert_eq!(*colors.last().expect("a trailing base run"), Color::BLACK);
+    }
+
+    #[test]
+    fn set_spans_reshapes_and_clearing_removes_run_colors() {
+        let mut runtime = mount(Text::styled(
+            "hello world",
+            TextStyle::new(16.0, Color::BLACK),
+        ));
+        assert!(
+            runtime
+                .widget_as::<Text>(runtime.root())
+                .expect("label")
+                .text_layout()
+                .run_colors()
+                .is_none()
+        );
+        runtime
+            .widget_mut_as::<Text>(runtime.root())
+            .expect("label")
+            .set_spans(vec![TextSpan::colored(0..5, Color::rgb(1.0, 0.0, 0.0))]);
+        relayout(&mut runtime);
+        assert!(
+            runtime
+                .widget_as::<Text>(runtime.root())
+                .expect("label")
+                .text_layout()
+                .run_colors()
+                .is_some()
+        );
+        runtime
+            .widget_mut_as::<Text>(runtime.root())
+            .expect("label")
+            .set_spans(Vec::new());
+        relayout(&mut runtime);
+        assert!(
+            runtime
+                .widget_as::<Text>(runtime.root())
+                .expect("label")
+                .text_layout()
+                .run_colors()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn link_click_emits_the_url_without_selectable() {
+        let mut runtime = mount(
+            Text::styled("hello world", TextStyle::new(16.0, Color::BLACK))
+                .with_link(0..5, "https://example.com"),
+        );
+        let emitted = Rc::new(RefCell::new(Vec::<String>::new()));
+        let sink = Rc::clone(&emitted);
+        let _subscription = runtime
+            .widget_as::<Text>(runtime.root())
+            .expect("label")
+            .link_activated()
+            .subscribe(move |url| sink.borrow_mut().push(url.clone()));
+        let bounds = runtime
+            .widget_as::<Text>(runtime.root())
+            .expect("label")
+            .text_layout()
+            .clusters()[0]
+            .bounds();
+        let point = Point::new(
+            bounds.origin.x + bounds.size.width() / 2.0,
+            bounds.origin.y + bounds.size.height() / 2.0,
+        );
+        let _ = runtime.dispatch_event(&pointer_down(point));
+        assert_eq!(*emitted.borrow(), vec!["https://example.com".to_string()]);
+    }
+
+    #[test]
+    fn click_outside_a_link_does_not_emit() {
+        let mut runtime = mount(
+            Text::styled("hello world", TextStyle::new(16.0, Color::BLACK))
+                .with_link(0..5, "https://example.com"),
+        );
+        let emitted = Rc::new(RefCell::new(Vec::<String>::new()));
+        let sink = Rc::clone(&emitted);
+        let _subscription = runtime
+            .widget_as::<Text>(runtime.root())
+            .expect("label")
+            .link_activated()
+            .subscribe(move |url| sink.borrow_mut().push(url.clone()));
+        // The last cluster sits in "world", outside the linked range.
+        let label = runtime.widget_as::<Text>(runtime.root()).expect("label");
+        let clusters = label.text_layout().clusters();
+        let bounds = clusters.last().expect("a trailing cluster").bounds();
+        let point = Point::new(
+            bounds.origin.x + bounds.size.width() / 2.0,
+            bounds.origin.y + bounds.size.height() / 2.0,
+        );
+        let _ = runtime.dispatch_event(&pointer_down(point));
+        assert!(emitted.borrow().is_empty());
+    }
+
+    #[test]
+    fn links_paint_an_underline() {
+        let mut runtime = mount(
+            Text::styled("hello world", TextStyle::new(16.0, Color::BLACK))
+                .with_link(0..5, "https://example.com"),
+        );
+        let mut list = DisplayList::new();
+        runtime
+            .paint(&mut PaintContext::new(&mut list))
+            .expect("paint succeeds");
+        assert!(
+            list.commands()
+                .iter()
+                .any(|command| matches!(command, DisplayCommand::FillRect { .. })),
+            "a link paints an underline rect"
+        );
+        assert!(
+            list.commands()
+                .iter()
+                .any(|command| matches!(command, DisplayCommand::DrawText { .. })),
+            "the label still paints its text"
+        );
+    }
+
+    #[test]
+    fn set_links_replaces_the_link_set() {
+        let mut runtime = mount(Text::styled(
+            "hello world",
+            TextStyle::new(16.0, Color::BLACK),
+        ));
+        runtime
+            .widget_mut_as::<Text>(runtime.root())
+            .expect("label")
+            .set_links(vec![TextLink::new(6..11, "https://world.example")]);
+        let label = runtime.widget_as::<Text>(runtime.root()).expect("label");
+        assert_eq!(label.links().len(), 1);
+        assert_eq!(label.links()[0].url(), "https://world.example");
+        assert_eq!(label.links()[0].range(), 6..11);
     }
 }

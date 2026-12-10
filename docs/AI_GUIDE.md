@@ -534,6 +534,32 @@ write is silent. The highlight paints only for a `.selectable()` label. The
 selection is widget state, not a bound property, and an external text change
 clears it.
 
+### "Show rich text with colored spans and links."
+
+`Text::styled` and `Text::wrapping` accept `TextSpan` overrides and `TextLink`
+ranges. Spans recolor (or re-font) byte ranges; links underline a range and emit
+`link_activated` on click:
+
+```rust
+use drawen::{Color, Text, render::{TextSpan, TextStyle}};
+
+let label = Text::styled("Read the docs for details", TextStyle::new(14.0, color))
+    .with_spans(vec![TextSpan::colored(9..13, link_color)])
+    .with_link(9..13, "https://example.com/docs");
+let link_signal = label.link_activated();
+let label = runtime.append_child(parent, label)?;
+let _sub = link_signal.subscribe(|url| { /* the application navigates */ });
+```
+
+Spans apply when the label reshapes, so they work on `styled`/`wrapping` labels,
+not a pre-shaped `Text::new(layout)`. They are widget state: after mounting, write
+them through `runtime.widget_mut_as::<Text>(id)`; an equal write is silent. Links
+make the label hit-testable even when it is not selectable, and a click on a link
+activates it instead of starting a selection. The underline uses the label's base
+color, so color the link text with a matching span. The application owns
+navigation — the widget only reports the URL. A span font varies family, weight,
+and style; the pixel size stays the style's size.
+
 ### "Show a label that follows application state."
 
 `Text::styled` and `Text::wrapping` expose their string as a

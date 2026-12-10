@@ -121,11 +121,11 @@ pub use drawen_widgets::{
     ScrollAxis, ScrollView, SearchField, SegmentedControl, SelectionMode, SelectionModel, Sidebar,
     SizedBox, Skeleton, Slice, Slider, SortDirection, Spacer, Sparkline, SparklineHandle, Spinner,
     SplitAxis, SplitButton, Splitter, Stack, StatusBar, Stepper, StepperOrientation, StepperStep,
-    Switch, TabBar, TableSort, TagInput, Text, TextEdit, TextField, TextInput, Time, TimePicker,
-    TitleBar, TitleBarStyle, Toast, ToastCorner, ToastHandle, ToastHost, ToastTone, Toolbar,
-    Tooltip, TreeNode, TreeTable, TreeTableHandle, TreeTableRow, TreeView, VirtualDataSource,
-    VirtualList, VirtualListHandle, VirtualTable, VirtualTableSource, WindowChromeState,
-    WindowControl, WindowFrame, Wizard, WizardHandle, Wrap,
+    Switch, TabBar, TableSort, TagInput, Text, TextEdit, TextField, TextInput, TextLink, Time,
+    TimePicker, TitleBar, TitleBarStyle, Toast, ToastCorner, ToastHandle, ToastHost, ToastTone,
+    Toolbar, Tooltip, TreeNode, TreeTable, TreeTableHandle, TreeTableRow, TreeView,
+    VirtualDataSource, VirtualList, VirtualListHandle, VirtualTable, VirtualTableSource,
+    WindowChromeState, WindowControl, WindowFrame, Wizard, WizardHandle, Wrap,
 };
 #[cfg(feature = "media")]
 pub use drawen_widgets::{

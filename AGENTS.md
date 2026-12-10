@@ -22,7 +22,11 @@ Non-negotiables:
   byte-for-byte as before; with a wrap width, non-left alignment or
   clip/ellipsis makes `TextLayout::size().width()` the wrap width. Typography
   is baked into glyph positions — no per-glyph storage — and joins the layout
-  cache key. See `docs/FONTS.md`.
+  cache key. Rich text: `with_spans`/`set_spans` apply `TextSpan` font/color
+  overrides on reshape (plain stays byte-identical, `run_colors` is `None`), and
+  `with_link`/`set_links` underline a range and emit user-only `link_activated`
+  on click (the application navigates). Selection is drivable programmatically
+  via `select`/`clear_selection`/`selected_text`. See `docs/FONTS.md`.
 - Repeated compositions are `Stratagem` recipes over `Slots`: `Slots::add`
   returns a typed `SlotKey<T>`, so recipe reads and `gem.fork(&key, value)`
   are compile-time checked (string names stay a dynamic escape hatch
