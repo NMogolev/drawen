@@ -6,7 +6,10 @@ use std::{
 use drawen_core::{
     Constraints, InputEvent, Key, Modifiers, NamedKey, Point, PointerButton, PointerId, Rect,
 };
-use drawen_render::{Font, FontdueTextShaper, PaintContext, TextLayout, TextShaper, TextStyle};
+use drawen_render::{
+    Font, FontdueTextShaper, LineHeight, PaintContext, TextAlign, TextLayout, TextOverflow,
+    TextShaper, TextStyle,
+};
 use drawen_ui::{
     Accessibility, AccessibilityRole, AccessibilityState, DssStyle, EventContext, EventPhase,
     EventStatus, LayoutContext, LayoutResult, Property, PropertyRegistration, StyleTarget,
@@ -56,6 +59,11 @@ struct TextLayoutRequest {
     font: Font,
     width: Option<f32>,
     text_shaper_generation: Option<u64>,
+    align: TextAlign,
+    line_height: LineHeight,
+    letter_spacing: f32,
+    overflow: TextOverflow,
+    max_lines: Option<usize>,
 }
 
 impl Text {
@@ -293,13 +301,24 @@ impl Widget for Text {
                     .shaper
                     .is_none()
                     .then(|| context.environment().text_shaper_generation()),
+                align: source.style.align(),
+                line_height: source.style.line_height(),
+                letter_spacing: source.style.letter_spacing(),
+                overflow: source.style.overflow(),
+                max_lines: source.style.max_lines(),
             };
             if source.last_layout.as_ref() != Some(&request) {
                 let shaper: &dyn TextShaper = match &source.shaper {
                     Some(shaper) => shaper,
                     None => context.environment().text_shaper(),
                 };
-                let text_style = TextStyle::new_with_font(request.font.clone(), color);
+                // Keep the application's typography; only the font request and
+                // color are merged with DSS and the environment default.
+                let text_style = source
+                    .style
+                    .clone()
+                    .with_font(request.font.clone())
+                    .with_color(color);
                 self.layout = shaper.layout(&source.text, &text_style, request.width);
                 source.last_layout = Some(request);
             } else if self.layout.color() != color {
@@ -446,8 +465,8 @@ mod tests {
 
     use drawen_core::{Color, Constraints, Point, Size};
     use drawen_render::{
-        DisplayCommand, DisplayList, FontdueTextShaper, PaintContext, TextLayout, TextShaper,
-        TextStyle,
+        DisplayCommand, DisplayList, FontdueTextShaper, PaintContext, TextAlign, TextLayout,
+        TextOverflow, TextShaper, TextStyle,
     };
     use drawen_ui::{Property, UiEnvironment, UiRuntime};
 
@@ -511,6 +530,60 @@ mod tests {
 
         assert!(result.size().height() > 16.0);
         assert!(result.size().width() <= 30.0);
+    }
+
+    #[test]
+    fn typography_survives_the_dss_font_merge() {
+        let mut runtime = UiRuntime::new(Text::styled(
+            "one two three four",
+            TextStyle::new(16.0, Color::BLACK)
+                .with_align(TextAlign::Center)
+                .with_line_height(30.0)
+                .with_letter_spacing(1.0),
+        ));
+        let result = runtime
+            .layout(Constraints::loose(
+                Size::new(60.0, 200.0).expect("valid text constraints"),
+            ))
+            .expect("styled layout succeeds");
+        assert!(
+            (result.size().width() - 60.0).abs() < f32::EPSILON,
+            "centered text occupies the wrap box"
+        );
+        let label = runtime
+            .widget_as::<Text>(runtime.root())
+            .expect("the root is the label");
+        let layout = label.text_layout();
+        assert!(layout.lines().len() >= 2, "letter spacing keeps wrapping");
+        for line in layout.lines() {
+            assert!((line.height() - 30.0).abs() < f32::EPSILON);
+        }
+    }
+
+    #[test]
+    fn ellipsis_style_truncates_a_styled_label() {
+        let mut runtime = UiRuntime::new(Text::styled(
+            "a very long label that will not fit",
+            TextStyle::new(16.0, Color::BLACK).with_overflow(TextOverflow::Ellipsis),
+        ));
+        runtime
+            .layout(Constraints::loose(
+                Size::new(50.0, 200.0).expect("valid text constraints"),
+            ))
+            .expect("styled layout succeeds");
+        let label = runtime
+            .widget_as::<Text>(runtime.root())
+            .expect("the root is the label");
+        let layout = label.text_layout();
+        assert_eq!(layout.lines().len(), 1);
+        assert!(
+            layout
+                .clusters()
+                .iter()
+                .any(|cluster| cluster.source().is_empty()),
+            "the label ends with an ellipsis"
+        );
+        assert_eq!(layout.text(), "a very long label that will not fit");
     }
 
     #[test]

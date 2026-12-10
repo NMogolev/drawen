@@ -212,9 +212,10 @@ pub mod render {
     pub use drawen_render::{
         DisplayCommand, DisplayList, DisplayListStats, FontError, FontFace, FontdueTextShaper,
         FrameDamage, GlyphBitmap, GlyphRasterCacheStats, GlyphRun, Gradient, GradientKind,
-        GradientSampler, GradientStop, LineMetrics, PaintContext, PaintTransition, PositionedGlyph,
-        RasterImage, RasterImageError, SubpixelGlyphBitmap, SystemFallbackStats, TextLayout,
-        TextLayoutCacheStats, TextShaper, TextStyle, TextureId, quantize_subpixel,
+        GradientSampler, GradientStop, LineHeight, LineMetrics, PaintContext, PaintTransition,
+        PositionedGlyph, RasterImage, RasterImageError, SubpixelGlyphBitmap, SystemFallbackStats,
+        TextAlign, TextLayout, TextLayoutCacheStats, TextOverflow, TextShaper, TextStyle,
+        TextureId, quantize_subpixel,
     };
 }
 

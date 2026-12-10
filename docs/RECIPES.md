@@ -1194,6 +1194,14 @@ Rules for copyable text:
   clipboard through that hook automatically; without the forwarding step the
   runtime keeps its in-memory clipboard and copies stay inside the app.
 
+Typography rides on the same `TextStyle`: `with_align(TextAlign::Center)`
+centers lines inside the wrap width, `with_line_height_factor(1.5)` opens up
+the line box, `with_letter_spacing(0.5)` adds a gap after every cluster, and
+`with_overflow(TextOverflow::Ellipsis)` (optionally `with_max_lines(2)`)
+truncates with `…` while keeping the full text copyable. Defaults measure
+exactly as before; non-left alignment or clip/ellipsis makes the layout occupy
+the wrap width. See [FONTS.md](FONTS.md) for the measurement contract.
+
 ## 15. A number input
 
 `NumberInput` is a single-line numeric entry control with stacked increment and

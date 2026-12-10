@@ -541,6 +541,36 @@ pre-shaped `TextLayout` (`Text::new`) is fixed: it has no property, and
 `set_text` panics. The runnable binding shape is in
 [`bound_app.rs`](../crates/drawen/examples/bound_app.rs).
 
+### "Align, truncate, or space a label."
+
+Typography lives on `TextStyle`, is baked into shaping, and adds no per-glyph
+memory:
+
+```rust
+use drawen::render::{TextAlign, TextOverflow};
+
+// Centered inside the wrap width:
+let title = Text::styled("Report", TextStyle::new(18.0, color).with_align(TextAlign::Center));
+// One line, tail replaced with an ellipsis:
+let path = Text::styled(long_path, TextStyle::new(13.0, color).with_overflow(TextOverflow::Ellipsis));
+// Two wrapped lines and an ellipsis:
+let summary = Text::styled(
+    text,
+    TextStyle::new(14.0, color)
+        .with_overflow(TextOverflow::Ellipsis)
+        .with_max_lines(2),
+);
+// Airier lines:
+let body = Text::styled(text, TextStyle::new(14.0, color).with_line_height_factor(1.5));
+```
+
+The measurement contract: defaults (left, natural line height, zero spacing,
+wrap) measure exactly as before — ink width, font line height. With a wrap
+width, non-left alignment or clip/ellipsis makes `TextLayout::size().width()`
+the wrap width; an explicit line height changes the height. `Justify`
+stretches whitespace on full lines only. Ellipsis keeps the full text for
+copying; clusters cover the visible prefix. See [FONTS.md](FONTS.md).
+
 ### "Add a numeric input with up/down steppers."
 
 `NumberInput` edits a number, not free text. Give it a range and a step, then

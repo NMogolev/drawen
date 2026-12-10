@@ -1,6 +1,7 @@
 use std::{
     collections::HashMap,
     hash::{DefaultHasher, Hash, Hasher},
+    num::NonZeroUsize,
     ops::Range,
     sync::{
         Arc, Mutex, OnceLock,
@@ -36,15 +37,126 @@ fn next_layout_identity() -> u64 {
     NEXT_LAYOUT_IDENTITY.fetch_add(1, Ordering::Relaxed)
 }
 
+/// Horizontal alignment of text lines inside the wrap width.
+///
+/// Alignment applies only when a wrap width is supplied to the shaper; an
+/// unconstrained layout has no box to align inside and every variant behaves
+/// like [`Self::Left`]. With a wrap width, [`Self::Left`] keeps the historical
+/// measurement contract (the layout's width is the widest line's ink), while
+/// the other variants make the layout occupy the full wrap width.
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub enum TextAlign {
+    /// Lines start at the left edge; the layout measures its ink width.
+    #[default]
+    Left,
+    /// Lines are centered inside the wrap width.
+    Center,
+    /// Lines end at the right edge of the wrap width.
+    Right,
+    /// Full lines stretch to the wrap width by widening whitespace gaps.
+    ///
+    /// The last line of each paragraph keeps its natural width, and lines
+    /// truncated by ellipsis or clipping are never stretched.
+    Justify,
+}
+
+/// The height of one line box.
+///
+/// [`Self::Normal`] keeps the font-recommended metrics exactly. An explicit
+/// height replaces ascent + descent + leading, and the baseline is centered
+/// in the line box with half-leading, matching the CSS line-height model.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum LineHeight {
+    /// Use the font's ascent + descent + leading.
+    #[default]
+    Normal,
+    /// A fixed line box height in logical pixels.
+    Pixels(f32),
+    /// A multiple of the resolved font size.
+    Factor(f32),
+}
+
+impl LineHeight {
+    /// Resolves the line box height against the shaped font size.
+    fn resolve(self, font_size: f32, natural: f32) -> f32 {
+        match self {
+            Self::Pixels(value) if value.is_finite() => value.max(0.0),
+            Self::Factor(value) if value.is_finite() => (value * font_size).max(0.0),
+            _ => natural,
+        }
+    }
+
+    /// Returns whether this value overrides the font's natural line height.
+    fn is_explicit(self) -> bool {
+        match self {
+            Self::Pixels(value) | Self::Factor(value) => value.is_finite(),
+            Self::Normal => false,
+        }
+    }
+}
+
+impl Hash for LineHeight {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        match self {
+            Self::Normal => 0u8.hash(state),
+            Self::Pixels(value) => {
+                1u8.hash(state);
+                hash_size_bits(*value, state);
+            }
+            Self::Factor(value) => {
+                2u8.hash(state);
+                hash_size_bits(*value, state);
+            }
+        }
+    }
+}
+
+/// How text behaves when it does not fit the wrap width.
+///
+/// [`Self::Wrap`] is the historical multi-line behavior. [`Self::Clip`] and
+/// [`Self::Ellipsis`] stop wrapping: each paragraph stays one line, and the
+/// overflowing tail is dropped or replaced with an ellipsis. Combined with
+/// `TextStyle::with_max_lines`, wrapping stays on and only the final kept line
+/// is truncated, which is the common "two lines and an ellipsis" label.
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub enum TextOverflow {
+    /// Wrap to as many lines as needed.
+    #[default]
+    Wrap,
+    /// Keep one line per paragraph and drop glyphs beyond the wrap width.
+    ///
+    /// Clipping is glyph-granular: a glyph whose pen starts before the edge
+    /// stays whole even when its ink crosses it.
+    Clip,
+    /// Keep one line per paragraph and end overflowing lines with `…`.
+    ///
+    /// The ellipsis is shaped in the same font and fits inside the wrap
+    /// width; the layout keeps the full original text for copy and caret
+    /// mapping, while clusters cover only the visible prefix.
+    Ellipsis,
+}
+
 /// Styling information used by a text shaper.
 ///
-/// A text style combines a [`Font`] request with a paint color. The shaper
-/// resolves the font request through its [`FontDatabase`], so family fallback,
-/// weight, and style selection are identical during measurement and painting.
+/// A text style combines a [`Font`] request with a paint color and typography
+/// (alignment, line height, letter spacing, overflow). The shaper resolves the
+/// font request through its [`FontDatabase`], so family fallback, weight, and
+/// style selection are identical during measurement and painting.
+///
+/// Typography defaults reproduce the historical measurement contract exactly:
+/// left-aligned, font-natural line height, zero letter spacing, wrapping.
+/// Non-default values are baked into glyph positions and line metrics during
+/// shaping — they add no per-glyph storage — and participate in the layout
+/// cache key, so restyling never serves a stale geometry.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextStyle {
     font: Font,
     color: Color,
+    align: TextAlign,
+    line_height: LineHeight,
+    letter_spacing: f32,
+    overflow: TextOverflow,
+    max_lines: Option<NonZeroUsize>,
 }
 
 impl TextStyle {
@@ -58,13 +170,26 @@ impl TextStyle {
         Self {
             font: Font::from_pixel_size(font_size),
             color,
+            align: TextAlign::default(),
+            line_height: LineHeight::default(),
+            letter_spacing: 0.0,
+            overflow: TextOverflow::default(),
+            max_lines: None,
         }
     }
 
     /// Creates a text style from an explicit font request and color.
     #[must_use]
     pub fn new_with_font(font: Font, color: Color) -> Self {
-        Self { font, color }
+        Self {
+            font,
+            color,
+            align: TextAlign::default(),
+            line_height: LineHeight::default(),
+            letter_spacing: 0.0,
+            overflow: TextOverflow::default(),
+            max_lines: None,
+        }
     }
 
     /// Returns the color used to paint the text.
@@ -85,6 +210,39 @@ impl TextStyle {
         self.font.size().pixels_at(DEFAULT_DPI)
     }
 
+    /// Returns the horizontal alignment inside the wrap width.
+    #[must_use]
+    pub const fn align(&self) -> TextAlign {
+        self.align
+    }
+
+    /// Returns the line box height rule.
+    #[must_use]
+    pub const fn line_height(&self) -> LineHeight {
+        self.line_height
+    }
+
+    /// Returns the extra gap inserted after every grapheme cluster.
+    #[must_use]
+    pub const fn letter_spacing(&self) -> f32 {
+        self.letter_spacing
+    }
+
+    /// Returns the overflow behavior at the wrap width.
+    #[must_use]
+    pub const fn overflow(&self) -> TextOverflow {
+        self.overflow
+    }
+
+    /// Returns the line limit, or `None` when lines are unlimited.
+    #[must_use]
+    pub const fn max_lines(&self) -> Option<usize> {
+        match self.max_lines {
+            Some(value) => Some(value.get()),
+            None => None,
+        }
+    }
+
     /// Returns this style with a different paint color.
     #[must_use]
     pub fn with_color(mut self, color: Color) -> Self {
@@ -96,6 +254,55 @@ impl TextStyle {
     #[must_use]
     pub fn with_font(mut self, font: Font) -> Self {
         self.font = font;
+        self
+    }
+
+    /// Returns this style with a different horizontal alignment.
+    #[must_use]
+    pub const fn with_align(mut self, align: TextAlign) -> Self {
+        self.align = align;
+        self
+    }
+
+    /// Returns this style with a fixed line box height in logical pixels.
+    #[must_use]
+    pub const fn with_line_height(mut self, height: f32) -> Self {
+        self.line_height = LineHeight::Pixels(height);
+        self
+    }
+
+    /// Returns this style with a line height multiple of the font size.
+    #[must_use]
+    pub const fn with_line_height_factor(mut self, factor: f32) -> Self {
+        self.line_height = LineHeight::Factor(factor);
+        self
+    }
+
+    /// Returns this style with extra spacing after every grapheme cluster.
+    ///
+    /// The gap participates in wrapping and measurement. Negative values
+    /// tighten the text; non-finite values are treated as zero.
+    #[must_use]
+    pub fn with_letter_spacing(mut self, spacing: f32) -> Self {
+        self.letter_spacing = if spacing.is_finite() { spacing } else { 0.0 };
+        self
+    }
+
+    /// Returns this style with a different overflow behavior.
+    #[must_use]
+    pub const fn with_overflow(mut self, overflow: TextOverflow) -> Self {
+        self.overflow = overflow;
+        self
+    }
+
+    /// Returns this style limited to `lines` visual lines.
+    ///
+    /// With [`TextOverflow::Ellipsis`] the final kept line ends with `…`;
+    /// with the other modes the remaining content is simply dropped. Zero
+    /// clears the limit. The limit counts lines across all paragraphs.
+    #[must_use]
+    pub fn with_max_lines(mut self, lines: usize) -> Self {
+        self.max_lines = NonZeroUsize::new(lines);
         self
     }
 }
@@ -615,15 +822,25 @@ struct TextLayoutKey {
     width: Option<u32>,
     dpi: u32,
     generation: u64,
+    align: TextAlign,
+    line_height: LineHeight,
+    letter_spacing: u32,
+    overflow: TextOverflow,
+    max_lines: Option<NonZeroUsize>,
 }
 
 impl TextLayoutKey {
     fn matches(&self, query: &TextLayoutQuery<'_>) -> bool {
         self.text == query.text
-            && self.font == *query.font
+            && self.font == *query.style.font()
             && self.width == query.width
             && self.dpi == query.dpi
             && self.generation == query.generation
+            && self.align == query.style.align()
+            && self.line_height == query.style.line_height()
+            && self.letter_spacing == query.letter_spacing
+            && self.overflow == query.style.overflow()
+            && self.max_lines == query.style.max_lines
     }
 }
 
@@ -631,21 +848,16 @@ impl TextLayoutKey {
 /// cache hits on large documents stay allocation-free.
 struct TextLayoutQuery<'a> {
     text: &'a str,
-    font: &'a Font,
+    style: &'a TextStyle,
     width: Option<u32>,
     dpi: u32,
     generation: u64,
+    letter_spacing: u32,
 }
 
-fn hash_layout_request<H: Hasher>(
-    text: &str,
-    font: &Font,
-    width: Option<u32>,
-    dpi: u32,
-    generation: u64,
-    state: &mut H,
-) {
-    text.hash(state);
+fn hash_layout_request<H: Hasher>(query: &TextLayoutQuery<'_>, state: &mut H) {
+    query.text.hash(state);
+    let font = query.style.font();
     font.families().hash(state);
     match font.size() {
         FontSize::Pixels(value) => {
@@ -659,9 +871,14 @@ fn hash_layout_request<H: Hasher>(
     }
     font.weight().hash(state);
     font.style().hash(state);
-    width.hash(state);
-    dpi.hash(state);
-    generation.hash(state);
+    query.width.hash(state);
+    query.dpi.hash(state);
+    query.generation.hash(state);
+    query.style.align().hash(state);
+    query.style.line_height().hash(state);
+    query.letter_spacing.hash(state);
+    query.style.overflow().hash(state);
+    query.style.max_lines().hash(state);
 }
 
 /// Hashes a size consistently with `f32` equality, which treats `-0.0 == 0.0`.
@@ -674,16 +891,18 @@ fn hash_size_bits<H: Hasher>(value: f32, state: &mut H) {
     bits.hash(state);
 }
 
+/// Normalizes letter spacing to bits consistent with `f32` equality.
+fn normalized_spacing_bits(value: f32) -> u32 {
+    if value == 0.0 {
+        0.0f32.to_bits()
+    } else {
+        value.to_bits()
+    }
+}
+
 fn layout_request_hash(query: &TextLayoutQuery<'_>) -> u64 {
     let mut hasher = DefaultHasher::new();
-    hash_layout_request(
-        query.text,
-        query.font,
-        query.width,
-        query.dpi,
-        query.generation,
-        &mut hasher,
-    );
+    hash_layout_request(query, &mut hasher);
     hasher.finish()
 }
 
@@ -952,10 +1171,11 @@ impl FontdueTextShaper {
         let width = width.filter(|value| value.is_finite() && *value >= 1.0);
         let query = TextLayoutQuery {
             text,
-            font: style.font(),
+            style,
             width: width.map(f32::to_bits),
             dpi: self.dpi.to_bits(),
             generation: self.layout_generation,
+            letter_spacing: normalized_spacing_bits(style.letter_spacing),
         };
         let hash = layout_request_hash(&query);
         {
@@ -1005,6 +1225,11 @@ impl FontdueTextShaper {
             width: query.width,
             dpi: query.dpi,
             generation: query.generation,
+            align: style.align(),
+            line_height: style.line_height(),
+            letter_spacing: query.letter_spacing,
+            overflow: style.overflow(),
+            max_lines: style.max_lines,
         };
         cache.insert(hash, key, Arc::clone(&layout));
         layout.as_ref().clone().with_color(style.color())
@@ -1012,6 +1237,14 @@ impl FontdueTextShaper {
 
     #[allow(clippy::too_many_lines)]
     fn shape(&self, text: &str, style: &TextStyle, width: Option<f32>) -> TextLayout {
+        struct ParagraphPlan<'a> {
+            range: Range<usize>,
+            bidi: ParagraphBidiInfo<'a>,
+            graphemes: Vec<Range<usize>>,
+            widths: Vec<f32>,
+            spans: Vec<Range<usize>>,
+        }
+
         let font_size = style.font.pixel_size(self.dpi);
         if text.is_empty() || !font_size.is_finite() || font_size <= 0.0 {
             return TextLayout::empty(text, style.color);
@@ -1028,48 +1261,227 @@ impl FontdueTextShaper {
             .map_or((font_size * 0.8, font_size * 0.2, 0.0), |metrics| {
                 (metrics.ascent(), metrics.descent(), metrics.leading())
             });
-        let line_height = (ascent + descent + leading).max(1.0);
+        let natural_height = (ascent + descent + leading).max(1.0);
+        let line_height = style.line_height.resolve(font_size, natural_height);
+        // An explicit line box centers the baseline with half-leading (the CSS
+        // model); the natural path keeps the historical baseline exactly.
+        let baseline_in_line = if style.line_height.is_explicit() {
+            ascent + (line_height - ascent - descent) / 2.0
+        } else {
+            ascent
+        };
+        let spacing = style.letter_spacing;
+        let wrapping = style.overflow == TextOverflow::Wrap || style.max_lines.is_some();
+        let max_lines = style.max_lines.map_or(usize::MAX, NonZeroUsize::get);
+
+        let mut plans = Vec::new();
+        for paragraph in paragraphs(text) {
+            let paragraph_text = &text[paragraph.clone()];
+            let bidi = ParagraphBidiInfo::new(paragraph_text, None);
+            let graphemes = grapheme_ranges(paragraph_text);
+            let needs_measure =
+                max_width.is_some() && (wrapping || style.overflow != TextOverflow::Wrap);
+            let widths = if needs_measure {
+                measure_graphemes(
+                    paragraph_text,
+                    &graphemes,
+                    &bidi,
+                    &faces,
+                    font_size,
+                    spacing,
+                )
+            } else {
+                Vec::new()
+            };
+            let spans = if wrapping && let Some(maximum) = max_width {
+                wrap_lines(paragraph_text, &graphemes, &widths, maximum)
+            } else {
+                std::iter::once(0..paragraph_text.len()).collect()
+            };
+            plans.push(ParagraphPlan {
+                range: paragraph,
+                bidi,
+                graphemes,
+                widths,
+                spans,
+            });
+        }
+        let total_lines: usize = plans.iter().map(|plan| plan.spans.len()).sum();
+        let truncated = total_lines > max_lines;
+
+        // The ellipsis advance is measured once per shape call, in the same
+        // faces and size as the text it terminates.
+        let ellipsis_width = if style.overflow == TextOverflow::Ellipsis && max_width.is_some() {
+            let (_, advance) = shape_level_run(
+                "…",
+                0.."…".len(),
+                Level::ltr(),
+                &faces,
+                font_size,
+                0.0,
+                0.0,
+                spacing,
+            );
+            Some(advance)
+        } else {
+            None
+        };
 
         let mut lines = Vec::new();
         let mut glyph_runs = Vec::new();
         let mut clusters = Vec::new();
         let mut line_ranges = Vec::new();
         let mut y = 0.0;
+        let mut emitted = 0_usize;
 
-        for paragraph in paragraphs(text) {
-            let paragraph_text = &text[paragraph.clone()];
-            let bidi = ParagraphBidiInfo::new(paragraph_text, None);
-            let graphemes = grapheme_ranges(paragraph_text);
-            let widths = max_width.map_or_else(Vec::new, |_| {
-                measure_graphemes(paragraph_text, &graphemes, &bidi, &faces, font_size)
-            });
-            let line_spans = max_width.map_or_else(
-                || std::iter::once(0..paragraph_text.len()).collect(),
-                |maximum| wrap_lines(paragraph_text, &graphemes, &widths, maximum),
-            );
-
-            for span in line_spans {
+        'paragraphs: for plan in &plans {
+            for (span_index, planned) in plan.spans.iter().enumerate() {
+                if emitted >= max_lines {
+                    break 'paragraphs;
+                }
                 let line_index = lines.len();
-                let baseline = y + ascent;
-                let metrics = LineMetrics {
-                    baseline,
-                    ascent,
-                    descent,
-                    leading,
-                    height: line_height,
-                };
-                lines.push(metrics);
-                line_ranges.push(paragraph.start + span.start..paragraph.start + span.end);
+                let baseline = y + baseline_in_line;
+                let last_of_paragraph = span_index + 1 == plan.spans.len();
+                let cut = truncated && emitted + 1 == max_lines;
+                let mut span = planned.clone();
+                let mut ellipsized = false;
 
-                let line_glyphs = shape_line(
-                    paragraph_text,
+                if style.overflow == TextOverflow::Ellipsis
+                    && let (Some(maximum), Some(ellipsis_advance)) = (max_width, ellipsis_width)
+                {
+                    let estimate: f32 = plan
+                        .graphemes
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, grapheme)| {
+                            grapheme.end > span.start && grapheme.start < span.end
+                        })
+                        .map(|(index, _)| plan.widths.get(index).copied().unwrap_or(0.0))
+                        .sum();
+                    if cut || estimate > maximum {
+                        // Keep the longest prefix that still fits the ellipsis.
+                        let budget = maximum - ellipsis_advance;
+                        let mut x = 0.0;
+                        let mut end = span.start;
+                        for (index, grapheme) in plan.graphemes.iter().enumerate() {
+                            if grapheme.end <= span.start || grapheme.start >= span.end {
+                                continue;
+                            }
+                            let width = plan.widths.get(index).copied().unwrap_or(0.0);
+                            if x + width > budget {
+                                break;
+                            }
+                            x += width;
+                            end = grapheme.end;
+                        }
+                        span = span.start..end;
+                        ellipsized = true;
+                    }
+                }
+
+                let mut line_glyphs = shape_line(
+                    &text[plan.range.clone()],
                     &span,
-                    &bidi,
-                    &paragraph,
+                    &plan.bidi,
+                    &plan.range,
                     &faces,
                     font_size,
                     baseline,
+                    spacing,
                 );
+
+                if style.overflow == TextOverflow::Clip
+                    && let Some(maximum) = max_width
+                {
+                    line_glyphs.retain(|glyph| glyph.pen_start < maximum);
+                }
+
+                let mut ink = line_ink_width(&line_glyphs);
+                if style.align == TextAlign::Justify
+                    && let Some(maximum) = max_width
+                    && !last_of_paragraph
+                    && !cut
+                    && !ellipsized
+                    && ink < maximum
+                {
+                    justify_line(text, &mut line_glyphs, maximum - ink);
+                    ink = maximum;
+                }
+                let offset = match (max_width, style.align) {
+                    (Some(maximum), TextAlign::Center) => ((maximum - ink) / 2.0).max(0.0),
+                    (Some(maximum), TextAlign::Right) => (maximum - ink).max(0.0),
+                    _ => 0.0,
+                };
+                if offset != 0.0 {
+                    for glyph in &mut line_glyphs {
+                        glyph.x += offset;
+                        glyph.pen_start += offset;
+                    }
+                }
+
+                let mut ellipsis_cluster = None;
+                if ellipsized
+                    && let Some(maximum) = max_width
+                    && ellipsis_width.is_some_and(|advance| advance <= maximum)
+                {
+                    let x = line_ink_width(&line_glyphs);
+                    let (mut ellipsis_glyphs, _) = shape_level_run(
+                        "…",
+                        0.."…".len(),
+                        Level::ltr(),
+                        &faces,
+                        font_size,
+                        x,
+                        baseline,
+                        spacing,
+                    );
+                    // The ellipsis is not part of the source text; its cluster
+                    // collapses onto the cut point so carets and selection map
+                    // there instead of into the dropped tail.
+                    let cut_point = plan.range.start + span.end;
+                    let left = ellipsis_glyphs
+                        .iter()
+                        .map(|glyph| glyph.pen_start)
+                        .fold(f32::INFINITY, f32::min);
+                    let right = ellipsis_glyphs
+                        .iter()
+                        .map(|glyph| glyph.pen_start + glyph.advance)
+                        .fold(0.0, f32::max);
+                    for glyph in &mut ellipsis_glyphs {
+                        glyph.source = cut_point..cut_point;
+                    }
+                    ellipsis_cluster = Some(TextCluster {
+                        source: cut_point..cut_point,
+                        bounds: Rect::new(
+                            Point::new(left.min(right), y),
+                            size((right - left).max(0.0), line_height),
+                        ),
+                        line: line_index,
+                        level: 0,
+                    });
+                    line_glyphs.extend(ellipsis_glyphs);
+                }
+
+                let metrics = if style.line_height.is_explicit() {
+                    LineMetrics {
+                        baseline,
+                        ascent: baseline_in_line,
+                        descent: line_height - baseline_in_line,
+                        leading: 0.0,
+                        height: line_height,
+                    }
+                } else {
+                    LineMetrics {
+                        baseline,
+                        ascent,
+                        descent,
+                        leading,
+                        height: line_height,
+                    }
+                };
+                lines.push(metrics);
+                line_ranges.push(plan.range.start + span.start..plan.range.start + span.end);
+
                 for glyph in &line_glyphs {
                     let font = faces[glyph.font_index].clone();
                     if glyph.glyph_id == 0
@@ -1097,16 +1509,38 @@ impl FontdueTextShaper {
                     }
                 }
 
-                let line_clusters = line_text_clusters(
+                let mut line_clusters = line_text_clusters(
                     &line_glyphs,
-                    &graphemes,
+                    &plan.graphemes,
                     span,
-                    paragraph.start,
+                    plan.range.start,
                     line_index,
                     metrics,
                 );
+                if style.overflow == TextOverflow::Clip
+                    && let Some(maximum) = max_width
+                {
+                    // Dropped glyphs leave zero-width fallback clusters at the
+                    // running cursor; remove the ones past the edge and clamp
+                    // straddling clusters to the clip box.
+                    line_clusters.retain(|cluster| cluster.bounds.origin.x < maximum);
+                    for cluster in &mut line_clusters {
+                        let right = cluster.bounds.right().min(maximum);
+                        cluster.bounds = Rect::new(
+                            cluster.bounds.origin,
+                            size(
+                                (right - cluster.bounds.origin.x).max(0.0),
+                                cluster.bounds.size.height(),
+                            ),
+                        );
+                    }
+                }
                 clusters.extend(line_clusters);
+                if let Some(cluster) = ellipsis_cluster {
+                    clusters.push(cluster);
+                }
                 y += line_height;
+                emitted += 1;
             }
         }
 
@@ -1114,12 +1548,22 @@ impl FontdueTextShaper {
             return TextLayout::empty(text, style.color);
         }
 
-        let width = clusters
+        let ink_width = clusters
             .iter()
             .map(|cluster| cluster.bounds.right())
             .fold(0.0, f32::max)
             .max(0.0);
-        let size = Size::new(width, y).unwrap_or(Size::ZERO);
+        // Left-aligned wrapping keeps the historical ink measurement; any
+        // other alignment or overflow mode occupies the full wrap box.
+        let size_width = match max_width {
+            Some(maximum)
+                if style.align != TextAlign::Left || style.overflow != TextOverflow::Wrap =>
+            {
+                maximum
+            }
+            _ => ink_width,
+        };
+        let size = Size::new(size_width, y).unwrap_or(Size::ZERO);
 
         TextLayout {
             identity: next_layout_identity(),
@@ -1130,6 +1574,36 @@ impl FontdueTextShaper {
             lines: Arc::new(lines),
             clusters: Arc::new(clusters),
             line_ranges: Arc::new(line_ranges),
+        }
+    }
+}
+
+/// Returns the widest pen extent of a shaped line, never negative.
+fn line_ink_width(glyphs: &[ShapedGlyph]) -> f32 {
+    glyphs
+        .iter()
+        .map(|glyph| (glyph.pen_start + glyph.advance).max(glyph.pen_start))
+        .fold(0.0, f32::max)
+}
+
+/// Stretches a justified line by widening its whitespace gaps in visual order.
+fn justify_line(text: &str, glyphs: &mut [ShapedGlyph], extra: f32) {
+    let is_gap = |glyph: &ShapedGlyph| {
+        !glyph.source.is_empty() && text[glyph.source.clone()].chars().all(char::is_whitespace)
+    };
+    let gaps = glyphs.iter().filter(|glyph| is_gap(glyph)).count();
+    if gaps == 0 {
+        return;
+    }
+    #[allow(clippy::cast_precision_loss)]
+    let add = extra / gaps as f32;
+    let mut shift = 0.0;
+    for glyph in glyphs.iter_mut() {
+        glyph.x += shift;
+        glyph.pen_start += shift;
+        if is_gap(glyph) {
+            glyph.advance += add;
+            shift += add;
         }
     }
 }
@@ -1187,6 +1661,7 @@ fn measure_graphemes(
     bidi: &ParagraphBidiInfo<'_>,
     faces: &[FontFace],
     font_size: f32,
+    spacing: f32,
 ) -> Vec<f32> {
     let mut widths = vec![0.0; graphemes.len()];
     if text.is_empty() {
@@ -1195,7 +1670,7 @@ fn measure_graphemes(
     let (_, runs) = bidi.visual_runs(0..text.len());
     for run in runs {
         let level = bidi.levels.get(run.start).copied().unwrap_or(Level::ltr());
-        let (glyphs, _) = shape_level_run(text, run, level, faces, font_size, 0.0, 0.0);
+        let (glyphs, _) = shape_level_run(text, run, level, faces, font_size, 0.0, 0.0, spacing);
         for glyph in glyphs {
             let Some(index) = grapheme_index(graphemes, glyph.source.start) else {
                 continue;
@@ -1340,6 +1815,7 @@ struct ShapedGlyph {
     level: u8,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn shape_level_run(
     text: &str,
     range: Range<usize>,
@@ -1348,6 +1824,7 @@ fn shape_level_run(
     font_size: f32,
     x: f32,
     baseline: f32,
+    spacing: f32,
 ) -> (Vec<ShapedGlyph>, f32) {
     let rtl = level.is_rtl();
     let level = level.number();
@@ -1369,6 +1846,7 @@ fn shape_level_run(
             run.replacement,
             run.font_index,
             baseline,
+            spacing,
         );
         let advance = shaped.1;
         // HarfRust returns glyphs in visual order for both directions, so a
@@ -1417,6 +1895,7 @@ fn shape_font_run(
     replacement: bool,
     font_index: usize,
     baseline: f32,
+    spacing: f32,
 ) -> (Vec<RawShapedGlyph>, f32) {
     let Ok(font_ref) = FontRef::from_index(face.data(), face.index()) else {
         return (Vec::new(), 0.0);
@@ -1449,10 +1928,11 @@ fn shape_font_run(
         font_index,
         font_size,
         baseline,
+        spacing,
     )
 }
 
-#[allow(clippy::cast_precision_loss)]
+#[allow(clippy::cast_precision_loss, clippy::too_many_arguments)]
 fn shape_buffer(
     buffer: &GlyphBuffer,
     face: &FontFace,
@@ -1461,13 +1941,24 @@ fn shape_buffer(
     font_index: usize,
     font_size: f32,
     baseline: f32,
+    spacing: f32,
 ) -> (Vec<RawShapedGlyph>, f32) {
     let mut pen = 0.0;
     let mut result = Vec::new();
     let infos = buffer.glyph_infos();
     let positions = buffer.glyph_positions();
-    for (info, position) in infos.iter().zip(positions) {
-        let advance = position.x_advance as f32 / SHAPING_FRACTION_BITS;
+    for (index, (info, position)) in infos.iter().zip(positions).enumerate() {
+        let mut advance = position.x_advance as f32 / SHAPING_FRACTION_BITS;
+        // Letter spacing rides on the last glyph of each cluster, so the gap
+        // follows the whole grapheme (marks never split from their base) and
+        // cluster bounds, wrapping, and caret geometry all stay consistent.
+        if spacing != 0.0
+            && infos
+                .get(index + 1)
+                .is_none_or(|next| next.cluster != info.cluster)
+        {
+            advance += spacing;
+        }
         let offset = position.x_offset as f32 / SHAPING_FRACTION_BITS;
         let glyph_id = u16::try_from(info.glyph_id).unwrap_or(0);
         let bounds = face.raster_bounds(glyph_id, font_size);
@@ -1506,6 +1997,7 @@ fn shape_buffer(
     (result, pen.abs())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn shape_line(
     paragraph_text: &str,
     span: &Range<usize>,
@@ -1514,14 +2006,23 @@ fn shape_line(
     faces: &[FontFace],
     font_size: f32,
     baseline: f32,
+    spacing: f32,
 ) -> Vec<ShapedGlyph> {
     let (_, runs) = bidi.visual_runs(span.clone());
     let mut result = Vec::new();
     let mut x = 0.0;
     for run in runs {
         let level = bidi.levels.get(run.start).copied().unwrap_or(Level::ltr());
-        let (glyphs, width) =
-            shape_level_run(paragraph_text, run, level, faces, font_size, x, baseline);
+        let (glyphs, width) = shape_level_run(
+            paragraph_text,
+            run,
+            level,
+            faces,
+            font_size,
+            x,
+            baseline,
+            spacing,
+        );
         x += width.max(0.0);
         result.extend(glyphs.into_iter().map(|glyph| ShapedGlyph {
             source: paragraph.start + glyph.source.start..paragraph.start + glyph.source.end,
@@ -1592,8 +2093,8 @@ mod tests {
     use drawen_core::Color;
 
     use super::{
-        FontdueTextShaper, GlyphRun, TEXT_LAYOUT_CACHE_BYTE_BUDGET, TEXT_LAYOUT_CACHE_CAPACITY,
-        TextLayout, TextStyle,
+        FontdueTextShaper, GlyphRun, LineHeight, TEXT_LAYOUT_CACHE_BYTE_BUDGET,
+        TEXT_LAYOUT_CACHE_CAPACITY, TextAlign, TextLayout, TextOverflow, TextStyle,
     };
     use crate::font::{Font, FontDescriptor, FontFace, FontStyle, FontWeight};
 
@@ -2007,6 +2508,261 @@ mod tests {
         let second = shaper.layout("Drawen", &style, None);
         assert_eq!(first.identity(), second.identity());
         assert_eq!(shaper.cache_stats().entries, 1);
+        assert_eq!(shaper.cache_stats().hits, 1);
+    }
+
+    #[test]
+    fn explicit_default_typography_equals_the_historical_style() {
+        let shaper = FontdueTextShaper::ubuntu_light();
+        let plain = TextStyle::new(16.0, Color::BLACK);
+        let explicit = plain
+            .clone()
+            .with_align(TextAlign::Left)
+            .with_letter_spacing(0.0)
+            .with_overflow(TextOverflow::Wrap)
+            .with_max_lines(0);
+        assert_eq!(
+            shaper.layout("alpha beta gamma", &plain, Some(60.0)),
+            shaper.layout("alpha beta gamma", &explicit, Some(60.0))
+        );
+        assert_eq!(explicit.max_lines(), None);
+        assert_eq!(plain.line_height(), LineHeight::Normal);
+    }
+
+    #[test]
+    fn center_and_right_alignment_offset_lines_inside_the_wrap_width() {
+        let shaper = FontdueTextShaper::ubuntu_light();
+        let text = "aaa bbb ccc ddd eee";
+        let width = 60.0;
+        let left = shaper.layout(text, &TextStyle::new(16.0, Color::BLACK), Some(width));
+        let center = shaper.layout(
+            text,
+            &TextStyle::new(16.0, Color::BLACK).with_align(TextAlign::Center),
+            Some(width),
+        );
+        let right = shaper.layout(
+            text,
+            &TextStyle::new(16.0, Color::BLACK).with_align(TextAlign::Right),
+            Some(width),
+        );
+        assert!(
+            left.size().width() < width,
+            "left keeps the ink measurement"
+        );
+        assert!((center.size().width() - width).abs() < f32::EPSILON);
+        assert!((right.size().width() - width).abs() < f32::EPSILON);
+
+        let first_line = |layout: &TextLayout| -> (f32, f32) {
+            let mut left = f32::INFINITY;
+            let mut right = f32::NEG_INFINITY;
+            for cluster in layout.clusters().iter().filter(|c| c.line() == 0) {
+                left = left.min(cluster.bounds().origin.x);
+                right = right.max(cluster.bounds().right());
+            }
+            (left, right)
+        };
+        let (left_left, left_right) = first_line(&left);
+        let ink = left_right - left_left;
+        let (center_left, _) = first_line(&center);
+        let (_, right_right) = first_line(&right);
+        assert!(
+            (center_left - (width - ink) / 2.0).abs() < 0.01,
+            "centered line starts at {center_left}"
+        );
+        assert!(
+            (right_right - width).abs() < 0.01,
+            "right-aligned line ends at {right_right}"
+        );
+    }
+
+    #[test]
+    fn alignment_without_a_wrap_width_is_a_noop() {
+        let shaper = FontdueTextShaper::ubuntu_light();
+        let plain = shaper.layout("align me", &TextStyle::new(16.0, Color::BLACK), None);
+        for align in [TextAlign::Center, TextAlign::Right, TextAlign::Justify] {
+            let aligned = shaper.layout(
+                "align me",
+                &TextStyle::new(16.0, Color::BLACK).with_align(align),
+                None,
+            );
+            assert_eq!(plain, aligned, "{align:?} without width changes nothing");
+        }
+    }
+
+    #[test]
+    fn justify_stretches_full_lines_but_not_the_last() {
+        let shaper = FontdueTextShaper::ubuntu_light();
+        let layout = shaper.layout(
+            "one two three four five",
+            &TextStyle::new(16.0, Color::BLACK).with_align(TextAlign::Justify),
+            Some(60.0),
+        );
+        assert!(layout.lines().len() >= 2, "the sample wraps");
+        let line_ink = |line: usize| {
+            layout
+                .clusters()
+                .iter()
+                .filter(|cluster| cluster.line() == line)
+                .map(|cluster| cluster.bounds().right())
+                .fold(0.0, f32::max)
+        };
+        let last = layout.lines().len() - 1;
+        assert!(
+            (line_ink(0) - 60.0).abs() < 0.5,
+            "the first line fills the box: {}",
+            line_ink(0)
+        );
+        assert!(
+            line_ink(last) < 59.0,
+            "the last line keeps its natural width"
+        );
+    }
+
+    #[test]
+    fn explicit_line_height_sets_the_box_and_centers_the_baseline() {
+        let shaper = FontdueTextShaper::ubuntu_light();
+        let natural = shaper.layout("a\nb", &TextStyle::new(16.0, Color::BLACK), None);
+        let fixed = shaper.layout(
+            "a\nb",
+            &TextStyle::new(16.0, Color::BLACK).with_line_height(40.0),
+            None,
+        );
+        assert_eq!(fixed.lines().len(), 2);
+        for line in fixed.lines() {
+            assert!((line.height() - 40.0).abs() < f32::EPSILON);
+        }
+        assert!((fixed.size().height() - 80.0).abs() < f32::EPSILON);
+        assert!(fixed.lines()[0].baseline() > natural.lines()[0].baseline());
+        assert!(
+            (fixed.lines()[1].baseline() - fixed.lines()[0].baseline() - 40.0).abs() < f32::EPSILON
+        );
+
+        let factor = shaper.layout(
+            "a",
+            &TextStyle::new(16.0, Color::BLACK).with_line_height_factor(2.0),
+            None,
+        );
+        assert!((factor.lines()[0].height() - 32.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn letter_spacing_widens_measurement_and_wrapping() {
+        let shaper = FontdueTextShaper::ubuntu_light();
+        let plain = shaper.layout("aaaa", &TextStyle::new(16.0, Color::BLACK), None);
+        let spaced = shaper.layout(
+            "aaaa",
+            &TextStyle::new(16.0, Color::BLACK).with_letter_spacing(2.0),
+            None,
+        );
+        assert!(
+            (spaced.size().width() - plain.size().width() - 8.0).abs() < 0.01,
+            "four clusters gain four gaps"
+        );
+        let wrapped_plain = shaper.layout(
+            "aa aa aa aa",
+            &TextStyle::new(16.0, Color::BLACK),
+            Some(40.0),
+        );
+        let wrapped_spaced = shaper.layout(
+            "aa aa aa aa",
+            &TextStyle::new(16.0, Color::BLACK).with_letter_spacing(3.0),
+            Some(40.0),
+        );
+        assert!(wrapped_spaced.lines().len() > wrapped_plain.lines().len());
+    }
+
+    #[test]
+    fn ellipsis_truncates_the_line_and_keeps_the_full_text() {
+        let shaper = FontdueTextShaper::ubuntu_light();
+        let text = "abcdefghijklmnop";
+        let layout = shaper.layout(
+            text,
+            &TextStyle::new(16.0, Color::BLACK).with_overflow(TextOverflow::Ellipsis),
+            Some(60.0),
+        );
+        assert_eq!(
+            layout.text(),
+            text,
+            "the source survives for copy and caret"
+        );
+        assert_eq!(layout.lines().len(), 1, "ellipsis stops wrapping");
+        assert!((layout.size().width() - 60.0).abs() < f32::EPSILON);
+        let last = layout.clusters().last().expect("visible clusters");
+        assert!(
+            last.source().is_empty(),
+            "the ellipsis collapses onto the cut"
+        );
+        assert!(last.bounds().right() <= 60.01);
+        assert!(layout.line_ranges()[0].end < text.len());
+    }
+
+    #[test]
+    fn clip_drops_glyphs_beyond_the_wrap_width() {
+        let shaper = FontdueTextShaper::ubuntu_light();
+        let layout = shaper.layout(
+            "abcdefghijklmnop",
+            &TextStyle::new(16.0, Color::BLACK).with_overflow(TextOverflow::Clip),
+            Some(60.0),
+        );
+        assert_eq!(layout.lines().len(), 1);
+        for run in layout.glyph_runs() {
+            for glyph in run.glyphs() {
+                assert!(glyph.pen().x < 60.0, "clipped glyph survived");
+            }
+        }
+        for cluster in layout.clusters() {
+            assert!(cluster.bounds().origin.x < 60.0);
+        }
+        assert!(layout.clusters().len() < 16, "the tail is dropped");
+    }
+
+    #[test]
+    fn max_lines_limits_wrapping_and_ellipsizes_the_cut_line() {
+        let shaper = FontdueTextShaper::ubuntu_light();
+        let text = "one two three four five six seven";
+        let style = TextStyle::new(16.0, Color::BLACK)
+            .with_overflow(TextOverflow::Ellipsis)
+            .with_max_lines(2);
+        let layout = shaper.layout(text, &style, Some(60.0));
+        assert_eq!(layout.lines().len(), 2);
+        assert!(
+            layout
+                .clusters()
+                .iter()
+                .any(|cluster| cluster.source().is_empty()),
+            "the cut line ends with an ellipsis"
+        );
+        assert!(layout.line_ranges().last().expect("two lines").end < text.len());
+
+        let clipped = shaper.layout(
+            text,
+            &TextStyle::new(16.0, Color::BLACK).with_max_lines(1),
+            Some(60.0),
+        );
+        assert_eq!(clipped.lines().len(), 1);
+        assert!(
+            !clipped
+                .clusters()
+                .iter()
+                .any(|cluster| cluster.source().is_empty()),
+            "wrap mode cuts without a marker"
+        );
+    }
+
+    #[test]
+    fn typography_participates_in_the_cache_key() {
+        let shaper = FontdueTextShaper::new(FontFace::ubuntu_light());
+        let base = TextStyle::new(16.0, Color::BLACK);
+        let left = shaper.layout("cache key", &base, Some(80.0));
+        let center = shaper.layout(
+            "cache key",
+            &base.clone().with_align(TextAlign::Center),
+            Some(80.0),
+        );
+        assert_ne!(left.identity(), center.identity());
+        assert_eq!(shaper.cache_stats().entries, 2);
+        let again = shaper.layout("cache key", &base.with_align(TextAlign::Center), Some(80.0));
+        assert_eq!(center.identity(), again.identity());
         assert_eq!(shaper.cache_stats().hits, 1);
     }
 }

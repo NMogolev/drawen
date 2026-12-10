@@ -6,6 +6,33 @@ in the headings because the version itself must stay valid semver; see
 
 ## Unreleased
 
+### Text typography and the measurement contract
+
+- `TextStyle` gains typography fields with builders and getters:
+  `with_align(TextAlign::{Left, Center, Right, Justify})`,
+  `with_line_height(px)` / `with_line_height_factor(f)` (`LineHeight::Normal`
+  keeps font metrics; an explicit box centers the baseline with half-leading,
+  the CSS model), `with_letter_spacing(px)` (a gap after every grapheme
+  cluster, included in measurement and wrapping, marks never split),
+  `with_overflow(TextOverflow::{Wrap, Clip, Ellipsis})`, and
+  `with_max_lines(n)` (zero clears). The measurement contract is now explicit
+  and additive: defaults reproduce the historical geometry byte-for-byte;
+  with a wrap width, non-`Left` alignment or non-`Wrap` overflow makes
+  `TextLayout::size().width()` the wrap width, and an explicit line height
+  changes the height. `Clip` and `Ellipsis` stop wrapping (one line per
+  paragraph); combined with `max_lines`, wrapping stays on and only the final
+  kept line is truncated — the "n lines and an ellipsis" label. Ellipsis keeps
+  the full original text for copy and caret mapping, its cluster collapses
+  onto the cut point, and the marker is shaped in the same font and fits the
+  box. Justify widens whitespace gaps in visual order, never stretching a
+  paragraph's last line or a truncated line. All typography is baked into
+  existing glyph positions and line metrics during shaping — zero per-glyph
+  storage growth — and participates in the layout cache key; the 4 MiB budget
+  and LRU policy are unchanged. `Text` preserves typography through the DSS
+  font merge and memoizes it in its reshape request. FONTS.md documents the
+  contract, the AI guide gains an "Align, truncate, or space a label" recipe,
+  recipe 14 and the agent non-negotiables cover typography.
+
 ### Runtime style setters: state-driven styling
 
 - `UiRuntime` gains additive style metadata setters for mounted nodes, so

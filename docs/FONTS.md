@@ -201,6 +201,41 @@ face. `TextStyle::new_with_font` carries a complete request. The selected face
 is available from `TextLayout::glyph_runs()`, so callers and tests can verify
 exactly which font produced the output.
 
+### Typography and the measurement contract
+
+`TextStyle` carries typography alongside the font and color:
+
+- `with_align(TextAlign::{Left, Center, Right, Justify})` — horizontal
+  alignment inside the wrap width. Without a wrap width every alignment is a
+  no-op.
+- `with_line_height(px)` / `with_line_height_factor(f)` — an explicit line box
+  replaces ascent + descent + leading and centers the baseline with
+  half-leading (the CSS model). `LineHeight::Normal` keeps the font metrics.
+- `with_letter_spacing(px)` — an extra gap after every grapheme cluster,
+  included in measurement and wrapping. Negative values tighten; marks never
+  split from their base.
+- `with_overflow(TextOverflow::{Wrap, Clip, Ellipsis})` — `Wrap` is the
+  historical multi-line behavior; `Clip` and `Ellipsis` keep one line per
+  paragraph and drop or ellipsize the tail at the wrap width. Clipping is
+  glyph-granular.
+- `with_max_lines(n)` — limits visual lines across all paragraphs. Combined
+  with `Ellipsis` it produces the common "n lines and an ellipsis" label; zero
+  clears the limit.
+
+The measurement contract is explicit: the defaults (`Left`, `Normal`, zero
+spacing, `Wrap`, no limit) reproduce the historical geometry byte-for-byte —
+`TextLayout::size()` is the ink width and the natural line height. With a wrap
+width, non-`Left` alignment or non-`Wrap` overflow makes `size().width()` equal
+the wrap width (the alignment or clip box); an explicit line height changes
+`size().height()`. Typography is baked into glyph positions and line metrics
+during shaping — it adds no per-glyph storage — and participates in the layout
+cache key, so restyling never serves stale geometry.
+
+Ellipsis layouts keep the full original text for copy and caret mapping; the
+ellipsis cluster collapses onto the cut point, and clusters cover only the
+visible prefix. Justify widens whitespace gaps in visual order and never
+stretches a paragraph's last line or a truncated line.
+
 HarfRust performs complex OpenType shaping: kerning, ligatures, contextual
 substitutions, mark positioning, and script-specific behavior. The shaper
 splits paragraphs into bidirectional visual runs, shapes each run with the

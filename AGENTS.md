@@ -17,6 +17,12 @@ Non-negotiables:
 - `Text::styled`/`Text::wrapping` expose a bindable `text()` property — bind it
   with `bind_layout` (text changes the label's size); `set_text` writes the
   same property. Pre-shaped `Text::new(layout)` is fixed and has no property.
+  Typography lives on `TextStyle` (`with_align`, `with_line_height[_factor]`,
+  `with_letter_spacing`, `with_overflow`, `with_max_lines`): defaults measure
+  byte-for-byte as before; with a wrap width, non-left alignment or
+  clip/ellipsis makes `TextLayout::size().width()` the wrap width. Typography
+  is baked into glyph positions — no per-glyph storage — and joins the layout
+  cache key. See `docs/FONTS.md`.
 - Repeated compositions are `Stratagem` recipes over `Slots`: `Slots::add`
   returns a typed `SlotKey<T>`, so recipe reads and `gem.fork(&key, value)`
   are compile-time checked (string names stay a dynamic escape hatch
