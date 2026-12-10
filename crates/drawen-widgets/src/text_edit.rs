@@ -27,11 +27,14 @@ const DOUBLE_CLICK_INTERVAL: Duration = Duration::from_millis(400);
 /// input-method behavior of [`crate::TextField`].
 ///
 /// The text is a [`Property`]: bind application state to it with
-/// `runtime.bind_layout(&edit.text(), &state.text)`. Text changes the control's
-/// height, so use `bind_layout`. A binding copy replaces the text and resets the
-/// caret and undo history; user edits keep the caret and update the property.
-/// Line breaks are preserved (CRLF is normalized to LF). Read the scalar with
-/// `edit.text().get()`.
+/// `runtime.bind_layout(&edit.text(), &state.text)`, or keep state and editor
+/// equal in both directions with `runtime.bind_two_way_layout(&edit.text(),
+/// &state.text)` so user edits flow back into state. Text changes the control's
+/// height, so use the layout forms. A binding copy replaces the text and resets
+/// the caret and undo history; user edits keep the caret and update the
+/// property, and the two-way cycle deduplicates the equal copy back, so the
+/// caret survives. Line breaks are preserved (CRLF is normalized to LF). Read
+/// the scalar with `edit.text().get()`.
 pub struct TextEdit {
     editor: TextEditor,
     text: Property<String>,

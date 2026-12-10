@@ -96,7 +96,8 @@ Who invalidates, and when:
 - User input invalidates through `EventContext` requests inside
   `handle_event`; widgets never call the runtime directly.
 - Equal writes are silent everywhere, so opposite bindings converge instead
-  of looping. There is no dependency graph and no two-way magic.
+  of looping. `bind_two_way` / `bind_two_way_layout` are sugar for two opposite
+  one-way binds; underneath there is no dependency graph and no two-way magic.
 
 ## Facts models commonly get wrong
 
@@ -126,7 +127,7 @@ Who invalidates, and when:
 | `radio_group.selected = state.choice` | `runtime.bind(&group.selected(), &state.choice)`; `Property<Option<T>>`, `changed()` fires on every `set_selected` |
 | `viewer.zoom = state.zoom` | `runtime.bind_layout(&viewer.zoom(), &state.zoom)` — zoom changes geometry; call `with_zoom_range` before binding |
 | `splitter.ratio = state.ratio` | `runtime.bind_layout(&splitter.ratio(), &state.ratio)` — the ratio sets the pane sizes |
-| `field.text = state.name` | `runtime.bind_layout(&field.text(), &state.name)`; `TextEdit::text()`, `Autocomplete::query()`, `CommandPalette::query()` too. User edits keep the caret; an external write resets it |
+| `field.text = state.name` | `runtime.bind_layout(&field.text(), &state.name)`, or `bind_two_way_layout` to flow user edits back into state; `TextEdit::text()`, `Autocomplete::query()`, `CommandPalette::query()` too. User edits keep the caret; an external write resets it |
 | Two-way text state | Two opposite `bind`s converge (equal writes are silent); no `bind_from` or reactive graph |
 | `view.offset = state.scroll` | `runtime.bind_layout(&view.offset(), &state.scroll)`; `ListView`, `VirtualList`, `VirtualTable` too. Kept `>= 0`; the content upper bound is clamped at layout. `VirtualListHandle` commands write the same property |
 | `std::thread::spawn` that captures a widget | `drawen::tasks::TaskPool` + `UiDispatcher`; workers own plain data |
@@ -281,13 +282,16 @@ is_valid.set(true);
 
 `bind` copies the current value once, then follows every source change and
 wakes redraws through `take_redraw_request`. Keep the returned `Binding` like a
-`Subscription`. Equal writes are silent, so chains and cycles converge. There is
-no single two-way binding API: for the reverse direction (widget to state),
-subscribe to the widget signal and write the property explicitly, or — for text
-properties, which user edits already update — add a second opposite `bind`; the
-cycle converges and keeps the caret. Use `bind_layout` when the target
-participates in layout, and `runtime.watch(&property)` for state a custom widget
-reads at paint time.
+`Subscription`. Equal writes are silent, so chains and cycles converge.
+`bind_two_way(a, b)` is sugar for two opposite one-way binds — `b`'s value wins
+at setup, then each side follows the other — and `bind_two_way_layout` is the
+layout form; keep both returned bindings alive. The cycle converges through
+equal-write deduplication, a normalizing widget property pulls state to the
+normalized value, and user edits keep the caret because the equal copy back is
+a no-op. For intent-driven flows, subscribe to the widget signal and write the
+property explicitly instead. Use `bind_layout` when the target participates in
+layout, and `runtime.watch(&property)` for state a custom widget reads at paint
+time.
 
 ### "Move a widget to another container."
 

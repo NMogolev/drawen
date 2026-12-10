@@ -6,6 +6,21 @@ in the headings because the version itself must stay valid semver; see
 
 ## Unreleased
 
+### Two-way binding sugar
+
+- `UiRuntime::bind_two_way(a, b)` and `bind_two_way_layout(a, b)` keep two
+  properties equal in both directions, returning the two `Binding`s to keep
+  alive. They are pure sugar for two opposite one-way binds — `b`'s current
+  value wins at setup — with no new machinery underneath: equal writes stay
+  silent, so the cycle converges instead of looping, a normalizing widget
+  property pulls application state to the normalized value, and user edits of
+  a text property keep the caret because the equal copy back is deduplicated.
+  The layout form invalidates the retained layout on every copied change in
+  either direction. The AI guide, recipe 13, the text-field recipe, the
+  `TextField`/`TextEdit` docs, and the agent non-negotiables now present the
+  sugar instead of hand-rolled opposite binds; the existing caret-preservation
+  test exercises it end to end.
+
 ### Stable tree edits: insert and move
 
 - `UiRuntime::insert_child(parent, index, widget)` inserts a new widget at a

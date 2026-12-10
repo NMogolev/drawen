@@ -28,10 +28,13 @@ const DOUBLE_CLICK_INTERVAL: Duration = Duration::from_millis(400);
 /// input-method handling in the platform adapter.
 ///
 /// The text is a [`Property`]: bind application state to it with
-/// `runtime.bind_layout(&field.text(), &state.text)`. Text changes the control's
-/// size, so use `bind_layout`. A binding copy replaces the text and resets the
-/// caret and undo history; user edits keep the caret and update the property.
-/// Read the scalar with `field.text().get()`.
+/// `runtime.bind_layout(&field.text(), &state.text)`, or keep state and field
+/// equal in both directions with `runtime.bind_two_way_layout(&field.text(),
+/// &state.text)` so user edits flow back into state. Text changes the control's
+/// size, so use the layout forms. A binding copy replaces the text and resets
+/// the caret and undo history; user edits keep the caret and update the
+/// property, and the two-way cycle deduplicates the equal copy back, so the
+/// caret survives. Read the scalar with `field.text().get()`.
 pub struct TextField {
     editor: TextEditor,
     text: Property<String>,
@@ -726,9 +729,9 @@ mod tests {
         field.set_cursor(2);
         let text = field.text();
         let mut runtime = UiRuntime::new(field);
-        // Two opposite bindings form a cycle: state -> field and field -> state.
-        let _to_field = runtime.bind_layout(&text, &state);
-        let _to_state = runtime.bind(&state, &text);
+        // The two-way sugar is two opposite bindings: state -> field and
+        // field -> state, converging through equal-write deduplication.
+        let (_to_field, _to_state) = runtime.bind_two_way_layout(&text, &state);
         runtime.layout(viewport()).expect("field layout succeeds");
         runtime.focus_widget(runtime.root()).expect("field focuses");
 

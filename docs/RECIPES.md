@@ -850,9 +850,11 @@ Rules that keep bindings thin:
 
 - A binding is one-way, synchronous, and UI-thread-local. It copies the current
   source value once at `bind`, then on every source change. There is no
-  dependency graph, no queued delivery, and no two-way magic: for the reverse
-  direction, subscribe to the widget signal and write the state property
-  explicitly, exactly as in recipe 3.
+  dependency graph and no queued delivery; `bind_two_way` / `bind_two_way_layout`
+  are sugar for two opposite one-way binds (the second argument's value wins at
+  setup), not a second state system. For intent-driven reverse flow, subscribe
+  to the widget signal and write the state property explicitly, exactly as in
+  recipe 3.
 - Keep every `Binding` alive like a `Subscription`; dropping it disconnects the
   copy immediately. The target keeps its last value.
 - Equal writes are silent, so chains and cycles of bindings converge instead of
@@ -1048,14 +1050,14 @@ Read the scalar with `field.text().get()`. The property's `changed()` fires on
 every write; the widget's user `changed()` / `query_changed()` fires only on user
 edits (and, for the combobox, commits).
 
-Because user edits update the property, two opposite bindings give two-way text
-state without a special API: the reverse binding carries each edit into the
+Because user edits update the property, `bind_two_way_layout` keeps field and
+state equal in both directions: the reverse copy carries each edit into the
 state property, and the forward copy of the same value is deduplicated, so
 reconciliation is a no-op and the caret survives:
 
 ```rust
-let _to_field = runtime.bind_layout(&text, &name); // state -> field
-let _to_name = runtime.bind(&name, &text); // field -> state
+// Sugar for two opposite one-way binds; keep both alive.
+let (_to_field, _to_name) = runtime.bind_two_way_layout(&text, &name);
 ```
 
 A read-only label follows state the same way. `Text::styled` and

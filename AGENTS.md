@@ -43,8 +43,9 @@ Non-negotiables:
   watches or binds is silent — watch, bind, or invalidate explicitly. For
   setters after mounting use `UiRuntime::widget_mut_as::<T>(id)` (typed,
   invalidates layout; widgets implement `as_any`/`as_any_mut` returning
-  `self`). No dependency graph, no two-way magic. See the AI guide's "State,
-  intent, and builders" section.
+  `self`). `bind_two_way`/`bind_two_way_layout` are sugar for two opposite
+  one-way binds (cycles converge via equal-write dedup). No dependency graph,
+  no two-way magic. See the AI guide's "State, intent, and builders" section.
 - DSS is a typed subset: type/id/class/state selectors, descendant and child
   combinators, structural pseudo-classes, `var()`/`calc()`, and `!important`.
   No sibling combinators, animations, or full browser CSS.

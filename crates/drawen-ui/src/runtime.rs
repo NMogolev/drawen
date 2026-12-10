@@ -986,6 +986,46 @@ impl UiRuntime {
         }))
     }
 
+    /// Keeps two properties equal in both directions.
+    ///
+    /// Sugar for two opposite one-way binds: `a` is first synchronized from
+    /// `b` (so `b`'s current value wins at setup, exactly like
+    /// [`Self::bind`]`(a, b)`), then each side follows every change of the
+    /// other. There is no two-way magic underneath — equal writes are silent,
+    /// so the cycle converges instead of looping, and a widget property that
+    /// normalizes writes pulls the other side to the normalized value. User
+    /// edits of a widget property flow back into application state without
+    /// re-writing the widget, which keeps text carets stable.
+    ///
+    /// Keep both returned [`Binding`]s alive like [`Subscription`](crate::Subscription)s;
+    /// dropping either disconnects that direction. Use
+    /// [`Self::bind_two_way_layout`] when either side participates in layout.
+    pub fn bind_two_way<T: Clone + PartialEq + 'static>(
+        &self,
+        a: &Property<T>,
+        b: &Property<T>,
+    ) -> (Binding, Binding) {
+        let forward = self.bind(a, b);
+        let reverse = self.bind(b, a);
+        (forward, reverse)
+    }
+
+    /// Two-way binding whose copies invalidate layout, for layout-read sides.
+    ///
+    /// This is [`Self::bind_two_way`] built from [`Self::bind_layout`] in both
+    /// directions: every copied change clears the retained layout so the next
+    /// paint re-measures the tree. Prefer it whenever either property is read
+    /// or reconciled during layout, such as a text field's content.
+    pub fn bind_two_way_layout<T: Clone + PartialEq + 'static>(
+        &self,
+        a: &Property<T>,
+        b: &Property<T>,
+    ) -> (Binding, Binding) {
+        let forward = self.bind_layout(a, b);
+        let reverse = self.bind_layout(b, a);
+        (forward, reverse)
+    }
+
     fn drain_property_damage(&mut self) {
         let layout = self.property_damage.take_layout();
         let paint = self.property_damage.take_paint();
@@ -6480,6 +6520,93 @@ mod tests {
 
         assert_eq!(left.get(), 5);
         assert_eq!(right.get(), 5);
+    }
+
+    #[test]
+    fn bind_two_way_syncs_both_directions_and_stays_silent_on_equal_writes() {
+        let widget = Property::new("old".to_owned());
+        let state = Property::new("initial".to_owned());
+        let mut runtime = UiRuntime::new(PaintRecorder);
+        let (_forward, _reverse) = runtime.bind_two_way(&widget, &state);
+        assert_eq!(widget.get(), "initial", "the second side wins at setup");
+        let _ = runtime.take_redraw_request();
+
+        // Widget-side edit flows back into application state.
+        widget.set("typed".to_owned());
+        assert_eq!(state.get(), "typed");
+        assert!(runtime.take_redraw_request());
+        let _ = runtime.take_redraw_request();
+
+        // State-side write flows into the widget.
+        state.set("pushed".to_owned());
+        assert_eq!(widget.get(), "pushed");
+        assert!(runtime.take_redraw_request());
+        let _ = runtime.take_redraw_request();
+
+        // The cycle converged: an equal write re-triggers nothing.
+        assert!(!widget.set("pushed".to_owned()));
+        assert!(!runtime.take_redraw_request());
+    }
+
+    #[test]
+    fn dropping_one_two_way_binding_disconnects_only_that_direction() {
+        let widget = Property::new(0_u32);
+        let state = Property::new(0_u32);
+        let runtime = UiRuntime::new(PaintRecorder);
+        let (forward, reverse) = runtime.bind_two_way(&widget, &state);
+        drop(reverse);
+
+        widget.set(3);
+        assert_eq!(state.get(), 0, "reverse direction is gone");
+        state.set(7);
+        assert_eq!(widget.get(), 7, "forward direction survives");
+        drop(forward);
+        state.set(9);
+        assert_eq!(widget.get(), 7);
+    }
+
+    #[test]
+    fn bind_two_way_converges_to_a_normalized_value() {
+        let clamped = Property::normalized(0_u32, |value| value.min(10));
+        let state = Property::new(0_u32);
+        let runtime = UiRuntime::new(PaintRecorder);
+        let (_forward, _reverse) = runtime.bind_two_way(&clamped, &state);
+
+        state.set(50);
+
+        assert_eq!(clamped.get(), 10);
+        assert_eq!(state.get(), 10, "normalization pulls the state back");
+    }
+
+    #[test]
+    fn bind_two_way_layout_relays_out_in_both_directions() {
+        let source = Property::new(20_u32);
+        let width = Property::new(10_u32);
+        let mut runtime = UiRuntime::new(SizedByProperty {
+            width: width.clone(),
+        });
+        let (_forward, _reverse) = runtime.bind_two_way_layout(&width, &source);
+        runtime
+            .layout(Constraints::UNBOUNDED)
+            .expect("layout succeeds");
+        let root = runtime.root();
+        assert!(
+            (runtime.bounds(root).expect("root is laid out").size.width() - 20.0).abs()
+                < f32::EPSILON
+        );
+        let _ = runtime.take_redraw_request();
+
+        // A widget-side write invalidates layout and reaches the source.
+        width.set(48);
+        assert_eq!(source.get(), 48);
+        assert!(runtime.take_redraw_request());
+        runtime
+            .paint(&mut PaintContext::new(&mut DisplayList::new()))
+            .expect("bound paint succeeds");
+        assert!(
+            (runtime.bounds(root).expect("root is laid out").size.width() - 48.0).abs()
+                < f32::EPSILON
+        );
     }
 
     #[test]
