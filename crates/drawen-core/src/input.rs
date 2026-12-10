@@ -225,6 +225,52 @@ pub enum WheelDelta {
     Lines(Point),
 }
 
+/// A platform-independent pointer cursor shape.
+///
+/// Widgets request a cursor while handling input without depending on a
+/// windowing backend; the host application forwards the request to its
+/// platform adapter.
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub enum CursorIcon {
+    /// The platform's default arrow cursor.
+    #[default]
+    Default,
+    /// A pointing hand, for clickable controls.
+    Pointer,
+    /// An I-beam, for selectable text.
+    Text,
+    /// A crosshair, for precision picking.
+    Crosshair,
+    /// A move glyph, for dragging an object to a new position.
+    Move,
+    /// An open hand, for a draggable surface at rest.
+    Grab,
+    /// A closed hand, while a drag is in progress.
+    Grabbing,
+    /// A forbidden glyph, for a drop target that rejects the drag.
+    NotAllowed,
+    /// Horizontal resize arrows (left-right).
+    EwResize,
+    /// Vertical resize arrows (up-down).
+    NsResize,
+    /// Diagonal resize arrows (top-left to bottom-right).
+    NwseResize,
+    /// Diagonal resize arrows (top-right to bottom-left).
+    NeswResize,
+    /// Column resize arrows.
+    ColResize,
+    /// Row resize arrows.
+    RowResize,
+    /// Four-direction scroll arrows.
+    AllScroll,
+    /// A help cursor.
+    Help,
+    /// A busy cursor that still allows interaction.
+    Progress,
+    /// A busy cursor that blocks interaction.
+    Wait,
+}
+
 /// Pointer-wheel event data.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WheelEvent {

@@ -19,8 +19,8 @@ pub use diagnostic::{Diagnostic, DiagnosticReporter, DiagnosticSeverity, PanicOn
 pub use geometry::{Affine, Insets, Point, Rect, Size, SizeError};
 pub use id::WidgetId;
 pub use input::{
-    FocusChanged, InputEvent, Key, KeyCode, KeyEvent, Modifiers, NamedKey, PointerButton,
-    PointerButtons, PointerEvent, PointerId, TextPreedit, WheelDelta, WheelEvent,
+    CursorIcon, FocusChanged, InputEvent, Key, KeyCode, KeyEvent, Modifiers, NamedKey,
+    PointerButton, PointerButtons, PointerEvent, PointerId, TextPreedit, WheelDelta, WheelEvent,
 };
 pub use notification::{
     MemoryNotifier, NoopNotifier, NotificationEvent, Notifier, SystemNotification,

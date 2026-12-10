@@ -582,6 +582,9 @@ struct Node {
     child_index: usize,
     bounds: Rect,
     visible: bool,
+    /// Explicit sibling paint order from the parent's last layout; `0` keeps
+    /// widget-tree order. Only floating-window hosts set nonzero values.
+    paint_order: i32,
     accepts_focus: bool,
     tab_index: Option<i32>,
     style_target: StyleTarget,
@@ -2555,6 +2558,7 @@ impl UiRuntime {
             overlay_dismiss_target: None,
             layout_requested: false,
             redraw_requested: false,
+            redraw_rects: Vec::new(),
             window_commands: Vec::new(),
         };
         let mut handled = EventStatus::Ignored;
@@ -3026,9 +3030,9 @@ impl UiRuntime {
             self.node_mut(child).expect("child was validated").visible = false;
         }
         for child in result.children() {
-            self.node_mut(child.id())
-                .expect("child was validated")
-                .visible = child.is_visible();
+            let node = self.node_mut(child.id()).expect("child was validated");
+            node.visible = child.is_visible();
+            node.paint_order = child.paint_order();
             self.translate_subtree(
                 child.id(),
                 Point::new(origin.x + child.origin().x, origin.y + child.origin().y),
@@ -3072,9 +3076,13 @@ impl UiRuntime {
             .as_ref()
             .expect("widget is present outside layout call")
             .clips_children();
+        // Explicit sibling paint order is rare (floating-window hosts); the
+        // common all-zero case walks the retained child list without cloning.
+        let ordered = self.ordered_children(node);
+        let children: &[WidgetId] = ordered.as_deref().unwrap_or(&node.children);
         if clips_children {
             context.with_clip(node.bounds, |context| {
-                for child in &node.children {
+                for child in children {
                     if self.is_overlay_root(*child) {
                         continue;
                     }
@@ -3082,13 +3090,28 @@ impl UiRuntime {
                 }
             });
         } else {
-            for child in &node.children {
+            for child in children {
                 if self.is_overlay_root(*child) {
                     continue;
                 }
                 self.paint_node(*child, context);
             }
         }
+    }
+
+    /// Returns the children sorted by explicit paint order, or `None` when
+    /// every child keeps the default tree order.
+    fn ordered_children(&self, node: &Node) -> Option<Vec<WidgetId>> {
+        if !node
+            .children
+            .iter()
+            .any(|child| self.node(*child).is_some_and(|node| node.paint_order != 0))
+        {
+            return None;
+        }
+        let mut ordered = node.children.clone();
+        ordered.sort_by_key(|child| self.node(*child).map_or(0, |node| node.paint_order));
+        Some(ordered)
     }
 
     /// Paints widget-owned content that must float above the retained tree.
@@ -3242,6 +3265,7 @@ impl UiRuntime {
             overlay_dismiss_target: None,
             layout_requested: false,
             redraw_requested: false,
+            redraw_rects: Vec::new(),
             window_commands: Vec::new(),
         };
         let mut route = std::mem::take(&mut self.route_buffer);
@@ -3384,7 +3408,9 @@ impl UiRuntime {
         if !node.visible || !node.bounds.contains(position) {
             return None;
         }
-        for child in node.children.iter().rev() {
+        let ordered = self.ordered_children(node);
+        let children: &[WidgetId] = ordered.as_deref().unwrap_or(&node.children);
+        for child in children.iter().rev() {
             if self.is_overlay_root(*child) {
                 continue;
             }
@@ -3811,6 +3837,16 @@ impl UiRuntime {
         }
         if effects.redraw_requested {
             self.invalidate_paint();
+        } else {
+            for (id, rect) in effects.redraw_rects {
+                let Some(origin) = self.node(id).map(|node| node.bounds.origin) else {
+                    continue;
+                };
+                self.invalidate_rect(Rect::new(
+                    Point::new(rect.origin.x + origin.x, rect.origin.y + origin.y),
+                    rect.size,
+                ));
+            }
         }
         self.window_commands.append(&mut effects.window_commands);
         if effects.layout_requested {
@@ -3855,6 +3891,7 @@ impl UiRuntime {
                 overlay_dismiss_target: None,
                 layout_requested: false,
                 redraw_requested: false,
+                redraw_rects: Vec::new(),
                 window_commands: Vec::new(),
             };
             let _ = self.dispatch_to(
@@ -3887,6 +3924,7 @@ impl UiRuntime {
             child_index,
             bounds: Rect::ZERO,
             visible: true,
+            paint_order: 0,
             accepts_focus: false,
             tab_index: None,
             style_target: StyleTarget::empty(),

@@ -6,6 +6,63 @@ in the headings because the version itself must stay valid semver; see
 
 ## Unreleased
 
+### Interactive docking, floating windows, and workspace history
+
+- `DockArea` becomes a full drag-to-dock surface. Tabs drag with a 4px
+  threshold and preview their drop through `paint_floating`: the strip under
+  the pointer previews a tab join with an insertion caret (dragging within the
+  own strip reorders), the outer quarters of a panel region preview a split,
+  and anywhere else previews a floating drop. Release applies exactly one
+  workspace transaction, Escape cancels without touching the model, and
+  document drags reorder within the document area or float. User intent is
+  reported through the user-only `changed()` signal (`DockChange`:
+  `TabActivated`, `SplitterResized`, `PanelDropped`, `PanelClosed`,
+  `DocumentClosed`); `failed()` reports transaction errors without mutating the
+  layout, `restore_requested()` asks the application to construct a missing
+  panel factory, and programmatic operations stay silent. Splitters resize
+  live, show a 1px center line with grip dots over a wide hit zone, highlight
+  with the accent on hover/drag, and reset to an even split on double click.
+  Tabs clamp to a 90–220px width range with proportional shrink, ellipsis,
+  rounded active corners, inactive separators, and hover backgrounds; overflow
+  collapses to a chevron menu plus wheel scrolling. Right-clicking a tab opens
+  Float/Hide/Close/Split Left/Split Right; Ctrl+Tab / Ctrl+Shift+Tab, arrows,
+  and Ctrl+W work from the keyboard, and the area exposes the same
+  accessibility role and actions as `TabBar`. Closeable tabs show a close
+  button on hover and `mark_dirty` paints a dot until hovered. Unregistered
+  IDs render a danger-tinted "Panel … missing" placeholder with a Restore
+  button, and an empty dock paints a "Drag a panel here" hint. Five new theme
+  tokens (`dock_splitter`, `dock_splitter_hover`, `dock_tab_hover`,
+  `dock_drop_preview`, `dock_missing`) default to existing semantics.
+- New `FloatingHost` presents the floating side of the same `WorkspaceLayout`
+  as retained child windows with real z-order through the new
+  `ChildLayout::with_paint_order` (paint ascending, hit-test descending; all
+  zero keeps the historical tree order byte-for-byte). The host is a
+  transparent overlay appended after the `DockArea` with the same bounds:
+  headers drag, edges and corners resize, pressing a window raises it,
+  double-clicking a header redocks, the close button hides the panel or closes
+  the document, and Escape restores the pre-drag bounds. Every user edit emits
+  `FloatingChange` through the host's own user-only `changed()`. When a
+  document region uses `DocumentPresentation::Freeform`, its docked documents
+  cascade as windows and dragging one persists it as free-form.
+- The workspace model gains `register_panel_with(id, PanelMeta { title, icon,
+  closeable, min_size })` (`register_panel` stays sugar), `move_to_tabs_at`,
+  `reorder_tab`, `reorder_document`, `redock_panel`,
+  `WorkspaceError::InvalidTabIndex`, bounded undo/redo through
+  `WorkspaceHistory` (cheap `Arc`-shared snapshots), and the
+  `WorkspaceLayout::default_ide()` preset.
+- Cursor changes travel end-to-end: `CursorIcon` (drawen-core) →
+  `WindowCommand::SetCursor` → `EventContext::request_cursor` →
+  `WindowAction::SetCursor` → the winit mapper, and
+  `EventContext::request_redraw_in` damages only the hovered region. Shaped
+  tab labels are cached in a shared private `tab_strip` module (also used by
+  `TabBar`) behind a 64KiB byte budget with FIFO eviction and a
+  `tab_text_cache_stats()` accessor. Adds 19 dock-area tests (one golden
+  display-list case, drag→one transaction, Escape cancel, programmatic
+  silence, cache budget), 7 floating-host tests, and 8 workspace model tests;
+  the workspace example auto-persists through `changed()` and showcases
+  Undo/Redo and floating windows, and DOCKING.md documents the implemented
+  behavior.
+
 ### Flex layout contract for Row and Column
 
 - `Row` and `Column` gain opt-in flex layout behind one shared free-space

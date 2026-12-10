@@ -294,6 +294,29 @@ impl LayoutNode {
             active,
         }
     }
+
+    /// A conventional IDE skeleton.
+    ///
+    /// `left` tools occupy a narrow left column, `right` an inspector column,
+    /// and the center holds `documents` above a `bottom` output panel. Every
+    /// branch is a normal node, so the application can rearrange, float, or
+    /// hide any of them after construction.
+    #[must_use]
+    pub fn ide(left: PanelId, documents: Vec<DocumentId>, right: PanelId, bottom: PanelId) -> Self {
+        let center = Self::split(
+            DockAxis::Vertical,
+            0.72,
+            Self::documents(documents),
+            Self::Panel { id: bottom },
+        );
+        let middle = Self::split(
+            DockAxis::Horizontal,
+            0.74,
+            center,
+            Self::Panel { id: right },
+        );
+        Self::split(DockAxis::Horizontal, 0.22, Self::Panel { id: left }, middle)
+    }
 }
 
 /// A persisted desktop workspace, independent from live widgets and callbacks.
@@ -328,6 +351,26 @@ impl WorkspaceLayout {
         layout.normalize();
         layout.validate()?;
         Ok(layout)
+    }
+
+    /// A conventional IDE workspace with placeholder panel and document IDs.
+    ///
+    /// This is a starting point, not a policy: the application registers its
+    /// own factories for `project`, `inspector`, and `output`, and a `welcome`
+    /// document, or restores a persisted layout over it. See [`LayoutNode::ide`]
+    /// for the parameterized skeleton.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error only if the constructed skeleton fails validation,
+    /// which the fixed preset never does.
+    pub fn default_ide() -> Result<Self, WorkspaceError> {
+        Self::new(LayoutNode::ide(
+            PanelId::new("project"),
+            vec![DocumentId::new("welcome")],
+            PanelId::new("inspector"),
+            PanelId::new("output"),
+        ))
     }
 
     /// Returns the persisted format version.
@@ -427,6 +470,95 @@ impl WorkspaceLayout {
     /// Returns an error if the source equals the target or the target is absent.
     pub fn dock_panel(&mut self, target: &PanelId, panel: PanelId) -> Result<(), WorkspaceError> {
         self.move_to_tabs(target, panel)
+    }
+
+    /// Moves `panel` into the tab group containing `target` at `index`.
+    ///
+    /// Like [`Self::move_to_tabs`], but inserts the panel at a specific
+    /// position instead of appending it. `index` is clamped to the group's
+    /// length after `panel` is detached from its old location, so dragging a
+    /// tab onto a group boundary lands where the preview showed. Use
+    /// [`Self::reorder_tab`] to move a tab within its own group, where the
+    /// source and destination indices refer to the same unchanged list.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the source equals the target or the target is absent.
+    pub fn move_to_tabs_at(
+        &mut self,
+        target: &PanelId,
+        panel: PanelId,
+        index: usize,
+    ) -> Result<(), WorkspaceError> {
+        if target == &panel {
+            return Err(WorkspaceError::SameSourceAndTarget);
+        }
+        self.apply_transaction(|candidate| {
+            candidate.detach_panel(&panel);
+            tab_with_panel_at(&mut candidate.root, target, panel, index)
+                .then_some(())
+                .ok_or_else(|| WorkspaceError::PanelNotFound(target.clone()))
+        })
+    }
+
+    /// Reorders a tab within the group that contains `anchor`.
+    ///
+    /// `from` and `to` are indices into that group's ordered panel list. The
+    /// active selection follows the moved panel when it was active, and
+    /// otherwise stays on the same panel. This is the transaction a tab drag
+    /// within one strip applies on release.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WorkspaceError::PanelNotFound`] when `anchor` is not in a tab
+    /// group, or [`WorkspaceError::InvalidTabIndex`] when `from` or `to` is out
+    /// of range.
+    pub fn reorder_tab(
+        &mut self,
+        anchor: &PanelId,
+        from: usize,
+        to: usize,
+    ) -> Result<(), WorkspaceError> {
+        self.apply_transaction(|candidate| {
+            reorder_tab_in_node(&mut candidate.root, anchor, from, to)
+        })
+    }
+
+    /// Returns a floating or hidden panel to the docked tree without a target.
+    ///
+    /// When the docked tree is empty the panel becomes the root. Otherwise it
+    /// joins the first tab group (or becomes a tab beside the first docked
+    /// panel). This is the transaction a floating window's "dock" affordance
+    /// applies when the user has not chosen a specific drop target.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WorkspaceError::PanelNotFound`] when `panel` is neither
+    /// floating nor hidden nor docked.
+    pub fn redock_panel(&mut self, panel: &PanelId) -> Result<(), WorkspaceError> {
+        self.apply_transaction(|candidate| {
+            if !candidate.detach_panel(panel) {
+                return Err(WorkspaceError::PanelNotFound(panel.clone()));
+            }
+            if matches!(candidate.root, LayoutNode::Empty) {
+                candidate.root = LayoutNode::Panel { id: panel.clone() };
+                return Ok(());
+            }
+            if let Some(anchor) = first_panel(&candidate.root) {
+                tab_with_panel(&mut candidate.root, &anchor, panel.clone());
+                return Ok(());
+            }
+            // No docked panel exists (for example a documents-only tree):
+            // split the root so the panel sits beside the existing content.
+            let existing = std::mem::replace(&mut candidate.root, LayoutNode::Empty);
+            candidate.root = LayoutNode::split(
+                DockAxis::Horizontal,
+                0.25,
+                LayoutNode::Panel { id: panel.clone() },
+                existing,
+            );
+            Ok(())
+        })
     }
 
     /// Moves a docked panel into a visible floating window.
@@ -772,6 +904,22 @@ impl WorkspaceLayout {
         })
     }
 
+    /// Reorders a document tab within the central document area.
+    ///
+    /// `from` and `to` are indices into the ordered document list. The active
+    /// selection follows the moved document when it was active. This is the
+    /// transaction a document-tab drag within the central strip applies on
+    /// release.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WorkspaceError::DocumentsAreaNotFound`] when there is no
+    /// document area, or [`WorkspaceError::InvalidTabIndex`] when `from` or
+    /// `to` is out of range.
+    pub fn reorder_document(&mut self, from: usize, to: usize) -> Result<(), WorkspaceError> {
+        self.apply_transaction(|candidate| reorder_document_in_node(&mut candidate.root, from, to))
+    }
+
     /// Clamps all floating windows to `work_area` after a monitor change.
     ///
     /// The platform adapter owns monitor discovery, DPI conversion, and
@@ -936,6 +1084,8 @@ pub enum WorkspaceError {
     InvalidVisibleExtent,
     /// A move attempted to use the same panel as both source and target.
     SameSourceAndTarget,
+    /// A tab or document reorder referred to an index outside the group.
+    InvalidTabIndex,
     /// The input uses an on-disk format newer than this crate supports.
     UnsupportedVersion(u32),
     /// An older format has no migration registered by this crate version.
@@ -972,6 +1122,7 @@ impl fmt::Display for WorkspaceError {
             Self::SameSourceAndTarget => {
                 formatter.write_str("source panel and target panel must differ")
             }
+            Self::InvalidTabIndex => formatter.write_str("tab reorder index is outside the group"),
             Self::UnsupportedVersion(version) => write!(
                 formatter,
                 "workspace format version {version} is newer than supported"
@@ -1260,6 +1411,132 @@ fn tab_with_panel(node: &mut LayoutNode, target: &PanelId, panel: PanelId) -> bo
     }
 }
 
+fn tab_with_panel_at(
+    node: &mut LayoutNode,
+    target: &PanelId,
+    panel: PanelId,
+    index: usize,
+) -> bool {
+    match node {
+        LayoutNode::Split { first, second, .. } => {
+            if contains_panel(first, target) {
+                tab_with_panel_at(Arc::make_mut(first), target, panel, index)
+            } else {
+                tab_with_panel_at(Arc::make_mut(second), target, panel, index)
+            }
+        }
+        LayoutNode::Tabs { items, active } if items.contains(target) => {
+            let at = index.min(items.len());
+            items.insert(at, panel.clone());
+            *active = Some(panel);
+            true
+        }
+        LayoutNode::Panel { id } if id == target => {
+            let existing = std::mem::replace(node, LayoutNode::Empty);
+            let LayoutNode::Panel { id: existing_id } = existing else {
+                unreachable!("matched panel node was replaced")
+            };
+            let mut items = vec![existing_id];
+            let at = index.min(items.len());
+            items.insert(at, panel.clone());
+            *node = LayoutNode::Tabs {
+                items,
+                active: Some(panel),
+            };
+            true
+        }
+        LayoutNode::Tabs { .. }
+        | LayoutNode::Panel { .. }
+        | LayoutNode::Documents { .. }
+        | LayoutNode::Empty => false,
+    }
+}
+
+fn reorder_tab_in_node(
+    node: &mut LayoutNode,
+    anchor: &PanelId,
+    from: usize,
+    to: usize,
+) -> Result<(), WorkspaceError> {
+    match node {
+        LayoutNode::Split { first, second, .. } => {
+            if contains_panel(first, anchor) {
+                reorder_tab_in_node(Arc::make_mut(first), anchor, from, to)
+            } else if contains_panel(second, anchor) {
+                reorder_tab_in_node(Arc::make_mut(second), anchor, from, to)
+            } else {
+                Err(WorkspaceError::PanelNotFound(anchor.clone()))
+            }
+        }
+        LayoutNode::Tabs { items, active } if items.contains(anchor) => {
+            if from >= items.len() || to >= items.len() {
+                return Err(WorkspaceError::InvalidTabIndex);
+            }
+            if from == to {
+                return Ok(());
+            }
+            let moved_active = active.as_ref() == items.get(from);
+            let item = items.remove(from);
+            items.insert(to, item.clone());
+            if moved_active {
+                *active = Some(item);
+            }
+            Ok(())
+        }
+        LayoutNode::Tabs { .. }
+        | LayoutNode::Panel { .. }
+        | LayoutNode::Documents { .. }
+        | LayoutNode::Empty => Err(WorkspaceError::PanelNotFound(anchor.clone())),
+    }
+}
+
+fn reorder_document_in_node(
+    node: &mut LayoutNode,
+    from: usize,
+    to: usize,
+) -> Result<(), WorkspaceError> {
+    match node {
+        LayoutNode::Split { first, second, .. } => {
+            if contains_document_area(first) {
+                reorder_document_in_node(Arc::make_mut(first), from, to)
+            } else if contains_document_area(second) {
+                reorder_document_in_node(Arc::make_mut(second), from, to)
+            } else {
+                Err(WorkspaceError::DocumentsAreaNotFound)
+            }
+        }
+        LayoutNode::Documents { items, active, .. } => {
+            if from >= items.len() || to >= items.len() {
+                return Err(WorkspaceError::InvalidTabIndex);
+            }
+            if from == to {
+                return Ok(());
+            }
+            let moved_active = active.as_ref() == items.get(from);
+            let item = items.remove(from);
+            items.insert(to, item.clone());
+            if moved_active {
+                *active = Some(item);
+            }
+            Ok(())
+        }
+        LayoutNode::Tabs { .. } | LayoutNode::Panel { .. } | LayoutNode::Empty => {
+            Err(WorkspaceError::DocumentsAreaNotFound)
+        }
+    }
+}
+
+fn first_panel(node: &LayoutNode) -> Option<PanelId> {
+    match node {
+        LayoutNode::Split { first, second, .. } => {
+            first_panel(first).or_else(|| first_panel(second))
+        }
+        LayoutNode::Tabs { items, .. } => items.first().cloned(),
+        LayoutNode::Panel { id } => Some(id.clone()),
+        LayoutNode::Documents { .. } | LayoutNode::Empty => None,
+    }
+}
+
 fn detach_panel_from_node(node: &mut LayoutNode, panel: &PanelId) -> bool {
     match node {
         LayoutNode::Split { first, second, .. } => {
@@ -1528,6 +1805,94 @@ impl ZOrdered for FloatingDocument {
 
     fn set_z_order(&mut self, z_order: u32) {
         self.z_order = z_order;
+    }
+}
+
+/// A bounded undo/redo stack of workspace layout snapshots.
+///
+/// Each snapshot is a cheap clone: split branches are shared behind [`Arc`], so
+/// recording a layout copies only the top-level node and the floating/hidden
+/// records, never the whole docked tree. An application records the current
+/// layout before applying a user transaction, then [`Self::undo`] and
+/// [`Self::redo`] swap the live layout with a stored one. The history owns only
+/// serializable placement data, exactly like [`WorkspaceLayout`].
+#[derive(Clone, Debug)]
+pub struct WorkspaceHistory {
+    undo: Vec<WorkspaceLayout>,
+    redo: Vec<WorkspaceLayout>,
+    capacity: usize,
+}
+
+impl WorkspaceHistory {
+    /// Creates a history that keeps at most `capacity` undo snapshots.
+    ///
+    /// A capacity of zero disables recording; [`Self::undo`] and [`Self::redo`]
+    /// then always return `None`.
+    #[must_use]
+    pub const fn new(capacity: usize) -> Self {
+        Self {
+            undo: Vec::new(),
+            redo: Vec::new(),
+            capacity,
+        }
+    }
+
+    /// Returns the maximum number of undo snapshots retained.
+    #[must_use]
+    pub const fn capacity(&self) -> usize {
+        self.capacity
+    }
+
+    /// Returns whether an undo snapshot is available.
+    #[must_use]
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    /// Returns whether a redo snapshot is available.
+    #[must_use]
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
+    /// Discards every undo and redo snapshot.
+    pub fn clear(&mut self) {
+        self.undo.clear();
+        self.redo.clear();
+    }
+
+    /// Records `snapshot` as an undo point and clears the redo stack.
+    ///
+    /// Call this with the layout as it was *before* a user transaction. When
+    /// the history is full the oldest snapshot is dropped.
+    pub fn record(&mut self, snapshot: WorkspaceLayout) {
+        if self.capacity == 0 {
+            return;
+        }
+        self.redo.clear();
+        self.undo.push(snapshot);
+        if self.undo.len() > self.capacity {
+            self.undo.remove(0);
+        }
+    }
+
+    /// Returns the previous layout, pushing `current` onto the redo stack.
+    ///
+    /// The caller replaces its live layout with the returned snapshot and
+    /// requests a layout pass. Returns `None` when there is nothing to undo.
+    pub fn undo(&mut self, current: WorkspaceLayout) -> Option<WorkspaceLayout> {
+        let previous = self.undo.pop()?;
+        self.redo.push(current);
+        Some(previous)
+    }
+
+    /// Returns the next layout, pushing `current` back onto the undo stack.
+    ///
+    /// Returns `None` when there is nothing to redo.
+    pub fn redo(&mut self, current: WorkspaceLayout) -> Option<WorkspaceLayout> {
+        let next = self.redo.pop()?;
+        self.undo.push(current);
+        Some(next)
     }
 }
 
@@ -2166,5 +2531,166 @@ mod tests {
                 WorkspaceError::UnsupportedVersion(2)
             ))
         ));
+    }
+
+    #[test]
+    fn move_to_tabs_at_inserts_at_the_requested_index() {
+        let first = panel("first");
+        let second = panel("second");
+        let third = panel("third");
+        let mut layout =
+            WorkspaceLayout::new(LayoutNode::tabs(vec![first.clone(), second.clone()]))
+                .expect("initial layout is valid");
+
+        layout
+            .move_to_tabs_at(&first, third.clone(), 0)
+            .expect("can insert a registered panel at the front");
+
+        assert!(
+            matches!(layout.root(), LayoutNode::Tabs { items, active: Some(active) } if items == &vec![third.clone(), first, second] && active == &third)
+        );
+    }
+
+    #[test]
+    fn reorder_tab_moves_a_panel_and_keeps_the_active_selection() {
+        let first = panel("first");
+        let second = panel("second");
+        let third = panel("third");
+        let mut layout = WorkspaceLayout::new(LayoutNode::tabs(vec![
+            first.clone(),
+            second.clone(),
+            third.clone(),
+        ]))
+        .expect("initial layout is valid");
+        layout
+            .activate_panel(&second)
+            .expect("second tab is docked");
+
+        layout
+            .reorder_tab(&first, 1, 0)
+            .expect("can reorder within the group");
+
+        assert!(
+            matches!(layout.root(), LayoutNode::Tabs { items, active: Some(active) } if items == &vec![second.clone(), first, third] && active == &second)
+        );
+    }
+
+    #[test]
+    fn reorder_tab_rejects_out_of_range_indices() {
+        let first = panel("first");
+        let second = panel("second");
+        let mut layout =
+            WorkspaceLayout::new(LayoutNode::tabs(vec![first.clone(), second.clone()]))
+                .expect("initial layout is valid");
+        let original = layout.clone();
+
+        assert_eq!(
+            layout.reorder_tab(&first, 0, 5),
+            Err(WorkspaceError::InvalidTabIndex)
+        );
+        assert_eq!(layout, original);
+    }
+
+    #[test]
+    fn reorder_document_moves_a_tab_within_the_central_area() {
+        let first = document("first");
+        let second = document("second");
+        let third = document("third");
+        let mut layout = WorkspaceLayout::new(LayoutNode::documents(vec![
+            first.clone(),
+            second.clone(),
+            third.clone(),
+        ]))
+        .expect("initial layout is valid");
+
+        layout
+            .reorder_document(2, 0)
+            .expect("can reorder documents");
+
+        assert!(
+            matches!(layout.root(), LayoutNode::Documents { items, .. } if items == &vec![third, first, second])
+        );
+    }
+
+    #[test]
+    fn redock_panel_returns_a_floating_panel_to_the_tree() {
+        let first = panel("first");
+        let second = panel("second");
+        let mut layout = WorkspaceLayout::new(LayoutNode::Panel { id: first.clone() })
+            .expect("initial layout is valid");
+        layout
+            .float_panel(&first, bounds())
+            .expect("can float the only panel");
+        assert_eq!(layout.root(), &LayoutNode::Empty);
+
+        layout
+            .redock_panel(&first)
+            .expect("can redock into an empty tree");
+        assert_eq!(layout.root(), &LayoutNode::Panel { id: first.clone() });
+
+        layout
+            .move_to_tabs(&first, second.clone())
+            .expect("can add a second panel");
+        layout
+            .float_panel(&second, bounds())
+            .expect("can float the second panel");
+        layout
+            .redock_panel(&second)
+            .expect("can redock beside the first panel");
+        assert!(
+            matches!(layout.root(), LayoutNode::Tabs { items, .. } if items == &vec![first, second])
+        );
+    }
+
+    #[test]
+    fn history_undo_and_redo_swap_cheap_snapshots() {
+        use super::WorkspaceHistory;
+
+        let first = panel("first");
+        let second = panel("second");
+        let mut layout = WorkspaceLayout::new(LayoutNode::Panel { id: first.clone() })
+            .expect("initial layout is valid");
+        let mut history = WorkspaceHistory::new(8);
+        assert!(!history.can_undo());
+
+        history.record(layout.clone());
+        layout
+            .move_to_tabs(&first, second.clone())
+            .expect("can add a panel");
+        assert!(history.can_undo());
+
+        let previous = history.undo(layout.clone()).expect("an undo point exists");
+        layout = previous;
+        assert_eq!(layout.root(), &LayoutNode::Panel { id: first.clone() });
+        assert!(history.can_redo());
+
+        let next = history.redo(layout.clone()).expect("a redo point exists");
+        layout = next;
+        assert!(
+            matches!(layout.root(), LayoutNode::Tabs { items, .. } if items == &vec![first, second])
+        );
+    }
+
+    #[test]
+    fn history_respects_capacity() {
+        use super::WorkspaceHistory;
+
+        let mut history = WorkspaceHistory::new(2);
+        let base = WorkspaceLayout::new(LayoutNode::Empty).expect("empty layout is valid");
+        history.record(base.clone());
+        history.record(base.clone());
+        history.record(base.clone());
+        assert!(history.can_undo());
+        // Capacity 2 keeps only the two most recent snapshots.
+        let _ = history.undo(base.clone()).expect("first undo");
+        let _ = history.undo(base.clone()).expect("second undo");
+        assert!(!history.can_undo());
+    }
+
+    #[test]
+    fn default_ide_preset_is_valid() {
+        let layout = WorkspaceLayout::default_ide().expect("preset is valid");
+        assert!(layout.validate().is_ok());
+        assert!(matches!(layout.root(), LayoutNode::Split { .. }));
     }
 }

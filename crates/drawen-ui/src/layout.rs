@@ -49,6 +49,7 @@ pub struct ChildLayout {
     id: WidgetId,
     origin: Point,
     visible: bool,
+    paint_order: i32,
 }
 
 impl ChildLayout {
@@ -58,6 +59,7 @@ impl ChildLayout {
             id,
             origin,
             visible: true,
+            paint_order: 0,
         }
     }
 
@@ -70,7 +72,20 @@ impl ChildLayout {
             id,
             origin,
             visible,
+            paint_order: 0,
         }
+    }
+
+    /// Returns this layout with an explicit paint order among its siblings.
+    ///
+    /// Children paint in ascending order and hit test in descending order;
+    /// equal orders keep widget-tree order. The default `0` reproduces the
+    /// historical tree-order behavior exactly. Use this for overlapping
+    /// surfaces such as floating workspace windows, where the z-order changes
+    /// without reshaping the tree.
+    pub const fn with_paint_order(mut self, order: i32) -> Self {
+        self.paint_order = order;
+        self
     }
 
     /// Returns the child node being positioned.
@@ -89,5 +104,11 @@ impl ChildLayout {
     #[must_use]
     pub const fn is_visible(&self) -> bool {
         self.visible
+    }
+
+    /// Returns the explicit paint order among siblings (`0` = tree order).
+    #[must_use]
+    pub const fn paint_order(&self) -> i32 {
+        self.paint_order
     }
 }

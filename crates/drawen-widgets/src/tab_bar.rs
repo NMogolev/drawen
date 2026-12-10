@@ -7,9 +7,7 @@ use drawen_ui::{
     UiEnvironment, Widget,
 };
 
-const DEFAULT_TAB_HEIGHT: f32 = 30.0;
-const HORIZONTAL_PADDING: f32 = 10.0;
-const VERTICAL_TEXT_OFFSET: f32 = 8.0;
+use crate::tab_strip::{self, HORIZONTAL_PADDING};
 
 /// A standard tab strip that shows exactly one runtime-owned page at a time.
 ///
@@ -47,7 +45,7 @@ impl TabBar {
             changed: Signal::new(),
             tab_bounds: Vec::new(),
             size: Size::ZERO,
-            tab_height: DEFAULT_TAB_HEIGHT,
+            tab_height: tab_strip::MIN_TAB_HEIGHT,
         }
     }
 
@@ -163,7 +161,7 @@ impl Widget for TabBar {
                 total + layout.size().width() + HORIZONTAL_PADDING * 2.0
             })
         };
-        self.tab_height = (font_size + 16.0).max(DEFAULT_TAB_HEIGHT);
+        self.tab_height = tab_strip::tab_height(font_size);
         let max_height = if max.height().is_finite() {
             max.height()
         } else {
@@ -237,31 +235,19 @@ impl Widget for TabBar {
                 if selected {
                     context.fill_rect(tab_bounds, theme.raised_surface());
                 }
-                let text_style = TextStyle::new_with_font(
+                let text_style = tab_strip::label_style(
                     font.clone(),
                     if selected { foreground } else { muted },
+                    false,
                 );
                 let text = environment.text_shaper().layout(
                     tab,
                     &text_style,
                     Some((tab_bounds.size.width() - HORIZONTAL_PADDING * 2.0).max(0.0)),
                 );
-                context.draw_text(
-                    text,
-                    Point::new(
-                        tab_bounds.origin.x + HORIZONTAL_PADDING,
-                        tab_bounds.origin.y + VERTICAL_TEXT_OFFSET,
-                    ),
-                );
+                context.draw_text(text, tab_strip::text_origin(tab_bounds));
                 if selected {
-                    let underline = Rect::new(
-                        Point::new(
-                            tab_bounds.origin.x + 2.0,
-                            tab_bounds.origin.y + tab_bounds.size.height() - 3.0,
-                        ),
-                        size((tab_bounds.size.width() - 4.0).max(0.0), 3.0),
-                    );
-                    context.fill_rounded_rect(underline, 1.5, accent);
+                    tab_strip::paint_underline(context, tab_bounds, accent);
                 }
             }
         });

@@ -68,11 +68,12 @@
 //! omits `wgpu`, Servo interop, and the Paleo media stack.
 
 pub use drawen_core::{
-    Affine, Clipboard, Color, ConstraintError, Constraints, Diagnostic, DiagnosticReporter,
-    DiagnosticSeverity, FocusChanged, InputEvent, Insets, Key, KeyCode, KeyEvent, MemoryClipboard,
-    MemoryNotifier, Modifiers, NamedKey, NoopClipboard, NoopNotifier, NotificationEvent, Notifier,
-    PanicOnDiagnostic, Point, PointerButton, PointerButtons, PointerEvent, PointerId, Rect, Size,
-    SizeError, SystemNotification, TextPreedit, WheelDelta, WheelEvent, WidgetId,
+    Affine, Clipboard, Color, ConstraintError, Constraints, CursorIcon, Diagnostic,
+    DiagnosticReporter, DiagnosticSeverity, FocusChanged, InputEvent, Insets, Key, KeyCode,
+    KeyEvent, MemoryClipboard, MemoryNotifier, Modifiers, NamedKey, NoopClipboard, NoopNotifier,
+    NotificationEvent, Notifier, PanicOnDiagnostic, Point, PointerButton, PointerButtons,
+    PointerEvent, PointerId, Rect, Size, SizeError, SystemNotification, TextPreedit, WheelDelta,
+    WheelEvent, WidgetId,
 };
 #[cfg(feature = "director")]
 pub use drawen_director::{
@@ -109,24 +110,26 @@ pub use drawen_widgets::{
     CodeLanguage, CodeView, CodeViewHandle, ColorPicker, ColorPickerCacheStats, ColorSwatch,
     ComboBox, CommandPalette, ConsoleView, Container, ContextMenu, CustomPaint, Date, DatePicker,
     DateRangePicker, Dialog, DiffKind, DiffMode, DiffStats, DiffView, DiffViewHandle, Divider,
-    DividerAxis, DockArea, DockAreaError, DockItem, Drawer, DrawerEdge, DrawerHandle, Dropdown,
-    EmptyState, ErrorState, Expander, Flexible, Form, FormField, Gauge, GaugeCacheStats,
-    GradientStop, Grid, Heatmap, HeatmapHandle, Histogram, HistogramBin, HistogramHandle, Image,
-    ImageFit, ImageViewer, Inspector, Legend, LegendHandle, LegendItem, ListView, LogEntry,
-    LogLevel, LogView, LogViewHandle, MarkdownCacheStats, MarkdownView, MarkdownViewHandle, Menu,
-    MenuBar, MenuEntry, Modal, ModalHandle, MultiSelect, NavigationItem, NavigationRail,
-    NavigationSplitView, NumberInput, Padding, Pagination, PaletteCommand, PatternKind, PieChart,
+    DividerAxis, DockArea, DockAreaError, DockChange, DockItem, DockTarget, Drawer, DrawerEdge,
+    DrawerHandle, Dropdown, EmptyState, ErrorState, Expander, Flexible, FloatingChange,
+    FloatingHost, Form, FormField, Gauge, GaugeCacheStats, GradientStop, Grid, Heatmap,
+    HeatmapHandle, Histogram, HistogramBin, HistogramHandle, Image, ImageFit, ImageViewer,
+    Inspector, Legend, LegendHandle, LegendItem, ListView, LogEntry, LogLevel, LogView,
+    LogViewHandle, MarkdownCacheStats, MarkdownView, MarkdownViewHandle, Menu, MenuBar, MenuEntry,
+    Modal, ModalHandle, MultiSelect, NavigationItem, NavigationRail, NavigationSplitView,
+    NumberInput, Padding, Pagination, PaletteCommand, PanelMeta, PatternKind, PieChart,
     PieChartCacheStats, PieChartHandle, Plot, PlotHandle, PlotSeries, PlotView, Popover,
     PopoverTrigger, ProgressBar, PropertyEntry, PropertyGrid, PropertyGridHandle, PropertyValue,
     RadialProgress, RadialProgressCacheStats, RadioButton, RadioGroup, RangeSlider, Rating,
     RatingCacheStats, ScrollAxis, ScrollView, SearchField, SegmentedControl, SelectionMode,
     SelectionModel, Sidebar, SizedBox, Skeleton, Slice, Slider, SortDirection, Spacer, Sparkline,
     SparklineHandle, Spinner, SplitAxis, SplitButton, Splitter, Stack, StatusBar, Stepper,
-    StepperOrientation, StepperStep, Switch, TabBar, TableSort, TagInput, Text, TextEdit,
-    TextField, TextInput, TextLink, Time, TimePicker, TitleBar, TitleBarStyle, Toast, ToastCorner,
-    ToastHandle, ToastHost, ToastTone, Toolbar, Tooltip, TreeNode, TreeTable, TreeTableHandle,
-    TreeTableRow, TreeView, VirtualDataSource, VirtualList, VirtualListHandle, VirtualTable,
-    VirtualTableSource, WindowChromeState, WindowControl, WindowFrame, Wizard, WizardHandle, Wrap,
+    StepperOrientation, StepperStep, Switch, TabBar, TabTextCacheStats, TableSort, TagInput, Text,
+    TextEdit, TextField, TextInput, TextLink, Time, TimePicker, TitleBar, TitleBarStyle, Toast,
+    ToastCorner, ToastHandle, ToastHost, ToastTone, Toolbar, Tooltip, TreeNode, TreeTable,
+    TreeTableHandle, TreeTableRow, TreeView, VirtualDataSource, VirtualList, VirtualListHandle,
+    VirtualTable, VirtualTableSource, WindowChromeState, WindowControl, WindowFrame, Wizard,
+    WizardHandle, Wrap,
 };
 #[cfg(feature = "media")]
 pub use drawen_widgets::{
@@ -142,7 +145,7 @@ pub use drawen_widgets::{
 pub use drawen_workspace::{
     DockAxis, DocumentId, DocumentPresentation, FloatingDocument, FloatingPanel, LayoutNode,
     MIN_VISIBLE_FLOATING_EXTENT, PanelId, SplitPlacement, WorkspaceBounds, WorkspaceError,
-    WorkspaceLayout, WorkspaceSerializationError,
+    WorkspaceHistory, WorkspaceLayout, WorkspaceSerializationError,
 };
 
 /// Platform-independent native-window contracts.
@@ -176,6 +179,7 @@ pub mod platform {
                 ResizeEdge::BottomLeft => WindowResizeDirection::SouthWest,
                 ResizeEdge::BottomRight => WindowResizeDirection::SouthEast,
             }),
+            WindowCommand::SetCursor(cursor) => WindowAction::SetCursor(cursor),
         }
     }
 }

@@ -109,6 +109,31 @@ pub trait Theme {
         Color::rgba8(231, 76, 60, 255)
     }
 
+    /// Idle color of a docking splitter line.
+    fn dock_splitter(&self) -> Color {
+        self.border()
+    }
+
+    /// Color of a docking splitter while hovered or dragged.
+    fn dock_splitter_hover(&self) -> Color {
+        self.accent()
+    }
+
+    /// Background tint behind a hovered dock tab.
+    fn dock_tab_hover(&self) -> Color {
+        self.control_hover_background()
+    }
+
+    /// Translucent fill previewing a dock drop target during a drag.
+    fn dock_drop_preview(&self) -> Color {
+        self.accent().with_alpha(0.18)
+    }
+
+    /// Tint behind a placeholder for a panel missing from the application.
+    fn dock_missing(&self) -> Color {
+        self.danger()
+    }
+
     /// Background color for a custom title bar.
     fn title_bar_background(&self) -> Color {
         self.control_background()

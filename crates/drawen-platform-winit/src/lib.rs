@@ -16,8 +16,9 @@ use std::{
 #[cfg(feature = "notifications")]
 use drawen_core::NotificationEvent;
 use drawen_core::{
-    Clipboard, InputEvent, Key, KeyCode, KeyEvent, Modifiers, NamedKey, Point, PointerButton,
-    PointerButtons, PointerEvent, PointerId, Rect, Size, TextPreedit, WheelDelta, WheelEvent,
+    Clipboard, CursorIcon, InputEvent, Key, KeyCode, KeyEvent, Modifiers, NamedKey, Point,
+    PointerButton, PointerButtons, PointerEvent, PointerId, Rect, Size, TextPreedit, WheelDelta,
+    WheelEvent,
 };
 use drawen_platform::{
     BACKGROUND_FRAME_INTERVAL, WindowAction, WindowApplication, WindowEvent, WindowOptions,
@@ -37,7 +38,7 @@ use winit::{
     },
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
     keyboard::{Key as WinitKey, NamedKey as WinitNamedKey, PhysicalKey},
-    window::{Fullscreen, ResizeDirection, Window, WindowId},
+    window::{CursorIcon as WinitCursorIcon, Fullscreen, ResizeDirection, Window, WindowId},
 };
 
 #[cfg(not(any(feature = "gpu", feature = "gpu-vulkan")))]
@@ -513,6 +514,11 @@ impl Adapter {
             WindowAction::StartResize(direction) => {
                 if let Some(window) = &self.window {
                     let _ = window.drag_resize_window(resize_direction(direction));
+                }
+            }
+            WindowAction::SetCursor(cursor) => {
+                if let Some(window) = &self.window {
+                    window.set_cursor(cursor_icon(cursor));
                 }
             }
         }
@@ -1065,6 +1071,29 @@ fn resize_direction(direction: WindowResizeDirection) -> ResizeDirection {
         WindowResizeDirection::NorthEast => ResizeDirection::NorthEast,
         WindowResizeDirection::SouthWest => ResizeDirection::SouthWest,
         WindowResizeDirection::SouthEast => ResizeDirection::SouthEast,
+    }
+}
+
+fn cursor_icon(cursor: CursorIcon) -> WinitCursorIcon {
+    match cursor {
+        CursorIcon::Default => WinitCursorIcon::Default,
+        CursorIcon::Pointer => WinitCursorIcon::Pointer,
+        CursorIcon::Text => WinitCursorIcon::Text,
+        CursorIcon::Crosshair => WinitCursorIcon::Crosshair,
+        CursorIcon::Move => WinitCursorIcon::Move,
+        CursorIcon::Grab => WinitCursorIcon::Grab,
+        CursorIcon::Grabbing => WinitCursorIcon::Grabbing,
+        CursorIcon::NotAllowed => WinitCursorIcon::NotAllowed,
+        CursorIcon::EwResize => WinitCursorIcon::EwResize,
+        CursorIcon::NsResize => WinitCursorIcon::NsResize,
+        CursorIcon::NwseResize => WinitCursorIcon::NwseResize,
+        CursorIcon::NeswResize => WinitCursorIcon::NeswResize,
+        CursorIcon::ColResize => WinitCursorIcon::ColResize,
+        CursorIcon::RowResize => WinitCursorIcon::RowResize,
+        CursorIcon::AllScroll => WinitCursorIcon::AllScroll,
+        CursorIcon::Help => WinitCursorIcon::Help,
+        CursorIcon::Progress => WinitCursorIcon::Progress,
+        CursorIcon::Wait => WinitCursorIcon::Wait,
     }
 }
 

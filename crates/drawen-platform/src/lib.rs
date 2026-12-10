@@ -11,7 +11,7 @@
 
 use std::{sync::Arc, time::Duration};
 
-use drawen_core::{Clipboard, InputEvent, NotificationEvent, Notifier, Rect, Size};
+use drawen_core::{Clipboard, CursorIcon, InputEvent, NotificationEvent, Notifier, Rect, Size};
 use drawen_render::{DisplayList, FrameDamage};
 
 /// A cloneable, thread-safe handle that wakes a native event loop.
@@ -306,6 +306,8 @@ pub enum WindowAction {
     /// Begin resizing the window from `direction` while the primary pointer
     /// button is held.
     StartResize(WindowResizeDirection),
+    /// Show `cursor` while the pointer is over the window's content area.
+    SetCursor(CursorIcon),
 }
 
 /// An edge or corner from which a native window resize can start.

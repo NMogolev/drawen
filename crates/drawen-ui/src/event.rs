@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use drawen_core::{Clipboard, InputEvent, Point, PointerId, WidgetId};
+use drawen_core::{Clipboard, CursorIcon, InputEvent, Point, PointerId, Rect, WidgetId};
 
 /// A window operation requested by a widget.
 ///
@@ -25,6 +25,8 @@ pub enum WindowCommand {
     /// Begin resizing the native window from `edge` while the primary pointer
     /// is held.
     StartResize(ResizeEdge),
+    /// Show `cursor` while the pointer is over the requesting widget.
+    SetCursor(CursorIcon),
 }
 
 /// An edge or corner of a window that can initiate a resize operation.
@@ -189,6 +191,30 @@ impl<'a> EventContext<'a> {
         self.effects.window_commands.push(command);
     }
 
+    /// Requests a pointer cursor shape from the host application.
+    ///
+    /// This is sugar for [`Self::request_window_command`] with
+    /// [`WindowCommand::SetCursor`]. Call it while handling pointer movement to
+    /// reflect the affordance under the pointer (a resize edge, a draggable
+    /// tab, a text field). The request is drained by
+    /// [`crate::UiRuntime::take_window_commands`] like any window command.
+    pub fn request_cursor(&mut self, cursor: CursorIcon) {
+        self.effects
+            .window_commands
+            .push(WindowCommand::SetCursor(cursor));
+    }
+
+    /// Marks a rectangle in the current widget's local coordinates as needing
+    /// a repaint, without invalidating the whole frame or requesting layout.
+    ///
+    /// Use this for localized visual changes such as a hover tint. The runtime
+    /// translates the rectangle to window coordinates and damages only that
+    /// region. A widget that paints through [`crate::Widget::paint_floating`]
+    /// or cannot bound its output should use [`Self::request_redraw`] instead.
+    pub fn request_redraw_in(&mut self, rect: Rect) {
+        self.effects.redraw_rects.push((self.current_target, rect));
+    }
+
     /// Returns the clipboard's current plain text, if any.
     #[must_use]
     pub fn read_clipboard(&self) -> Option<String> {
@@ -212,6 +238,9 @@ pub(crate) struct EventEffects {
     pub(crate) overlay_dismiss_target: Option<WidgetId>,
     pub(crate) layout_requested: bool,
     pub(crate) redraw_requested: bool,
+    /// Local-coordinate rectangles a handler asked to repaint, tagged with the
+    /// widget whose origin translates them to window coordinates.
+    pub(crate) redraw_rects: Vec<(WidgetId, Rect)>,
     pub(crate) window_commands: Vec<WindowCommand>,
 }
 

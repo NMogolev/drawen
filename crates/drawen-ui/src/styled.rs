@@ -373,6 +373,7 @@ mod tests {
             overlay_dismiss_target: None,
             layout_requested: false,
             redraw_requested: false,
+            redraw_rects: Vec::new(),
             window_commands: Vec::new(),
         };
         let id = WidgetId::new(0, 0);

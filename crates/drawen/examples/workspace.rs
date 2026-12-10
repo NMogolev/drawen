@@ -1,16 +1,25 @@
 //! An interactive desktop-workspace vertical slice.
 //!
-//! Run with `cargo run -p drawen --example workspace`. The Save button writes a
-//! readable `workspace-layout.json` beside the workspace `Cargo.toml`; Restore
-//! validates and applies that file without serializing live widgets.
+//! Run with `cargo run -p drawen --example workspace`. Every user edit (tab
+//! activation, splitter resize, drag-to-dock, floating windows) auto-persists
+//! `workspace-layout.json` beside the workspace `Cargo.toml` through the
+//! user-only `changed()` signals; Undo/Redo swap cheap layout snapshots, and
+//! Restore validates and applies the file without serializing live widgets.
 
-use std::{cell::RefCell, fs, path::PathBuf, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    fs,
+    path::PathBuf,
+    rc::Rc,
+};
 
 use drawen::{
-    Button, ChildLayout, Color, Constraints, Date, DatePicker, DockArea, DocumentId, LayoutContext,
-    LayoutNode, LayoutResult, PanelId, Point, Rect, Size, Subscription, TreeNode, TreeView,
-    UiEnvironment, UiRuntime, Widget, WorkspaceLayout,
-    platform::{WindowAction, WindowApplication, WindowEvent, WindowOptions, WindowPresentation},
+    Button, ChildLayout, Color, Constraints, Date, DatePicker, DockArea, DocumentId, FloatingHost,
+    LayoutContext, LayoutNode, LayoutResult, PanelId, PanelMeta, Point, Rect, Size, Subscription,
+    TreeNode, TreeView, UiEnvironment, UiRuntime, Widget, WorkspaceHistory, WorkspaceLayout,
+    platform::{
+        WindowAction, WindowApplication, WindowEvent, WindowOptions, WindowPresentation, action_for,
+    },
     render::{DisplayList, FontdueTextShaper, FrameDamage, PaintContext, TextStyle},
 };
 
@@ -26,10 +35,12 @@ struct WorkspaceDemo {
     size: Size,
     layout: Rc<RefCell<WorkspaceLayout>>,
     layout_path: PathBuf,
+    relayout: Rc<Cell<bool>>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl WorkspaceDemo {
+    #[allow(clippy::too_many_lines)]
     fn new() -> Self {
         let size = Size::new(1_120.0, 720.0).expect("initial window size is valid");
         let layout_path = PathBuf::from("workspace-layout.json");
@@ -39,6 +50,7 @@ impl WorkspaceDemo {
         let mut runtime = UiRuntime::new(WorkspaceShell);
         let root = runtime.root();
         let mut subscriptions = Vec::new();
+        let relayout = Rc::new(Cell::new(false));
 
         let save = Button::new();
         subscriptions.push({
@@ -56,9 +68,11 @@ impl WorkspaceDemo {
         subscriptions.push({
             let layout = Rc::clone(&layout);
             let layout_path = layout_path.clone();
+            let relayout = Rc::clone(&relayout);
             restore.activated().subscribe(move |()| {
                 if let Some(restored) = load_layout(&layout_path) {
                     *layout.borrow_mut() = restored;
+                    relayout.set(true);
                     println!("Workspace restored from {}", layout_path.display());
                 }
             })
@@ -68,17 +82,90 @@ impl WorkspaceDemo {
             .append_child(restore, label("Restore", 13.0, Color::WHITE))
             .expect("restore button exists");
 
+        // Undo/redo swap cheap Arc-shared snapshots; the button closures flag a
+        // relayout that `window_event` applies after dispatching the click.
+        let history = Rc::new(RefCell::new(WorkspaceHistory::new(64)));
+        let last = Rc::new(RefCell::new(layout.borrow().clone()));
+        let undo = Button::new();
+        subscriptions.push({
+            let layout = Rc::clone(&layout);
+            let history = Rc::clone(&history);
+            let last = Rc::clone(&last);
+            let relayout = Rc::clone(&relayout);
+            undo.activated().subscribe(move |()| {
+                let current = layout.borrow().clone();
+                if let Some(previous) = history.borrow_mut().undo(current) {
+                    *layout.borrow_mut() = previous;
+                    *last.borrow_mut() = layout.borrow().clone();
+                    relayout.set(true);
+                }
+            })
+        });
+        let undo = runtime.append_child(root, undo).expect("root exists");
+        runtime
+            .append_child(undo, label("Undo", 13.0, Color::WHITE))
+            .expect("undo button exists");
+        let redo = Button::new();
+        subscriptions.push({
+            let layout = Rc::clone(&layout);
+            let history = Rc::clone(&history);
+            let last = Rc::clone(&last);
+            let relayout = Rc::clone(&relayout);
+            redo.activated().subscribe(move |()| {
+                let current = layout.borrow().clone();
+                if let Some(next) = history.borrow_mut().redo(current) {
+                    *layout.borrow_mut() = next;
+                    *last.borrow_mut() = layout.borrow().clone();
+                    relayout.set(true);
+                }
+            })
+        });
+        let redo = runtime.append_child(root, redo).expect("root exists");
+        runtime
+            .append_child(redo, label("Redo", 13.0, Color::WHITE))
+            .expect("redo button exists");
+
+        // Every user-driven change records the pre-change snapshot, refreshes
+        // the cached clone, and auto-persists. Programmatic edits stay silent.
+        let persist = {
+            let layout = Rc::clone(&layout);
+            let layout_path = layout_path.clone();
+            let history = Rc::clone(&history);
+            let last = Rc::clone(&last);
+            move || {
+                history.borrow_mut().record(last.borrow().clone());
+                *last.borrow_mut() = layout.borrow().clone();
+                save_layout(&layout.borrow(), &layout_path);
+            }
+        };
+
         let mut dock_area = DockArea::new(Rc::clone(&layout));
-        for panel in ["project", "inspector"] {
-            dock_area
-                .register_panel(PanelId::from(panel))
-                .expect("every dock item is registered once");
-        }
+        dock_area
+            .register_panel_with(
+                PanelId::from("project"),
+                PanelMeta::default().with_title("Project"),
+            )
+            .expect("every dock item is registered once");
+        dock_area
+            .register_panel_with(
+                PanelId::from("inspector"),
+                PanelMeta::default().with_title("Inspector"),
+            )
+            .expect("every dock item is registered once");
         for document in ["welcome", "scene", "notes"] {
             dock_area
                 .register_document(DocumentId::from(document))
                 .expect("every dock item is registered once");
         }
+        subscriptions.push({
+            let persist = persist.clone();
+            dock_area.changed().subscribe(move |_change| persist())
+        });
+        subscriptions.push(
+            dock_area
+                .failed()
+                .subscribe(move |error| eprintln!("Workspace transaction failed: {error}")),
+        );
         let dock = runtime.append_child(root, dock_area).expect("root exists");
         append_project_panel(&mut runtime, dock, &mut subscriptions);
         let inspector = append_panel(
@@ -123,11 +210,68 @@ impl WorkspaceDemo {
             Color::rgba8(75, 55, 45, 255),
         );
 
+        // A transparent overlay above the dock presents floated panels and
+        // documents as real retained windows sharing the same layout.
+        let mut host = FloatingHost::new(Rc::clone(&layout));
+        host.register_panel_with_title(PanelId::from("project"), "Project")
+            .expect("every host item is registered once");
+        host.register_panel_with_title(PanelId::from("inspector"), "Inspector")
+            .expect("every host item is registered once");
+        for document in ["welcome", "scene", "notes"] {
+            host.register_document(DocumentId::from(document))
+                .expect("every host item is registered once");
+        }
+        subscriptions.push({
+            let persist = persist.clone();
+            host.changed().subscribe(move |_change| persist())
+        });
+        subscriptions.push(
+            host.failed()
+                .subscribe(move |error| eprintln!("Floating transaction failed: {error}")),
+        );
+        let host = runtime.append_child(root, host).expect("root exists");
+        append_panel(
+            &mut runtime,
+            host,
+            "Project",
+            "Drag me by the header.\nDouble-click to redock.",
+            Color::rgba8(44, 66, 89, 255),
+        );
+        append_panel(
+            &mut runtime,
+            host,
+            "Inspector",
+            "Floating inspector.",
+            Color::rgba8(73, 55, 88, 255),
+        );
+        append_panel(
+            &mut runtime,
+            host,
+            "Welcome",
+            "Floating document.",
+            Color::rgba8(45, 81, 70, 255),
+        );
+        append_panel(
+            &mut runtime,
+            host,
+            "Scene",
+            "Floating document.",
+            Color::rgba8(70, 75, 50, 255),
+        );
+        append_panel(
+            &mut runtime,
+            host,
+            "Notes",
+            "Floating document.",
+            Color::rgba8(75, 55, 45, 255),
+        );
+
         let mut app = Self {
             runtime,
             size,
             layout,
             layout_path,
+            relayout,
             _subscriptions: subscriptions,
         };
         app.layout(size);
@@ -162,11 +306,17 @@ impl WindowApplication for WorkspaceDemo {
             }
             WindowEvent::Input(event) => {
                 let _ = self.runtime.dispatch_event(&event);
-                if self.runtime.take_redraw_request() {
-                    WindowAction::RequestRedraw
-                } else {
-                    WindowAction::None
+                if self.relayout.replace(false) {
+                    self.layout(self.size);
                 }
+                let mut action = WindowAction::None;
+                for command in self.runtime.take_window_commands() {
+                    action = action_for(command);
+                }
+                if action == WindowAction::None && self.runtime.take_redraw_request() {
+                    action = WindowAction::RequestRedraw;
+                }
+                action
             }
             // Lifecycle changes only affect whether a frame is worth drawing;
             // the platform asks for a redraw when content becomes visible.
@@ -222,27 +372,37 @@ impl Widget for WorkspaceShell {
     ) -> LayoutResult {
         let size = available_size(constraints);
         let toolbar_height = size.height().min(TOOLBAR_HEIGHT);
-        let save_width = size.width().min(TOOLBAR_BUTTON_WIDTH);
-        let restore_width = (size.width() - save_width).min(TOOLBAR_BUTTON_WIDTH);
+        let button_width = size.width().min(TOOLBAR_BUTTON_WIDTH);
         let (save, _) = context
-            .layout_child(0, tight(save_width, toolbar_height))
+            .layout_child(0, tight(button_width, toolbar_height))
             .expect("save button is the first shell child");
         let (restore, _) = context
-            .layout_child(1, tight(restore_width, toolbar_height))
+            .layout_child(1, tight(button_width, toolbar_height))
             .expect("restore button is the second shell child");
+        let (undo, _) = context
+            .layout_child(2, tight(button_width, toolbar_height))
+            .expect("undo button is the third shell child");
+        let (redo, _) = context
+            .layout_child(3, tight(button_width, toolbar_height))
+            .expect("redo button is the fourth shell child");
+        let workspace_size = tight(size.width(), (size.height() - toolbar_height).max(0.0));
         let (workspace, _) = context
-            .layout_child(
-                2,
-                tight(size.width(), (size.height() - toolbar_height).max(0.0)),
-            )
-            .expect("dock area is the third shell child");
+            .layout_child(4, workspace_size)
+            .expect("dock area is the fifth shell child");
+        let (floating, _) = context
+            .layout_child(5, workspace_size)
+            .expect("floating host is the sixth shell child");
 
         LayoutResult::with_children(
             size,
             vec![
                 ChildLayout::new(save, Point::ZERO),
-                ChildLayout::new(restore, Point::new(save_width, 0.0)),
+                ChildLayout::new(restore, Point::new(button_width, 0.0)),
+                ChildLayout::new(undo, Point::new(button_width * 2.0, 0.0)),
+                ChildLayout::new(redo, Point::new(button_width * 3.0, 0.0)),
                 ChildLayout::new(workspace, Point::new(0.0, toolbar_height)),
+                // The transparent floating overlay shares the dock's bounds.
+                ChildLayout::new(floating, Point::new(0.0, toolbar_height)),
             ],
         )
     }
