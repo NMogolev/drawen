@@ -406,7 +406,12 @@ fn simple_condition(name: &str) -> Option<Condition> {
         "first-child" => Condition::FirstChild,
         "last-child" => Condition::LastChild,
         "only-child" => Condition::OnlyChild,
-        _ => return None,
+        // `:root` and the functional pseudo-classes are reserved: a bare use
+        // stays an error instead of becoming a never-matching custom state.
+        "root" | "not" | "is" | "nth-child" => return None,
+        // Any other identifier is an application-defined state, matched
+        // case-insensitively against `PseudoClass::custom` on the target.
+        _ => Condition::State(PseudoClass::custom(name)),
     })
 }
 

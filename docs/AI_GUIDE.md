@@ -337,7 +337,9 @@ channel. See [AGENT.md](AGENT.md).
 Use `UiEnvironment::from_dss(theme, source)` and
 `UiRuntime::with_environment`. Attach identity with
 `Styled::new(widget).with_id(...)` and `.with_class(...)`. The runtime adds
-`:hover` and `:focus`. DSS is not full CSS: no sibling combinators, media
+`:hover` and `:focus`. Application states such as `:invalid` or `:dirty` are
+custom pseudo-classes: any unrecognized name parses as
+`PseudoClass::custom(name)`. DSS is not full CSS: no sibling combinators, media
 queries, keyframes, or animations. See
 [RECIPES.md](RECIPES.md#4-a-stylesheet-with-dss) and [DSS.md](DSS.md).
 

@@ -270,14 +270,81 @@ fn rejects_universal_selectors_followed_by_a_type_name() {
 
 #[test]
 fn reports_the_position_of_selector_errors() {
-    let error = StyleSheet::parse("button { background: #000; }\n:unknown { color: #fff; }")
-        .expect_err("unknown pseudo-class");
-    assert!(
-        error
-            .message()
-            .contains("unsupported pseudo-class `:unknown`")
-    );
+    let error = StyleSheet::parse("button { background: #000; }\n:not { color: #fff; }")
+        .expect_err("bare functional pseudo-class");
+    assert!(error.message().contains("unsupported pseudo-class `:not`"));
     assert_eq!(error.position(), 30);
+}
+
+#[test]
+fn custom_pseudo_classes_parse_and_match_application_states() {
+    let stylesheet = StyleSheet::parse(
+        r"
+            field { border: 1px solid #cccccc; }
+            field:invalid { border: 1px solid #ff0000; }
+            field:dirty:invalid { background: #fff0f0; }
+        ",
+    )
+    .expect("custom states are valid selectors");
+    let plain = stylesheet.resolve(&StyleTarget::new("field"));
+    let invalid =
+        stylesheet.resolve(&StyleTarget::new("field").with_state(PseudoClass::custom("invalid")));
+    let both = stylesheet.resolve(
+        &StyleTarget::new("field")
+            .with_state(PseudoClass::custom("dirty"))
+            .with_state(PseudoClass::custom("invalid")),
+    );
+
+    assert_eq!(
+        plain.border,
+        Some(Border::new(1.0, Color::rgba8(204, 204, 204, 255)))
+    );
+    assert_eq!(
+        invalid.border,
+        Some(Border::new(1.0, Color::rgba8(255, 0, 0, 255)))
+    );
+    assert_eq!(both.background, Some(Color::rgba8(255, 240, 240, 255)));
+    assert_eq!(PseudoClass::custom("Invalid").name(), "invalid");
+}
+
+#[test]
+fn custom_pseudo_class_names_are_case_insensitive() {
+    let style = resolve(
+        "field:INVALID { color: #ff0000; }",
+        &StyleTarget::new("field").with_state(PseudoClass::custom("Invalid")),
+    );
+    assert_eq!(style.foreground, Some(Color::rgba8(255, 0, 0, 255)));
+}
+
+#[test]
+fn custom_states_work_inside_not_and_count_as_class_specificity() {
+    let source = r"
+        button { color: #111111; }
+        button:not(:dirty) { color: #222222; }
+        button:dirty { color: #aa0000; }
+    ";
+    let dirty = resolve(
+        source,
+        &StyleTarget::new("button").with_state(PseudoClass::custom("dirty")),
+    );
+    let clean = resolve(source, &StyleTarget::new("button"));
+    assert_eq!(dirty.foreground, Some(Color::rgba8(170, 0, 0, 255)));
+    assert_eq!(clean.foreground, Some(Color::rgba8(34, 34, 34, 255)));
+}
+
+#[test]
+fn reserved_pseudo_class_names_stay_errors_when_bare() {
+    for source in [
+        "div:root { color: #000; }",
+        "button:not { color: #000; }",
+        "button:is { color: #000; }",
+        "button:nth-child { color: #000; }",
+    ] {
+        assert!(
+            StyleSheet::parse(source).is_err(),
+            "`{source}` must be rejected"
+        );
+    }
 }
 
 #[test]

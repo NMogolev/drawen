@@ -540,7 +540,15 @@ impl StyleTarget {
 }
 
 /// Interaction and semantic state supported by DSS pseudo-class selectors.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+///
+/// The built-in states are driven by the runtime (`:hover`, `:focus`) or by
+/// widget accessibility metadata (`:disabled`, `:checked`, `:selected`).
+/// Applications define their own states — `:invalid`, `:dirty`, `:done` —
+/// with [`Self::custom`]; the selector parser reads any unrecognized
+/// pseudo-class name as a custom state, so `field:invalid` parses and matches
+/// a target carrying `PseudoClass::custom("invalid")`.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+#[non_exhaustive]
 pub enum PseudoClass {
     /// The pointer is over the target.
     Hover,
@@ -554,12 +562,23 @@ pub enum PseudoClass {
     Checked,
     /// The target is selected inside a list, tab bar, or similar container.
     Selected,
+    /// An application-defined state matched by `:name`, case-insensitively.
+    Custom(String),
 }
 
 impl PseudoClass {
+    /// Creates an application-defined state matched by `:name`.
+    ///
+    /// The name is normalized to lowercase, exactly like a selector
+    /// identifier, so `custom("Invalid")` matches `field:invalid`.
+    #[must_use]
+    pub fn custom(name: impl Into<String>) -> Self {
+        Self::Custom(name.into().to_ascii_lowercase())
+    }
+
     /// Returns the canonical `:` name used in selectors and diagnostics.
     #[must_use]
-    pub const fn name(self) -> &'static str {
+    pub fn name(&self) -> &str {
         match self {
             Self::Hover => "hover",
             Self::Pressed => "pressed",
@@ -567,6 +586,7 @@ impl PseudoClass {
             Self::Disabled => "disabled",
             Self::Checked => "checked",
             Self::Selected => "selected",
+            Self::Custom(name) => name,
         }
     }
 }

@@ -6,6 +6,21 @@ in the headings because the version itself must stay valid semver; see
 
 ## Unreleased
 
+### Custom DSS pseudo-classes
+
+- `PseudoClass` gains `Custom(String)` and `#[non_exhaustive]`, with a
+  `PseudoClass::custom(name)` constructor that normalizes to lowercase;
+  `name()` now borrows (`&self -> &str`) because custom names are owned. The
+  selector parser reads any unrecognized simple pseudo-class name as a custom
+  state, so application selectors like `field:invalid` or `button:dirty`
+  parse and match targets carrying `PseudoClass::custom("invalid")` — custom
+  names are case-insensitive, count as class-level specificity, and work
+  inside `:not()`/`:is()`. `:root`, `:not`, `:is`, and `:nth-child` stay
+  reserved (a bare use is still a parse error) and unknown functional forms
+  are still rejected. `PseudoClass` is no longer `Copy`; all workspace
+  callers pass it by value and compile unchanged. DSS.md, recipe 4, the AI
+  guide, and the agent non-negotiables document the open state vocabulary.
+
 ### Two-way binding sugar
 
 - `UiRuntime::bind_two_way(a, b)` and `bind_two_way_layout(a, b)` keep two

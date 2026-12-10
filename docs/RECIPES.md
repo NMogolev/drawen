@@ -207,6 +207,9 @@ What DSS supports:
 
 - type, id, class, and state selectors (`button`, `#save`, `.primary`,
   `:hover`, `:pressed`, `:focus`, `:disabled`, `:root`);
+- application-defined custom states: any other pseudo-class name (`:invalid`,
+  `:dirty`) parses as `PseudoClass::custom(name)` and matches a target carrying
+  that state;
 - descendant and child combinators (`toolbar button`, `toolbar > button`);
 - structural pseudo-classes (`:first-child`, `:last-child`, `:only-child`,
   `:nth-child(2n+1)`) and `:not()`/`:is()`;

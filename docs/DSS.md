@@ -90,6 +90,7 @@ matches the styled node; the others match its ancestors.
 | `A > B` | `B` whose direct parent matches `A`. |
 | `:hover`, `:pressed`, `:focus` | Runtime interaction state. |
 | `:disabled`, `:checked`, `:selected` | Semantic state mirrored from accessibility. |
+| `:invalid`, `:dirty`, any other name | Application-defined custom state (`PseudoClass::custom`). |
 | `:first-child`, `:last-child`, `:only-child` | The node's position among its siblings. |
 | `:nth-child(An+B)` | A position, accepting `odd`, `even`, `2`, `2n+1`, `-n+2`, and similar. |
 | `:not(...)`, `:is(...)` | Compound argument lists, matched negatively or positively. |
@@ -105,6 +106,13 @@ Structural pseudo-classes need ancestor and sibling information, which the
 runtime records while walking the tree: each node resolves its target with its
 nearest-first parent chain and its one-based child position. Detached targets
 have neither, so structural selectors do not match them.
+
+Any other pseudo-class name is an application-defined state: `field:invalid`
+parses as `PseudoClass::custom("invalid")` and matches a target carrying that
+state through `StyleTarget::with_state`. Custom names are case-insensitive,
+count as class-level specificity, and work inside `:not()`/`:is()`. The names
+`:root`, `:not`, `:is`, and `:nth-child` stay reserved — a bare use is a parse
+error, and unknown functional forms like `:foo(...)` are rejected.
 
 Sibling combinators (`+` and `~`) are deliberately absent. They would require
 per-node sibling metadata for every style pass, which does not pay for itself in

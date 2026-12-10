@@ -47,8 +47,9 @@ Non-negotiables:
   one-way binds (cycles converge via equal-write dedup). No dependency graph,
   no two-way magic. See the AI guide's "State, intent, and builders" section.
 - DSS is a typed subset: type/id/class/state selectors, descendant and child
-  combinators, structural pseudo-classes, `var()`/`calc()`, and `!important`.
-  No sibling combinators, animations, or full browser CSS.
+  combinators, structural pseudo-classes, custom application states
+  (`PseudoClass::custom`, any unrecognized `:name`), `var()`/`calc()`, and
+  `!important`. No sibling combinators, animations, or full browser CSS.
 - Media backends are explicit: `Video::open_paleo` (pure Rust: H.264, HEVC,
   VP9, AV1; no audio), `Video::open_paleo_audio` (feature `audio`),
   `Video::open` (external FFmpeg, no audio). Background playback after the
