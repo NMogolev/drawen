@@ -19,11 +19,11 @@ cubex = ["dep:cubex"]
 
 [dependencies]
 ab_glyph = "0.2"
-cubex = { version = "0.5", path = "../cubex", optional = true }
+cubex = { version = "0.6", path = "../cubex", optional = true }
 fontdue = "0.9.3"
 fontdb = { version = "0.24", default-features = false, features = ["std", "fs", "memmap"] }
 harfrust = "0.12"
 ttf-parser = "0.25"
-drawen-core = { version = "0.5", path = "../drawen-core" }
+drawen-core = { version = "0.6", path = "../drawen-core" }
 unicode-bidi = "0.3"
 unicode-segmentation = "1.12"

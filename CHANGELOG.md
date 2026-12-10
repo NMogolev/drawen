@@ -4,7 +4,7 @@ Drawen follows [Semantic Versioning](https://semver.org/). Calendar dates appear
 in the headings because the version itself must stay valid semver; see
 [`docs/RELEASING.md`](docs/RELEASING.md) for the full policy.
 
-## Unreleased
+## 0.6.0 - 2026-12-10
 
 ### Interactive docking, floating windows, and workspace history
 
@@ -791,6 +791,111 @@ in the headings because the version itself must stay valid semver; see
 - New canonical example `system_notifications.rs` (the messenger pattern) and
   recipe 19 in `docs/RECIPES.md`; `docs/AI_GUIDE.md` documents the capability.
 - MSRV rises from 1.88 to 1.89, required by `notify-rust` 4.19.
+
+### Examples
+
+- `style_showcase` grows from fourteen to nineteen pages so every widget in
+  this release is exercised in the component laboratory: **Charts** composes
+  Plot (points, area functions, and scatter with pan, zoom, and a cursor
+  readout), Sparkline, BarChart, Histogram, PieChart with a one-way bound
+  Legend, Gauge, a determinate RadialProgress, Heatmap, and CalendarHeatmap
+  over application-supplied dates; **Tools** covers CodeView, side-by-side
+  DiffView, MarkdownView link intent, TreeTable, the Inspector's typed
+  editors, and LogView filtered through `bind_layout`; **Nav** demonstrates
+  Sidebar/NavigationRail, NavigationSplitView resize intent, Breadcrumbs
+  navigation and overflow, a shared `Property<usize>` driving both Stepper
+  and the WizardHandle, and Pagination; **Inputs** shows all four
+  SearchField signals, MultiSelect, Chip toggles and TagInput, TimePicker
+  and DateRangePicker without platform-clock reads, ColorPicker with two
+  bound ColorSwatch previews, and Rating; **Extras** paints Background
+  gradients and patterns, EmptyState/ErrorState with action children, a
+  ContextMenu target, Drawer and BottomSheet behind cloneable handles, and
+  rich text with links, span recolors, an inline icon, and programmatic
+  selection. The new pages mount lazily and participate in the idle probe,
+  and the tab strip switches to short names to fit nineteen tabs.
+- New canonical examples: `analytics.rs` (slider-driven model curve, bound
+  selections, crosshair readout), `stratagem_app.rs` (one icon-button
+  stratagem, forked toolbar gems, per-instance signals, a bound readout),
+  and `system_notifications.rs` (the messenger pattern with click routing).
+  The `workspace` example auto-persists through `DockArea::changed()` and
+  showcases Undo/Redo and floating windows.
+
+### Documentation
+
+- Added `docs/STRATAGEM.md`: typed slots, forks, the expand-once contract,
+  and why typed keys instead of a derive macro. Added `docs/SQL.md`: the
+  value model, driver contract, queries, bounded snapshots, the GlueSQL
+  backend's limits, and the worker-thread pattern.
+- `docs/DOCKING.md` documents the implemented drag-to-dock behavior,
+  floating windows, and workspace history; `docs/FONTS.md` covers the
+  typography and measurement contract, locale-aware shaping, rich-text
+  spans, links, and inline icons, and programmatic selection; `docs/DSS.md`
+  covers custom pseudo-classes and the runtime style setters.
+- `RECIPES.md` grows to forty-two patterns: system notifications, analytics,
+  layout primitives with the flex contract, Canvas, empty/error states,
+  forms, context menus, data tables, navigation, breadcrumbs, stepper and
+  wizard, pagination, status bar, drawers, multi-select, chips and tags,
+  time and range pickers, color, rating, search, backgrounds, pie/gauge/
+  heatmap companions, and the tooling surfaces join the earlier eighteen.
+- `AI_GUIDE.md` declares the state, intent, and builder contract and gains
+  recipes and Q&As for every new widget family; the ready-made model prompt
+  now names Drawen 0.6. `AGENTS.md` mirrors the new non-negotiables.
+
+### Packaging
+
+- Two new crates join the published set: `drawen-sql` (the driver-neutral
+  core with no dependencies) and `drawen-sql-gluesql` (the pure-Rust
+  in-memory GlueSQL backend).
+- `drawen-platform-winit` gains the `notifications` feature, enabled by
+  default: `notify-rust` on every platform plus `windows-registry` on
+  Windows for the per-user AppUserModelID registration.
+- `drawen-ember` stays on its own experimental 0.1 line and is unchanged in
+  this release.
+
+### Breaking changes
+
+Verified with `cargo semver-checks check-release --baseline-rev v0.5.0
+--all-features --release-type patch` against every crate published in 0.5.0
+(`drawen-sql` and `drawen-sql-gluesql` are first published in 0.6.0 and have
+no baseline; `drawen-ember` is unchanged on its own 0.1 line):
+
+- `drawen-ui`: `Widget` requires the new `as_any`/`as_any_mut` methods
+  (`trait_method_added`); implementations return `self`, and `Styled` and
+  `Box<W>` forward to the inner widget. Custom widgets must add the two
+  methods to keep compiling.
+- `drawen-ui`: `PseudoClass` is no longer `Copy` (`derive_trait_impl_removed`),
+  is marked `#[non_exhaustive]` (`enum_marked_non_exhaustive`), and gains the
+  `Custom(String)` variant, so its discriminants are no longer defined
+  (`enum_discriminants_undefined_non_unit_variant`). `PseudoClass::name` is no
+  longer `const` and borrows `&self` (`inherent_method_const_removed`). Pass
+  the value by value and add a wildcard arm to exhaustive matches.
+- `drawen-ui`: `Row` and `Column` changed from unit structs to braced structs
+  (`unit_struct_changed_kind`) to carry the flex parameters; construct them
+  with `Row::new()` / `Column::new()` instead of the unit literal.
+- `drawen-ui`: `WindowCommand` gained the `SetCursor` variant and
+  `UiRuntimeError` gained `InvalidMove` (`enum_variant_added`), so exhaustive
+  matches must add the new arms.
+- `drawen-render`: `DisplayCommand` gained the `FillGradient` variant
+  (`enum_variant_added`); the enum is not `#[non_exhaustive]`, so exhaustive
+  matches must add the new arm. The following variants' discriminants shift
+  (`enum_no_repr_variant_discriminant_changed`), so code casting variants to
+  numbers must not rely on the old values.
+- `drawen-render`: `DisplayListStats` gained the public `gradients` field
+  (`constructible_struct_adds_field`), so exhaustive struct literals must add
+  it or switch to `Default` plus field assignment.
+- `drawen-widgets`: `Text` is no longer `Send` / `Sync`
+  (`auto_trait_impl_removed`) because its bindable text property lives in an
+  `Rc`; widgets are UI-thread-only, so keep them on the thread that builds
+  the tree. `Text::new` is no longer `const`
+  (`inherent_method_const_removed`).
+- `drawen-wgpu`: `GpuCacheStats` gained the public `gradient_ramp_entries` and
+  `gradient_ramp_bytes` fields (`constructible_struct_adds_field`).
+- `drawen-vulkan`: `RendererStats` gained the public `gradient_buffer_bytes`
+  and `gradient_ramp_entries` fields (`constructible_struct_adds_field`).
+- `drawen-workspace`: `WorkspaceError` gained the `InvalidTabIndex` variant
+  (`enum_variant_added`).
+- `drawen-platform`: `WindowEvent` gained the `Notification` variant and
+  `WindowAction` gained `SetCursor` (`enum_variant_added`).
 
 ## 0.5.0 - 2026-12-01
 

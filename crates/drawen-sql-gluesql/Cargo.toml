@@ -9,7 +9,7 @@ repository.workspace = true
 readme.workspace = true
 
 [dependencies]
-drawen-sql = { path = "../drawen-sql", version = "0.5.0" }
+drawen-sql = { path = "../drawen-sql", version = "0.6.0" }
 gluesql = { version = "0.21", default-features = false, features = [
     "gluesql_memory_storage",
 ] }

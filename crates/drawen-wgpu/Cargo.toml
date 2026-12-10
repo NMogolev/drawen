@@ -18,7 +18,7 @@ cubex = ["dep:cubex", "drawen-render/cubex"]
 [dependencies]
 bytemuck = { version = "1.25.2", features = ["derive"] }
 pollster = "0.4.0"
-cubex = { version = "0.5", path = "../cubex", optional = true }
-drawen-core = { version = "0.5", path = "../drawen-core" }
-drawen-render = { version = "0.5", path = "../drawen-render" }
+cubex = { version = "0.6", path = "../cubex", optional = true }
+drawen-core = { version = "0.6", path = "../drawen-core" }
+drawen-render = { version = "0.6", path = "../drawen-render" }
 wgpu = "30.0.2"

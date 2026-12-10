@@ -16,6 +16,6 @@ workspace = true
 cubex = ["dep:cubex", "drawen-render/cubex"]
 
 [dependencies]
-cubex = { version = "0.5", path = "../cubex", optional = true }
-drawen-core = { version = "0.5", path = "../drawen-core" }
-drawen-render = { version = "0.5", path = "../drawen-render" }
+cubex = { version = "0.6", path = "../cubex", optional = true }
+drawen-core = { version = "0.6", path = "../drawen-core" }
+drawen-render = { version = "0.6", path = "../drawen-render" }

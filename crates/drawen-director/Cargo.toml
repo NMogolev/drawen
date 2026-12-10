@@ -12,5 +12,5 @@ readme.workspace = true
 workspace = true
 
 [dependencies]
-drawen-platform = { version = "0.5", path = "../drawen-platform" }
-drawen-widgets = { version = "0.5", path = "../drawen-widgets", features = ["media"] }
+drawen-platform = { version = "0.6", path = "../drawen-platform" }
+drawen-widgets = { version = "0.6", path = "../drawen-widgets", features = ["media"] }

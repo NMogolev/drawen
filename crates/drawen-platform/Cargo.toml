@@ -13,5 +13,5 @@ workspace = true
 
 [dependencies]
 accesskit = "0.24"
-drawen-core = { version = "0.5", path = "../drawen-core" }
-drawen-render = { version = "0.5", path = "../drawen-render" }
+drawen-core = { version = "0.6", path = "../drawen-core" }
+drawen-render = { version = "0.6", path = "../drawen-render" }
