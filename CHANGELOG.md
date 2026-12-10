@@ -6,6 +6,22 @@ in the headings because the version itself must stay valid semver; see
 
 ## Unreleased
 
+### Stable tree edits: insert and move
+
+- `UiRuntime::insert_child(parent, index, widget)` inserts a new widget at a
+  clamped child position (`usize::MAX` appends), and
+  `UiRuntime::move_child(node, new_parent, index)` reparents or reorders a
+  whole subtree while preserving every `WidgetId` inside it, keyboard focus
+  on moved widgets, and live bindings and watches — they address properties,
+  not tree positions. The node is detached before insertion, so `index` names
+  the position in the final child list and same-parent moves reorder. Both
+  parents' surviving children keep their handles and get refreshed style
+  positions; a new `UiRuntimeError::InvalidMove` reports cycles (moving a
+  node into itself or its descendant) and attempts to move a runtime-managed
+  overlay root, while stale handles and the root report `InvalidWidgetId`.
+  The AI guide documents the operations in the architecture contract and a
+  new "Move a widget to another container" recipe.
+
 ### Typed widget access
 
 - `Widget` now requires `as_any`/`as_any_mut` (implementations return `self`;

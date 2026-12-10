@@ -16,6 +16,11 @@ application state -> widgets -> layout -> input -> paint -> DisplayList -> rende
   `drawen-render` in ordinary application code. Use the facade re-exports.
 - `UiRuntime` owns the retained widget tree. Build it with `append_child`; do not
   keep live widget values outside the runtime after moving them in.
+- Tree edits keep handles stable: `insert_child(parent, index, widget)` inserts
+  at a clamped position, `move_child(node, new_parent, index)` reparents or
+  reorders a whole subtree preserving every `WidgetId`, focus, and bindings,
+  and `remove_subtree(node)` invalidates the removed handles. Cycles, the
+  root, and runtime-managed overlay roots cannot be moved.
 - The tree, widgets, signals, and subscriptions are **single-threaded** and
   UI-thread-local. They are not `Send`/`Sync` and must not be touched from a
   worker thread. Run owned work on `drawen::tasks::TaskPool` and deliver owned
@@ -283,6 +288,22 @@ properties, which user edits already update — add a second opposite `bind`; th
 cycle converges and keeps the caret. Use `bind_layout` when the target
 participates in layout, and `runtime.watch(&property)` for state a custom widget
 reads at paint time.
+
+### "Move a widget to another container."
+
+```rust
+// Insert at a position instead of appending (index is clamped):
+let banner = runtime.insert_child(root, 0, Banner::new())?;
+// Reparent or reorder a whole subtree; handles, focus, and bindings survive:
+runtime.move_child(panel, other_column, 0)?;
+```
+
+`move_child` detaches the subtree first, so `index` names the position in the
+final child list — moving within one parent reorders. Every `WidgetId` inside
+the subtree stays valid, a focused widget keeps focus, and bindings keep
+working because they address properties, not tree positions. Moving the root,
+moving into the subtree itself (a cycle), or moving a runtime-managed overlay
+root fails with an error; close and reopen overlays instead.
 
 ### "Can I update the UI from another thread?"
 

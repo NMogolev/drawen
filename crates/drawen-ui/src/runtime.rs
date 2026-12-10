@@ -720,6 +720,8 @@ pub enum UiRuntimeError {
     InvalidLayout,
     /// A requested node handle is stale or does not belong to this runtime.
     InvalidWidgetId,
+    /// A tree move would create a cycle or move a runtime-managed overlay root.
+    InvalidMove,
 }
 
 impl fmt::Display for UiRuntimeError {
@@ -730,6 +732,7 @@ impl fmt::Display for UiRuntimeError {
                 "widget layout must position distinct direct children in tree order"
             }
             Self::InvalidWidgetId => "widget handle is stale or does not belong to this runtime",
+            Self::InvalidMove => "tree move would create a cycle or move an overlay root",
         })
     }
 }
@@ -1474,6 +1477,36 @@ impl UiRuntime {
         Ok(id)
     }
 
+    /// Inserts `child` into `parent` at `index` and returns its stable handle.
+    ///
+    /// `index` is clamped to the parent's child count, so `usize::MAX` appends
+    /// exactly like [`Self::append_child`]. Existing children at or after
+    /// `index` shift right and keep their handles; style resolution reads the
+    /// refreshed positions on the next pass.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`UiRuntimeError::InvalidWidgetId`] when `parent` is stale.
+    pub fn insert_child(
+        &mut self,
+        parent: WidgetId,
+        index: usize,
+        child: impl Widget + 'static,
+    ) -> Result<WidgetId, UiRuntimeError> {
+        if self.node(parent).is_none() {
+            return Err(UiRuntimeError::InvalidWidgetId);
+        }
+        let id = self.insert_node(Box::new(child), Some(parent));
+        let parent_node = self
+            .node_mut(parent)
+            .ok_or(UiRuntimeError::InvalidWidgetId)?;
+        let index = index.min(parent_node.children.len());
+        parent_node.children.insert(index, id);
+        self.refresh_child_indices(parent);
+        self.invalidate_layout();
+        Ok(id)
+    }
+
     /// Expands a gem into a fresh widget subtree under `parent`.
     ///
     /// This is the framework calling the gem: the stratagem's recipe runs
@@ -1541,17 +1574,7 @@ impl UiRuntime {
             .retain(|id| *id != node);
         // Retain shifts the survivors; refresh their stored positions so style
         // resolution keeps reading the correct child index.
-        let sibling_count = self.node(parent).map_or(0, |node| node.children.len());
-        for index in 0..sibling_count {
-            let child = self
-                .node(parent)
-                .and_then(|node| node.children.get(index).copied());
-            if let Some(child) = child
-                && let Some(node) = self.node_mut(child)
-            {
-                node.child_index = index;
-            }
-        }
+        self.refresh_child_indices(parent);
         self.deallocate_subtree(node);
         self.invalidate_layout();
         Ok(())
@@ -1567,6 +1590,84 @@ impl UiRuntime {
     /// Returns the same errors as [`Self::remove_subtree`].
     pub fn remove(&mut self, node: WidgetId) -> Result<(), UiRuntimeError> {
         self.remove_subtree(node)
+    }
+
+    /// Moves `node` and its whole subtree to `new_parent` at `index`.
+    ///
+    /// The subtree keeps its handles: every `WidgetId` inside it stays valid,
+    /// focus on a moved widget is preserved, and bindings and watches keep
+    /// working because they address properties, not tree positions. `index`
+    /// is clamped to the new parent's child count and names the position in
+    /// the final child list, so moving within one parent reorders: the node
+    /// is detached first, then inserted. Both parents' remaining children
+    /// keep their handles and get refreshed style positions.
+    ///
+    /// Overlay roots are runtime-managed floating surfaces and cannot be
+    /// moved; move their owner instead, or close and reopen the overlay.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`UiRuntimeError::InvalidWidgetId`] when `node` or `new_parent`
+    /// is stale or `node` is the root, and [`UiRuntimeError::InvalidMove`]
+    /// when `node` is an overlay root, or when `new_parent` is `node` itself
+    /// or one of its descendants (which would create a cycle).
+    pub fn move_child(
+        &mut self,
+        node: WidgetId,
+        new_parent: WidgetId,
+        index: usize,
+    ) -> Result<(), UiRuntimeError> {
+        if node == self.root || self.node(node).is_none() || self.node(new_parent).is_none() {
+            return Err(UiRuntimeError::InvalidWidgetId);
+        }
+        if self.overlay_roots.contains(&node) {
+            return Err(UiRuntimeError::InvalidMove);
+        }
+        // Walking up from the destination catches both moving a node into
+        // itself and moving it into its own subtree.
+        let mut ancestor = Some(new_parent);
+        while let Some(current) = ancestor {
+            if current == node {
+                return Err(UiRuntimeError::InvalidMove);
+            }
+            ancestor = self.node(current).and_then(|node| node.parent);
+        }
+        let old_parent = self
+            .node(node)
+            .and_then(|node| node.parent)
+            .ok_or(UiRuntimeError::InvalidWidgetId)?;
+        self.node_mut(old_parent)
+            .ok_or(UiRuntimeError::InvalidWidgetId)?
+            .children
+            .retain(|id| *id != node);
+        self.refresh_child_indices(old_parent);
+        let new_parent_node = self
+            .node_mut(new_parent)
+            .ok_or(UiRuntimeError::InvalidWidgetId)?;
+        let index = index.min(new_parent_node.children.len());
+        new_parent_node.children.insert(index, node);
+        if let Some(moved) = self.node_mut(node) {
+            moved.parent = Some(new_parent);
+        }
+        self.refresh_child_indices(new_parent);
+        self.invalidate_layout();
+        Ok(())
+    }
+
+    /// Rewrites every direct child's stored position after an insert, removal,
+    /// or move so style resolution reads `child_index` in O(1).
+    fn refresh_child_indices(&mut self, parent: WidgetId) {
+        let sibling_count = self.node(parent).map_or(0, |node| node.children.len());
+        for index in 0..sibling_count {
+            let child = self
+                .node(parent)
+                .and_then(|node| node.children.get(index).copied());
+            if let Some(child) = child
+                && let Some(node) = self.node_mut(child)
+            {
+                node.child_index = index;
+            }
+        }
     }
 
     /// Returns a node's parent, if its handle is live.
@@ -4110,6 +4211,191 @@ mod tests {
         assert_eq!(runtime.parent(first), Some(root));
         assert_eq!(runtime.children(root), Some([first, second].as_slice()));
         assert_ne!(first, second);
+    }
+
+    fn named_leaf(name: &'static str) -> Recorder {
+        Recorder {
+            size: size(1.0, 1.0),
+            name,
+            events: Rc::new(RefCell::new(Vec::new())),
+            capture_on_down: false,
+            focus_on_down: false,
+        }
+    }
+
+    #[test]
+    fn insert_child_places_at_index_and_clamps_out_of_range() {
+        let mut runtime = UiRuntime::new(Row::new());
+        let root = runtime.root();
+        let first = runtime
+            .append_child(root, named_leaf("first"))
+            .expect("valid parent");
+        let third = runtime
+            .append_child(root, named_leaf("third"))
+            .expect("valid parent");
+
+        let second = runtime
+            .insert_child(root, 1, named_leaf("second"))
+            .expect("valid parent");
+        assert_eq!(
+            runtime.children(root),
+            Some([first, second, third].as_slice())
+        );
+
+        let last = runtime
+            .insert_child(root, usize::MAX, named_leaf("last"))
+            .expect("clamped index appends");
+        assert_eq!(runtime.children(root).map(<[WidgetId]>::len), Some(4));
+        assert_eq!(
+            runtime.children(root).and_then(<[WidgetId]>::last),
+            Some(&last)
+        );
+
+        let zeroth = runtime
+            .insert_child(root, 0, named_leaf("zeroth"))
+            .expect("valid parent");
+        assert_eq!(
+            runtime.children(root).and_then(<[WidgetId]>::first),
+            Some(&zeroth)
+        );
+        assert_eq!(runtime.parent(second), Some(root));
+
+        runtime
+            .layout(Constraints::UNBOUNDED)
+            .expect("layout after inserts succeeds");
+        let stale = WidgetId::new(999, 0);
+        assert_eq!(
+            runtime.insert_child(stale, 0, named_leaf("orphan")),
+            Err(UiRuntimeError::InvalidWidgetId)
+        );
+    }
+
+    #[test]
+    fn move_child_reparents_preserving_handles_focus_and_bindings() {
+        let mut runtime = UiRuntime::new(Row::new());
+        let root = runtime.root();
+        let left = runtime
+            .append_child(root, Row::new())
+            .expect("valid parent");
+        let right = runtime
+            .append_child(root, Row::new())
+            .expect("valid parent");
+        let leaf = runtime
+            .append_child(
+                left,
+                Recorder {
+                    size: size(2.0, 2.0),
+                    name: "leaf",
+                    events: Rc::new(RefCell::new(Vec::new())),
+                    capture_on_down: false,
+                    focus_on_down: true,
+                },
+            )
+            .expect("valid parent");
+        let grandchild = runtime
+            .append_child(leaf, named_leaf("grandchild"))
+            .expect("valid parent");
+        let source = Property::new(10_u32);
+        let width = Property::new(10_u32);
+        let view = runtime
+            .append_child(
+                leaf,
+                RegisteredProperties {
+                    tone: Property::new(1_u32),
+                    width: width.clone(),
+                    painted: Rc::new(Cell::new(0)),
+                    layouts: Rc::new(Cell::new(0)),
+                },
+            )
+            .expect("valid parent");
+        let _binding = runtime.bind_layout(&width, &source);
+        runtime
+            .layout(Constraints::UNBOUNDED)
+            .expect("layout succeeds");
+        runtime.focus_widget(leaf).expect("leaf is live");
+        assert_eq!(runtime.focused_widget(), Some(leaf));
+        let _ = runtime.take_redraw_request();
+
+        runtime.move_child(leaf, right, 0).expect("move succeeds");
+        assert_eq!(runtime.parent(leaf), Some(right));
+        assert_eq!(runtime.parent(grandchild), Some(leaf));
+        assert_eq!(runtime.parent(view), Some(leaf));
+        assert_eq!(runtime.children(right), Some([leaf].as_slice()));
+        assert_eq!(runtime.children(left), Some([].as_slice()));
+        assert_eq!(runtime.focused_widget(), Some(leaf));
+        assert!(runtime.take_redraw_request(), "move invalidates");
+
+        // The binding addresses properties, not tree positions: it survives.
+        source.set(48);
+        assert!(runtime.take_redraw_request());
+        runtime
+            .layout(Constraints::UNBOUNDED)
+            .expect("layout after move succeeds");
+        assert!(
+            (runtime.bounds(view).expect("view is laid out").size.width() - 48.0).abs()
+                < f32::EPSILON
+        );
+        assert_eq!(runtime.focused_widget(), Some(leaf));
+    }
+
+    #[test]
+    fn move_child_reorders_within_one_parent() {
+        let mut runtime = UiRuntime::new(Row::new());
+        let root = runtime.root();
+        let a = runtime.append_child(root, named_leaf("a")).expect("root");
+        let b = runtime.append_child(root, named_leaf("b")).expect("root");
+        let c = runtime.append_child(root, named_leaf("c")).expect("root");
+
+        runtime.move_child(a, root, 2).expect("reorder succeeds");
+        assert_eq!(runtime.children(root), Some([b, c, a].as_slice()));
+        runtime.move_child(a, root, 0).expect("reorder succeeds");
+        assert_eq!(runtime.children(root), Some([a, b, c].as_slice()));
+        runtime
+            .move_child(c, root, usize::MAX)
+            .expect("clamped index is a no-op at the end");
+        assert_eq!(runtime.children(root), Some([a, b, c].as_slice()));
+    }
+
+    #[test]
+    fn move_child_rejects_cycles_the_root_and_overlay_roots() {
+        let mut runtime = UiRuntime::new(Row::new());
+        let root = runtime.root();
+        let branch = runtime.append_child(root, Row::new()).expect("root");
+        let leaf = runtime
+            .append_child(branch, named_leaf("leaf"))
+            .expect("branch");
+
+        assert_eq!(
+            runtime.move_child(root, branch, 0),
+            Err(UiRuntimeError::InvalidWidgetId)
+        );
+        assert_eq!(
+            runtime.move_child(branch, branch, 0),
+            Err(UiRuntimeError::InvalidMove)
+        );
+        assert_eq!(
+            runtime.move_child(branch, leaf, 0),
+            Err(UiRuntimeError::InvalidMove)
+        );
+        let stale = WidgetId::new(999, 0);
+        assert_eq!(
+            runtime.move_child(stale, root, 0),
+            Err(UiRuntimeError::InvalidWidgetId)
+        );
+        assert_eq!(
+            runtime.move_child(leaf, stale, 0),
+            Err(UiRuntimeError::InvalidWidgetId)
+        );
+        runtime.overlay_roots.push(leaf);
+        assert_eq!(
+            runtime.move_child(leaf, root, 0),
+            Err(UiRuntimeError::InvalidMove)
+        );
+        assert_eq!(
+            runtime.parent(leaf),
+            Some(branch),
+            "rejected moves change nothing"
+        );
     }
 
     #[test]
