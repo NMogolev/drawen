@@ -572,6 +572,32 @@ struct Node {
     style: Arc<DssStyle>,
     transition: NodeTransition,
     overlay: Option<OverlayRecord>,
+    /// Application-set style metadata, merged over the widget's own target.
+    /// Allocated lazily: nodes nobody restyles carry only this empty option.
+    style_overrides: Option<Box<StyleOverrides>>,
+}
+
+/// Runtime-side style metadata set through `UiRuntime::set_classes` and
+/// friends, merged over the widget's `style_target()` on every style pass.
+///
+/// Singular fields (`type_name`, `id`) replace the widget's value when
+/// present; classes and states are additive. Position and ancestry stay
+/// runtime-owned and are never overridden.
+#[derive(Debug, Default, PartialEq)]
+struct StyleOverrides {
+    type_name: Option<String>,
+    id: Option<String>,
+    classes: Vec<String>,
+    states: Vec<PseudoClass>,
+}
+
+impl StyleOverrides {
+    fn is_empty(&self) -> bool {
+        self.type_name.is_none()
+            && self.id.is_none()
+            && self.classes.is_empty()
+            && self.states.is_empty()
+    }
 }
 
 /// Runtime-owned placement and dismissal metadata for a floating overlay root.
@@ -1745,6 +1771,223 @@ impl UiRuntime {
         self.node(node).map(|node| &node.style_target)
     }
 
+    /// Replaces the node's runtime classes, matched by `.class` selectors.
+    ///
+    /// Classes set here are additive with the widget's own target (including
+    /// [`crate::Styled`] metadata): this call replaces only the runtime side.
+    /// Duplicates are dropped, insertion order is kept, and an equal set —
+    /// regardless of order — is a silent no-op. A change invalidates layout,
+    /// because DSS rules may size widgets, and returns `true`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`UiRuntimeError::InvalidWidgetId`] when `node` is stale.
+    pub fn set_classes(
+        &mut self,
+        node: WidgetId,
+        classes: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Result<bool, UiRuntimeError> {
+        let mut next: Vec<String> = Vec::new();
+        for class in classes {
+            let class = class.into();
+            if !next.contains(&class) {
+                next.push(class);
+            }
+        }
+        let retained = self.node_mut(node).ok_or(UiRuntimeError::InvalidWidgetId)?;
+        let current = retained
+            .style_overrides
+            .as_ref()
+            .map_or(&[][..], |overrides| overrides.classes.as_slice());
+        if current.len() == next.len() && next.iter().all(|class| current.contains(class)) {
+            return Ok(false);
+        }
+        if next.is_empty() {
+            if let Some(overrides) = retained.style_overrides.as_deref_mut() {
+                overrides.classes.clear();
+            }
+        } else {
+            retained
+                .style_overrides
+                .get_or_insert_with(Box::default)
+                .classes = next;
+        }
+        Self::prune_style_overrides(retained);
+        self.invalidate_layout();
+        Ok(true)
+    }
+
+    /// Adds one runtime class matched by `.class` selectors.
+    ///
+    /// Adding a class the runtime side already carries is a silent no-op
+    /// returning `false`; a real addition invalidates layout.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`UiRuntimeError::InvalidWidgetId`] when `node` is stale.
+    pub fn add_class(
+        &mut self,
+        node: WidgetId,
+        class: impl Into<String>,
+    ) -> Result<bool, UiRuntimeError> {
+        let class = class.into();
+        let retained = self.node_mut(node).ok_or(UiRuntimeError::InvalidWidgetId)?;
+        let overrides = retained.style_overrides.get_or_insert_with(Box::default);
+        if overrides.classes.contains(&class) {
+            return Ok(false);
+        }
+        overrides.classes.push(class);
+        self.invalidate_layout();
+        Ok(true)
+    }
+
+    /// Removes one runtime class; widget-provided classes are untouched.
+    ///
+    /// Removing a class the runtime side does not carry is a silent no-op
+    /// returning `false`; a real removal invalidates layout.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`UiRuntimeError::InvalidWidgetId`] when `node` is stale.
+    pub fn remove_class(&mut self, node: WidgetId, class: &str) -> Result<bool, UiRuntimeError> {
+        let retained = self.node_mut(node).ok_or(UiRuntimeError::InvalidWidgetId)?;
+        let Some(overrides) = retained.style_overrides.as_deref_mut() else {
+            return Ok(false);
+        };
+        let before = overrides.classes.len();
+        overrides.classes.retain(|candidate| candidate != class);
+        if overrides.classes.len() == before {
+            return Ok(false);
+        }
+        Self::prune_style_overrides(retained);
+        self.invalidate_layout();
+        Ok(true)
+    }
+
+    /// Overrides the node's id matched by `#id` selectors.
+    ///
+    /// `Some(id)` replaces the widget's own id (including a [`crate::Styled`]
+    /// id) for style resolution; `None` clears the override and falls back to
+    /// the widget's. An equal write is a silent no-op returning `false`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`UiRuntimeError::InvalidWidgetId`] when `node` is stale.
+    pub fn set_style_id(
+        &mut self,
+        node: WidgetId,
+        id: Option<String>,
+    ) -> Result<bool, UiRuntimeError> {
+        let retained = self.node_mut(node).ok_or(UiRuntimeError::InvalidWidgetId)?;
+        let same = retained
+            .style_overrides
+            .as_ref()
+            .and_then(|overrides| overrides.id.as_ref())
+            == id.as_ref();
+        if same {
+            return Ok(false);
+        }
+        if id.is_none() {
+            if let Some(overrides) = retained.style_overrides.as_deref_mut() {
+                overrides.id = None;
+            }
+        } else {
+            retained.style_overrides.get_or_insert_with(Box::default).id = id;
+        }
+        Self::prune_style_overrides(retained);
+        self.invalidate_layout();
+        Ok(true)
+    }
+
+    /// Activates or clears a pseudo-class state on the node.
+    ///
+    /// This is the "state → styling" channel for application states such as
+    /// `PseudoClass::custom("invalid")`: while active, `:invalid` selectors
+    /// match the node. Built-in states work too, but the runtime and widget
+    /// accessibility metadata keep driving `:hover`, `:focus`, `:disabled`,
+    /// `:checked`, and `:selected` automatically. An equal write is a silent
+    /// no-op returning `false`; a change invalidates layout.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`UiRuntimeError::InvalidWidgetId`] when `node` is stale.
+    pub fn set_state(
+        &mut self,
+        node: WidgetId,
+        state: PseudoClass,
+        active: bool,
+    ) -> Result<bool, UiRuntimeError> {
+        let retained = self.node_mut(node).ok_or(UiRuntimeError::InvalidWidgetId)?;
+        if active {
+            let overrides = retained.style_overrides.get_or_insert_with(Box::default);
+            if overrides.states.contains(&state) {
+                return Ok(false);
+            }
+            overrides.states.push(state);
+        } else {
+            let Some(overrides) = retained.style_overrides.as_deref_mut() else {
+                return Ok(false);
+            };
+            let before = overrides.states.len();
+            overrides.states.retain(|candidate| *candidate != state);
+            if overrides.states.len() == before {
+                return Ok(false);
+            }
+        }
+        Self::prune_style_overrides(retained);
+        self.invalidate_layout();
+        Ok(true)
+    }
+
+    /// Replaces the node's runtime style metadata in bulk.
+    ///
+    /// Only the target's metadata is kept — type name, id, classes, and
+    /// states; child position and ancestry stay runtime-owned and are
+    /// ignored. Singular fields replace the widget's values when present,
+    /// classes and states merge additively, exactly like the granular
+    /// setters. An equal override is a silent no-op returning `false`; a
+    /// change invalidates layout. Passing an empty target clears every
+    /// runtime override.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`UiRuntimeError::InvalidWidgetId`] when `node` is stale.
+    pub fn set_style_target(
+        &mut self,
+        node: WidgetId,
+        target: &StyleTarget,
+    ) -> Result<bool, UiRuntimeError> {
+        let next = StyleOverrides {
+            type_name: target.type_name().map(str::to_owned),
+            id: target.id().map(str::to_owned),
+            classes: target.classes().to_vec(),
+            states: target.states().to_vec(),
+        };
+        let retained = self.node_mut(node).ok_or(UiRuntimeError::InvalidWidgetId)?;
+        if retained.style_overrides.as_deref() == Some(&next) {
+            return Ok(false);
+        }
+        retained.style_overrides = if next.is_empty() {
+            None
+        } else {
+            Some(Box::new(next))
+        };
+        self.invalidate_layout();
+        Ok(true)
+    }
+
+    /// Drops an override record once every field is empty again, so nodes
+    /// nobody restyles carry no allocation.
+    fn prune_style_overrides(retained: &mut Node) {
+        if retained
+            .style_overrides
+            .as_ref()
+            .is_some_and(|overrides| overrides.is_empty())
+        {
+            retained.style_overrides = None;
+        }
+    }
+
     /// Returns mutable access to a widget and invalidates the retained layout.
     pub fn widget_mut(&mut self, node: WidgetId) -> Option<&mut (dyn Widget + 'static)> {
         self.invalidate_layout();
@@ -2621,6 +2864,20 @@ impl UiRuntime {
             return StyleTarget::empty();
         };
         let mut target = widget.style_target();
+        if let Some(overrides) = node.style_overrides.as_deref() {
+            if let Some(type_name) = &overrides.type_name {
+                target = target.with_type_name(type_name.clone());
+            }
+            if let Some(id) = &overrides.id {
+                target = target.with_id(id.clone());
+            }
+            for class in &overrides.classes {
+                target = target.with_class(class.clone());
+            }
+            for state in &overrides.states {
+                target = target.with_state(state.clone());
+            }
+        }
         if let Some(parent) = node.parent.and_then(|parent| self.node(parent)) {
             target = target.with_child_position(node.child_index, parent.children.len());
         }
@@ -3620,6 +3877,7 @@ impl UiRuntime {
             style: Arc::default(),
             transition: NodeTransition::default(),
             overlay: None,
+            style_overrides: None,
         };
         let id = if let Some(index) = self.free_slots.pop() {
             let slot = &mut self.nodes[usize::try_from(index).expect("u32 fits usize")];
@@ -3819,8 +4077,8 @@ mod tests {
 
     use crate::{
         ChildLayout, DismissPolicy, EventContext, EventPhase, EventStatus, LayoutContext,
-        LayoutResult, LightTheme, Property, PropertyRegistration, Row, Signal, StyleTarget, Theme,
-        UiEnvironment, UiRuntime, UiRuntimeError, Widget, event,
+        LayoutResult, LightTheme, Property, PropertyRegistration, PseudoClass, Row, Signal,
+        StyleTarget, Styled, Theme, UiEnvironment, UiRuntime, UiRuntimeError, Widget, event,
     };
 
     type EventRecord = (&'static str, EventPhase, Point);
@@ -6444,6 +6702,259 @@ mod tests {
             runtime
                 .widget_mut_as::<RegisteredProperties>(stale)
                 .is_none()
+        );
+    }
+
+    fn styled_runtime(source: &str) -> (UiRuntime, WidgetId) {
+        let environment = UiEnvironment::from_dss(LightTheme, source).expect("valid DSS");
+        let mut runtime = UiRuntime::with_environment(Row::new(), environment);
+        let id = runtime
+            .append_child(runtime.root(), TypedRecorder)
+            .expect("root exists");
+        runtime
+            .layout(Constraints::UNBOUNDED)
+            .expect("layout succeeds");
+        let _ = runtime.take_redraw_request();
+        (runtime, id)
+    }
+
+    fn repaint(runtime: &mut UiRuntime) {
+        runtime
+            .paint(&mut PaintContext::new(&mut DisplayList::new()))
+            .expect("paint succeeds");
+        let _ = runtime.take_redraw_request();
+    }
+
+    #[test]
+    fn runtime_classes_restyle_a_mounted_node() {
+        let (mut runtime, id) =
+            styled_runtime("button { background: #111111; } button.error { background: #ff0000; }");
+        assert_eq!(
+            runtime.computed_style(id).expect("live").background,
+            Some(Color::rgba8(17, 17, 17, 255))
+        );
+
+        assert!(runtime.add_class(id, "error").expect("live"));
+        assert!(runtime.take_redraw_request());
+        repaint(&mut runtime);
+        assert_eq!(
+            runtime.computed_style(id).expect("live").background,
+            Some(Color::rgba8(255, 0, 0, 255))
+        );
+
+        assert!(!runtime.add_class(id, "error").expect("live"));
+        assert!(!runtime.take_redraw_request(), "equal writes stay silent");
+        assert!(runtime.remove_class(id, "error").expect("live"));
+        assert!(!runtime.remove_class(id, "error").expect("live"));
+        repaint(&mut runtime);
+        assert_eq!(
+            runtime.computed_style(id).expect("live").background,
+            Some(Color::rgba8(17, 17, 17, 255))
+        );
+    }
+
+    #[test]
+    fn set_classes_replaces_only_the_runtime_side() {
+        let environment = UiEnvironment::from_dss(
+            LightTheme,
+            ".base { color: #010203; } .a { background: #111111; } .c { background: #333333; }",
+        )
+        .expect("valid DSS");
+        let mut runtime = UiRuntime::with_environment(Row::new(), environment);
+        let id = runtime
+            .append_child(
+                runtime.root(),
+                Styled::new(TypedRecorder).with_class("base"),
+            )
+            .expect("root exists");
+        runtime
+            .layout(Constraints::UNBOUNDED)
+            .expect("layout succeeds");
+        let _ = runtime.take_redraw_request();
+
+        assert!(runtime.set_classes(id, ["a", "b"]).expect("live"));
+        let _ = runtime.take_redraw_request();
+        assert!(
+            !runtime.set_classes(id, ["b", "a"]).expect("live"),
+            "an equal set in another order is silent"
+        );
+        assert!(!runtime.take_redraw_request());
+
+        assert!(runtime.set_classes(id, ["c"]).expect("live"));
+        repaint(&mut runtime);
+        let style = runtime.computed_style(id).expect("live");
+        assert_eq!(style.background, Some(Color::rgba8(51, 51, 51, 255)));
+        assert_eq!(
+            style.foreground,
+            Some(Color::rgba8(1, 2, 3, 255)),
+            "the widget's own class survives"
+        );
+
+        assert!(runtime.set_classes(id, [] as [&str; 0]).expect("live"));
+        repaint(&mut runtime);
+        let style = runtime.computed_style(id).expect("live");
+        assert_eq!(style.background, None);
+        assert_eq!(style.foreground, Some(Color::rgba8(1, 2, 3, 255)));
+    }
+
+    #[test]
+    fn set_style_id_and_custom_states_restyle() {
+        let (mut runtime, id) =
+            styled_runtime("#save { background: #123456; } button:invalid { color: #ff0000; }");
+        assert!(
+            runtime
+                .set_style_id(id, Some("save".to_owned()))
+                .expect("live")
+        );
+        assert!(
+            !runtime
+                .set_style_id(id, Some("save".to_owned()))
+                .expect("live")
+        );
+        repaint(&mut runtime);
+        assert_eq!(
+            runtime.computed_style(id).expect("live").background,
+            Some(Color::rgba8(18, 52, 86, 255))
+        );
+        assert!(runtime.set_style_id(id, None).expect("live"));
+
+        let invalid = PseudoClass::custom("invalid");
+        assert!(runtime.set_state(id, invalid.clone(), true).expect("live"));
+        assert!(!runtime.set_state(id, invalid.clone(), true).expect("live"));
+        repaint(&mut runtime);
+        let style = runtime.computed_style(id).expect("live");
+        assert_eq!(style.foreground, Some(Color::rgba8(255, 0, 0, 255)));
+        assert_eq!(style.background, None, "the id override is cleared");
+
+        assert!(runtime.set_state(id, invalid.clone(), false).expect("live"));
+        assert!(!runtime.set_state(id, invalid, false).expect("live"));
+        repaint(&mut runtime);
+        assert_eq!(runtime.computed_style(id).expect("live").foreground, None);
+    }
+
+    #[test]
+    fn set_style_target_overrides_metadata_in_bulk() {
+        let (mut runtime, id) = styled_runtime(
+            r"
+                button { color: #111111; }
+                link { color: #00ff00; }
+                link:first-child { background: #555555; }
+                #bulk.x:done { background: #444444; }
+            ",
+        );
+        // Position and ancestry stay runtime-owned: the fake position is
+        // ignored and the node still matches :first-child as the first child.
+        assert!(
+            runtime
+                .set_style_target(id, &StyleTarget::new("link").with_child_position(7, 9))
+                .expect("live")
+        );
+        repaint(&mut runtime);
+        let style = runtime.computed_style(id).expect("live");
+        assert_eq!(style.foreground, Some(Color::rgba8(0, 255, 0, 255)));
+        assert_eq!(style.background, Some(Color::rgba8(85, 85, 85, 255)));
+
+        let bulk = StyleTarget::new("link")
+            .with_id("bulk")
+            .with_class("x")
+            .with_state(PseudoClass::custom("done"));
+        assert!(runtime.set_style_target(id, &bulk).expect("live"));
+        assert!(!runtime.set_style_target(id, &bulk).expect("live"));
+        repaint(&mut runtime);
+        assert_eq!(
+            runtime.computed_style(id).expect("live").background,
+            Some(Color::rgba8(68, 68, 68, 255))
+        );
+
+        assert!(
+            runtime
+                .set_style_target(id, &StyleTarget::empty())
+                .expect("live")
+        );
+        repaint(&mut runtime);
+        let style = runtime.computed_style(id).expect("live");
+        assert_eq!(style.foreground, Some(Color::rgba8(17, 17, 17, 255)));
+        assert_eq!(style.background, None);
+    }
+
+    #[test]
+    fn style_setters_reject_stale_handles() {
+        let (mut runtime, _id) = styled_runtime("button { color: #111111; }");
+        let stale = WidgetId::new(999, 0);
+        assert_eq!(
+            runtime.set_classes(stale, ["x"]),
+            Err(UiRuntimeError::InvalidWidgetId)
+        );
+        assert_eq!(
+            runtime.add_class(stale, "x"),
+            Err(UiRuntimeError::InvalidWidgetId)
+        );
+        assert_eq!(
+            runtime.remove_class(stale, "x"),
+            Err(UiRuntimeError::InvalidWidgetId)
+        );
+        assert_eq!(
+            runtime.set_style_id(stale, Some("x".to_owned())),
+            Err(UiRuntimeError::InvalidWidgetId)
+        );
+        assert_eq!(
+            runtime.set_state(stale, PseudoClass::custom("x"), true),
+            Err(UiRuntimeError::InvalidWidgetId)
+        );
+        assert_eq!(
+            runtime.set_style_target(stale, &StyleTarget::empty()),
+            Err(UiRuntimeError::InvalidWidgetId)
+        );
+    }
+
+    #[test]
+    fn style_overrides_survive_move_child() {
+        let environment = UiEnvironment::from_dss(
+            LightTheme,
+            ".left button.error { color: #ff0000; } .right button.error { color: #00ff00; }",
+        )
+        .expect("valid DSS");
+        let mut runtime = UiRuntime::with_environment(Row::new(), environment);
+        let root = runtime.root();
+        let left = runtime
+            .append_child(root, Styled::new(Row::new()).with_class("left"))
+            .expect("root exists");
+        let right = runtime
+            .append_child(root, Styled::new(Row::new()).with_class("right"))
+            .expect("root exists");
+        let leaf = runtime
+            .append_child(left, TypedRecorder)
+            .expect("left exists");
+        runtime
+            .layout(Constraints::UNBOUNDED)
+            .expect("layout succeeds");
+        assert!(runtime.add_class(leaf, "error").expect("live"));
+        repaint(&mut runtime);
+        assert_eq!(
+            runtime.computed_style(leaf).expect("live").foreground,
+            Some(Color::rgba8(255, 0, 0, 255))
+        );
+
+        runtime.move_child(leaf, right, 0).expect("move succeeds");
+        repaint(&mut runtime);
+        assert_eq!(
+            runtime.computed_style(leaf).expect("live").foreground,
+            Some(Color::rgba8(0, 255, 0, 255)),
+            "the class survived the move and resolves against the new parent"
+        );
+    }
+
+    #[test]
+    fn class_change_relays_out_through_layout() {
+        let (mut runtime, id) = styled_runtime("button.wide { width: 40px; }");
+        assert!(runtime.bounds(id).expect("laid out").size.width() < f32::EPSILON);
+        assert!(runtime.add_class(id, "wide").expect("live"));
+        runtime
+            .layout(Constraints::UNBOUNDED)
+            .expect("layout succeeds");
+        assert!(
+            (runtime.bounds(id).expect("laid out").size.width() - 40.0).abs() < f32::EPSILON,
+            "DSS sizes apply after a class change"
         );
     }
 

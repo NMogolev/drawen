@@ -50,6 +50,9 @@ Non-negotiables:
   combinators, structural pseudo-classes, custom application states
   (`PseudoClass::custom`, any unrecognized `:name`), `var()`/`calc()`, and
   `!important`. No sibling combinators, animations, or full browser CSS.
+  State-driven styling uses runtime setters (`add_class`/`remove_class`/
+  `set_classes`, `set_style_id`, `set_state`, `set_style_target`) — additive
+  over `Styled`, silent on equal writes, never node recreation.
 - Media backends are explicit: `Video::open_paleo` (pure Rust: H.264, HEVC,
   VP9, AV1; no audio), `Video::open_paleo_audio` (feature `audio`),
   `Video::open` (external FFmpeg, no audio). Background playback after the

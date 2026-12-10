@@ -343,6 +343,25 @@ custom pseudo-classes: any unrecognized name parses as
 queries, keyframes, or animations. See
 [RECIPES.md](RECIPES.md#4-a-stylesheet-with-dss) and [DSS.md](DSS.md).
 
+### "Style a widget from application state."
+
+Restyle a mounted node without rebuilding it: the runtime's style setters are
+additive over the widget's own `Styled` metadata and survive `move_child`.
+
+```rust
+// DSS: field.error { border: 1px solid #ff0000; }
+runtime.add_class(field, "error")?; // state became invalid
+runtime.remove_class(field, "error")?; // state healed
+runtime.set_state(field, PseudoClass::custom("dirty"), true)?; // :dirty
+```
+
+`set_classes` replaces the runtime class set, `set_style_id` overrides the
+`#id`, `set_state` toggles any pseudo-class, and `set_style_target` applies
+bulk metadata. Equal writes return `Ok(false)` and stay silent; real changes
+invalidate layout because DSS rules may size widgets. Bind a state property
+and call the setters from a subscription, or call them directly from event
+handlers — no node recreation, no custom widget.
+
 ### "Add a tooltip or a dropdown menu."
 
 Do not expand the menu inside the parent. `Tooltip` and `Popover` use the

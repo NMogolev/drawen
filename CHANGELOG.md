@@ -6,6 +6,25 @@ in the headings because the version itself must stay valid semver; see
 
 ## Unreleased
 
+### Runtime style setters: state-driven styling
+
+- `UiRuntime` gains additive style metadata setters for mounted nodes, so
+  "state → class" no longer requires recreating a widget or writing a custom
+  one: `add_class` / `remove_class` / `set_classes` manage runtime classes
+  matched by `.class` selectors, `set_style_id` overrides the `#id`,
+  `set_state` toggles any pseudo-class (including `PseudoClass::custom`
+  states such as `:invalid`), and `set_style_target` applies bulk metadata.
+  Overrides live on the node behind a lazily allocated record, merge over the
+  widget's own `Styled` target (singular fields replace, classes and states
+  add), survive `move_child`, and disappear with `remove_subtree`; child
+  position and ancestry stay runtime-owned, so structural selectors keep
+  matching the real tree. Every setter returns `Ok(false)` for an equal
+  write with no invalidation and `Ok(true)` plus a layout invalidation for a
+  real change, because DSS rules may size widgets; stale handles report
+  `InvalidWidgetId`. Empty override records are pruned back to no allocation.
+  DSS.md, recipe 4, a new AI guide "Style a widget from application state"
+  recipe, and the agent non-negotiables document the channel.
+
 ### Custom DSS pseudo-classes
 
 - `PseudoClass` gains `Custom(String)` and `#[non_exhaustive]`, with a

@@ -109,7 +109,8 @@ have neither, so structural selectors do not match them.
 
 Any other pseudo-class name is an application-defined state: `field:invalid`
 parses as `PseudoClass::custom("invalid")` and matches a target carrying that
-state through `StyleTarget::with_state`. Custom names are case-insensitive,
+state through `StyleTarget::with_state` or, on a mounted node,
+`UiRuntime::set_state`. Custom names are case-insensitive,
 count as class-level specificity, and work inside `:not()`/`:is()`. The names
 `:root`, `:not`, `:is`, and `:nth-child` stay reserved — a bare use is a parse
 error, and unknown functional forms like `:foo(...)` are rejected.
@@ -194,6 +195,28 @@ let save = Styled::new(Button::new())
 `Styled` forwards layout, painting, events, and focus behavior while preserving
 the wrapped widget's type name, so the button above matches `button`,
 `#save`, `.primary`, and `.danger`.
+
+`Styled` metadata is construction-time. For "state → styling" on a mounted
+node, the runtime owns additive setters that restyle without rebuilding the
+widget:
+
+```rust
+// .error / .done rules apply while the classes are present:
+runtime.add_class(field, "error")?;
+runtime.remove_class(field, "error")?;
+runtime.set_classes(field, ["done"])?; // replaces the runtime side only
+runtime.set_style_id(field, Some("save".to_owned()))?; // #save rules
+runtime.set_state(field, PseudoClass::custom("invalid"), true)?; // :invalid
+runtime.set_style_target(field, &StyleTarget::new("link").with_class("x"))?;
+```
+
+Runtime classes and states merge with the widget's own target; the singular
+fields (type name, id) replace the widget's values while set. Child position
+and ancestry stay runtime-owned, so structural selectors keep matching the
+real tree. Every setter returns `Ok(false)` for an equal write — no
+invalidation — and `Ok(true)` plus a layout invalidation for a real change,
+because DSS rules may size widgets. Overrides live on the node, so they
+survive `move_child` and disappear with `remove_subtree`.
 
 Custom widgets can resolve a style through the same contract with
 `UiEnvironment::style_for(&target)`, or read `LayoutContext::style()` for the

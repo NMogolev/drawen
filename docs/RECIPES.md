@@ -226,6 +226,13 @@ keyframes, animations, or full browser CSS. The runtime owns `:hover` and
 `:focus` and adds those states to the node's target automatically. See
 [DSS.md](DSS.md).
 
+State-driven styling restyles mounted nodes instead of rebuilding them:
+`runtime.add_class(id, "error")`, `remove_class`, `set_classes`,
+`set_style_id`, `set_state(id, PseudoClass::custom("invalid"), true)`, and
+`set_style_target` are additive over the widget's `Styled` metadata and
+survive `move_child`. Equal writes return `Ok(false)` and stay silent; real
+changes invalidate layout because DSS rules may size widgets.
+
 ## 5. Scrolling and virtual lists
 
 For a small, fully retained list, put a `Column` inside a `ScrollView` and give
