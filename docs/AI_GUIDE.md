@@ -560,6 +560,12 @@ color, so color the link text with a matching span. The application owns
 navigation — the widget only reports the URL. A span font varies family, weight,
 and style; the pixel size stays the style's size.
 
+For inline icons, insert `\u{FFFC}` into the text and register a `TextIcon`
+(an `Arc`-shared `RasterImage` plus a logical size) with `with_icons`/`set_icons`.
+Shaping reserves the icon's advance for the placeholder and paints no glyph there;
+the label blits the image into the slot. Icons reshape like spans, so they work on
+`styled`/`wrapping` labels, and an equal write is silent.
+
 ### "Show a label that follows application state."
 
 `Text::styled` and `Text::wrapping` expose their string as a

@@ -350,6 +350,28 @@ On the widget, `Text::styled`/`Text::wrapping` accept spans via
 `with_spans`/`set_spans` and links via `with_link`/`with_links`/`set_links`; see
 the AI guide's rich-text recipe.
 
+### Inline icons
+
+`TextIcon` fills a U+FFFC object-replacement placeholder with an image. Insert
+`\u{FFFC}` into the text where the icon belongs and register it:
+
+```rust
+let icon = TextIcon::new(byte, image, Size::new(16.0, 16.0)?);
+let layout = shaper.layout_rich_with_icons(text, &style, width, &spans, &[icon]);
+```
+
+`FontdueTextShaper::layout_rich_with_icons` (and the `TextShaper` trait method)
+reserves the icon's width of advance for the placeholder and paints no glyph
+there; the label blits the `Arc`-shared `RasterImage` into the reserved slot with
+`draw_image`, vertically centered on the line. Both executors already blit
+`DrawImage`, so icons need no executor changes. The placeholder keeps a cluster
+carrying the slot geometry, and the reserved advance participates in wrapping and
+measurement. With no spans and no icons the result is byte-for-byte the plain
+cached layout; an unregistered U+FFFC still shapes an ordinary glyph. The image is
+shared behind an `Arc`, so registering it never copies pixels, and the content-hash
+identity hashes only the icon byte and size (not pixels) to keep renderer bitmap
+caches stable. On the widget, attach icons with `with_icons`/`set_icons`.
+
 ## Application and per-node defaults
 
 `UiEnvironment` mirrors `QApplication::font()` and the widget-level font

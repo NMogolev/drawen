@@ -7,8 +7,8 @@ use drawen_core::{
     Constraints, InputEvent, Key, Modifiers, NamedKey, Point, PointerButton, PointerId, Rect, Size,
 };
 use drawen_render::{
-    Font, FontdueTextShaper, LineHeight, PaintContext, TextAlign, TextLayout, TextOverflow,
-    TextShaper, TextSpan, TextStyle,
+    Font, FontdueTextShaper, LineHeight, PaintContext, TextAlign, TextIcon, TextLayout,
+    TextOverflow, TextShaper, TextSpan, TextStyle,
 };
 use drawen_ui::{
     Accessibility, AccessibilityRole, AccessibilityState, DssStyle, EventContext, EventPhase,
@@ -81,6 +81,7 @@ pub struct Text {
     last_click: Option<(Instant, Point)>,
     spans: Vec<TextSpan>,
     links: Vec<TextLink>,
+    icons: Vec<TextIcon>,
     link_activated: Signal<String>,
 }
 
@@ -118,6 +119,7 @@ impl Text {
             last_click: None,
             spans: Vec::new(),
             links: Vec::new(),
+            icons: Vec::new(),
             link_activated: Signal::new(),
         }
     }
@@ -146,6 +148,7 @@ impl Text {
             last_click: None,
             spans: Vec::new(),
             links: Vec::new(),
+            icons: Vec::new(),
             link_activated: Signal::new(),
         }
     }
@@ -175,6 +178,7 @@ impl Text {
             last_click: None,
             spans: Vec::new(),
             links: Vec::new(),
+            icons: Vec::new(),
             link_activated: Signal::new(),
         }
     }
@@ -314,6 +318,47 @@ impl Text {
     #[must_use]
     pub fn spans(&self) -> &[TextSpan] {
         &self.spans
+    }
+
+    /// Returns this label with inline icons filling U+FFFC placeholders.
+    ///
+    /// Insert `\u{FFFC}` into the text where each icon belongs; shaping reserves
+    /// the icon's advance and the label blits the image into the slot. Icons work
+    /// on [`Self::styled`] and [`Self::wrapping`] labels, which reshape during
+    /// layout. See [`TextIcon`].
+    #[must_use]
+    pub fn with_icons(mut self, icons: Vec<TextIcon>) -> Self {
+        self.icons = icons;
+        if let Some(source) = &mut self.source {
+            source.last_layout = None;
+        }
+        self
+    }
+
+    /// Replaces the inline icons, forcing a reshape on the next layout pass.
+    ///
+    /// An equal write is silent. After mounting, call through
+    /// `runtime.widget_mut_as::<Text>(id)` so the change relayouts and repaints.
+    /// Icons are widget state, not a bound property.
+    pub fn set_icons(&mut self, icons: Vec<TextIcon>) {
+        if self.icons.len() != icons.len()
+            || self.icons.iter().zip(&icons).any(|(a, b)| {
+                a.byte() != b.byte()
+                    || a.size() != b.size()
+                    || !std::sync::Arc::ptr_eq(&a.image(), &b.image())
+            })
+        {
+            self.icons = icons;
+            if let Some(source) = &mut self.source {
+                source.last_layout = None;
+            }
+        }
+    }
+
+    /// Returns the inline icons.
+    #[must_use]
+    pub fn icons(&self) -> &[TextIcon] {
+        &self.icons
     }
 
     /// Returns this label with a clickable link over `range`.
@@ -489,8 +534,13 @@ impl Widget for Text {
                     .clone()
                     .with_font(request.font.clone())
                     .with_color(color);
-                self.layout =
-                    shaper.layout_rich(&source.text, &text_style, request.width, &self.spans);
+                self.layout = shaper.layout_rich_with_icons(
+                    &source.text,
+                    &text_style,
+                    request.width,
+                    &self.spans,
+                    &self.icons,
+                );
                 source.last_layout = Some(request);
             } else if self.layout.color() != color {
                 self.layout = self.layout.clone().with_color(color);
@@ -556,6 +606,27 @@ impl Widget for Text {
                     );
                 }
             }
+        }
+        // Blit each inline icon into the slot shaping reserved for its U+FFFC
+        // placeholder, vertically centered on the line.
+        for icon in &self.icons {
+            let Some(cluster) = layout
+                .clusters()
+                .iter()
+                .find(|cluster| cluster.source().start == icon.byte())
+            else {
+                continue;
+            };
+            let slot = cluster.bounds();
+            let size = icon.size();
+            let y = slot.origin.y + (slot.size.height() - size.height()) / 2.0;
+            context.draw_image(
+                icon.image(),
+                Rect::new(
+                    Point::new(slot.origin.x + bounds.origin.x, y + bounds.origin.y),
+                    size,
+                ),
+            );
         }
         context.draw_text(layout, bounds.origin);
     }
@@ -1278,7 +1349,9 @@ mod rich_text_tests {
         Color, Constraints, InputEvent, Modifiers, Point, PointerButton, PointerButtons,
         PointerEvent, PointerId, Size,
     };
-    use drawen_render::{DisplayCommand, DisplayList, PaintContext, TextSpan, TextStyle};
+    use drawen_render::{
+        DisplayCommand, DisplayList, PaintContext, RasterImage, TextIcon, TextSpan, TextStyle,
+    };
     use drawen_ui::UiRuntime;
 
     use super::{Text, TextLink};
@@ -1461,5 +1534,104 @@ mod rich_text_tests {
         assert_eq!(label.links().len(), 1);
         assert_eq!(label.links()[0].url(), "https://world.example");
         assert_eq!(label.links()[0].range(), 6..11);
+    }
+
+    fn icon_image() -> std::sync::Arc<RasterImage> {
+        std::sync::Arc::new(RasterImage::new(2, 2, vec![255; 16]).expect("a valid 2x2 image"))
+    }
+
+    #[test]
+    fn icon_blits_an_image_into_the_reserved_slot() {
+        let icon = TextIcon::new(1, icon_image(), Size::new(20.0, 16.0).expect("valid size"));
+        let mut runtime = mount(
+            Text::styled("a\u{FFFC}b", TextStyle::new(16.0, Color::BLACK)).with_icons(vec![icon]),
+        );
+        let mut list = DisplayList::new();
+        runtime
+            .paint(&mut PaintContext::new(&mut list))
+            .expect("paint succeeds");
+        assert!(
+            list.commands()
+                .iter()
+                .any(|command| matches!(command, DisplayCommand::DrawImage { .. })),
+            "an inline icon paints a DrawImage command"
+        );
+        assert!(
+            list.commands()
+                .iter()
+                .any(|command| matches!(command, DisplayCommand::DrawText { .. })),
+            "the label still paints its text"
+        );
+    }
+
+    #[test]
+    fn icon_reserves_advance_in_the_label_size() {
+        let plain = mount(Text::styled("ab", TextStyle::new(16.0, Color::BLACK)));
+        let plain_width = plain
+            .widget_as::<Text>(plain.root())
+            .expect("label")
+            .text_layout()
+            .size()
+            .width();
+        let icon = TextIcon::new(1, icon_image(), Size::new(20.0, 16.0).expect("valid size"));
+        let with_icon = mount(
+            Text::styled("a\u{FFFC}b", TextStyle::new(16.0, Color::BLACK)).with_icons(vec![icon]),
+        );
+        let icon_width = with_icon
+            .widget_as::<Text>(with_icon.root())
+            .expect("label")
+            .text_layout()
+            .size()
+            .width();
+        assert!(
+            (icon_width - (plain_width + 20.0)).abs() < 0.01,
+            "the icon reserves its advance: {icon_width} vs {}",
+            plain_width + 20.0
+        );
+    }
+
+    #[test]
+    fn set_icons_reshapes_and_clearing_restores_plain() {
+        let mut runtime = mount(Text::styled(
+            "a\u{FFFC}b",
+            TextStyle::new(16.0, Color::BLACK),
+        ));
+        let before = runtime
+            .widget_as::<Text>(runtime.root())
+            .expect("label")
+            .text_layout()
+            .size()
+            .width();
+        runtime
+            .widget_mut_as::<Text>(runtime.root())
+            .expect("label")
+            .set_icons(vec![TextIcon::new(
+                1,
+                icon_image(),
+                Size::new(40.0, 16.0).expect("valid size"),
+            )]);
+        relayout(&mut runtime);
+        let after = runtime
+            .widget_as::<Text>(runtime.root())
+            .expect("label")
+            .text_layout()
+            .size()
+            .width();
+        assert!(after > before, "registering an icon widens the label");
+        runtime
+            .widget_mut_as::<Text>(runtime.root())
+            .expect("label")
+            .set_icons(Vec::new());
+        relayout(&mut runtime);
+        let cleared = runtime
+            .widget_as::<Text>(runtime.root())
+            .expect("label")
+            .text_layout()
+            .size()
+            .width();
+        assert!(
+            (cleared - before).abs() < 0.01,
+            "clearing icons restores the plain shaping"
+        );
     }
 }

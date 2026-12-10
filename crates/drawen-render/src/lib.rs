@@ -28,6 +28,6 @@ pub use gradient::{Gradient, GradientKind, GradientSampler, GradientStop};
 pub use image::{RasterImage, RasterImageError};
 pub use paint::{PaintContext, PaintTransition};
 pub use text::{
-    FontdueTextShaper, GlyphRun, LineHeight, LineMetrics, PositionedGlyph, TextAlign, TextLayout,
-    TextLayoutCacheStats, TextOverflow, TextShaper, TextSpan, TextStyle,
+    FontdueTextShaper, GlyphRun, LineHeight, LineMetrics, PositionedGlyph, TextAlign, TextIcon,
+    TextLayout, TextLayoutCacheStats, TextOverflow, TextShaper, TextSpan, TextStyle,
 };

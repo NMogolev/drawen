@@ -21,6 +21,7 @@ use crate::font::{
     DEFAULT_DPI, Font, FontDatabase, FontDescriptor, FontError, FontFace, FontSize,
     SystemFallbackStats, is_ignorable_for_coverage,
 };
+use crate::image::RasterImage;
 
 /// Entry cap for the layout cache. The byte budget below is the real memory
 /// bound; this cap only stops a flood of tiny labels from growing the index
@@ -374,6 +375,50 @@ impl TextSpan {
     #[must_use]
     pub const fn color(&self) -> Option<Color> {
         self.color
+    }
+}
+
+/// An inline image placed at a U+FFFC object-replacement placeholder.
+///
+/// Insert `\u{FFFC}` into the text at `byte` and register the icon: shaping
+/// reserves `size.width()` of advance for the placeholder and paints no glyph
+/// there, and the label blits the image into the reserved slot. The image is
+/// shared behind an `Arc`, so registering it never copies pixels.
+#[derive(Clone, Debug)]
+pub struct TextIcon {
+    byte: usize,
+    image: Arc<RasterImage>,
+    size: Size,
+}
+
+impl TextIcon {
+    /// Creates an icon for the U+FFFC placeholder at `byte`, rendered at `size`
+    /// logical pixels.
+    #[must_use]
+    pub fn new(byte: usize, image: impl Into<Arc<RasterImage>>, size: Size) -> Self {
+        Self {
+            byte,
+            image: image.into(),
+            size,
+        }
+    }
+
+    /// Returns the source byte of the placeholder this icon fills.
+    #[must_use]
+    pub const fn byte(&self) -> usize {
+        self.byte
+    }
+
+    /// Returns the shared image.
+    #[must_use]
+    pub fn image(&self) -> Arc<RasterImage> {
+        Arc::clone(&self.image)
+    }
+
+    /// Returns the logical size the icon occupies.
+    #[must_use]
+    pub const fn size(&self) -> Size {
+        self.size
     }
 }
 
@@ -891,6 +936,22 @@ pub trait TextShaper {
         self.layout(text, style, width)
     }
 
+    /// Shapes `text` with span overrides and inline icons.
+    ///
+    /// The default implementation ignores icons and shapes with spans only, so
+    /// shapers without inline-icon support keep working. Implementations that
+    /// honor icons must reserve each icon's advance for its U+FFFC placeholder.
+    fn layout_rich_with_icons(
+        &self,
+        text: &str,
+        style: &TextStyle,
+        width: Option<f32>,
+        spans: &[TextSpan],
+        _icons: &[TextIcon],
+    ) -> TextLayout {
+        self.layout_rich(text, style, width, spans)
+    }
+
     /// Returns cumulative text-layout cache counters for profiling.
     ///
     /// Shapers without an internal cache return zeroed counters.
@@ -1048,8 +1109,10 @@ fn hash_color<H: Hasher>(color: Color, state: &mut H) {
 }
 
 /// Content-hash identity for an uncached rich layout, so renderer bitmap caches
-/// stay stable across repaints of the same spanned text.
-fn rich_layout_hash(query: &TextLayoutQuery<'_>, spans: &[TextSpan]) -> u64 {
+/// stay stable across repaints of the same spanned text. Icon images are not
+/// hashed: they paint as separate images, and only their reserved advance affects
+/// the text bitmap.
+fn rich_layout_hash(query: &TextLayoutQuery<'_>, spans: &[TextSpan], icons: &[TextIcon]) -> u64 {
     let mut hasher = DefaultHasher::new();
     hash_layout_request(query, &mut hasher);
     spans.len().hash(&mut hasher);
@@ -1068,6 +1131,12 @@ fn rich_layout_hash(query: &TextLayoutQuery<'_>, spans: &[TextSpan]) -> u64 {
         } else {
             0u8.hash(&mut hasher);
         }
+    }
+    icons.len().hash(&mut hasher);
+    for icon in icons {
+        icon.byte.hash(&mut hasher);
+        hash_size_bits(icon.size.width(), &mut hasher);
+        hash_size_bits(icon.size.height(), &mut hasher);
     }
     hasher.finish()
 }
@@ -1380,7 +1449,26 @@ impl FontdueTextShaper {
         width: Option<f32>,
         spans: &[TextSpan],
     ) -> TextLayout {
-        if spans.is_empty() {
+        self.layout_rich_with_icons(text, style, width, spans, &[])
+    }
+
+    /// Shapes `text` with span overrides and inline icons.
+    ///
+    /// Each [`TextIcon`] reserves its width of advance for the U+FFFC
+    /// placeholder at its byte and paints no glyph there; the label blits the
+    /// image into the reserved slot. With no spans and no icons this is exactly
+    /// [`Self::layout`]. Otherwise the layout is shaped fresh and uncached, with
+    /// a content-hash identity. See [`TextSpan`] and [`TextIcon`].
+    #[must_use]
+    pub fn layout_rich_with_icons(
+        &self,
+        text: &str,
+        style: &TextStyle,
+        width: Option<f32>,
+        spans: &[TextSpan],
+        icons: &[TextIcon],
+    ) -> TextLayout {
+        if spans.is_empty() && icons.is_empty() {
             return self.layout(text, style, width);
         }
         let width = width.filter(|value| value.is_finite() && *value >= 1.0);
@@ -1392,8 +1480,8 @@ impl FontdueTextShaper {
             generation: self.layout_generation,
             letter_spacing: normalized_spacing_bits(style.letter_spacing),
         };
-        let mut shaped = self.shape(text, style, width, spans);
-        shaped.identity = rich_layout_hash(&query, spans);
+        let mut shaped = self.shape(text, style, width, spans, icons);
+        shaped.identity = rich_layout_hash(&query, spans, icons);
         shaped
     }
 }
@@ -1426,7 +1514,7 @@ impl FontdueTextShaper {
                 return layout.as_ref().clone().with_color(style.color());
             }
         }
-        let shaped = self.shape(text, style, width, &[]);
+        let shaped = self.shape(text, style, width, &[], &[]);
         if shaped
             .glyph_runs()
             .iter()
@@ -1472,19 +1560,28 @@ impl FontdueTextShaper {
         layout.as_ref().clone().with_color(style.color())
     }
 
-    /// Resolves span overlays into per-byte face indices and colors, appending
-    /// any span fonts to `faces` so shaping can reach them.
+    /// Resolves span and icon overlays, appending any span fonts to `faces` so
+    /// shaping can reach them.
     ///
     /// Later spans win over earlier ones for overlapping bytes. A span font is
     /// resolved once per distinct [`Font`] and its primary face becomes the
     /// preferred face for the span's bytes; coverage fallback still applies.
-    fn resolve_spans(
+    /// Icons are carried through so shaping can reserve their advance.
+    fn resolve_rich(
         &self,
         spans: &[TextSpan],
+        icons: &[TextIcon],
         text: &str,
         faces: &mut Vec<FontFace>,
     ) -> RichSpans {
         let mut rich = RichSpans::default();
+        if spans.is_empty() && icons.is_empty() {
+            return rich;
+        }
+        if !icons.is_empty() {
+            rich.icons = icons.to_vec();
+            rich.active = true;
+        }
         if spans.is_empty() {
             return rich;
         }
@@ -1555,6 +1652,7 @@ impl FontdueTextShaper {
         style: &TextStyle,
         width: Option<f32>,
         spans: &[TextSpan],
+        icons: &[TextIcon],
     ) -> TextLayout {
         struct ParagraphPlan<'a> {
             range: Range<usize>,
@@ -1576,7 +1674,7 @@ impl FontdueTextShaper {
             return TextLayout::empty(text, style.color);
         }
         let language = self.language.as_ref();
-        let rich = self.resolve_spans(spans, text, &mut faces);
+        let rich = self.resolve_rich(spans, icons, text, &mut faces);
         let rich_active = !rich.is_empty();
         let rich_ref = rich_active.then_some(&rich);
 
@@ -1972,6 +2070,17 @@ impl TextShaper for FontdueTextShaper {
         FontdueTextShaper::layout_rich(self, text, style, width, spans)
     }
 
+    fn layout_rich_with_icons(
+        &self,
+        text: &str,
+        style: &TextStyle,
+        width: Option<f32>,
+        spans: &[TextSpan],
+        icons: &[TextIcon],
+    ) -> TextLayout {
+        FontdueTextShaper::layout_rich_with_icons(self, text, style, width, spans, icons)
+    }
+
     fn cache_stats(&self) -> TextLayoutCacheStats {
         self.cache_stats()
     }
@@ -2114,15 +2223,17 @@ fn wrap_lines(
     lines
 }
 
-/// Resolved rich-text span overlays, indexed by source byte.
+/// Resolved rich-text overlays: per-byte span face/color plus inline icons.
 ///
 /// `face_index` gives the preferred face for each byte (0 = the base font) and
 /// `colors` an optional paint override. Both stay empty for plain text, so the
-/// plain shaping path never consults them.
+/// plain shaping path never consults them. `icons` reserves advance for U+FFFC
+/// placeholders.
 #[derive(Default)]
 struct RichSpans {
     face_index: Vec<usize>,
     colors: Vec<Option<Color>>,
+    icons: Vec<TextIcon>,
     active: bool,
 }
 
@@ -2138,6 +2249,10 @@ impl RichSpans {
     fn color_at(&self, byte: usize) -> Option<Color> {
         self.colors.get(byte).copied().flatten()
     }
+
+    fn icon_at(&self, byte: usize) -> Option<&TextIcon> {
+        self.icons.iter().find(|icon| icon.byte == byte)
+    }
 }
 
 struct FontRun {
@@ -2145,6 +2260,9 @@ struct FontRun {
     source: Range<usize>,
     text: String,
     replacement: bool,
+    /// Some when this run is a U+FFFC inline-icon placeholder: shaping advances
+    /// by this width and paints no glyph.
+    icon_width: Option<f32>,
 }
 
 fn font_runs(
@@ -2158,6 +2276,20 @@ fn font_runs(
     for grapheme in grapheme_ranges(&text[range.clone()]) {
         let source = range.start + grapheme.start..range.start + grapheme.end;
         let fragment = &text[source.clone()];
+        // An inline icon reserves its advance for the U+FFFC placeholder and
+        // paints no glyph; the label blits the image into the slot later.
+        if fragment == "\u{FFFC}"
+            && let Some(icon) = rich.and_then(|spans| spans.icon_at(base_offset + source.start))
+        {
+            runs.push(FontRun {
+                font_index: 0,
+                source,
+                text: String::new(),
+                replacement: false,
+                icon_width: Some(icon.size.width()),
+            });
+            continue;
+        }
         // A rich span prefers its own face for the grapheme; fall back to the
         // coverage scan when that face does not cover the cluster. Plain text
         // has no preference and scans exactly as before.
@@ -2183,6 +2315,7 @@ fn font_runs(
         if let Some(previous) = runs.last_mut()
             && !replacement
             && !previous.replacement
+            && previous.icon_width.is_none()
             && previous.font_index == font_index
             && previous.source.end == source.start
         {
@@ -2195,6 +2328,7 @@ fn font_runs(
             source,
             text,
             replacement,
+            icon_width: None,
         });
     }
     runs
@@ -2260,6 +2394,25 @@ fn shape_level_run(
         Box::new(runs.iter())
     };
     for run in ordered {
+        // An inline-icon placeholder advances by the icon's width and emits a
+        // zero-id glyph (skipped by the run builder, kept for cluster geometry).
+        if let Some(width) = run.icon_width {
+            result.push(ShapedGlyph {
+                font_index: 0,
+                glyph_id: 0,
+                x: cursor,
+                y: baseline,
+                source: run.source.clone(),
+                advance: width,
+                pen_start: cursor,
+                pen_y: baseline,
+                level,
+                rasterize_width: 0,
+                rasterize_height: 0,
+            });
+            cursor += width;
+            continue;
+        }
         let shaped = shape_font_run(
             &faces[run.font_index],
             &run.text,
@@ -2523,13 +2676,15 @@ fn size(width: f32, height: f32) -> Size {
 mod tests {
     use std::sync::Arc;
 
-    use drawen_core::Color;
+    use drawen_core::{Color, Size};
 
     use super::{
         FontdueTextShaper, GlyphRun, LineHeight, TEXT_LAYOUT_CACHE_BYTE_BUDGET,
-        TEXT_LAYOUT_CACHE_CAPACITY, TextAlign, TextLayout, TextOverflow, TextSpan, TextStyle,
+        TEXT_LAYOUT_CACHE_CAPACITY, TextAlign, TextIcon, TextLayout, TextOverflow, TextSpan,
+        TextStyle,
     };
     use crate::font::{Font, FontDescriptor, FontFace, FontStyle, FontWeight};
+    use crate::image::RasterImage;
 
     #[test]
     fn empty_layouts_share_one_static_allocation_set() {
@@ -2853,6 +3008,72 @@ mod tests {
         let rich = shaper.layout_rich("hello world", &style, None, &[]);
         assert_eq!(plain, rich);
         assert!(rich.run_colors().is_none());
+    }
+
+    fn icon_image() -> Arc<RasterImage> {
+        Arc::new(RasterImage::new(2, 2, vec![255; 16]).expect("a valid 2x2 image"))
+    }
+
+    #[test]
+    fn icon_reserves_advance_and_paints_no_glyph() {
+        let shaper = FontdueTextShaper::ubuntu_light();
+        let style = TextStyle::new(16.0, Color::BLACK);
+        let icon = TextIcon::new(1, icon_image(), Size::new(20.0, 16.0).expect("valid size"));
+        let layout = shaper.layout_rich_with_icons("a\u{FFFC}b", &style, None, &[], &[icon]);
+        // The placeholder reserves 20px of advance on top of the two letters.
+        let plain = shaper.layout("ab", &style, None);
+        assert!(
+            (layout.size().width() - (plain.size().width() + 20.0)).abs() < 0.01,
+            "icon advance is reserved: {} vs {}",
+            layout.size().width(),
+            plain.size().width() + 20.0
+        );
+        // No glyph is painted for the placeholder: only the two letters remain.
+        let glyphs: usize = layout
+            .glyph_runs()
+            .iter()
+            .map(|run| run.glyphs().len())
+            .sum();
+        assert_eq!(glyphs, 2);
+        // The placeholder still has a cluster carrying the reserved slot geometry.
+        let slot = layout
+            .clusters()
+            .iter()
+            .find(|cluster| cluster.source() == (1..4))
+            .expect("a placeholder cluster");
+        assert!((slot.bounds().size.width() - 20.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn icons_with_no_spans_keep_plain_glyphs_byte_identical() {
+        let shaper = FontdueTextShaper::ubuntu_light();
+        let style = TextStyle::new(16.0, Color::BLACK);
+        let plain = shaper.layout("hello", &style, None);
+        let rich = shaper.layout_rich_with_icons("hello", &style, None, &[], &[]);
+        assert_eq!(plain, rich);
+    }
+
+    #[test]
+    fn unregistered_fffc_still_shapes_a_glyph() {
+        let shaper = FontdueTextShaper::ubuntu_light();
+        let style = TextStyle::new(16.0, Color::BLACK);
+        // Without a registered icon the placeholder is ordinary text and shapes
+        // a real glyph, exactly as the plain path does.
+        let plain = shaper.layout("a\u{FFFC}b", &style, None);
+        let rich = shaper.layout_rich_with_icons("a\u{FFFC}b", &style, None, &[], &[]);
+        assert_eq!(plain, rich);
+        let glyphs: usize = rich.glyph_runs().iter().map(|run| run.glyphs().len()).sum();
+        assert_eq!(glyphs, 3);
+    }
+
+    #[test]
+    fn icon_advance_participates_in_wrapping() {
+        let shaper = FontdueTextShaper::ubuntu_light();
+        let style = TextStyle::new(16.0, Color::BLACK);
+        let icon = TextIcon::new(1, icon_image(), Size::new(200.0, 16.0).expect("valid size"));
+        // A 200px icon cannot share a 60px line with the letters, so it wraps.
+        let layout = shaper.layout_rich_with_icons("a\u{FFFC}b", &style, Some(60.0), &[], &[icon]);
+        assert!(layout.lines().len() >= 2, "the wide icon forces a wrap");
     }
 
     #[test]

@@ -1240,6 +1240,10 @@ Rules for rich text:
 - Links underline their range in the label's base color and make the label
   hit-testable even when not selectable; color the link text with a matching span.
   A click on a link emits `link_activated` instead of starting a selection.
+- Inline icons: insert `\u{FFFC}` into the text and register a `TextIcon`
+  (`Arc`-shared `RasterImage` plus logical size) with `with_icons`/`set_icons`.
+  Shaping reserves the icon's advance and paints no glyph there; the label blits
+  the image into the slot. An equal write is silent; clearing restores plain.
 
 ## 15. A number input
 

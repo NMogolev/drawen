@@ -6,6 +6,26 @@ in the headings because the version itself must stay valid semver; see
 
 ## Unreleased
 
+### Inline icons in rich text
+
+- Rich text gains inline icons. `TextIcon` pairs a U+FFFC object-replacement
+  placeholder byte with an `Arc`-shared `RasterImage` and a logical size;
+  `FontdueTextShaper::layout_rich_with_icons` (and the `TextShaper` trait method)
+  reserves the icon's advance for the placeholder and paints no glyph there, while
+  the label blits the image into the reserved slot through `draw_image`, so both
+  executors render icons with no executor changes. With no spans and no icons the
+  result is byte-for-byte the plain cached layout; an unregistered U+FFFC still
+  shapes an ordinary glyph. Icon advance participates in wrapping and measurement,
+  the placeholder keeps a cluster carrying the slot geometry, and the content-hash
+  identity hashes icon byte/size (not pixels) so renderer bitmap caches stay stable.
+  On the widget, `with_icons` / `set_icons` attach icons to `styled`/`wrapping`
+  labels (an equal write is silent, clearing restores plain shaping), and painting
+  centers each image vertically on its line. Adds the `TextIcon` type exported
+  through drawen-render and the drawen facade, render tests for reserved advance,
+  no-glyph painting, plain byte-identity, unregistered-placeholder fallback, and
+  wrapping, widget tests for image blitting, reserved width, and reshape-on-set,
+  and documents the API in FONTS.md, the AI guide, recipe 14, and AGENTS.md.
+
 ### Rich text spans and links on Text
 
 - `Text` gains rich-text spans and clickable links. `with_spans` / `set_spans`
