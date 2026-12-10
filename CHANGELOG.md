@@ -6,6 +6,27 @@ in the headings because the version itself must stay valid semver; see
 
 ## Unreleased
 
+### Locale-aware text shaping
+
+- The application locale now reaches the text shaper. `FontdueTextShaper`
+  gains `set_locale` / `with_locale` / `locale`: the tag becomes the HarfRust
+  buffer language (locale-specific OpenType substitution) and selects the Han
+  unification flavor — `zh` prefers Chinese faces, `ja` Japanese, `ko` Korean —
+  when ranking system fallback candidates for uncovered Han characters. Every
+  other script ignores the hint. Setting a different tag bumps the shaper's
+  layout generation so cached geometry shaped under the previous locale is
+  never served again; equal writes are silent, and `None`/empty/`und` restores
+  locale-free shaping. `FontDatabase` gains `fallback_face_with_locale` and
+  `resolve_for_text_with_locale`; the lazy coverage memo is keyed by the Han
+  preference so a character resolved for one locale never serves another,
+  while non-Han characters share one entry across locales. The `TextShaper`
+  trait gains a default no-op `set_locale`, and `UiEnvironment::set_locale`
+  forwards the tag to the installed shaper and bumps the shaper generation so
+  widgets reshape; replacement shapers inherit the current locale. The locale
+  is one string per shaper — no per-layout or per-glyph storage growth and no
+  layout-cache key growth (the generation bump invalidates instead). FONTS.md
+  documents locale-aware shaping and the AI guide gains a CJK locale recipe.
+
 ### Text typography and the measurement contract
 
 - `TextStyle` gains typography fields with builders and getters:

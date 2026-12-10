@@ -11,7 +11,8 @@ use std::{
 
 use drawen_core::{Color, Point, Rect, Size};
 use harfrust::{
-    BufferClusterLevel, Direction, FontRef, GlyphBuffer, ShapeOptions, ShaperData, UnicodeBuffer,
+    BufferClusterLevel, Direction, FontRef, GlyphBuffer, Language, ShapeOptions, ShaperData,
+    UnicodeBuffer,
 };
 use unicode_bidi::{Level, ParagraphBidiInfo};
 use unicode_segmentation::UnicodeSegmentation;
@@ -799,6 +800,13 @@ pub trait TextShaper {
     fn system_fallback_stats(&self) -> SystemFallbackStats {
         SystemFallbackStats::default()
     }
+
+    /// Sets the application locale tag used for locale-aware shaping.
+    ///
+    /// The default implementation ignores the tag: shapers without
+    /// locale-sensitive behavior stay locale-free. Implementations that honor
+    /// the tag must invalidate layouts shaped under a previous locale.
+    fn set_locale(&mut self, _locale: Option<&str>) {}
 }
 
 /// A deterministic shaper backed by `HarfRust` and a [`FontDatabase`].
@@ -813,6 +821,10 @@ pub struct FontdueTextShaper {
     dpi: f32,
     layout_generation: u64,
     layouts: Arc<Mutex<TextLayoutCache>>,
+    /// The application locale tag, when set; drives the `HarfRust` language and
+    /// the Han fallback flavor. One string per shaper, never per layout.
+    locale: Option<Box<str>>,
+    language: Option<Language>,
 }
 
 #[derive(Debug)]
@@ -997,7 +1009,7 @@ pub struct TextLayoutCacheStats {
 
 impl PartialEq for FontdueTextShaper {
     fn eq(&self, other: &Self) -> bool {
-        self.database == other.database && self.dpi == other.dpi
+        self.database == other.database && self.dpi == other.dpi && self.locale == other.locale
     }
 }
 
@@ -1010,6 +1022,8 @@ impl FontdueTextShaper {
             dpi: DEFAULT_DPI,
             layout_generation: 0,
             layouts: Arc::new(Mutex::new(TextLayoutCache::default())),
+            locale: None,
+            language: None,
         }
     }
 
@@ -1027,6 +1041,8 @@ impl FontdueTextShaper {
             dpi: DEFAULT_DPI,
             layout_generation: 0,
             layouts: Arc::new(Mutex::new(TextLayoutCache::default())),
+            locale: None,
+            language: None,
         }
     }
 
@@ -1047,6 +1063,8 @@ impl FontdueTextShaper {
             dpi: DEFAULT_DPI,
             layout_generation: 0,
             layouts: Arc::new(Mutex::new(TextLayoutCache::default())),
+            locale: None,
+            language: None,
         }
     }
 
@@ -1100,6 +1118,38 @@ impl FontdueTextShaper {
             "font DPI must be finite and positive"
         );
         self.dpi = dpi;
+    }
+
+    /// Returns the application locale tag, when one is set.
+    #[must_use]
+    pub fn locale(&self) -> Option<&str> {
+        self.locale.as_deref()
+    }
+
+    /// Sets the application locale tag (for example `"ja-JP"`).
+    ///
+    /// The tag drives the `HarfRust` shaping language (locale-specific glyph
+    /// substitution) and the Han fallback flavor (`zh`/`ja`/`ko`). Setting a
+    /// different tag bumps the layout generation so cached layouts shaped
+    /// under the previous locale are never served again; an equal write is
+    /// silent. `None` or an empty/invariant tag restores locale-free shaping.
+    pub fn set_locale(&mut self, locale: Option<&str>) {
+        let normalized = locale
+            .map(str::trim)
+            .filter(|tag| !tag.is_empty() && !tag.eq_ignore_ascii_case("und"));
+        if normalized == self.locale.as_deref() {
+            return;
+        }
+        self.locale = normalized.map(Into::into);
+        self.language = self.locale.as_deref().and_then(Language::new);
+        self.layout_generation = self.layout_generation.saturating_add(1);
+    }
+
+    /// Returns this shaper with an application locale tag.
+    #[must_use]
+    pub fn with_locale(mut self, locale: &str) -> Self {
+        self.set_locale(Some(locale));
+        self
     }
 
     /// Returns cumulative cache counters for profiling.
@@ -1250,10 +1300,13 @@ impl FontdueTextShaper {
             return TextLayout::empty(text, style.color);
         }
 
-        let faces = self.database.resolve_for_text(&style.font, text);
+        let faces =
+            self.database
+                .resolve_for_text_with_locale(&style.font, text, self.locale.as_deref());
         if faces.is_empty() {
             return TextLayout::empty(text, style.color);
         }
+        let language = self.language.as_ref();
 
         let max_width = width.filter(|value| value.is_finite() && *value >= 1.0);
         let default_metrics = faces[0].metrics(font_size);
@@ -1289,6 +1342,7 @@ impl FontdueTextShaper {
                     &faces,
                     font_size,
                     spacing,
+                    language,
                 )
             } else {
                 Vec::new()
@@ -1321,6 +1375,7 @@ impl FontdueTextShaper {
                 0.0,
                 0.0,
                 spacing,
+                language,
             );
             Some(advance)
         } else {
@@ -1388,6 +1443,7 @@ impl FontdueTextShaper {
                     font_size,
                     baseline,
                     spacing,
+                    language,
                 );
 
                 if style.overflow == TextOverflow::Clip
@@ -1434,6 +1490,7 @@ impl FontdueTextShaper {
                         x,
                         baseline,
                         spacing,
+                        language,
                     );
                     // The ellipsis is not part of the source text; its cluster
                     // collapses onto the cut point so carets and selection map
@@ -1620,6 +1677,10 @@ impl TextShaper for FontdueTextShaper {
     fn system_fallback_stats(&self) -> SystemFallbackStats {
         self.system_fallback_stats()
     }
+
+    fn set_locale(&mut self, locale: Option<&str>) {
+        FontdueTextShaper::set_locale(self, locale);
+    }
 }
 
 fn paragraphs(text: &str) -> Vec<Range<usize>> {
@@ -1662,6 +1723,7 @@ fn measure_graphemes(
     faces: &[FontFace],
     font_size: f32,
     spacing: f32,
+    language: Option<&Language>,
 ) -> Vec<f32> {
     let mut widths = vec![0.0; graphemes.len()];
     if text.is_empty() {
@@ -1670,7 +1732,9 @@ fn measure_graphemes(
     let (_, runs) = bidi.visual_runs(0..text.len());
     for run in runs {
         let level = bidi.levels.get(run.start).copied().unwrap_or(Level::ltr());
-        let (glyphs, _) = shape_level_run(text, run, level, faces, font_size, 0.0, 0.0, spacing);
+        let (glyphs, _) = shape_level_run(
+            text, run, level, faces, font_size, 0.0, 0.0, spacing, language,
+        );
         for glyph in glyphs {
             let Some(index) = grapheme_index(graphemes, glyph.source.start) else {
                 continue;
@@ -1825,6 +1889,7 @@ fn shape_level_run(
     x: f32,
     baseline: f32,
     spacing: f32,
+    language: Option<&Language>,
 ) -> (Vec<ShapedGlyph>, f32) {
     let rtl = level.is_rtl();
     let level = level.number();
@@ -1847,6 +1912,7 @@ fn shape_level_run(
             run.font_index,
             baseline,
             spacing,
+            language,
         );
         let advance = shaped.1;
         // HarfRust returns glyphs in visual order for both directions, so a
@@ -1896,6 +1962,7 @@ fn shape_font_run(
     font_index: usize,
     baseline: f32,
     spacing: f32,
+    language: Option<&Language>,
 ) -> (Vec<RawShapedGlyph>, f32) {
     let Ok(font_ref) = FontRef::from_index(face.data(), face.index()) else {
         return (Vec::new(), 0.0);
@@ -1911,6 +1978,9 @@ fn shape_font_run(
     });
     buffer.guess_segment_properties();
     buffer.set_cluster_level(BufferClusterLevel::MonotoneCharacters);
+    if let Some(language) = language {
+        buffer.set_language(language.clone());
+    }
     let scale = (font_size * SHAPING_FRACTION_BITS).round().max(1.0);
     #[allow(clippy::cast_possible_truncation)]
     let scale = scale as i32;
@@ -2007,6 +2077,7 @@ fn shape_line(
     font_size: f32,
     baseline: f32,
     spacing: f32,
+    language: Option<&Language>,
 ) -> Vec<ShapedGlyph> {
     let (_, runs) = bidi.visual_runs(span.clone());
     let mut result = Vec::new();
@@ -2022,6 +2093,7 @@ fn shape_line(
             x,
             baseline,
             spacing,
+            language,
         );
         x += width.max(0.0);
         result.extend(glyphs.into_iter().map(|glyph| ShapedGlyph {
@@ -2764,5 +2836,52 @@ mod tests {
         let again = shaper.layout("cache key", &base.with_align(TextAlign::Center), Some(80.0));
         assert_eq!(center.identity(), again.identity());
         assert_eq!(shaper.cache_stats().hits, 1);
+    }
+
+    #[test]
+    fn locale_changes_invalidate_cached_layouts_and_equal_writes_are_silent() {
+        let mut shaper = FontdueTextShaper::new(FontFace::ubuntu_light());
+        let style = TextStyle::new(16.0, Color::BLACK);
+        assert_eq!(shaper.locale(), None);
+        let before = shaper.layout("locale", &style, None);
+
+        shaper.set_locale(Some("ja-JP"));
+        assert_eq!(shaper.locale(), Some("ja-JP"));
+        let japanese = shaper.layout("locale", &style, None);
+        assert_ne!(
+            before.identity(),
+            japanese.identity(),
+            "a locale change must not serve the previous geometry"
+        );
+
+        // Equal writes keep the cached layout and add no generation churn.
+        let hits = shaper.cache_stats().hits;
+        shaper.set_locale(Some("ja-JP"));
+        let again = shaper.layout("locale", &style, None);
+        assert_eq!(japanese.identity(), again.identity());
+        assert_eq!(shaper.cache_stats().hits, hits + 1);
+
+        // The invariant tag and empty strings restore locale-free shaping.
+        shaper.set_locale(Some("und"));
+        assert_eq!(shaper.locale(), None);
+        shaper.set_locale(Some("  "));
+        assert_eq!(shaper.locale(), None);
+        shaper.set_locale(None);
+        assert_eq!(shaper.locale(), None);
+    }
+
+    #[test]
+    fn with_locale_builder_and_default_shaping_stay_consistent() {
+        let style = TextStyle::new(16.0, Color::BLACK);
+        let plain = FontdueTextShaper::ubuntu_light();
+        let localized = FontdueTextShaper::ubuntu_light().with_locale("ja-JP");
+        assert_eq!(localized.locale(), Some("ja-JP"));
+        // Latin text without locale-sensitive features shapes identically;
+        // the locale only opts into language-specific substitution.
+        assert_eq!(
+            plain.layout("Drawen", &style, None),
+            localized.layout("Drawen", &style, None)
+        );
+        assert_ne!(plain, localized);
     }
 }

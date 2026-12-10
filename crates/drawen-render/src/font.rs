@@ -1334,7 +1334,11 @@ struct SystemFallbackCache {
     loaded: HashMap<fontdb::ID, FontFace>,
     loaded_order: VecDeque<fontdb::ID>,
     loaded_bytes: usize,
-    coverage: HashMap<char, Option<fontdb::ID>>,
+    /// Coverage answers are keyed by the Han preference too, so a character
+    /// resolved for a Japanese locale never serves a Chinese request. Non-Han
+    /// characters normalize to `HanPreference::Default` and share one entry
+    /// across locales.
+    coverage: HashMap<(char, HanPreference), Option<fontdb::ID>>,
 }
 
 impl SystemFontSet {
@@ -1375,8 +1379,15 @@ impl SystemFontSet {
         character: char,
         weight: FontWeight,
         style: FontStyle,
+        han: HanPreference,
     ) -> Option<FontFace> {
-        let cached = self.lock_cache().coverage.get(&character).copied();
+        let group = script_group(character);
+        let han = if group == ScriptGroup::Han {
+            han
+        } else {
+            HanPreference::Default
+        };
+        let cached = self.lock_cache().coverage.get(&(character, han)).copied();
         match cached {
             Some(Some(id)) => {
                 if let Some(face) = self.loaded_face(id) {
@@ -1388,12 +1399,11 @@ impl SystemFontSet {
             None => {}
         }
 
-        let group = script_group(character);
         let mut order: Vec<usize> = (0..self.faces.len()).collect();
         order.sort_by_key(|&index| {
             let face = &self.faces[index];
             (
-                family_script_score(&face.family_key, group),
+                family_script_score_for(&face.family_key, group, han),
                 style_distance(face.style, style),
                 weight_distance(face.weight, weight),
                 index,
@@ -1444,7 +1454,7 @@ impl SystemFontSet {
         let mut cache = self.lock_cache();
         cache
             .coverage
-            .insert(character, found.as_ref().map(|(id, _)| *id));
+            .insert((character, han), found.as_ref().map(|(id, _)| *id));
         drop(cache);
         found.map(|(_, face)| face)
     }
@@ -1597,12 +1607,29 @@ impl FontDatabase {
         weight: FontWeight,
         style: FontStyle,
     ) -> Option<FontFace> {
+        self.fallback_face_with_locale(character, weight, style, None)
+    }
+
+    /// Resolves a system fallback face with a locale hint.
+    ///
+    /// The locale's primary language subtag selects the preferred flavor of
+    /// Han unification: `zh` prefers Chinese faces, `ja` Japanese, `ko` Korean.
+    /// Every other script ignores the hint, and coverage answers are memoized
+    /// per preference so switching locales never serves a stale flavor.
+    #[must_use]
+    pub fn fallback_face_with_locale(
+        &self,
+        character: char,
+        weight: FontWeight,
+        style: FontStyle,
+        locale: Option<&str>,
+    ) -> Option<FontFace> {
         self.system
             .as_ref()?
             .discovered
             .get_or_init(SystemFontSet::discover)
             .as_ref()?
-            .face_for_char(character, weight, style)
+            .face_for_char(character, weight, style, HanPreference::from_locale(locale))
     }
 
     /// Returns a snapshot of the system fallback caches.
@@ -1768,6 +1795,21 @@ impl FontDatabase {
     /// face covers are left to the shaper's replacement policy.
     #[must_use]
     pub fn resolve_for_text(&self, font: &Font, text: &str) -> Vec<FontFace> {
+        self.resolve_for_text_with_locale(font, text, None)
+    }
+
+    /// Resolves faces for `text` with a locale hint for Han unification.
+    ///
+    /// Identical to [`Self::resolve_for_text`] except that uncovered Han
+    /// characters prefer the locale's flavor (Chinese for `zh`, Japanese for
+    /// `ja`, Korean for `ko`) when ranking system fallback faces.
+    #[must_use]
+    pub fn resolve_for_text_with_locale(
+        &self,
+        font: &Font,
+        text: &str,
+        locale: Option<&str>,
+    ) -> Vec<FontFace> {
         let mut faces = self.resolve(font);
         if self.system.is_none() {
             return faces;
@@ -1784,7 +1826,9 @@ impl FontDatabase {
             missing.push(character);
         }
         for character in missing {
-            if let Some(face) = self.fallback_face(character, font.weight(), font.style()) {
+            if let Some(face) =
+                self.fallback_face_with_locale(character, font.weight(), font.style(), locale)
+            {
                 push_unique(&mut faces, face);
             }
         }
@@ -1907,6 +1951,81 @@ fn family_script_score(family: &str, group: ScriptGroup) -> u8 {
     2
 }
 
+/// The locale's preferred flavor of Han unification.
+///
+/// Han characters share one Unicode block across Chinese, Japanese, and
+/// Korean, but the expected glyph shapes differ. The locale's primary language
+/// subtag picks the preferred fallback flavor; every other script ignores it.
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+enum HanPreference {
+    /// No locale hint: rank Han families by the generic keyword list.
+    #[default]
+    Default,
+    Chinese,
+    Japanese,
+    Korean,
+}
+
+impl HanPreference {
+    fn from_locale(locale: Option<&str>) -> Self {
+        let Some(tag) = locale else {
+            return Self::Default;
+        };
+        let language = tag
+            .split(['-', '_'])
+            .next()
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        match language.as_str() {
+            "zh" => Self::Chinese,
+            "ja" => Self::Japanese,
+            "ko" => Self::Korean,
+            _ => Self::Default,
+        }
+    }
+
+    const fn preferred_keywords(self) -> Option<&'static [&'static str]> {
+        match self {
+            Self::Default => None,
+            Self::Chinese => Some(CHINESE_FAMILY_KEYWORDS),
+            Self::Japanese => Some(JAPANESE_FAMILY_KEYWORDS),
+            Self::Korean => Some(KOREAN_FAMILY_KEYWORDS),
+        }
+    }
+}
+
+/// Ranks a family for a script group, honoring the Han locale preference.
+///
+/// With a preference, the locale's own Han families rank first, other Han
+/// families second, generic UI families third, and everything else last, so a
+/// Japanese locale picks `Yu Gothic` over `Microsoft YaHei` for the same character.
+fn family_script_score_for(family: &str, group: ScriptGroup, han: HanPreference) -> u8 {
+    if group == ScriptGroup::Han
+        && let Some(preferred) = han.preferred_keywords()
+    {
+        if is_symbol_family(family) {
+            return 4;
+        }
+        if preferred.iter().any(|keyword| family.contains(keyword)) {
+            return 0;
+        }
+        if HAN_FAMILY_KEYWORDS
+            .iter()
+            .any(|keyword| family.contains(keyword))
+        {
+            return 1;
+        }
+        if DEFAULT_FAMILY_KEYWORDS
+            .iter()
+            .any(|keyword| family.contains(keyword))
+        {
+            return 2;
+        }
+        return 3;
+    }
+    family_script_score(family, group)
+}
+
 fn is_symbol_family(family: &str) -> bool {
     [
         "emoji",
@@ -1936,6 +2055,31 @@ const DEFAULT_FAMILY_KEYWORDS: &[&str] = &[
     "verdana",
     "calibri",
     "system-ui",
+];
+const CHINESE_FAMILY_KEYWORDS: &[&str] = &[
+    "yahei",
+    "jhenghei",
+    "simsun",
+    "simhei",
+    "nsimsun",
+    "song",
+    "ming",
+    "kai",
+    "fangsong",
+    "wenquanyi",
+    "pingfang",
+    "noto sans sc",
+    "noto sans tc",
+    "noto sans hk",
+    "noto serif sc",
+    "noto serif tc",
+    "source han sans sc",
+    "source han sans tc",
+    "source han serif sc",
+    "source han serif tc",
+    "cjk sc",
+    "cjk tc",
+    "cjk hk",
 ];
 const HAN_FAMILY_KEYWORDS: &[&str] = &[
     "yahei",
@@ -2092,9 +2236,10 @@ mod tests {
 
     use super::{
         Font, FontDatabase, FontDescriptor, FontFace, FontFamily, FontSize, FontStyle, FontWeight,
-        GLYPH_RASTER_CACHE_BYTE_BUDGET, SYSTEM_FACE_CACHE_CAPACITY, ScriptGroup,
+        GLYPH_RASTER_CACHE_BYTE_BUDGET, HanPreference, SYSTEM_FACE_CACHE_CAPACITY, ScriptGroup,
         SubpixelGlyphBitmap, SystemFallbackCache, SystemFallbackStats, SystemFontSet,
-        family_script_score, is_ignorable_for_coverage, quantize_subpixel, script_group,
+        family_script_score, family_script_score_for, is_ignorable_for_coverage, quantize_subpixel,
+        script_group,
     };
 
     fn database() -> FontDatabase {
@@ -2373,6 +2518,72 @@ mod tests {
         assert!(
             family_script_score("wingdings", ScriptGroup::Default)
                 > family_script_score("segoe ui", ScriptGroup::Default)
+        );
+    }
+
+    #[test]
+    fn han_preference_follows_the_locale_language_subtag() {
+        assert_eq!(HanPreference::from_locale(None), HanPreference::Default);
+        assert_eq!(
+            HanPreference::from_locale(Some("und")),
+            HanPreference::Default
+        );
+        assert_eq!(
+            HanPreference::from_locale(Some("en-US")),
+            HanPreference::Default
+        );
+        assert_eq!(
+            HanPreference::from_locale(Some("zh-Hans-CN")),
+            HanPreference::Chinese
+        );
+        assert_eq!(
+            HanPreference::from_locale(Some("zh_TW")),
+            HanPreference::Chinese
+        );
+        assert_eq!(
+            HanPreference::from_locale(Some("ja-JP")),
+            HanPreference::Japanese
+        );
+        assert_eq!(
+            HanPreference::from_locale(Some("ko")),
+            HanPreference::Korean
+        );
+        assert_eq!(
+            HanPreference::from_locale(Some("JA")),
+            HanPreference::Japanese
+        );
+    }
+
+    #[test]
+    fn han_locale_preference_ranks_its_own_flavor_first() {
+        // A Japanese locale prefers Yu Gothic over Microsoft YaHei for the
+        // same Han character; a Chinese locale reverses the order.
+        assert!(
+            family_script_score_for("yu gothic", ScriptGroup::Han, HanPreference::Japanese)
+                < family_script_score_for(
+                    "microsoft yahei",
+                    ScriptGroup::Han,
+                    HanPreference::Japanese
+                )
+        );
+        assert!(
+            family_script_score_for("microsoft yahei", ScriptGroup::Han, HanPreference::Chinese)
+                < family_script_score_for("yu gothic", ScriptGroup::Han, HanPreference::Chinese)
+        );
+        // Other Han flavors still outrank generic UI families.
+        assert!(
+            family_script_score_for("microsoft yahei", ScriptGroup::Han, HanPreference::Japanese)
+                < family_script_score_for("segoe ui", ScriptGroup::Han, HanPreference::Japanese)
+        );
+        // Non-Han scripts ignore the preference entirely.
+        assert_eq!(
+            family_script_score_for("arial", ScriptGroup::Default, HanPreference::Japanese),
+            family_script_score("arial", ScriptGroup::Default)
+        );
+        // Without a preference the generic Han ranking is unchanged.
+        assert_eq!(
+            family_script_score_for("microsoft yahei", ScriptGroup::Han, HanPreference::Default),
+            family_script_score("microsoft yahei", ScriptGroup::Han)
         );
     }
 

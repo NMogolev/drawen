@@ -571,6 +571,22 @@ the wrap width; an explicit line height changes the height. `Justify`
 stretches whitespace on full lines only. Ellipsis keeps the full text for
 copying; clusters cover the visible prefix. See [FONTS.md](FONTS.md).
 
+### "Shape CJK text for the right locale."
+
+Han characters look different in Chinese, Japanese, and Korean. Set the
+application locale and enable system fallback so the shaper picks the right
+flavor and applies language-specific substitution:
+
+```rust
+runtime.environment_mut().use_system_fallback_fonts();
+runtime.environment_mut().set_locale("ja-JP");
+```
+
+`set_locale` forwards the tag to the text shaper and bumps its generation, so
+labels reshape instead of serving geometry cached under the previous locale; an
+equal write is silent. `zh`/`ja`/`ko` select the Han fallback flavor; other
+scripts ignore the tag. See [FONTS.md](FONTS.md#locale-aware-shaping).
+
 ### "Add a numeric input with up/down steppers."
 
 `NumberInput` edits a number, not free text. Give it a range and a step, then

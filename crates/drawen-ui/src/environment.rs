@@ -314,14 +314,20 @@ impl UiEnvironment {
     }
 
     /// Supplies the text shaper used by widgets that shape text at runtime.
-    pub fn set_text_shaper(&mut self, text_shaper: impl TextShaper + 'static) {
+    ///
+    /// The environment's locale is applied to the new shaper so locale-aware
+    /// shaping survives shaper replacement.
+    pub fn set_text_shaper(&mut self, mut text_shaper: impl TextShaper + 'static) {
+        text_shaper.set_locale(Some(&self.locale));
         self.text_shaper = Box::new(text_shaper);
         self.text_shaper_generation = self.text_shaper_generation.saturating_add(1);
     }
 
     /// Restores Drawen's bundled default text shaper.
     pub fn clear_text_shaper(&mut self) {
-        self.text_shaper = Box::new(FontdueTextShaper::ubuntu_light());
+        let mut shaper = FontdueTextShaper::ubuntu_light();
+        shaper.set_locale(Some(&self.locale));
+        self.text_shaper = Box::new(shaper);
         self.text_shaper_generation = self.text_shaper_generation.saturating_add(1);
     }
 
@@ -343,8 +349,19 @@ impl UiEnvironment {
     }
 
     /// Updates the locale requested by the application.
+    ///
+    /// The tag reaches the installed text shaper: locale-aware shaping
+    /// (language-specific substitution, Han fallback flavor) follows it, and
+    /// a changed tag bumps the shaper generation so widgets reshape text
+    /// cached under the previous locale. An equal write is silent.
     pub fn set_locale(&mut self, locale: impl Into<String>) {
-        self.locale = locale.into();
+        let locale = locale.into();
+        if locale == self.locale {
+            return;
+        }
+        self.locale = locale;
+        self.text_shaper.set_locale(Some(&self.locale));
+        self.text_shaper_generation = self.text_shaper_generation.saturating_add(1);
     }
 
     /// Returns whether hover, press, and focus transitions are animated.
@@ -475,5 +492,48 @@ mod tests {
 
         environment.clear_default_font();
         assert_eq!(environment.default_font().family(), None);
+    }
+
+    #[test]
+    fn locale_change_bumps_the_shaper_generation_and_equal_writes_are_silent() {
+        let mut environment = UiEnvironment::new(LightTheme);
+        let before = environment.text_shaper_generation();
+        environment.set_locale("ja-JP");
+        assert_eq!(environment.locale(), "ja-JP");
+        assert!(environment.text_shaper_generation() > before);
+
+        let settled = environment.text_shaper_generation();
+        environment.set_locale("ja-JP");
+        assert_eq!(environment.text_shaper_generation(), settled);
+    }
+
+    #[test]
+    fn a_replacement_shaper_inherits_the_environment_locale() {
+        use std::{cell::RefCell, rc::Rc};
+
+        use drawen_render::{FontdueTextShaper, TextLayout, TextShaper, TextStyle};
+
+        struct LocaleSpy {
+            seen: Rc<RefCell<Option<String>>>,
+            inner: FontdueTextShaper,
+        }
+        impl TextShaper for LocaleSpy {
+            fn layout(&self, text: &str, style: &TextStyle, width: Option<f32>) -> TextLayout {
+                self.inner.layout(text, style, width)
+            }
+            fn set_locale(&mut self, locale: Option<&str>) {
+                *self.seen.borrow_mut() = locale.map(str::to_owned);
+                self.inner.set_locale(locale);
+            }
+        }
+
+        let mut environment = UiEnvironment::new(LightTheme);
+        environment.set_locale("ko-KR");
+        let seen = Rc::new(RefCell::new(None));
+        environment.set_text_shaper(LocaleSpy {
+            seen: Rc::clone(&seen),
+            inner: FontdueTextShaper::ubuntu_light(),
+        });
+        assert_eq!(seen.borrow().as_deref(), Some("ko-KR"));
     }
 }

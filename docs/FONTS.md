@@ -124,8 +124,9 @@ Arabic, Hebrew, Indic scripts, Thai, emoji, or the generic Latin stack — and t
 by style and weight distance. A Japanese character therefore reaches
 `Microsoft YaHei`, `PingFang SC`, or `Noto Sans CJK` without parsing unrelated
 Latin faces. The database caches at most 24 lazily parsed faces and one
-coverage answer per character. Registered faces and the default face are never
-changed. `FontdueTextShaper::system_fallback_stats()` reports how many faces
+coverage answer per character (per Han locale flavor for Han characters).
+Registered faces and the default face are never changed.
+`FontdueTextShaper::system_fallback_stats()` reports how many faces
 were indexed, how many are loaded, and how many font bytes they retain, so the
 fallback cost stays visible in diagnostics.
 
@@ -156,7 +157,9 @@ let shaper = FontdueTextShaper::from_database(database);
 
 `FontDatabase::fallback_face(character, weight, style)` exposes the same lazy
 lookup directly, and `resolve_for_text(font, text)` returns the request's faces
-plus fallback faces for the characters that actually occur in `text`.
+plus fallback faces for the characters that actually occur in `text`. The
+`fallback_face_with_locale` and `resolve_for_text_with_locale` variants accept a
+locale hint that selects the Han flavor (see below).
 
 An existing environment can opt in without rebuilding its shaper:
 
@@ -169,6 +172,33 @@ environment.use_system_fallback_fonts();
 
 The default environment remains bundled-only so headless tests and snapshots do
 not depend on which fonts happen to be installed.
+
+### Locale-aware shaping
+
+Han characters share one Unicode block across Chinese, Japanese, and Korean,
+but the expected glyph shapes differ. The application locale picks the flavor:
+
+```rust
+use drawen::{LightTheme, UiEnvironment};
+
+let mut environment = UiEnvironment::new(LightTheme);
+environment.use_system_fallback_fonts();
+environment.set_locale("ja-JP"); // Yu Gothic before Microsoft YaHei for Han
+```
+
+`UiEnvironment::set_locale` forwards the tag to the installed text shaper and
+bumps the shaper generation, so widgets reshape text cached under the previous
+locale; an equal write is silent. A replacement shaper inherits the current
+locale. On `FontdueTextShaper` directly, `set_locale` / `with_locale` / `locale`
+do the same: the tag becomes the HarfRust buffer language (locale-specific
+OpenType substitution) and the Han fallback preference (`zh` Chinese, `ja`
+Japanese, `ko` Korean; every other script ignores it). Setting a different tag
+bumps the layout generation so stale geometry is never served; `None`, an empty
+string, or `und` restores locale-free shaping. The locale is one string per
+shaper — it adds no per-layout or per-glyph storage, and the layout cache key is
+unchanged (the generation bump invalidates it instead). Custom shapers receive
+the tag through `TextShaper::set_locale`, whose default implementation ignores
+it.
 
 ## Shaping
 
