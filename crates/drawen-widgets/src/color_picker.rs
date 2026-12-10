@@ -10,7 +10,7 @@ use drawen_render::{PaintContext, RasterImage, TextLayout, TextStyle};
 use drawen_ui::{
     Accessibility, AccessibilityAction, AccessibilityActions, AccessibilityRole,
     AccessibilityState, DssStyle, EventContext, EventPhase, EventStatus, LayoutContext,
-    LayoutResult, Property, Signal, StyleTarget, UiEnvironment, Widget,
+    LayoutResult, Property, PropertyRegistration, Signal, StyleTarget, UiEnvironment, Widget,
 };
 
 use crate::color_swatch::{format_hex, normalize_color, paint_checkerboard, paint_color_swatch};
@@ -351,6 +351,10 @@ impl Default for ColorPicker {
 }
 
 impl Widget for ColorPicker {
+    fn register_properties(&self, properties: &PropertyRegistration<'_>) {
+        properties.layout(&self.color);
+    }
+
     #[allow(clippy::cast_precision_loss)]
     fn layout(
         &mut self,

@@ -865,16 +865,24 @@ Rules that keep bindings thin:
   user-only `Signal<T>`, builders are `with_*`, and `&mut` setters
   (`set_text`, `set_selected`, …) are conveniences over the same property —
   they normalize like a binding copy and emit the property's `changed()`,
-  never the user-only widget signal. A direct `set` on an unwatched property
-  is silent: watch or bind it, or invalidate explicitly. `widget_mut` already
+  never the user-only widget signal. A mounted widget's properties are watched
+  automatically (see the next rule), so a direct `set` on them invalidates by
+  itself; a direct `set` on application state nobody watches or binds is
+  silent — watch or bind it, or invalidate explicitly. `widget_mut` already
   invalidates layout for setters called through it. See the AI guide's
   "State, intent, and builders" section.
-- Drawen does not auto-track dependencies: reading `prop.get()` in `paint` or
-  `layout` subscribes nothing. Use `runtime.watch(&property)` for state a widget
-  reads at paint time without a widget property to bind. Use `bind_layout` /
-  `watch_layout` when the value participates in layout; layout damage implies
-  paint damage, so `watch_layout` is also correct for a value that affects both
-  geometry and appearance, and the next paint re-runs layout automatically.
+- Mounted widget properties watch themselves: when a widget enters the tree
+  (`append_child`, gem placement, overlay mount), the runtime calls
+  `Widget::register_properties` and standard widgets declare every bindable
+  property there — paint-only or layout. `enabled.set(false)` on an appended
+  button repaints without a `watch` or `bind`. Drawen still does not auto-track
+  dependencies: reading `prop.get()` in `paint` or `layout` subscribes nothing,
+  and application state no widget declares stays explicit. Use
+  `runtime.watch(&property)` for shared state a custom widget reads without
+  declaring it. Use `bind_layout` / `watch_layout` when the value participates
+  in layout; layout damage implies paint damage, so `watch_layout` is also
+  correct for a value that affects both geometry and appearance, and the next
+  paint re-runs layout automatically.
 - Deduplication is exact `PartialEq`. A float property never dedups `NaN` and
   treats `0.0`/`-0.0` as equal; keep its domain sanitized with
   `Property::normalized` (as `Slider::value` does) rather than relying on

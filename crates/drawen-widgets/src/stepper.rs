@@ -14,8 +14,8 @@ use drawen_core::{
 use drawen_render::{PaintContext, TextLayout, TextStyle};
 use drawen_ui::{
     Accessibility, AccessibilityActions, AccessibilityRole, AccessibilityState, ChildLayout,
-    DssStyle, EventContext, EventPhase, EventStatus, LayoutContext, LayoutResult, Property, Signal,
-    StyleTarget, UiEnvironment, Widget,
+    DssStyle, EventContext, EventPhase, EventStatus, LayoutContext, LayoutResult, Property,
+    PropertyRegistration, Signal, StyleTarget, UiEnvironment, Widget,
 };
 
 const CIRCLE: f32 = 24.0;
@@ -218,6 +218,10 @@ impl Stepper {
 }
 
 impl Widget for Stepper {
+    fn register_properties(&self, properties: &PropertyRegistration<'_>) {
+        properties.paint(&self.current);
+    }
+
     fn style_target(&self) -> StyleTarget {
         StyleTarget::new("stepper")
     }
@@ -742,6 +746,10 @@ impl Default for Wizard {
 }
 
 impl Widget for Wizard {
+    fn register_properties(&self, properties: &PropertyRegistration<'_>) {
+        properties.layout(&self.current);
+    }
+
     fn style_target(&self) -> StyleTarget {
         StyleTarget::new("wizard")
     }

@@ -5,7 +5,7 @@ use drawen_render::PaintContext;
 
 use crate::{
     Accessibility, AccessibilityAction, DssStyle, EventContext, EventStatus, LayoutContext,
-    LayoutResult, StyleTarget, UiEnvironment, Widget,
+    LayoutResult, PropertyRegistration, StyleTarget, UiEnvironment, Widget,
 };
 
 /// A transparent widget wrapper that adds DSS ids and classes.
@@ -159,6 +159,10 @@ where
 
     fn clips_children(&self) -> bool {
         self.inner.clips_children()
+    }
+
+    fn register_properties(&self, properties: &PropertyRegistration<'_>) {
+        self.inner.register_properties(properties);
     }
 }
 

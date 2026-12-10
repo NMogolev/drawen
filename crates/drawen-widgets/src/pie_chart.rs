@@ -10,7 +10,8 @@ use drawen_core::{
 use drawen_render::{PaintContext, RasterImage, TextLayout, TextStyle};
 use drawen_ui::{
     Accessibility, AccessibilityRole, AccessibilityState, DssStyle, EventContext, EventPhase,
-    EventStatus, LayoutContext, LayoutResult, Property, Signal, StyleTarget, UiEnvironment, Widget,
+    EventStatus, LayoutContext, LayoutResult, Property, PropertyRegistration, Signal, StyleTarget,
+    UiEnvironment, Widget,
 };
 
 use crate::color_swatch::normalize_color;
@@ -416,6 +417,10 @@ impl PieChart {
 }
 
 impl Widget for PieChart {
+    fn register_properties(&self, properties: &PropertyRegistration<'_>) {
+        properties.layout(&self.selected);
+    }
+
     fn style_target(&self) -> StyleTarget {
         StyleTarget::new("pie-chart")
     }

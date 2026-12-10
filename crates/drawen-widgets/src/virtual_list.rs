@@ -20,7 +20,7 @@ use drawen_render::{PaintContext, TextLayout, TextStyle};
 use drawen_ui::{
     Accessibility, AccessibilityAction, AccessibilityActions, AccessibilityRole,
     AccessibilityState, DssStyle, EventContext, EventPhase, EventStatus, LayoutContext,
-    LayoutResult, Property, Signal, StyleTarget, UiEnvironment, Widget,
+    LayoutResult, Property, PropertyRegistration, Signal, StyleTarget, UiEnvironment, Widget,
 };
 
 use crate::text_editor::TextEditor;
@@ -860,6 +860,10 @@ impl<D: VirtualDataSource> VirtualList<D> {
 }
 
 impl<D: VirtualDataSource> Widget for VirtualList<D> {
+    fn register_properties(&self, properties: &PropertyRegistration<'_>) {
+        properties.layout(&self.offset);
+    }
+
     fn style_target(&self) -> StyleTarget {
         StyleTarget::new("virtual-list")
     }
@@ -2065,6 +2069,11 @@ impl<D: VirtualTableSource> VirtualTable<D> {
 }
 
 impl<D: VirtualTableSource> Widget for VirtualTable<D> {
+    fn register_properties(&self, properties: &PropertyRegistration<'_>) {
+        properties.layout(&self.offset);
+        properties.layout(&self.h_offset);
+    }
+
     fn style_target(&self) -> StyleTarget {
         StyleTarget::new("virtual-table")
     }

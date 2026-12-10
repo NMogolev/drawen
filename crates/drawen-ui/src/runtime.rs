@@ -21,9 +21,9 @@ use drawen_signals::{Binding, Property, PropertyDamage};
 use crate::{
     AccessibilityAction, AccessibilityActions, AccessibilityRole, AccessibilityState,
     DismissPolicy, DssStyle, EventContext, EventPhase, EventStatus, Gem, KeyboardCommand,
-    LayoutResult, OverlayOptions, OverlaySide, PlacedGem, PseudoClass, SemanticTree,
-    SemanticsBuilder, StratagemError, StyleTarget, UiEnvironment, Widget, WindowCommand, event,
-    overlay, stratagem::MAX_EXPANSION_DEPTH,
+    LayoutResult, OverlayOptions, OverlaySide, PlacedGem, PropertyRegistration, PseudoClass,
+    SemanticTree, SemanticsBuilder, StratagemError, StyleTarget, UiEnvironment, Widget,
+    WindowCommand, event, overlay, stratagem::MAX_EXPANSION_DEPTH,
 };
 use event::{EventEffects, FocusRequest};
 
@@ -3429,6 +3429,10 @@ impl UiRuntime {
     }
 
     fn insert_node(&mut self, widget: Box<dyn Widget>, parent: Option<WidgetId>) -> WidgetId {
+        // One registration per node entry: append_child, gem expansion, and
+        // overlay mounts all funnel through here. Watching is idempotent, so
+        // a later watch/bind on the same property only upgrades the damage.
+        widget.register_properties(&PropertyRegistration::new(&self.property_damage));
         let paints_floating = widget.paints_floating();
         let child_index = parent
             .and_then(|parent| self.node(parent))
@@ -3645,8 +3649,8 @@ mod tests {
 
     use crate::{
         ChildLayout, DismissPolicy, EventContext, EventPhase, EventStatus, LayoutContext,
-        LayoutResult, LightTheme, Property, Row, Signal, StyleTarget, Theme, UiEnvironment,
-        UiRuntime, UiRuntimeError, Widget, event,
+        LayoutResult, LightTheme, Property, PropertyRegistration, Row, Signal, StyleTarget, Theme,
+        UiEnvironment, UiRuntime, UiRuntimeError, Widget, event,
     };
 
     type EventRecord = (&'static str, EventPhase, Point);
@@ -3785,6 +3789,33 @@ mod tests {
             LayoutResult::new(
                 constraints.constrain(Size::new(width, 10.0).expect("test size is valid")),
             )
+        }
+    }
+
+    struct RegisteredProperties {
+        tone: Property<u32>,
+        width: Property<u32>,
+        painted: Rc<Cell<u32>>,
+        layouts: Rc<Cell<usize>>,
+    }
+
+    impl Widget for RegisteredProperties {
+        fn layout(&mut self, _: &mut LayoutContext<'_>, constraints: Constraints) -> LayoutResult {
+            self.layouts.set(self.layouts.get() + 1);
+            let width = f32::from(u16::try_from(self.width.get()).expect("test width fits"));
+            LayoutResult::new(
+                constraints.constrain(Size::new(width, 10.0).expect("test size is valid")),
+            )
+        }
+
+        fn paint(&self, context: &mut PaintContext<'_>, _: &UiEnvironment, _: Rect) {
+            self.painted.set(self.tone.get());
+            context.fill_rect(Rect::ZERO, Color::BLACK);
+        }
+
+        fn register_properties(&self, properties: &PropertyRegistration<'_>) {
+            properties.paint(&self.tone);
+            properties.layout(&self.width);
         }
     }
 
@@ -5661,6 +5692,147 @@ mod tests {
         value.set(2);
 
         assert!(!runtime.take_redraw_request());
+    }
+
+    type RegisteredViewParts = (
+        UiRuntime,
+        Property<u32>,
+        Property<u32>,
+        Rc<Cell<u32>>,
+        Rc<Cell<usize>>,
+        WidgetId,
+    );
+
+    fn registered_view() -> RegisteredViewParts {
+        let tone = Property::new(1_u32);
+        let width = Property::new(10_u32);
+        let painted = Rc::new(Cell::new(0));
+        let layouts = Rc::new(Cell::new(0));
+        let mut runtime = UiRuntime::new(Row::new());
+        let id = runtime
+            .append_child(
+                runtime.root(),
+                RegisteredProperties {
+                    tone: tone.clone(),
+                    width: width.clone(),
+                    painted: Rc::clone(&painted),
+                    layouts: Rc::clone(&layouts),
+                },
+            )
+            .expect("root exists");
+        (runtime, tone, width, painted, layouts, id)
+    }
+
+    #[test]
+    fn registered_paint_property_wakes_redraw_without_explicit_watch() {
+        let (mut runtime, tone, _width, painted, layouts, _id) = registered_view();
+        runtime
+            .layout(Constraints::UNBOUNDED)
+            .expect("layout succeeds");
+        runtime
+            .paint(&mut PaintContext::new(&mut DisplayList::new()))
+            .expect("initial paint succeeds");
+        assert_eq!(painted.get(), 1);
+        assert!(runtime.take_redraw_request());
+        let layout_passes = layouts.get();
+
+        tone.set(2);
+
+        assert!(runtime.take_redraw_request());
+        runtime
+            .paint(&mut PaintContext::new(&mut DisplayList::new()))
+            .expect("invalidated paint succeeds");
+        assert_eq!(painted.get(), 2);
+        assert_eq!(
+            layouts.get(),
+            layout_passes,
+            "paint-only damage must not re-run layout"
+        );
+        let _ = runtime.take_redraw_request();
+
+        // Equal writes stay silent through the registered watch.
+        assert!(!tone.set(2));
+        assert!(!runtime.take_redraw_request());
+    }
+
+    #[test]
+    fn registered_layout_property_relays_out_through_paint() {
+        let (mut runtime, _tone, width, _painted, _layouts, id) = registered_view();
+        runtime
+            .layout(Constraints::UNBOUNDED)
+            .expect("layout succeeds");
+        assert!(
+            (runtime.bounds(id).expect("view is laid out").size.width() - 10.0).abs()
+                < f32::EPSILON
+        );
+        assert!(runtime.take_redraw_request());
+
+        width.set(48);
+
+        assert!(runtime.take_redraw_request());
+        runtime
+            .paint(&mut PaintContext::new(&mut DisplayList::new()))
+            .expect("layout-damaged paint succeeds");
+        assert!(
+            (runtime.bounds(id).expect("view is laid out").size.width() - 48.0).abs()
+                < f32::EPSILON
+        );
+    }
+
+    #[test]
+    fn styled_wrapper_forwards_property_registration() {
+        let tone = Property::new(1_u32);
+        let painted = Rc::new(Cell::new(0));
+        let mut runtime = UiRuntime::new(Row::new());
+        runtime
+            .append_child(
+                runtime.root(),
+                crate::Styled::new(RegisteredProperties {
+                    tone: tone.clone(),
+                    width: Property::new(10_u32),
+                    painted: Rc::clone(&painted),
+                    layouts: Rc::new(Cell::new(0)),
+                }),
+            )
+            .expect("root exists");
+        runtime
+            .layout(Constraints::UNBOUNDED)
+            .expect("layout succeeds");
+        runtime
+            .paint(&mut PaintContext::new(&mut DisplayList::new()))
+            .expect("initial paint succeeds");
+        assert!(runtime.take_redraw_request());
+
+        tone.set(2);
+
+        assert!(runtime.take_redraw_request());
+        runtime
+            .paint(&mut PaintContext::new(&mut DisplayList::new()))
+            .expect("invalidated paint succeeds");
+        assert_eq!(painted.get(), 2);
+    }
+
+    #[test]
+    fn registration_combines_with_a_later_bind() {
+        let (mut runtime, tone, _width, painted, _layouts, _id) = registered_view();
+        let source = Property::new(7_u32);
+        let _binding = runtime.bind(&tone, &source);
+        runtime
+            .layout(Constraints::UNBOUNDED)
+            .expect("layout succeeds");
+        runtime
+            .paint(&mut PaintContext::new(&mut DisplayList::new()))
+            .expect("initial paint succeeds");
+        assert_eq!(painted.get(), 7);
+        assert!(runtime.take_redraw_request());
+
+        source.set(9);
+
+        assert!(runtime.take_redraw_request());
+        runtime
+            .paint(&mut PaintContext::new(&mut DisplayList::new()))
+            .expect("bound paint succeeds");
+        assert_eq!(painted.get(), 9);
     }
 
     #[test]

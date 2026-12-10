@@ -7,7 +7,7 @@ use drawen_render::{PaintContext, TextLayout, TextStyle};
 use drawen_ui::{
     Accessibility, AccessibilityAction, AccessibilityActions, AccessibilityRole,
     AccessibilityState, DssStyle, EventContext, EventPhase, EventStatus, LayoutContext,
-    LayoutResult, Property, Signal, StyleTarget, UiEnvironment, Widget,
+    LayoutResult, Property, PropertyRegistration, Signal, StyleTarget, UiEnvironment, Widget,
 };
 
 use crate::date_picker::{
@@ -286,6 +286,11 @@ impl Default for DateRangePicker {
 }
 
 impl Widget for DateRangePicker {
+    fn register_properties(&self, properties: &PropertyRegistration<'_>) {
+        properties.paint(&self.range);
+        properties.layout(&self.month);
+    }
+
     fn layout(
         &mut self,
         context: &mut LayoutContext<'_>,

@@ -2,7 +2,7 @@ use drawen_core::{Constraints, InputEvent, Point, PointerButton, PointerId, Rect
 use drawen_render::PaintContext;
 use drawen_ui::{
     ChildLayout, DssStyle, EventContext, EventPhase, EventStatus, LayoutContext, LayoutResult,
-    Property, Signal, StyleTarget, UiEnvironment, Widget,
+    Property, PropertyRegistration, Signal, StyleTarget, UiEnvironment, Widget,
 };
 
 /// Direction in which a [`Splitter`] divides its two children.
@@ -70,6 +70,10 @@ impl Splitter {
 }
 
 impl Widget for Splitter {
+    fn register_properties(&self, properties: &PropertyRegistration<'_>) {
+        properties.layout(&self.ratio);
+    }
+
     fn layout(
         &mut self,
         context: &mut LayoutContext<'_>,

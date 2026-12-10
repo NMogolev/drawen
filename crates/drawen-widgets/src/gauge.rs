@@ -5,8 +5,8 @@ use std::cell::RefCell;
 use drawen_core::{Color, Constraints, Point, Rect, Size};
 use drawen_render::{PaintContext, TextLayout, TextStyle};
 use drawen_ui::{
-    Accessibility, AccessibilityRole, DssStyle, LayoutContext, LayoutResult, Property, StyleTarget,
-    UiEnvironment, Widget,
+    Accessibility, AccessibilityRole, DssStyle, LayoutContext, LayoutResult, Property,
+    PropertyRegistration, StyleTarget, UiEnvironment, Widget,
 };
 
 use crate::arc::{ArcCache, ArcKey, ArcSpec, quantize01, raster_side};
@@ -239,6 +239,10 @@ impl Gauge {
 }
 
 impl Widget for Gauge {
+    fn register_properties(&self, properties: &PropertyRegistration<'_>) {
+        properties.layout(&self.value);
+    }
+
     fn style_target(&self) -> StyleTarget {
         StyleTarget::new("gauge")
     }

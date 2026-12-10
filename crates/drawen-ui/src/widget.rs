@@ -1,12 +1,45 @@
-use std::time::Duration;
+use std::{rc::Rc, time::Duration};
 
 use drawen_core::{Constraints, InputEvent, Rect};
 use drawen_render::PaintContext;
 
 use crate::{
     Accessibility, AccessibilityAction, AccessibilityRole, DssStyle, EventContext, EventStatus,
-    LayoutContext, LayoutResult, StyleTarget, UiEnvironment,
+    LayoutContext, LayoutResult, Property, PropertyDamage, StyleTarget, UiEnvironment,
 };
+
+/// Declares a widget's bindable properties for automatic watching.
+///
+/// The runtime hands this to [`Widget::register_properties`] once, when the
+/// widget enters the tree. Registering a property installs the same damage
+/// watch [`crate::UiRuntime::watch`] installs, so every changed write to a
+/// registered property invalidates by itself — application code can `set` a
+/// widget property without an explicit `watch` or `bind`, and equal writes
+/// stay silent. Registration is idempotent and combines with later `watch`
+/// and `bind` calls on the same property.
+pub struct PropertyRegistration<'a> {
+    damage: &'a Rc<PropertyDamage>,
+}
+
+impl<'a> PropertyRegistration<'a> {
+    pub(crate) const fn new(damage: &'a Rc<PropertyDamage>) -> Self {
+        Self { damage }
+    }
+
+    /// Declares a paint-only property: the widget reads it during paint or
+    /// event handling, and a changed value never alters geometry.
+    pub fn paint<T: Clone + PartialEq + 'static>(&self, property: &Property<T>) {
+        property.watch(self.damage, false);
+    }
+
+    /// Declares a property the widget reads or reconciles during layout: a
+    /// changed value invalidates layout and paint. Use this whenever the
+    /// value affects size, position, or which children are laid out, or when
+    /// the widget reconciles the property in its `layout` method.
+    pub fn layout<T: Clone + PartialEq + 'static>(&self, property: &Property<T>) {
+        property.watch(self.damage, true);
+    }
+}
 
 /// A retained UI element whose placement and relationships are owned by the runtime.
 ///
@@ -219,6 +252,21 @@ pub trait Widget {
     fn clips_children(&self) -> bool {
         false
     }
+
+    /// Declares this widget's bindable properties for automatic watching.
+    ///
+    /// The runtime calls this once when the widget enters the tree — through
+    /// `append_child`, gem placement, or an overlay mount. Register every
+    /// property a public accessor exposes: [`PropertyRegistration::paint`]
+    /// when a changed value only alters appearance, and
+    /// [`PropertyRegistration::layout`] when the widget reads or reconciles
+    /// the value during [`Widget::layout`]. Registered properties invalidate
+    /// by themselves on every changed write, so a direct `set` on a mounted
+    /// widget's property wakes redraws without an explicit `watch` or `bind`;
+    /// equal writes stay silent. Application state no widget declares stays
+    /// explicit: watch it with [`crate::UiRuntime::watch`] or bind it into a
+    /// widget property. The default registers nothing.
+    fn register_properties(&self, _properties: &PropertyRegistration<'_>) {}
 }
 
 impl<W> Widget for Box<W>
@@ -314,5 +362,9 @@ where
 
     fn clips_children(&self) -> bool {
         (**self).clips_children()
+    }
+
+    fn register_properties(&self, properties: &PropertyRegistration<'_>) {
+        (**self).register_properties(properties);
     }
 }

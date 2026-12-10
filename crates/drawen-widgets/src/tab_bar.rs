@@ -3,7 +3,8 @@ use drawen_render::{PaintContext, TextStyle};
 use drawen_ui::{
     Accessibility, AccessibilityAction, AccessibilityActions, AccessibilityRole,
     AccessibilityState, ChildLayout, DssStyle, EventContext, EventPhase, EventStatus,
-    LayoutContext, LayoutResult, Property, Signal, StyleTarget, UiEnvironment, Widget,
+    LayoutContext, LayoutResult, Property, PropertyRegistration, Signal, StyleTarget,
+    UiEnvironment, Widget,
 };
 
 const DEFAULT_TAB_HEIGHT: f32 = 30.0;
@@ -130,6 +131,10 @@ impl TabBar {
 }
 
 impl Widget for TabBar {
+    fn register_properties(&self, properties: &PropertyRegistration<'_>) {
+        properties.layout(&self.selected);
+    }
+
     fn layout(
         &mut self,
         context: &mut LayoutContext<'_>,

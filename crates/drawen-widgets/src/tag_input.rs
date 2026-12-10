@@ -11,7 +11,7 @@ use drawen_render::{PaintContext, TextLayout, TextStyle};
 use drawen_ui::{
     Accessibility, AccessibilityAction, AccessibilityActions, AccessibilityRole,
     AccessibilityState, DssStyle, EventContext, EventPhase, EventStatus, LayoutContext,
-    LayoutResult, Property, Signal, StyleTarget, UiEnvironment, Widget,
+    LayoutResult, Property, PropertyRegistration, Signal, StyleTarget, UiEnvironment, Widget,
 };
 
 use crate::text_editor::{TextEditor, normalize};
@@ -296,6 +296,10 @@ impl Default for TagInput {
 }
 
 impl Widget for TagInput {
+    fn register_properties(&self, properties: &PropertyRegistration<'_>) {
+        properties.layout(&self.tags);
+    }
+
     #[allow(clippy::cast_precision_loss)]
     fn layout(
         &mut self,

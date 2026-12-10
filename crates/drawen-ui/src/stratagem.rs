@@ -730,9 +730,11 @@ mod tests {
 
     use drawen_core::{Constraints, Size, WidgetId};
 
+    use drawen_render::{DisplayList, PaintContext};
+
     use crate::{
-        Column, LayoutContext, LayoutResult, Property, Row, Signal, Slots, Stratagem,
-        StratagemError, UiRuntime, UiRuntimeError, Widget,
+        Column, LayoutContext, LayoutResult, Property, PropertyRegistration, Row, Signal, Slots,
+        Stratagem, StratagemError, UiRuntime, UiRuntimeError, Widget,
     };
 
     struct Leaf;
@@ -740,6 +742,20 @@ mod tests {
     impl Widget for Leaf {
         fn layout(&mut self, _: &mut LayoutContext<'_>, constraints: Constraints) -> LayoutResult {
             LayoutResult::new(constraints.constrain(Size::ZERO))
+        }
+    }
+
+    struct Registered {
+        value: Property<u32>,
+    }
+
+    impl Widget for Registered {
+        fn layout(&mut self, _: &mut LayoutContext<'_>, constraints: Constraints) -> LayoutResult {
+            LayoutResult::new(constraints.constrain(Size::ZERO))
+        }
+
+        fn register_properties(&self, properties: &PropertyRegistration<'_>) {
+            properties.paint(&self.value);
         }
     }
 
@@ -1176,6 +1192,37 @@ mod tests {
             .expect("placement succeeds");
         let root_children = runtime.children(runtime.root()).expect("root is live");
         assert_eq!(root_children.len(), 2);
+    }
+
+    #[test]
+    fn placement_registers_widget_properties() {
+        let value = Property::new(1_u32);
+        let stratagem = Stratagem::new("registered", Slots::new(), {
+            let value = value.clone();
+            move |context| {
+                context.append(Registered {
+                    value: value.clone(),
+                })
+            }
+        });
+        let mut runtime = runtime();
+        runtime
+            .place(runtime.root(), stratagem.gem())
+            .expect("placement succeeds");
+        runtime
+            .layout(Constraints::UNBOUNDED)
+            .expect("layout succeeds");
+        runtime
+            .paint(&mut PaintContext::new(&mut DisplayList::new()))
+            .expect("initial paint succeeds");
+        assert!(runtime.take_redraw_request());
+
+        // Expansion appends through the ordinary path, so the placed widget's
+        // registered property invalidates without an explicit watch or bind.
+        value.set(2);
+        assert!(runtime.take_redraw_request());
+        assert!(!value.set(2));
+        assert!(!runtime.take_redraw_request());
     }
 
     #[test]

@@ -85,11 +85,11 @@ pub use drawen_ui::{
     EventPhase, EventStatus, Font, FontDatabase, FontDescriptor, FontFamily, FontMetrics, FontSize,
     FontStyle, FontWeight, FrameDiagnostics, Gem, GemContext, KeyChord, KeyboardCommand,
     LayoutContext, LayoutResult, LightTheme, MAX_EXPANSION_DEPTH, OverlayAlign, OverlayOptions,
-    OverlayPlacement, OverlaySide, PlacedGem, Property, PropertyDamage, PseudoClass, ResizeEdge,
-    ResolvedOverlay, Row, RuntimeStats, Selector, SemanticNode, SemanticTree, Signal, SlotInfo,
-    SlotKey, SlotRef, Slots, Stratagem, StratagemError, StyleRule, StyleSheet, StyleTarget, Styled,
-    Subscription, SurfaceStyle, SystemAppearance, SystemTheme, Theme, UiEnvironment, UiRuntime,
-    UiRuntimeError, Widget, WindowCommand, place_overlay,
+    OverlayPlacement, OverlaySide, PlacedGem, Property, PropertyDamage, PropertyRegistration,
+    PseudoClass, ResizeEdge, ResolvedOverlay, Row, RuntimeStats, Selector, SemanticNode,
+    SemanticTree, Signal, SlotInfo, SlotKey, SlotRef, Slots, Stratagem, StratagemError, StyleRule,
+    StyleSheet, StyleTarget, Styled, Subscription, SurfaceStyle, SystemAppearance, SystemTheme,
+    Theme, UiEnvironment, UiRuntime, UiRuntimeError, Widget, WindowCommand, place_overlay,
 };
 #[cfg(feature = "audio")]
 pub use drawen_widgets::AudioPaleoSession;

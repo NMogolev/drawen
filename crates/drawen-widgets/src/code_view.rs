@@ -12,7 +12,8 @@ use drawen_core::{
 use drawen_render::{FontFamily, PaintContext, TextLayout, TextStyle};
 use drawen_ui::{
     Accessibility, AccessibilityRole, AccessibilityState, DssStyle, EventContext, EventPhase,
-    EventStatus, LayoutContext, LayoutResult, Property, Signal, StyleTarget, UiEnvironment, Widget,
+    EventStatus, LayoutContext, LayoutResult, Property, PropertyRegistration, Signal, StyleTarget,
+    UiEnvironment, Widget,
 };
 
 const DEFAULT_WIDTH: f32 = 560.0;
@@ -580,6 +581,12 @@ impl CodeView {
 }
 
 impl Widget for CodeView {
+    fn register_properties(&self, properties: &PropertyRegistration<'_>) {
+        properties.layout(&self.language);
+        properties.layout(&self.selection);
+        properties.layout(&self.offset);
+    }
+
     fn style_target(&self) -> StyleTarget {
         StyleTarget::new("code-view")
     }

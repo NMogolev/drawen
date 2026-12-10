@@ -5,7 +5,8 @@ use drawen_render::{PaintContext, TextLayout, TextStyle};
 use drawen_ui::{
     Accessibility, AccessibilityAction, AccessibilityActions, AccessibilityRole,
     AccessibilityState, Border, ChildLayout, DssStyle, EventContext, EventPhase, EventStatus,
-    LayoutContext, LayoutResult, Property, PseudoClass, Signal, StyleTarget, UiEnvironment, Widget,
+    LayoutContext, LayoutResult, Property, PropertyRegistration, PseudoClass, Signal, StyleTarget,
+    UiEnvironment, Widget,
 };
 
 const MIN_HEADER_HEIGHT: f32 = 30.0;
@@ -124,6 +125,10 @@ impl Expander {
 }
 
 impl Widget for Expander {
+    fn register_properties(&self, properties: &PropertyRegistration<'_>) {
+        properties.layout(&self.expanded);
+    }
+
     fn layout(
         &mut self,
         context: &mut LayoutContext<'_>,

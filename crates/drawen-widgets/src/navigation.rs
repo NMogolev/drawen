@@ -11,8 +11,8 @@ use drawen_core::{
 use drawen_render::{PaintContext, TextLayout, TextStyle};
 use drawen_ui::{
     Accessibility, AccessibilityActions, AccessibilityRole, AccessibilityState, ChildLayout,
-    DssStyle, EventContext, EventPhase, EventStatus, LayoutContext, LayoutResult, Property, Signal,
-    StyleTarget, UiEnvironment, Widget,
+    DssStyle, EventContext, EventPhase, EventStatus, LayoutContext, LayoutResult, Property,
+    PropertyRegistration, Signal, StyleTarget, UiEnvironment, Widget,
 };
 
 const DEFAULT_SIDEBAR_WIDTH: f32 = 220.0;
@@ -399,6 +399,10 @@ impl Default for Sidebar {
 }
 
 impl Widget for Sidebar {
+    fn register_properties(&self, properties: &PropertyRegistration<'_>) {
+        properties.paint(&self.selection.selected);
+    }
+
     fn style_target(&self) -> StyleTarget {
         StyleTarget::new("sidebar")
     }
@@ -704,6 +708,10 @@ impl Default for NavigationRail {
 }
 
 impl Widget for NavigationRail {
+    fn register_properties(&self, properties: &PropertyRegistration<'_>) {
+        properties.paint(&self.selection.selected);
+    }
+
     fn style_target(&self) -> StyleTarget {
         StyleTarget::new("navigation-rail")
     }
@@ -947,6 +955,10 @@ impl Default for NavigationSplitView {
 }
 
 impl Widget for NavigationSplitView {
+    fn register_properties(&self, properties: &PropertyRegistration<'_>) {
+        properties.layout(&self.sidebar_width);
+    }
+
     fn style_target(&self) -> StyleTarget {
         StyleTarget::new("navigation-split-view")
     }

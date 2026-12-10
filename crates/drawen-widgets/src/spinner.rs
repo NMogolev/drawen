@@ -3,8 +3,8 @@ use std::f32::consts::TAU;
 use drawen_core::{Affine, Color, Constraints, Point, Rect, Size};
 use drawen_render::PaintContext;
 use drawen_ui::{
-    Accessibility, AccessibilityRole, DssStyle, LayoutContext, LayoutResult, Property, StyleTarget,
-    UiEnvironment, Widget,
+    Accessibility, AccessibilityRole, DssStyle, LayoutContext, LayoutResult, Property,
+    PropertyRegistration, StyleTarget, UiEnvironment, Widget,
 };
 
 const DEFAULT_DIAMETER: f32 = 24.0;
@@ -167,6 +167,10 @@ impl Default for Spinner {
 }
 
 impl Widget for Spinner {
+    fn register_properties(&self, properties: &PropertyRegistration<'_>) {
+        properties.paint(&self.progress);
+    }
+
     fn layout(&mut self, _: &mut LayoutContext<'_>, constraints: Constraints) -> LayoutResult {
         LayoutResult::new(constraints.constrain(size(self.diameter, self.diameter)))
     }

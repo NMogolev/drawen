@@ -10,7 +10,7 @@ use drawen_render::{PaintContext, TextLayout, TextStyle};
 use drawen_ui::{
     Accessibility, AccessibilityAction, AccessibilityActions, AccessibilityRole,
     AccessibilityState, DssStyle, EventContext, EventPhase, EventStatus, LayoutContext,
-    LayoutResult, Property, Signal, StyleTarget, UiEnvironment, Widget,
+    LayoutResult, Property, PropertyRegistration, Signal, StyleTarget, UiEnvironment, Widget,
 };
 
 use crate::number_input::{Stepper, paint_arrow};
@@ -337,6 +337,10 @@ impl Default for TimePicker {
 }
 
 impl Widget for TimePicker {
+    fn register_properties(&self, properties: &PropertyRegistration<'_>) {
+        properties.layout(&self.time);
+    }
+
     fn layout(
         &mut self,
         context: &mut LayoutContext<'_>,

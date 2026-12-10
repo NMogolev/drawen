@@ -12,7 +12,7 @@ use drawen_render::{PaintContext, TextLayout, TextStyle};
 use drawen_ui::{
     Accessibility, AccessibilityAction, AccessibilityActions, AccessibilityRole,
     AccessibilityState, DssStyle, EventContext, EventPhase, EventStatus, LayoutContext,
-    LayoutResult, Property, Signal, StyleTarget, UiEnvironment, Widget,
+    LayoutResult, Property, PropertyRegistration, Signal, StyleTarget, UiEnvironment, Widget,
 };
 
 const BUTTON_PADDING: f32 = 6.0;
@@ -276,6 +276,10 @@ impl Default for Pagination {
 }
 
 impl Widget for Pagination {
+    fn register_properties(&self, properties: &PropertyRegistration<'_>) {
+        properties.layout(&self.current);
+    }
+
     fn style_target(&self) -> StyleTarget {
         StyleTarget::new("pagination")
     }

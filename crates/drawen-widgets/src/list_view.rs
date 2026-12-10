@@ -1,8 +1,8 @@
 use drawen_core::{Constraints, InputEvent, Point, Size, WheelDelta};
 use drawen_ui::{
     Accessibility, AccessibilityAction, AccessibilityActions, AccessibilityRole, ChildLayout,
-    EventContext, EventPhase, EventStatus, LayoutContext, LayoutResult, Property, StyleTarget,
-    Widget,
+    EventContext, EventPhase, EventStatus, LayoutContext, LayoutResult, Property,
+    PropertyRegistration, StyleTarget, Widget,
 };
 
 /// A clipped, vertically scrolling list that lays out only the visible rows.
@@ -87,6 +87,10 @@ fn normalize_offset(offset: f32) -> f32 {
 }
 
 impl Widget for ListView {
+    fn register_properties(&self, properties: &PropertyRegistration<'_>) {
+        properties.layout(&self.offset);
+    }
+
     fn style_target(&self) -> StyleTarget {
         StyleTarget::new("list-view")
     }

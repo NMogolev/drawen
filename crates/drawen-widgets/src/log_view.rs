@@ -12,7 +12,8 @@ use drawen_core::{
 use drawen_render::{PaintContext, TextLayout, TextStyle};
 use drawen_ui::{
     Accessibility, AccessibilityRole, AccessibilityState, DssStyle, EventContext, EventPhase,
-    EventStatus, LayoutContext, LayoutResult, Property, Signal, StyleTarget, UiEnvironment, Widget,
+    EventStatus, LayoutContext, LayoutResult, Property, PropertyRegistration, Signal, StyleTarget,
+    UiEnvironment, Widget,
 };
 
 const DEFAULT_WIDTH: f32 = 420.0;
@@ -619,6 +620,14 @@ impl Default for LogView {
 }
 
 impl Widget for LogView {
+    fn register_properties(&self, properties: &PropertyRegistration<'_>) {
+        properties.layout(&self.min_level);
+        properties.layout(&self.query);
+        properties.layout(&self.follow);
+        properties.layout(&self.selection);
+        properties.layout(&self.offset);
+    }
+
     fn style_target(&self) -> StyleTarget {
         StyleTarget::new("log-view")
     }

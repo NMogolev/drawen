@@ -6,6 +6,29 @@ in the headings because the version itself must stay valid semver; see
 
 ## Unreleased
 
+### Self-watching widget properties
+
+- New `Widget::register_properties` hook: when a widget enters the tree —
+  `append_child`, gem placement, or an overlay mount — the runtime calls it
+  with a `PropertyRegistration`, and the widget declares each bindable
+  property as `paint` (appearance-only) or `layout` (read or reconciled during
+  layout). Registered properties install the same damage watch as
+  `UiRuntime::watch`, so a direct `set` on a mounted widget's property
+  invalidates by itself; no explicit `watch` or `bind` is needed, equal writes
+  stay silent, and registration is idempotent with later `watch`/`bind` calls.
+  `Styled` and `Box<W>` forward the hook to the inner widget. Application
+  state no widget declares stays explicit: watch it, bind it, or invalidate.
+- Every standard widget with public properties now declares them: paint-only
+  for appearance values such as `Button::enabled`, `Checkbox::checked`, and
+  `Slider::value`; layout for values read or reconciled during layout such as
+  `Text` content, editable text, offsets, `Expander::expanded`, and the chart
+  selections pruned in relayout. A `RadioButton` registers its shared group's
+  selection, so one write wakes every button in the group through a single
+  watcher.
+- The AI guide's "State, intent, and builders" contract, recipe 13, and the
+  agent non-negotiables declare the new semantics: mounted widget properties
+  watch themselves; unwatched application state is silent by design.
+
 ### Stratagems: reusable widget recipes
 
 - Added the stratagem mechanism in `drawen-ui`, re-exported by the facade:

@@ -9,7 +9,8 @@ use drawen_core::{
 use drawen_render::{Font, FontdueTextShaper, PaintContext, TextLayout, TextShaper, TextStyle};
 use drawen_ui::{
     Accessibility, AccessibilityRole, AccessibilityState, DssStyle, EventContext, EventPhase,
-    EventStatus, LayoutContext, LayoutResult, Property, StyleTarget, UiEnvironment, Widget,
+    EventStatus, LayoutContext, LayoutResult, Property, PropertyRegistration, StyleTarget,
+    UiEnvironment, Widget,
 };
 
 const DOUBLE_CLICK_INTERVAL: Duration = Duration::from_millis(400);
@@ -259,6 +260,12 @@ fn next_boundary(text: &str, byte: usize) -> usize {
 }
 
 impl Widget for Text {
+    fn register_properties(&self, properties: &PropertyRegistration<'_>) {
+        if let Some(content) = &self.content {
+            properties.layout(content);
+        }
+    }
+
     fn layout(
         &mut self,
         context: &mut LayoutContext<'_>,
@@ -549,6 +556,24 @@ mod tests {
             .expect("first layout succeeds");
         assert_eq!(painted_text(&mut runtime), "short");
 
+        assert!(text.set("a much longer label".to_owned()));
+        assert!(runtime.take_redraw_request());
+        assert_eq!(painted_text(&mut runtime), "a much longer label");
+    }
+
+    #[test]
+    fn a_mounted_label_reshapes_without_an_explicit_watch() {
+        let label = Text::styled("short", TextStyle::new(16.0, Color::BLACK));
+        let text = label.text().expect("styled text has a property");
+        let mut runtime = UiRuntime::new(label);
+        runtime
+            .layout(Constraints::UNBOUNDED)
+            .expect("first layout succeeds");
+        assert_eq!(painted_text(&mut runtime), "short");
+        let _ = runtime.take_redraw_request();
+
+        // Mounting registered the property: a direct write invalidates layout
+        // without an explicit watch or bind.
         assert!(text.set("a much longer label".to_owned()));
         assert!(runtime.take_redraw_request());
         assert_eq!(painted_text(&mut runtime), "a much longer label");

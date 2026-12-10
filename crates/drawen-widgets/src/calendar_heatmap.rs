@@ -10,7 +10,8 @@ use drawen_core::{
 use drawen_render::{PaintContext, TextLayout, TextStyle};
 use drawen_ui::{
     Accessibility, AccessibilityRole, AccessibilityState, DssStyle, EventContext, EventPhase,
-    EventStatus, LayoutContext, LayoutResult, Property, Signal, StyleTarget, UiEnvironment, Widget,
+    EventStatus, LayoutContext, LayoutResult, Property, PropertyRegistration, Signal, StyleTarget,
+    UiEnvironment, Widget,
 };
 
 use crate::date_picker::Date;
@@ -336,6 +337,10 @@ impl CalendarHeatmap {
 }
 
 impl Widget for CalendarHeatmap {
+    fn register_properties(&self, properties: &PropertyRegistration<'_>) {
+        properties.layout(&self.selected);
+    }
+
     fn style_target(&self) -> StyleTarget {
         StyleTarget::new("calendar-heatmap")
     }

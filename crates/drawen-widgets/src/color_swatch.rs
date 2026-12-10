@@ -3,8 +3,8 @@
 use drawen_core::{Color, Constraints, Rect, Size};
 use drawen_render::PaintContext;
 use drawen_ui::{
-    Accessibility, AccessibilityRole, DssStyle, LayoutContext, LayoutResult, Property, StyleTarget,
-    UiEnvironment, Widget,
+    Accessibility, AccessibilityRole, DssStyle, LayoutContext, LayoutResult, Property,
+    PropertyRegistration, StyleTarget, UiEnvironment, Widget,
 };
 
 const DEFAULT_SIDE: f32 = 24.0;
@@ -66,6 +66,10 @@ impl ColorSwatch {
 }
 
 impl Widget for ColorSwatch {
+    fn register_properties(&self, properties: &PropertyRegistration<'_>) {
+        properties.paint(&self.color);
+    }
+
     fn layout(
         &mut self,
         _context: &mut LayoutContext<'_>,

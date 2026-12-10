@@ -5,7 +5,7 @@ use drawen_render::PaintContext;
 use drawen_ui::{
     Accessibility, AccessibilityAction, AccessibilityActions, AccessibilityRole,
     AccessibilityState, DssStyle, EventContext, EventPhase, EventStatus, LayoutContext,
-    LayoutResult, Property, Signal, StyleTarget, UiEnvironment, Widget,
+    LayoutResult, Property, PropertyRegistration, Signal, StyleTarget, UiEnvironment, Widget,
 };
 
 const DEFAULT_WIDTH: f32 = 160.0;
@@ -214,6 +214,10 @@ impl RangeSlider {
 }
 
 impl Widget for RangeSlider {
+    fn register_properties(&self, properties: &PropertyRegistration<'_>) {
+        properties.paint(&self.value);
+    }
+
     fn layout(&mut self, _: &mut LayoutContext<'_>, constraints: Constraints) -> LayoutResult {
         let max = constraints.max();
         let width = if max.width().is_finite() {

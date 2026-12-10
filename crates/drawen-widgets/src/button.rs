@@ -5,8 +5,8 @@ use drawen_render::PaintContext;
 use drawen_ui::{
     Accessibility, AccessibilityAction, AccessibilityActions, AccessibilityRole,
     AccessibilityState, ChildLayout, DssStyle, EventContext, EventPhase, EventStatus,
-    LayoutContext, LayoutResult, Property, PseudoClass, Signal, StyleTarget, SurfaceStyle,
-    UiEnvironment, Widget,
+    LayoutContext, LayoutResult, Property, PropertyRegistration, PseudoClass, Signal, StyleTarget,
+    SurfaceStyle, UiEnvironment, Widget,
 };
 
 /// Locally overridable visual properties for a [`Button`].
@@ -185,6 +185,10 @@ impl Default for Button {
 }
 
 impl Widget for Button {
+    fn register_properties(&self, properties: &PropertyRegistration<'_>) {
+        properties.paint(&self.enabled);
+    }
+
     fn layout(
         &mut self,
         context: &mut LayoutContext<'_>,
@@ -768,6 +772,29 @@ mod tests {
         let _ = runtime.dispatch_event(&pointer_event(inside, true));
         let _ = runtime.dispatch_event(&pointer_event(inside, false));
         assert_eq!(activations.get(), 1);
+    }
+
+    #[test]
+    fn a_direct_enabled_write_wakes_redraw_without_a_watch() {
+        let button = Button::new();
+        let enabled = button.enabled();
+        let mut runtime = UiRuntime::new(button);
+        runtime
+            .layout(Constraints::UNBOUNDED)
+            .expect("button layout succeeds");
+        runtime
+            .paint(&mut drawen_render::PaintContext::new(
+                &mut DisplayList::new(),
+            ))
+            .expect("button paint succeeds");
+        assert!(runtime.take_redraw_request());
+
+        // Mounting registered the property: a direct write invalidates paint
+        // without an explicit watch or bind, and equal writes stay silent.
+        enabled.set(false);
+        assert!(runtime.take_redraw_request());
+        assert!(!enabled.set(false));
+        assert!(!runtime.take_redraw_request());
     }
 
     #[test]

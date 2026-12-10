@@ -7,7 +7,7 @@ use drawen_core::{Color, Constraints, Point, Rect, Size};
 use drawen_render::{PaintContext, TextLayout, TextStyle};
 use drawen_ui::{
     Accessibility, AccessibilityRole, AccessibilityState, DssStyle, LayoutContext, LayoutResult,
-    Property, StyleTarget, UiEnvironment, Widget,
+    Property, PropertyRegistration, StyleTarget, UiEnvironment, Widget,
 };
 
 use crate::arc::{ArcCache, ArcKey, ArcSpec, quantize01, raster_side};
@@ -184,6 +184,10 @@ impl Default for RadialProgress {
 }
 
 impl Widget for RadialProgress {
+    fn register_properties(&self, properties: &PropertyRegistration<'_>) {
+        properties.layout(&self.progress);
+    }
+
     fn style_target(&self) -> StyleTarget {
         StyleTarget::new("radial-progress")
     }

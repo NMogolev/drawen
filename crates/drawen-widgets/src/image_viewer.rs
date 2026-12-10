@@ -7,7 +7,8 @@ use drawen_core::{
 use drawen_render::{PaintContext, RasterImage};
 use drawen_ui::{
     Accessibility, AccessibilityRole, DssStyle, EventContext, EventPhase, EventStatus,
-    LayoutContext, LayoutResult, Property, Signal, StyleTarget, UiEnvironment, Widget,
+    LayoutContext, LayoutResult, Property, PropertyRegistration, Signal, StyleTarget,
+    UiEnvironment, Widget,
 };
 
 use crate::image::image_size;
@@ -350,6 +351,10 @@ impl ImageViewer {
 }
 
 impl Widget for ImageViewer {
+    fn register_properties(&self, properties: &PropertyRegistration<'_>) {
+        properties.layout(&self.zoom);
+    }
+
     fn style_target(&self) -> StyleTarget {
         StyleTarget::new("image-viewer")
     }

@@ -3,7 +3,8 @@ use drawen_render::PaintContext;
 use drawen_ui::{
     Accessibility, AccessibilityAction, AccessibilityActions, AccessibilityRole,
     AccessibilityState, Border, ChildLayout, DssStyle, EventContext, EventPhase, EventStatus,
-    LayoutContext, LayoutResult, Property, Signal, StyleTarget, UiEnvironment, Widget,
+    LayoutContext, LayoutResult, Property, PropertyRegistration, Signal, StyleTarget,
+    UiEnvironment, Widget,
 };
 
 const CONTROL_SIZE: f32 = 18.0;
@@ -131,6 +132,10 @@ impl<T> Widget for RadioButton<T>
 where
     T: Clone + Eq + 'static,
 {
+    fn register_properties(&self, properties: &PropertyRegistration<'_>) {
+        properties.paint(&self.group.selected);
+    }
+
     fn layout(
         &mut self,
         context: &mut LayoutContext<'_>,

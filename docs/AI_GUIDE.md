@@ -51,16 +51,33 @@ widget follows it, and new widgets must too.
   user-only widget signal. They are conveniences for code that already holds
   the widget (before appending it, or through `UiRuntime::widget_mut`), not a
   second state system.
+- **New widgets declare their properties.** Implement
+  `Widget::register_properties` and register every property a public accessor
+  exposes: `properties.paint(&prop)` when a changed value only alters
+  appearance, `properties.layout(&prop)` when the widget reads or reconciles
+  it during layout. The runtime calls the hook once when the widget enters
+  the tree; wrapper widgets forward it to the inner widget.
 
 Who invalidates, and when:
 
-- `bind` / `bind_layout` watch the target property and copy every source
-  change; `watch` / `watch_layout` watch a property a custom widget reads at
-  paint or layout time. Watched changes drain into `take_redraw_request`,
-  `tick`, and `paint` by themselves — no application dirty flag.
-- A direct `Property::set` on a property nobody watches is silent by design:
-  the property layer knows nothing about runtimes. Watch it, bind it, or
-  invalidate explicitly (`invalidate_paint` / `invalidate_layout`).
+- **Mounted widget properties watch themselves.** When a widget enters the
+  tree — `append_child`, gem placement, or an overlay mount — the runtime
+  calls `Widget::register_properties`, and every standard widget declares
+  its bindable properties there: `paint` for appearance-only values,
+  `layout` for values read or reconciled during layout. A direct `set` on a
+  mounted widget's property therefore invalidates by itself; no explicit
+  `watch` is needed. A custom widget with public properties declares them in
+  the same hook.
+- `bind` / `bind_layout` copy every source change into a target property and
+  watch the target; use them when the source is application state. `watch` /
+  `watch_layout` watch a property a custom widget reads but does not declare
+  (for example a shared readout cell). Watched changes drain into
+  `take_redraw_request`, `tick`, and `paint` by themselves — no application
+  dirty flag.
+- A direct `Property::set` on application state nobody watches or binds is
+  silent by design: the property layer knows nothing about runtimes. Watch
+  it, bind it into a widget property, or invalidate explicitly
+  (`invalidate_paint` / `invalidate_layout`).
 - `UiRuntime::widget_mut` invalidates layout, so a setter called through it
   repaints even when the property is unwatched.
 - User input invalidates through `EventContext` requests inside

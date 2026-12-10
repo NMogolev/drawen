@@ -237,8 +237,10 @@ style; the sheet still owns every visual value.
   and gems hold `Rc` data and are neither `Send` nor `Sync`; never move them to
   a worker. Workers may own the plain data you later put into slots.
 - **Invalidation is ordinary.** Expansion appends through `append_child`, which
-  invalidates layout. Bindings created by the recipe wake redraws through the
-  usual watched-property path.
+  invalidates layout. Placed widgets register their properties at mount like
+  any hand-built widget, so a direct write to a placed widget's property
+  invalidates by itself; bindings created by the recipe wake redraws through
+  the usual watched-property path.
 
 ## Why not a derive macro?
 

@@ -5,7 +5,7 @@ use drawen_render::{PaintContext, TextStyle};
 use drawen_ui::{
     Accessibility, AccessibilityAction, AccessibilityActions, AccessibilityRole,
     AccessibilityState, DssStyle, EventContext, EventPhase, EventStatus, LayoutContext,
-    LayoutResult, Property, Signal, StyleTarget, UiEnvironment, Widget,
+    LayoutResult, Property, PropertyRegistration, Signal, StyleTarget, UiEnvironment, Widget,
 };
 
 const DEFAULT_WIDTH: f32 = 120.0;
@@ -189,6 +189,10 @@ impl Dropdown {
 }
 
 impl Widget for Dropdown {
+    fn register_properties(&self, properties: &PropertyRegistration<'_>) {
+        properties.paint(&self.selected);
+    }
+
     fn layout(
         &mut self,
         context: &mut LayoutContext<'_>,

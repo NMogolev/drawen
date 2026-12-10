@@ -7,7 +7,8 @@ use drawen_core::{
 use drawen_render::{PaintContext, TextLayout, TextStyle};
 use drawen_ui::{
     Accessibility, AccessibilityRole, AccessibilityState, DssStyle, EventContext, EventPhase,
-    EventStatus, LayoutContext, LayoutResult, Property, Signal, StyleTarget, UiEnvironment, Widget,
+    EventStatus, LayoutContext, LayoutResult, Property, PropertyRegistration, Signal, StyleTarget,
+    UiEnvironment, Widget,
 };
 
 use crate::plot::{default_series_color, format_tick, nice_ticks, tick_step};
@@ -311,6 +312,10 @@ impl BarChart {
 }
 
 impl Widget for BarChart {
+    fn register_properties(&self, properties: &PropertyRegistration<'_>) {
+        properties.layout(&self.selected);
+    }
+
     fn style_target(&self) -> StyleTarget {
         StyleTarget::new("bar-chart")
     }

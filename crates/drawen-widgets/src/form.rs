@@ -2,7 +2,7 @@ use drawen_core::{Constraints, Insets, Point, Rect, Size};
 use drawen_render::{FontWeight, PaintContext, TextLayout, TextStyle};
 use drawen_ui::{
     Accessibility, AccessibilityRole, AccessibilityState, ChildLayout, DssStyle, LayoutContext,
-    LayoutResult, Property, StyleTarget, UiEnvironment, Widget,
+    LayoutResult, Property, PropertyRegistration, StyleTarget, UiEnvironment, Widget,
 };
 
 const DEFAULT_FORM_SPACING: f32 = 12.0;
@@ -267,6 +267,10 @@ impl Default for FormField {
 }
 
 impl Widget for FormField {
+    fn register_properties(&self, properties: &PropertyRegistration<'_>) {
+        properties.layout(&self.error);
+    }
+
     fn style_target(&self) -> StyleTarget {
         StyleTarget::new("form-field")
     }

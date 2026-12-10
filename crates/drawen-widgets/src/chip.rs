@@ -5,7 +5,7 @@ use drawen_render::{PaintContext, TextStyle};
 use drawen_ui::{
     Accessibility, AccessibilityAction, AccessibilityActions, AccessibilityRole,
     AccessibilityState, DssStyle, EventContext, EventPhase, EventStatus, LayoutContext,
-    LayoutResult, Property, Signal, StyleTarget, UiEnvironment, Widget,
+    LayoutResult, Property, PropertyRegistration, Signal, StyleTarget, UiEnvironment, Widget,
 };
 
 const HORIZONTAL_PADDING: f32 = 8.0;
@@ -152,6 +152,10 @@ impl Chip {
 }
 
 impl Widget for Chip {
+    fn register_properties(&self, properties: &PropertyRegistration<'_>) {
+        properties.paint(&self.selected);
+    }
+
     fn layout(
         &mut self,
         context: &mut LayoutContext<'_>,

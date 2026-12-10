@@ -37,8 +37,10 @@ Non-negotiables:
   are `with_*`, and `&mut` setters write the same property (normalized like a
   binding copy, never the user-only signal). `UiRuntime::bind(&target,
   &source)` is a thin one-way copy that wakes redraws; keep the `Binding`
-  alive. Watched/bound properties invalidate themselves; a direct `set` on an
-  unwatched property is silent — watch, bind, or invalidate explicitly. No
+  alive. Mounted widget properties watch themselves: declare every public
+  property in `Widget::register_properties` (`paint` vs `layout`), so a direct
+  `set` on a mounted widget's property invalidates. Application state nobody
+  watches or binds is silent — watch, bind, or invalidate explicitly. No
   dependency graph, no two-way magic. See the AI guide's "State, intent, and
   builders" section.
 - DSS is a typed subset: type/id/class/state selectors, descendant and child

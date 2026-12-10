@@ -11,7 +11,7 @@ use drawen_ui::{
     Accessibility, AccessibilityAction, AccessibilityActions, AccessibilityRole,
     AccessibilityState, ChildLayout, DismissPolicy, DssStyle, EventContext, EventPhase,
     EventStatus, LayoutContext, LayoutResult, OverlayAlign, OverlayOptions, OverlayPlacement,
-    OverlaySide, Property, Signal, StyleTarget, UiEnvironment, Widget,
+    OverlaySide, Property, PropertyRegistration, Signal, StyleTarget, UiEnvironment, Widget,
 };
 
 use crate::text_editor::{TextEditor, normalize};
@@ -486,6 +486,10 @@ impl Autocomplete {
 }
 
 impl Widget for Autocomplete {
+    fn register_properties(&self, properties: &PropertyRegistration<'_>) {
+        properties.layout(&self.query);
+    }
+
     fn style_target(&self) -> StyleTarget {
         StyleTarget::new("autocomplete")
     }

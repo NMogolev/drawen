@@ -1,8 +1,8 @@
 use drawen_core::{Constraints, Rect, Size};
 use drawen_render::PaintContext;
 use drawen_ui::{
-    Accessibility, AccessibilityRole, DssStyle, LayoutContext, LayoutResult, Property, StyleTarget,
-    UiEnvironment, Widget,
+    Accessibility, AccessibilityRole, DssStyle, LayoutContext, LayoutResult, Property,
+    PropertyRegistration, StyleTarget, UiEnvironment, Widget,
 };
 
 const DEFAULT_WIDTH: f32 = 120.0;
@@ -79,6 +79,10 @@ impl Default for ProgressBar {
 }
 
 impl Widget for ProgressBar {
+    fn register_properties(&self, properties: &PropertyRegistration<'_>) {
+        properties.paint(&self.progress);
+    }
+
     fn layout(&mut self, _: &mut LayoutContext<'_>, constraints: Constraints) -> LayoutResult {
         let width = if constraints.max().width().is_finite() {
             constraints.max().width()

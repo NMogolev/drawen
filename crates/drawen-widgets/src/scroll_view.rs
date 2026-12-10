@@ -1,7 +1,7 @@
 use drawen_core::{Constraints, InputEvent, Point, Size, WheelDelta};
 use drawen_ui::{
     ChildLayout, EventContext, EventPhase, EventStatus, LayoutContext, LayoutResult, Property,
-    StyleTarget, Widget,
+    PropertyRegistration, StyleTarget, Widget,
 };
 
 /// Scroll direction supported by [`ScrollView`].
@@ -88,6 +88,10 @@ fn normalize_offset(offset: f32) -> f32 {
 }
 
 impl Widget for ScrollView {
+    fn register_properties(&self, properties: &PropertyRegistration<'_>) {
+        properties.layout(&self.offset);
+    }
+
     fn style_target(&self) -> StyleTarget {
         StyleTarget::new("scroll-view")
     }

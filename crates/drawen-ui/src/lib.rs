@@ -62,4 +62,4 @@ pub use stratagem::{
 pub use style::{Border, SurfaceStyle};
 pub use styled::Styled;
 pub use theme::{DarkTheme, LightTheme, SystemAppearance, SystemTheme, Theme};
-pub use widget::Widget;
+pub use widget::{PropertyRegistration, Widget};
