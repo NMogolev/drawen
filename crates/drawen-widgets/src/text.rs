@@ -188,6 +188,53 @@ impl Text {
         self.selection.clone()
     }
 
+    /// Selects a byte range programmatically.
+    ///
+    /// The range is clamped to the text and snapped to whole UTF-8 characters:
+    /// a start inside a multi-byte character floors to its first byte and an
+    /// end ceils to the next boundary, so the selection never splits a
+    /// character. A reversed range is normalized. The anchor moves to the
+    /// range start so a later Shift-click extends from there. Returns whether
+    /// the selection changed; an equal write is silent.
+    ///
+    /// The highlight paints only for a [`Self::selectable`] label. After
+    /// mounting, call through `runtime.widget_mut_as::<Text>(id)` so the change
+    /// repaints; the selection is widget state, not a bound property.
+    pub fn select(&mut self, range: Range<usize>) -> bool {
+        let text = self.layout.text();
+        let len = text.len();
+        let mut start = range.start.min(len);
+        let mut end = range.end.min(len);
+        while start > 0 && !text.is_char_boundary(start) {
+            start -= 1;
+        }
+        while end < len && !text.is_char_boundary(end) {
+            end += 1;
+        }
+        if start > end {
+            std::mem::swap(&mut start, &mut end);
+        }
+        let changed = self.selection != (start..end) || self.anchor != start;
+        self.set_selection(start, end);
+        changed
+    }
+
+    /// Clears any selection, returning whether there was one to clear.
+    ///
+    /// After mounting, call through `runtime.widget_mut_as::<Text>(id)` so the
+    /// removed highlight repaints.
+    pub fn clear_selection(&mut self) -> bool {
+        let changed = !self.selection.is_empty() || self.anchor != 0;
+        self.set_selection(0, 0);
+        changed
+    }
+
+    /// Returns the selected text, or `None` when nothing is selected.
+    #[must_use]
+    pub fn selected_text(&self) -> Option<&str> {
+        (!self.selection.is_empty()).then(|| &self.layout.text()[self.selection.clone()])
+    }
+
     fn byte_at(&self, position: Point) -> usize {
         self.layout.byte_at_point(position)
     }
@@ -219,10 +266,6 @@ impl Text {
         } else {
             focus..anchor
         };
-    }
-
-    fn selected_text(&self) -> Option<&str> {
-        (!self.selection.is_empty()).then(|| &self.layout.text()[self.selection.clone()])
     }
 
     fn select_word_at(&mut self, byte: usize) {
@@ -930,5 +973,138 @@ mod selection_tests {
         let _ = runtime.dispatch_event(&command("a"));
         let _ = runtime.dispatch_event(&command("c"));
         assert!(clipboard.0.borrow().is_empty());
+    }
+
+    #[test]
+    fn programmatic_select_paints_a_highlight_and_copies_the_range() {
+        let (_layout, mut runtime, clipboard) = sample();
+        runtime
+            .focus_widget(runtime.root())
+            .expect("selectable text accepts focus");
+        assert!(
+            runtime
+                .widget_mut_as::<Text>(runtime.root())
+                .expect("the root is the label")
+                .select(0..5)
+        );
+        let mut list = DisplayList::new();
+        runtime
+            .paint(&mut PaintContext::new(&mut list))
+            .expect("paint succeeds");
+        assert!(
+            list.commands()
+                .iter()
+                .any(|command| matches!(command, DisplayCommand::FillRect { .. })),
+            "a programmatic selection paints highlight rects"
+        );
+        let _ = runtime.dispatch_event(&command("c"));
+        assert_eq!(*clipboard.0.borrow(), "hello");
+    }
+
+    #[test]
+    fn select_clamps_to_whole_characters_and_the_text_length() {
+        // "héllo": h=0, é=1..3, l=3, l=4, o=5; six bytes total.
+        let layout = FontdueTextShaper::ubuntu_light().layout(
+            "héllo",
+            &TextStyle::new(16.0, Color::BLACK),
+            None,
+        );
+        let mut runtime = UiRuntime::new(Text::new(layout).selectable());
+        runtime
+            .layout(Constraints::loose(
+                Size::new(400.0, 100.0).expect("valid constraints"),
+            ))
+            .expect("layout succeeds");
+        let label = runtime
+            .widget_mut_as::<Text>(runtime.root())
+            .expect("the root is the label");
+        // A collapsed range inside é floors its start and ceils its end, so the
+        // whole character is selected instead of splitting it.
+        assert!(label.select(2..2));
+        assert_eq!(label.selection(), 1..3);
+        assert_eq!(label.selected_text(), Some("é"));
+        // An out-of-range end clamps to the text length.
+        assert!(label.select(0..999));
+        assert_eq!(label.selection(), 0..6);
+        assert_eq!(label.selected_text(), Some("héllo"));
+    }
+
+    #[test]
+    // The reversed range is deliberate: select() must normalize it.
+    #[allow(clippy::reversed_empty_ranges)]
+    fn select_normalizes_reversed_ranges_and_equal_writes_are_silent() {
+        let (_layout, mut runtime, _clipboard) = sample();
+        let label = runtime
+            .widget_mut_as::<Text>(runtime.root())
+            .expect("the root is the label");
+        assert!(label.select(5..0));
+        assert_eq!(label.selection(), 0..5);
+        assert!(!label.select(0..5), "an equal selection write is silent");
+        assert!(label.select(6..11));
+        assert_eq!(label.selected_text(), Some("world"));
+    }
+
+    #[test]
+    fn clear_selection_removes_the_highlight() {
+        let (_layout, mut runtime, _clipboard) = sample();
+        runtime
+            .widget_mut_as::<Text>(runtime.root())
+            .expect("the root is the label")
+            .select(0..5);
+        assert!(
+            runtime
+                .widget_mut_as::<Text>(runtime.root())
+                .expect("the root is the label")
+                .clear_selection()
+        );
+        assert!(
+            !runtime
+                .widget_mut_as::<Text>(runtime.root())
+                .expect("the root is the label")
+                .clear_selection(),
+            "clearing an empty selection is silent"
+        );
+        let mut list = DisplayList::new();
+        runtime
+            .paint(&mut PaintContext::new(&mut list))
+            .expect("paint succeeds");
+        assert!(
+            !list
+                .commands()
+                .iter()
+                .any(|command| matches!(command, DisplayCommand::FillRect { .. })),
+            "a cleared selection paints no highlight"
+        );
+    }
+
+    #[test]
+    fn select_on_decorative_text_stores_but_does_not_paint() {
+        let layout = FontdueTextShaper::ubuntu_light().layout(
+            "hello world",
+            &TextStyle::new(16.0, Color::BLACK),
+            None,
+        );
+        let mut runtime = UiRuntime::new(Text::new(layout));
+        runtime
+            .layout(Constraints::loose(
+                Size::new(400.0, 100.0).expect("valid constraints"),
+            ))
+            .expect("layout succeeds");
+        let label = runtime
+            .widget_mut_as::<Text>(runtime.root())
+            .expect("the root is the label");
+        assert!(label.select(0..5));
+        assert_eq!(label.selected_text(), Some("hello"));
+        let mut list = DisplayList::new();
+        runtime
+            .paint(&mut PaintContext::new(&mut list))
+            .expect("paint succeeds");
+        assert!(
+            !list
+                .commands()
+                .iter()
+                .any(|command| matches!(command, DisplayCommand::FillRect { .. })),
+            "a decorative label never paints a selection highlight"
+        );
     }
 }

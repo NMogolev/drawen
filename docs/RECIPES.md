@@ -1202,6 +1202,22 @@ truncates with `…` while keeping the full text copyable. Defaults measure
 exactly as before; non-left alignment or clip/ellipsis makes the layout occupy
 the wrap width. See [FONTS.md](FONTS.md) for the measurement contract.
 
+The application can also drive the selection programmatically, for example to
+highlight a search match. After mounting, reach the label through
+`widget_mut_as` so the change repaints:
+
+```rust
+let label = runtime.widget_mut_as::<Text>(label_id).expect("a Text label");
+label.select(0..5);                 // clamps to whole characters, returns changed
+let matched = label.selected_text(); // Option<&str>, None when empty
+label.clear_selection();            // returns whether there was a selection
+```
+
+`select` clamps the range to the text, snaps it to whole UTF-8 characters,
+normalizes a reversed range, and moves the anchor to the range start; an equal
+write is silent. The highlight paints only for a `.selectable()` label, and an
+external text change clears the selection.
+
 ## 15. A number input
 
 `NumberInput` is a single-line numeric entry control with stacked increment and

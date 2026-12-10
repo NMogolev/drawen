@@ -517,6 +517,23 @@ paints with the theme selection color; the text is never edited and the widget
 reports a read-only, focusable label to accessibility. Use a `TextEdit` instead
 when the user must change the text.
 
+The application can also drive the selection programmatically — for example to
+highlight a search match. After mounting, reach the label through
+`widget_mut_as` so the change repaints:
+
+```rust
+let label = runtime.widget_mut_as::<Text>(label_id).expect("a Text label");
+label.select(0..5);          // clamps to whole characters; returns whether it changed
+let copied = label.selected_text(); // Option<&str>, None when empty
+label.clear_selection();     // returns whether there was a selection
+```
+
+`select` clamps the range to the text and snaps it to whole UTF-8 characters,
+normalizes a reversed range, and moves the anchor to the range start; an equal
+write is silent. The highlight paints only for a `.selectable()` label. The
+selection is widget state, not a bound property, and an external text change
+clears it.
+
 ### "Show a label that follows application state."
 
 `Text::styled` and `Text::wrapping` expose their string as a

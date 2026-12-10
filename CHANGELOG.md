@@ -6,6 +6,24 @@ in the headings because the version itself must stay valid semver; see
 
 ## Unreleased
 
+### Programmatic text selection
+
+- `Text` gains public `select(range)`, `clear_selection()`, and `selected_text()`
+  so the application can drive the read-only selection programmatically (for
+  example to highlight a search match), not only through pointer and keyboard
+  interaction. `select` clamps the byte range to the text, snaps it to whole
+  UTF-8 characters (a start inside a multi-byte character floors, an end ceils),
+  normalizes a reversed range, and moves the anchor to the range start so a
+  later Shift-click extends from there; it returns whether the selection changed
+  and an equal write is silent. `clear_selection` returns whether there was a
+  selection, and `selected_text` returns the selected substring or `None`. The
+  highlight still paints only for a `.selectable()` label, the selection remains
+  widget state (not a bound property), and an external text change clears it.
+  After mounting, call through `runtime.widget_mut_as::<Text>(id)` so the change
+  repaints. Adds widget tests for highlight painting and copying, character
+  clamping, reversed-range normalization, equal-write silence, clearing, and
+  decorative labels, and documents the API in the AI guide and recipe 14.
+
 ### Locale-aware text shaping
 
 - The application locale now reaches the text shaper. `FontdueTextShaper`
