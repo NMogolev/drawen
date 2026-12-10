@@ -520,6 +520,11 @@ impl PreparedFrame {
             return Err(Error::NonFiniteGeometry);
         }
         validate_color(layout.color())?;
+        if let Some(colors) = layout.run_colors() {
+            for &color in colors {
+                validate_color(color)?;
+            }
+        }
         // Fold the fractional destination into the composition and keep the
         // quad on the integer grid, so the GPU samples the bitmap 1:1 instead
         // of antialiasing it a second time at a fractional offset.
@@ -532,7 +537,14 @@ impl PreparedFrame {
         let frac_y = dest_y - dest_y.floor();
         let width = logical_to_pixel(layout.size().width(), self.scale_factor)? + 1;
         let height = logical_to_pixel(layout.size().height(), self.scale_factor)? + 1;
-        if width == 0 || height == 0 || layout.color().alpha <= 0.0 {
+        // Rich layouts carry a color per run (unspanned runs use the base
+        // color), so visibility is decided over those rather than the base alone.
+        let paint_visible = layout
+            .run_colors()
+            .map_or(layout.color().alpha > 0.0, |colors| {
+                colors.iter().any(|color| color.alpha > 0.0)
+            });
+        if width == 0 || height == 0 || !paint_visible {
             return Ok(());
         }
         // Unchanged text keeps the same layout identity across frames, so a

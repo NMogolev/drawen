@@ -6,6 +6,28 @@ in the headings because the version itself must stay valid semver; see
 
 ## Unreleased
 
+### Rich text shaping and per-run color
+
+- `drawen-render` gains `TextSpan` (a byte range with an optional font and/or
+  color override) and `FontdueTextShaper::layout_rich` / `TextShaper::layout_rich`
+  for shaping spanned text. Spans are an opt-in overlay: with no spans the result
+  is byte-for-byte the plain layout and shares the layout cache. A span font
+  varies family, weight, and style (the pixel size stays the style's size) and is
+  resolved once per distinct font, with coverage fallback still applying; a span
+  color paints its bytes. Overlapping spans resolve later-wins, and ranges clamp
+  to whole UTF-8 characters. `TextLayout` gains `run_colors()` — per-run paint
+  colors parallel to `glyph_runs`, `None` for plain text — and runs split at color
+  boundaries as well as font boundaries. Both executors honor per-run color: the
+  software renderer builds a glyph source per run and the Vulkan compositor
+  sources each run's coverage into its own color, so spanned text paints
+  identically on CPU and GPU. Rich layouts are shaped fresh and not retained in
+  the shared cache (span fonts may be system fallbacks and would bloat the key);
+  a content-hash identity keeps renderer bitmap caches stable across repaints.
+  Typography, wrapping, and measurement all consult the span fonts, and the
+  default plain path is unchanged. Adds render tests for span resolution,
+  run splitting, clamping, and identity stability, plus software and Vulkan
+  tests asserting per-run pixels.
+
 ### Programmatic text selection
 
 - `Text` gains public `select(range)`, `clear_selection()`, and `selected_text()`

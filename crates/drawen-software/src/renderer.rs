@@ -466,7 +466,8 @@ impl SoftwareRenderer {
         let source_green = component(text_color.green);
         let source_blue = component(text_color.blue);
         let source_alpha = component(text_color.alpha);
-        let glyph_source = GlyphSource::new(source_red, source_green, source_blue, source_alpha);
+        let base_source = GlyphSource::new(source_red, source_green, source_blue, source_alpha);
+        let run_colors = layout.run_colors();
         // Match the GPU compose: fold the fractional destination origin into
         // the glyph placement and keep every bitmap on the integer physical
         // grid, so untransformed text agrees with the GPU pixel-for-pixel.
@@ -475,7 +476,7 @@ impl SoftwareRenderer {
         let frac_x = dest_x - dest_x.floor();
         let frac_y = dest_y - dest_y.floor();
 
-        for run in layout.glyph_runs() {
+        for (run_index, run) in layout.glyph_runs().iter().enumerate() {
             if !run.font_size().is_finite() || run.font_size() <= 0.0 {
                 continue;
             }
@@ -483,6 +484,17 @@ impl SoftwareRenderer {
             if !raster_size.is_finite() || raster_size <= 0.0 {
                 return Err(RenderError::NonFiniteGeometry);
             }
+            // Rich text paints each run in its own color; plain text reuses the
+            // single layout color for every run.
+            let glyph_source = run_colors.map_or(base_source, |colors| {
+                let color = colors[run_index];
+                GlyphSource::new(
+                    component(color.red),
+                    component(color.green),
+                    component(color.blue),
+                    component(color.alpha),
+                )
+            });
             for glyph in run.glyphs() {
                 let pen = glyph.pen();
                 let pen_x = pen.x * scale_factor + frac_x;
@@ -1622,7 +1634,7 @@ mod tests {
     use drawen_core::{Affine, Color, DiagnosticSeverity, Point, Rect, Size};
     use drawen_render::{
         DisplayCommand, DisplayList, FontdueTextShaper, FrameDamage, Gradient, GradientStop,
-        PaintContext, RasterImage, TextStyle, TextureId,
+        PaintContext, RasterImage, TextSpan, TextStyle, TextureId,
     };
 
     use super::{Pixel, PixelBuffer, RenderError, SoftwareRenderer};
@@ -1886,6 +1898,58 @@ mod tests {
             .expect("valid display list");
 
         assert_eq!(pixels.get(0, 0), Some(Pixel::rgba(143, 175, 207, 255)));
+    }
+
+    #[test]
+    fn rich_text_paints_each_run_in_its_own_color() {
+        let shaper = FontdueTextShaper::ubuntu_light();
+        let style = TextStyle::new(16.0, Color::BLACK);
+        let text = "hello world";
+        let plain = shaper.layout(text, &style, None);
+        let rich = shaper.layout_rich(
+            text,
+            &style,
+            None,
+            &[TextSpan::colored(0..5, Color::rgb(1.0, 0.0, 0.0))],
+        );
+
+        let mut plain_list = DisplayList::new();
+        PaintContext::new(&mut plain_list).draw_text(plain, Point::new(0.0, 0.0));
+        let mut rich_list = DisplayList::new();
+        PaintContext::new(&mut rich_list).draw_text(rich, Point::new(0.0, 0.0));
+
+        let mut plain_pixels = PixelBuffer::new(120, 24).expect("test buffer");
+        let mut rich_pixels = PixelBuffer::new(120, 24).expect("test buffer");
+        SoftwareRenderer
+            .render(&plain_list, &mut plain_pixels)
+            .expect("valid display list");
+        SoftwareRenderer
+            .render(&rich_list, &mut rich_pixels)
+            .expect("valid display list");
+
+        let reddish = |buffer: &PixelBuffer| {
+            buffer
+                .pixels()
+                .iter()
+                .filter(|pixel| {
+                    pixel.alpha > 0 && pixel.red > pixel.green && pixel.red > pixel.blue
+                })
+                .count()
+        };
+        assert_eq!(
+            reddish(&plain_pixels),
+            0,
+            "plain black text has no red pixels"
+        );
+        assert!(reddish(&rich_pixels) > 0, "the red span paints red pixels");
+        assert!(
+            plain_pixels
+                .pixels()
+                .iter()
+                .zip(rich_pixels.pixels())
+                .any(|(plain, rich)| plain != rich),
+            "the span recolors part of the text"
+        );
     }
 
     #[test]

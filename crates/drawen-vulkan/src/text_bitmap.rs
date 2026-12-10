@@ -127,15 +127,28 @@ pub(crate) fn compose_text_bitmap(
         .map_err(|_| Error::NonFiniteGeometry)?;
     let mut pixels = vec![0; byte_count];
     let color = layout.color();
-    let color_alpha = color.alpha.clamp(0.0, 1.0);
-    let color_red = component_to_u8(color.red);
-    let color_green = component_to_u8(color.green);
-    let color_blue = component_to_u8(color.blue);
-    for run in layout.glyph_runs() {
+    let base_alpha = color.alpha.clamp(0.0, 1.0);
+    let base_red = component_to_u8(color.red);
+    let base_green = component_to_u8(color.green);
+    let base_blue = component_to_u8(color.blue);
+    let run_colors = layout.run_colors();
+    for (run_index, run) in layout.glyph_runs().iter().enumerate() {
         let raster_size = run.font_size() * scale_factor;
         if !raster_size.is_finite() || raster_size <= 0.0 {
             return Err(Error::NonFiniteGeometry);
         }
+        // Rich text composes each run in its own color; plain text reuses the
+        // single layout color for every run.
+        let (color_alpha, color_red, color_green, color_blue) =
+            run_colors.map_or((base_alpha, base_red, base_green, base_blue), |colors| {
+                let color = colors[run_index];
+                (
+                    color.alpha.clamp(0.0, 1.0),
+                    component_to_u8(color.red),
+                    component_to_u8(color.green),
+                    component_to_u8(color.blue),
+                )
+            });
         for glyph in run.glyphs() {
             let pen = glyph.pen();
             let pen_x = pen.x * scale_factor + offset_x;
@@ -267,5 +280,44 @@ mod tests {
         assert!(cache.get(key(1)).is_none());
         assert_eq!(cache.entries(), 0);
         assert_eq!(cache.bytes(), 0);
+    }
+
+    #[test]
+    fn compose_paints_each_run_in_its_own_color() {
+        use drawen_core::Color;
+        use drawen_render::{FontdueTextShaper, TextSpan, TextStyle};
+
+        let shaper = FontdueTextShaper::ubuntu_light();
+        let style = TextStyle::new(16.0, Color::BLACK);
+        let text = "hello world";
+        let plain = shaper.layout(text, &style, None);
+        let rich = shaper.layout_rich(
+            text,
+            &style,
+            None,
+            &[TextSpan::colored(0..5, Color::rgb(1.0, 0.0, 0.0))],
+        );
+        let plain_pixels =
+            super::compose_text_bitmap(&plain, 1.0, 120, 24, 0.0, 0.0).expect("compose");
+        let rich_pixels =
+            super::compose_text_bitmap(&rich, 1.0, 120, 24, 0.0, 0.0).expect("compose");
+        let reddish = |pixels: &[u8]| {
+            pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|pixel| pixel[3] > 0 && pixel[0] > pixel[1] && pixel[0] > pixel[2])
+                .count()
+        };
+        assert_eq!(
+            reddish(&plain_pixels),
+            0,
+            "plain black text has no red pixels"
+        );
+        assert!(
+            reddish(&rich_pixels) > 0,
+            "the red span composes red pixels"
+        );
+        assert_ne!(plain_pixels, rich_pixels);
     }
 }

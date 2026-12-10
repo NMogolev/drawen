@@ -214,7 +214,7 @@ pub mod render {
         FrameDamage, GlyphBitmap, GlyphRasterCacheStats, GlyphRun, Gradient, GradientKind,
         GradientSampler, GradientStop, LineHeight, LineMetrics, PaintContext, PaintTransition,
         PositionedGlyph, RasterImage, RasterImageError, SubpixelGlyphBitmap, SystemFallbackStats,
-        TextAlign, TextLayout, TextLayoutCacheStats, TextOverflow, TextShaper, TextStyle,
+        TextAlign, TextLayout, TextLayoutCacheStats, TextOverflow, TextShaper, TextSpan, TextStyle,
         TextureId, quantize_subpixel,
     };
 }

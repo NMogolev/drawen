@@ -29,5 +29,5 @@ pub use image::{RasterImage, RasterImageError};
 pub use paint::{PaintContext, PaintTransition};
 pub use text::{
     FontdueTextShaper, GlyphRun, LineHeight, LineMetrics, PositionedGlyph, TextAlign, TextLayout,
-    TextLayoutCacheStats, TextOverflow, TextShaper, TextStyle,
+    TextLayoutCacheStats, TextOverflow, TextShaper, TextSpan, TextStyle,
 };

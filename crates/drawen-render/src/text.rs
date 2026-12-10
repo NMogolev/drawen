@@ -308,6 +308,75 @@ impl TextStyle {
     }
 }
 
+/// A styled range of source text for rich-text shaping.
+///
+/// A span overrides the font and/or paint color for the bytes in `range`.
+/// Spans are an opt-in overlay: shaping with no spans reproduces the plain
+/// layout byte-for-byte. Ranges are byte offsets into the source text and are
+/// clamped to whole characters; when spans overlap, the later one in the slice
+/// wins for the overlapping bytes. A span with neither a font nor a color is a
+/// no-op.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextSpan {
+    range: Range<usize>,
+    font: Option<Font>,
+    color: Option<Color>,
+}
+
+impl TextSpan {
+    /// Creates a span covering `range` with no overrides yet.
+    #[must_use]
+    pub const fn new(range: Range<usize>) -> Self {
+        Self {
+            range,
+            font: None,
+            color: None,
+        }
+    }
+
+    /// Creates a span that paints `range` in `color`.
+    #[must_use]
+    pub const fn colored(range: Range<usize>, color: Color) -> Self {
+        Self {
+            range,
+            font: None,
+            color: Some(color),
+        }
+    }
+
+    /// Returns this span with a font override for its range.
+    #[must_use]
+    pub fn with_font(mut self, font: Font) -> Self {
+        self.font = Some(font);
+        self
+    }
+
+    /// Returns this span with a paint color override for its range.
+    #[must_use]
+    pub const fn with_color(mut self, color: Color) -> Self {
+        self.color = Some(color);
+        self
+    }
+
+    /// Returns the source bytes this span covers.
+    #[must_use]
+    pub fn range(&self) -> Range<usize> {
+        self.range.clone()
+    }
+
+    /// Returns the font override, if any.
+    #[must_use]
+    pub const fn font(&self) -> Option<&Font> {
+        self.font.as_ref()
+    }
+
+    /// Returns the paint color override, if any.
+    #[must_use]
+    pub const fn color(&self) -> Option<Color> {
+        self.color
+    }
+}
+
 /// A glyph positioned relative to the top-left layout origin.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PositionedGlyph {
@@ -484,6 +553,9 @@ pub struct TextLayout {
     lines: Arc<Vec<LineMetrics>>,
     clusters: Arc<Vec<TextCluster>>,
     line_ranges: Arc<Vec<Range<usize>>>,
+    /// Per-run paint colors for rich text, parallel to `glyph_runs`. `None`
+    /// for plain text, where every run uses the single layout color.
+    run_colors: Option<Arc<Vec<Color>>>,
 }
 
 impl PartialEq for TextLayout {
@@ -497,6 +569,7 @@ impl PartialEq for TextLayout {
             && self.lines == other.lines
             && self.clusters == other.clusters
             && self.line_ranges == other.line_ranges
+            && self.run_colors == other.run_colors
     }
 }
 
@@ -555,6 +628,7 @@ impl TextLayout {
             lines: Arc::clone(&empty.lines),
             clusters: Arc::clone(&empty.clusters),
             line_ranges: Arc::clone(&empty.line_ranges),
+            run_colors: None,
         }
     }
 
@@ -579,11 +653,21 @@ impl TextLayout {
     /// Returns the same layout painted with `color`.
     ///
     /// Glyph positions and metrics are unchanged, so this is cheap compared to
-    /// shaping the text again.
+    /// shaping the text again. Rich-text per-run colors ([`Self::run_colors`])
+    /// are explicit content and survive recoloring; only the base layout color
+    /// changes. Re-shape through `layout_rich` to change the base color of a
+    /// rich layout's unspanned text.
     #[must_use]
     pub fn with_color(mut self, color: Color) -> Self {
         self.color = color;
         self
+    }
+
+    /// Returns the per-run paint colors for rich text, parallel to
+    /// [`Self::glyph_runs`], or `None` for a plain single-color layout.
+    #[must_use]
+    pub fn run_colors(&self) -> Option<&[Color]> {
+        self.run_colors.as_deref().map(Vec::as_slice)
     }
 
     /// Estimates the heap bytes this layout retains for cache budgeting.
@@ -602,6 +686,10 @@ impl TextLayout {
             + self.lines.capacity() * size_of::<LineMetrics>()
             + self.clusters.capacity() * size_of::<TextCluster>()
             + self.line_ranges.capacity() * size_of::<Range<usize>>()
+            + self
+                .run_colors
+                .as_ref()
+                .map_or(0, |colors| colors.capacity() * size_of::<Color>())
     }
 
     /// Returns positioned glyph runs in drawing order.
@@ -787,6 +875,22 @@ pub trait TextShaper {
     /// Shapes `text` using `style`, optionally wrapping it to `width` logical pixels.
     fn layout(&self, text: &str, style: &TextStyle, width: Option<f32>) -> TextLayout;
 
+    /// Shapes `text` with rich-text span overrides for font and color.
+    ///
+    /// The default implementation ignores spans and shapes plain text, so
+    /// shapers without rich-text support keep working. Implementations that
+    /// honor spans must reproduce the plain layout byte-for-byte when `spans`
+    /// is empty.
+    fn layout_rich(
+        &self,
+        text: &str,
+        style: &TextStyle,
+        width: Option<f32>,
+        _spans: &[TextSpan],
+    ) -> TextLayout {
+        self.layout(text, style, width)
+    }
+
     /// Returns cumulative text-layout cache counters for profiling.
     ///
     /// Shapers without an internal cache return zeroed counters.
@@ -915,6 +1019,56 @@ fn normalized_spacing_bits(value: f32) -> u32 {
 fn layout_request_hash(query: &TextLayoutQuery<'_>) -> u64 {
     let mut hasher = DefaultHasher::new();
     hash_layout_request(query, &mut hasher);
+    hasher.finish()
+}
+
+/// Hashes a font's shaping-relevant descriptors consistently with equality.
+fn hash_font<H: Hasher>(font: &Font, state: &mut H) {
+    font.families().hash(state);
+    match font.size() {
+        FontSize::Pixels(value) => {
+            0u8.hash(state);
+            hash_size_bits(value, state);
+        }
+        FontSize::Points(value) => {
+            1u8.hash(state);
+            hash_size_bits(value, state);
+        }
+    }
+    font.weight().hash(state);
+    font.style().hash(state);
+}
+
+/// Hashes a color's components consistently with `f32` equality.
+fn hash_color<H: Hasher>(color: Color, state: &mut H) {
+    hash_size_bits(color.red, state);
+    hash_size_bits(color.green, state);
+    hash_size_bits(color.blue, state);
+    hash_size_bits(color.alpha, state);
+}
+
+/// Content-hash identity for an uncached rich layout, so renderer bitmap caches
+/// stay stable across repaints of the same spanned text.
+fn rich_layout_hash(query: &TextLayoutQuery<'_>, spans: &[TextSpan]) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    hash_layout_request(query, &mut hasher);
+    spans.len().hash(&mut hasher);
+    for span in spans {
+        span.range.start.hash(&mut hasher);
+        span.range.end.hash(&mut hasher);
+        if let Some(font) = &span.font {
+            1u8.hash(&mut hasher);
+            hash_font(font, &mut hasher);
+        } else {
+            0u8.hash(&mut hasher);
+        }
+        if let Some(color) = span.color {
+            1u8.hash(&mut hasher);
+            hash_color(color, &mut hasher);
+        } else {
+            0u8.hash(&mut hasher);
+        }
+    }
     hasher.finish()
 }
 
@@ -1209,6 +1363,39 @@ impl FontdueTextShaper {
     pub fn layout(&self, text: &str, style: &TextStyle, width: Option<f32>) -> TextLayout {
         <Self as TextShaper>::layout(self, text, style, width)
     }
+
+    /// Shapes `text` with rich-text span overrides for font and color.
+    ///
+    /// With no spans this is exactly [`Self::layout`], sharing the layout cache.
+    /// With spans the result is shaped fresh and not retained in the shared
+    /// cache (span fonts may be system fallbacks and would bloat the key); a
+    /// content-hash identity keeps renderer bitmap caches stable across
+    /// repaints. Span fonts vary family, weight, and style; the pixel size stays
+    /// the style's size. See [`TextSpan`].
+    #[must_use]
+    pub fn layout_rich(
+        &self,
+        text: &str,
+        style: &TextStyle,
+        width: Option<f32>,
+        spans: &[TextSpan],
+    ) -> TextLayout {
+        if spans.is_empty() {
+            return self.layout(text, style, width);
+        }
+        let width = width.filter(|value| value.is_finite() && *value >= 1.0);
+        let query = TextLayoutQuery {
+            text,
+            style,
+            width: width.map(f32::to_bits),
+            dpi: self.dpi.to_bits(),
+            generation: self.layout_generation,
+            letter_spacing: normalized_spacing_bits(style.letter_spacing),
+        };
+        let mut shaped = self.shape(text, style, width, spans);
+        shaped.identity = rich_layout_hash(&query, spans);
+        shaped
+    }
 }
 
 impl FontdueTextShaper {
@@ -1239,7 +1426,7 @@ impl FontdueTextShaper {
                 return layout.as_ref().clone().with_color(style.color());
             }
         }
-        let shaped = self.shape(text, style, width);
+        let shaped = self.shape(text, style, width, &[]);
         if shaped
             .glyph_runs()
             .iter()
@@ -1285,8 +1472,90 @@ impl FontdueTextShaper {
         layout.as_ref().clone().with_color(style.color())
     }
 
+    /// Resolves span overlays into per-byte face indices and colors, appending
+    /// any span fonts to `faces` so shaping can reach them.
+    ///
+    /// Later spans win over earlier ones for overlapping bytes. A span font is
+    /// resolved once per distinct [`Font`] and its primary face becomes the
+    /// preferred face for the span's bytes; coverage fallback still applies.
+    fn resolve_spans(
+        &self,
+        spans: &[TextSpan],
+        text: &str,
+        faces: &mut Vec<FontFace>,
+    ) -> RichSpans {
+        let mut rich = RichSpans::default();
+        if spans.is_empty() {
+            return rich;
+        }
+        let len = text.len();
+        rich.face_index = vec![0; len];
+        rich.colors = vec![None; len];
+        let mut resolved: Vec<(Font, usize)> = Vec::new();
+        for span in spans {
+            if span.font.is_none() && span.color.is_none() {
+                continue;
+            }
+            let mut start = span.range.start.min(len);
+            let mut end = span.range.end.min(len);
+            while start > 0 && !text.is_char_boundary(start) {
+                start -= 1;
+            }
+            while end < len && !text.is_char_boundary(end) {
+                end += 1;
+            }
+            if start >= end {
+                continue;
+            }
+            let face_index = if let Some(font) = &span.font {
+                if let Some((_, index)) = resolved.iter().find(|(known, _)| known == font) {
+                    *index
+                } else {
+                    let span_faces = self.database.resolve_for_text_with_locale(
+                        font,
+                        text,
+                        self.locale.as_deref(),
+                    );
+                    let mut primary = 0;
+                    for (position, face) in span_faces.into_iter().enumerate() {
+                        let index = faces
+                            .iter()
+                            .position(|known| known == &face)
+                            .unwrap_or_else(|| {
+                                faces.push(face);
+                                faces.len() - 1
+                            });
+                        if position == 0 {
+                            primary = index;
+                        }
+                    }
+                    resolved.push((font.clone(), primary));
+                    primary
+                }
+            } else {
+                0
+            };
+            for byte in start..end {
+                if span.font.is_some() {
+                    rich.face_index[byte] = face_index;
+                }
+                if let Some(color) = span.color {
+                    rich.colors[byte] = Some(color);
+                }
+            }
+            rich.active = true;
+        }
+        rich
+    }
+
     #[allow(clippy::too_many_lines)]
-    fn shape(&self, text: &str, style: &TextStyle, width: Option<f32>) -> TextLayout {
+    fn shape(
+        &self,
+        text: &str,
+        style: &TextStyle,
+        width: Option<f32>,
+        spans: &[TextSpan],
+    ) -> TextLayout {
         struct ParagraphPlan<'a> {
             range: Range<usize>,
             bidi: ParagraphBidiInfo<'a>,
@@ -1300,13 +1569,16 @@ impl FontdueTextShaper {
             return TextLayout::empty(text, style.color);
         }
 
-        let faces =
+        let mut faces =
             self.database
                 .resolve_for_text_with_locale(&style.font, text, self.locale.as_deref());
         if faces.is_empty() {
             return TextLayout::empty(text, style.color);
         }
         let language = self.language.as_ref();
+        let rich = self.resolve_spans(spans, text, &mut faces);
+        let rich_active = !rich.is_empty();
+        let rich_ref = rich_active.then_some(&rich);
 
         let max_width = width.filter(|value| value.is_finite() && *value >= 1.0);
         let default_metrics = faces[0].metrics(font_size);
@@ -1343,6 +1615,8 @@ impl FontdueTextShaper {
                     font_size,
                     spacing,
                     language,
+                    rich_ref,
+                    paragraph.start,
                 )
             } else {
                 Vec::new()
@@ -1376,6 +1650,8 @@ impl FontdueTextShaper {
                 0.0,
                 spacing,
                 language,
+                None,
+                0,
             );
             Some(advance)
         } else {
@@ -1384,6 +1660,8 @@ impl FontdueTextShaper {
 
         let mut lines = Vec::new();
         let mut glyph_runs = Vec::new();
+        let mut run_colors_vec: Vec<Color> = Vec::new();
+        let mut current_run_color = style.color;
         let mut clusters = Vec::new();
         let mut line_ranges = Vec::new();
         let mut y = 0.0;
@@ -1444,6 +1722,7 @@ impl FontdueTextShaper {
                     baseline,
                     spacing,
                     language,
+                    rich_ref,
                 );
 
                 if style.overflow == TextOverflow::Clip
@@ -1491,6 +1770,8 @@ impl FontdueTextShaper {
                         baseline,
                         spacing,
                         language,
+                        None,
+                        0,
                     );
                     // The ellipsis is not part of the source text; its cluster
                     // collapses onto the cut point so carets and selection map
@@ -1552,10 +1833,16 @@ impl FontdueTextShaper {
                         position: Point::new(glyph.x, glyph.y),
                         pen: Point::new(glyph.pen_start, glyph.pen_y),
                     };
-                    if let Some(run) = glyph_runs
-                        .last_mut()
-                        .filter(|run: &&mut GlyphRun| run.font == font)
-                    {
+                    // Rich text splits runs at color boundaries as well as font
+                    // boundaries so `run_colors` stays parallel to `glyph_runs`.
+                    let glyph_color = if rich_active {
+                        rich.color_at(glyph.source.start).unwrap_or(style.color)
+                    } else {
+                        style.color
+                    };
+                    if let Some(run) = glyph_runs.last_mut().filter(|run: &&mut GlyphRun| {
+                        run.font == font && current_run_color == glyph_color
+                    }) {
                         run.glyphs.push(positioned);
                     } else {
                         glyph_runs.push(GlyphRun {
@@ -1563,6 +1850,10 @@ impl FontdueTextShaper {
                             font_size,
                             glyphs: vec![positioned],
                         });
+                        current_run_color = glyph_color;
+                        if rich_active {
+                            run_colors_vec.push(glyph_color);
+                        }
                     }
                 }
 
@@ -1631,6 +1922,7 @@ impl FontdueTextShaper {
             lines: Arc::new(lines),
             clusters: Arc::new(clusters),
             line_ranges: Arc::new(line_ranges),
+            run_colors: rich_active.then(|| Arc::new(run_colors_vec)),
         }
     }
 }
@@ -1668,6 +1960,16 @@ fn justify_line(text: &str, glyphs: &mut [ShapedGlyph], extra: f32) {
 impl TextShaper for FontdueTextShaper {
     fn layout(&self, text: &str, style: &TextStyle, width: Option<f32>) -> TextLayout {
         self.cached_layout(text, style, width)
+    }
+
+    fn layout_rich(
+        &self,
+        text: &str,
+        style: &TextStyle,
+        width: Option<f32>,
+        spans: &[TextSpan],
+    ) -> TextLayout {
+        FontdueTextShaper::layout_rich(self, text, style, width, spans)
     }
 
     fn cache_stats(&self) -> TextLayoutCacheStats {
@@ -1716,6 +2018,7 @@ fn grapheme_ranges(text: &str) -> Vec<Range<usize>> {
         .collect()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn measure_graphemes(
     text: &str,
     graphemes: &[Range<usize>],
@@ -1724,6 +2027,8 @@ fn measure_graphemes(
     font_size: f32,
     spacing: f32,
     language: Option<&Language>,
+    rich: Option<&RichSpans>,
+    base_offset: usize,
 ) -> Vec<f32> {
     let mut widths = vec![0.0; graphemes.len()];
     if text.is_empty() {
@@ -1733,7 +2038,17 @@ fn measure_graphemes(
     for run in runs {
         let level = bidi.levels.get(run.start).copied().unwrap_or(Level::ltr());
         let (glyphs, _) = shape_level_run(
-            text, run, level, faces, font_size, 0.0, 0.0, spacing, language,
+            text,
+            run,
+            level,
+            faces,
+            font_size,
+            0.0,
+            0.0,
+            spacing,
+            language,
+            rich,
+            base_offset,
         );
         for glyph in glyphs {
             let Some(index) = grapheme_index(graphemes, glyph.source.start) else {
@@ -1799,6 +2114,32 @@ fn wrap_lines(
     lines
 }
 
+/// Resolved rich-text span overlays, indexed by source byte.
+///
+/// `face_index` gives the preferred face for each byte (0 = the base font) and
+/// `colors` an optional paint override. Both stay empty for plain text, so the
+/// plain shaping path never consults them.
+#[derive(Default)]
+struct RichSpans {
+    face_index: Vec<usize>,
+    colors: Vec<Option<Color>>,
+    active: bool,
+}
+
+impl RichSpans {
+    fn is_empty(&self) -> bool {
+        !self.active
+    }
+
+    fn face_at(&self, byte: usize) -> usize {
+        self.face_index.get(byte).copied().unwrap_or(0)
+    }
+
+    fn color_at(&self, byte: usize) -> Option<Color> {
+        self.colors.get(byte).copied().flatten()
+    }
+}
+
 struct FontRun {
     font_index: usize,
     source: Range<usize>,
@@ -1806,14 +2147,29 @@ struct FontRun {
     replacement: bool,
 }
 
-fn font_runs(text: &str, range: Range<usize>, faces: &[FontFace]) -> Vec<FontRun> {
+fn font_runs(
+    text: &str,
+    range: Range<usize>,
+    faces: &[FontFace],
+    rich: Option<&RichSpans>,
+    base_offset: usize,
+) -> Vec<FontRun> {
     let mut runs = Vec::<FontRun>::new();
     for grapheme in grapheme_ranges(&text[range.clone()]) {
         let source = range.start + grapheme.start..range.start + grapheme.end;
         let fragment = &text[source.clone()];
-        let font_index = faces
-            .iter()
-            .position(|face| grapheme_is_covered(face, fragment))
+        // A rich span prefers its own face for the grapheme; fall back to the
+        // coverage scan when that face does not cover the cluster. Plain text
+        // has no preference and scans exactly as before.
+        let preferred = rich
+            .map(|spans| spans.face_at(base_offset + source.start))
+            .filter(|&index| index < faces.len() && grapheme_is_covered(&faces[index], fragment));
+        let font_index = preferred
+            .or_else(|| {
+                faces
+                    .iter()
+                    .position(|face| grapheme_is_covered(face, fragment))
+            })
             .or_else(|| {
                 fragment
                     .chars()
@@ -1890,10 +2246,12 @@ fn shape_level_run(
     baseline: f32,
     spacing: f32,
     language: Option<&Language>,
+    rich: Option<&RichSpans>,
+    base_offset: usize,
 ) -> (Vec<ShapedGlyph>, f32) {
     let rtl = level.is_rtl();
     let level = level.number();
-    let runs = font_runs(text, range, faces);
+    let runs = font_runs(text, range, faces, rich, base_offset);
     let mut result = Vec::new();
     let mut cursor = x;
     let ordered: Box<dyn Iterator<Item = &FontRun>> = if rtl {
@@ -2078,6 +2436,7 @@ fn shape_line(
     baseline: f32,
     spacing: f32,
     language: Option<&Language>,
+    rich: Option<&RichSpans>,
 ) -> Vec<ShapedGlyph> {
     let (_, runs) = bidi.visual_runs(span.clone());
     let mut result = Vec::new();
@@ -2094,6 +2453,8 @@ fn shape_line(
             baseline,
             spacing,
             language,
+            rich,
+            paragraph.start,
         );
         x += width.max(0.0);
         result.extend(glyphs.into_iter().map(|glyph| ShapedGlyph {
@@ -2166,7 +2527,7 @@ mod tests {
 
     use super::{
         FontdueTextShaper, GlyphRun, LineHeight, TEXT_LAYOUT_CACHE_BYTE_BUDGET,
-        TEXT_LAYOUT_CACHE_CAPACITY, TextAlign, TextLayout, TextOverflow, TextStyle,
+        TEXT_LAYOUT_CACHE_CAPACITY, TextAlign, TextLayout, TextOverflow, TextSpan, TextStyle,
     };
     use crate::font::{Font, FontDescriptor, FontFace, FontStyle, FontWeight};
 
@@ -2482,6 +2843,120 @@ mod tests {
 
         assert_eq!(layout.glyph_runs()[0].font().family().as_str(), "Ubuntu");
         assert_eq!(layout.glyph_runs()[0].font().weight(), FontWeight::LIGHT);
+    }
+
+    #[test]
+    fn rich_with_no_spans_matches_plain_byte_for_byte() {
+        let shaper = FontdueTextShaper::ubuntu_light();
+        let style = TextStyle::new(16.0, Color::BLACK);
+        let plain = shaper.layout("hello world", &style, None);
+        let rich = shaper.layout_rich("hello world", &style, None, &[]);
+        assert_eq!(plain, rich);
+        assert!(rich.run_colors().is_none());
+    }
+
+    #[test]
+    fn plain_layouts_carry_no_run_colors() {
+        let layout = FontdueTextShaper::ubuntu_light().layout(
+            "hello",
+            &TextStyle::new(16.0, Color::BLACK),
+            None,
+        );
+        assert!(layout.run_colors().is_none());
+    }
+
+    #[test]
+    fn color_span_splits_runs_and_paints_per_run() {
+        let shaper = FontdueTextShaper::ubuntu_light();
+        let style = TextStyle::new(16.0, Color::BLACK);
+        let red = Color::rgb(1.0, 0.0, 0.0);
+        let plain = shaper.layout("hello world", &style, None);
+        let rich = shaper.layout_rich("hello world", &style, None, &[TextSpan::colored(0..5, red)]);
+        // Color does not change shaping, so the glyph geometry is unchanged.
+        let plain_glyphs: usize = plain
+            .glyph_runs()
+            .iter()
+            .map(|run| run.glyphs().len())
+            .sum();
+        let rich_glyphs: usize = rich.glyph_runs().iter().map(|run| run.glyphs().len()).sum();
+        assert_eq!(plain_glyphs, rich_glyphs);
+        assert_eq!(plain.size(), rich.size());
+        // The span splits the single plain run into a red run and a base run.
+        let colors = rich.run_colors().expect("a color span produces run colors");
+        assert_eq!(colors.len(), rich.glyph_runs().len());
+        assert_eq!(colors[0], red);
+        assert_eq!(*colors.last().expect("a trailing base run"), Color::BLACK);
+        assert!(rich.glyph_runs().len() >= 2);
+    }
+
+    #[test]
+    fn overlapping_color_spans_resolve_later_wins() {
+        let shaper = FontdueTextShaper::ubuntu_light();
+        let style = TextStyle::new(16.0, Color::BLACK);
+        let red = Color::rgb(1.0, 0.0, 0.0);
+        let blue = Color::rgb(0.0, 0.0, 1.0);
+        let rich = shaper.layout_rich(
+            "abcdef",
+            &style,
+            None,
+            &[TextSpan::colored(0..4, red), TextSpan::colored(2..6, blue)],
+        );
+        let colors = rich.run_colors().expect("run colors");
+        // Bytes 0..2 stay red, 2..6 become blue (the later span wins).
+        assert_eq!(colors[0], red);
+        assert_eq!(*colors.last().expect("a trailing run"), blue);
+        assert!(colors.iter().all(|&color| color == red || color == blue));
+    }
+
+    #[test]
+    fn color_span_clamps_to_whole_characters() {
+        let shaper = FontdueTextShaper::ubuntu_light();
+        let style = TextStyle::new(16.0, Color::BLACK);
+        let red = Color::rgb(1.0, 0.0, 0.0);
+        // "héllo": é occupies bytes 1..3; a collapsed range inside it selects
+        // the whole character rather than splitting it.
+        let rich = shaper.layout_rich("héllo", &style, None, &[TextSpan::colored(2..2, red)]);
+        let colors = rich.run_colors().expect("run colors");
+        assert!(colors.contains(&red));
+        // The base color still paints the unspanned characters.
+        assert!(colors.contains(&Color::BLACK));
+    }
+
+    #[test]
+    fn font_span_shapes_and_keeps_the_text_measurable() {
+        let shaper = FontdueTextShaper::ubuntu_light();
+        let style = TextStyle::new(16.0, Color::BLACK);
+        let bold = Font::from_family("Ubuntu").with_weight(FontWeight::BOLD);
+        let rich = shaper.layout_rich(
+            "hello world",
+            &style,
+            None,
+            &[TextSpan::new(0..5)
+                .with_font(bold)
+                .with_color(Color::rgb(1.0, 0.0, 0.0))],
+        );
+        let glyphs: usize = rich.glyph_runs().iter().map(|run| run.glyphs().len()).sum();
+        assert_eq!(glyphs, 10);
+        assert!(rich.size().width() > 0.0);
+        let colors = rich.run_colors().expect("run colors");
+        assert_eq!(colors.len(), rich.glyph_runs().len());
+    }
+
+    #[test]
+    fn rich_layout_identity_is_stable_for_identical_content() {
+        let shaper = FontdueTextShaper::ubuntu_light();
+        let style = TextStyle::new(16.0, Color::BLACK);
+        let spans = [TextSpan::colored(0..5, Color::rgb(1.0, 0.0, 0.0))];
+        let first = shaper.layout_rich("hello world", &style, None, &spans);
+        let second = shaper.layout_rich("hello world", &style, None, &spans);
+        assert_eq!(first.identity(), second.identity());
+        let other = shaper.layout_rich(
+            "hello world",
+            &style,
+            None,
+            &[TextSpan::colored(0..5, Color::rgb(0.0, 1.0, 0.0))],
+        );
+        assert_ne!(first.identity(), other.identity());
     }
 
     #[test]
