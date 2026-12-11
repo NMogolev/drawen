@@ -386,9 +386,19 @@ impl Widget for CalendarHeatmap {
             (max.width(), max.height(), side)
         } else {
             let side = DEFAULT_SIDE;
+            let pitch = side + GAP;
+            let grid_right = left + usize_to_f32(self.weeks) * pitch;
+            // The last month label starts at its week column and may extend
+            // past the final cell; reserve room so it is never clipped.
+            let label_right = self
+                .month_labels
+                .last()
+                .map_or(grid_right, |(week, layout)| {
+                    left + usize_to_f32(*week) * pitch + layout.size().width()
+                });
             (
-                left + usize_to_f32(self.weeks) * (side + GAP) + 4.0,
-                top + 7.0 * (side + GAP) + 4.0,
+                grid_right.max(label_right) + 4.0,
+                top + 7.0 * pitch + 4.0,
                 side,
             )
         };
@@ -433,10 +443,13 @@ impl Widget for CalendarHeatmap {
         let (start, end) = self.bounds();
 
         for &(week, ref layout) in &self.month_labels {
+            let x = (grid_x + usize_to_f32(week) * self.pitch)
+                .min(bounds.origin.x + bounds.size.width() - layout.size().width() - 2.0)
+                .max(bounds.origin.x + 2.0);
             context.draw_text(
                 layout.clone(),
                 Point::new(
-                    grid_x + usize_to_f32(week) * self.pitch,
+                    x,
                     bounds.origin.y + (self.grid.y - layout.size().height()) / 2.0,
                 ),
             );

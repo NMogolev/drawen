@@ -38,10 +38,21 @@ impl Widget for SizedBox {
         context: &mut LayoutContext<'_>,
         constraints: Constraints,
     ) -> LayoutResult {
+        let max = constraints.max();
+        // The box owns its dimensions: the child is measured against them, not
+        // against the incoming constraints, so a fixed box never lets its child
+        // overflow the declared size.
+        let child_max = size(
+            self.width.unwrap_or(max.width()),
+            self.height.unwrap_or(max.height()),
+        );
+        let child_min = size(self.width.unwrap_or(0.0), self.height.unwrap_or(0.0));
+        let child_constraints = Constraints::new(child_min, child_max)
+            .unwrap_or_else(|_| Constraints::loose(child_max));
         let mut children = Vec::new();
         let child_size = if context.child_count() == 1 {
             let (id, layout) = context
-                .layout_child(0, Constraints::loose(constraints.max()))
+                .layout_child(0, child_constraints)
                 .expect("runtime child index is valid");
             children.push(ChildLayout::new(id, Point::ZERO));
             layout.size()

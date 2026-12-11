@@ -199,10 +199,13 @@ impl Widget for SegmentedControl {
         let font_size = font.pixel_size(environment.logical_dpi());
         let foreground = style.foreground_or(theme.foreground());
         let text_style = TextStyle::new_with_font(font, foreground);
-        let intrinsic_width = self.labels.iter().fold(MIN_WIDTH, |width, label| {
+        // Every segment gets an equal share of the width, so the intrinsic
+        // width must fit the widest label in *each* segment, not just one.
+        let widest_segment = self.labels.iter().fold(0.0_f32, |width, label| {
             let layout = environment.text_shaper().layout(label, &text_style, None);
             width.max(layout.size().width() + HORIZONTAL_PADDING * 2.0)
         });
+        let intrinsic_width = (widest_segment * usize_to_f32(self.labels.len())).max(MIN_WIDTH);
         let max = constraints.max();
         let width = if max.width().is_finite() {
             max.width()
