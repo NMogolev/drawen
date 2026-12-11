@@ -20,7 +20,7 @@ use crate::row_focus::{focus_tint, paint_focus_bar};
 
 const DEFAULT_WIDTH: f32 = 560.0;
 const DEFAULT_HEIGHT: f32 = 280.0;
-const ROW_HEIGHT: f32 = 22.0;
+const DEFAULT_ROW_HEIGHT_COMPACT: f32 = 22.0;
 const HORIZONTAL_PADDING: f32 = 8.0;
 const NUMBER_WIDTH: f32 = 44.0;
 const NUMBER_GAP: f32 = 4.0;
@@ -164,6 +164,7 @@ pub struct DiffView {
     selection_changed: Signal<Option<usize>>,
     offset: Property<f32>,
     viewport: Size,
+    row_height: f32,
     visible: Vec<VisibleRow>,
     cache: HashMap<u64, Vec<Arc<TextLayout>>>,
     cursor: Option<usize>,
@@ -191,6 +192,7 @@ impl DiffView {
             selection_changed: Signal::new(),
             offset: Property::normalized(0.0, normalize_offset),
             viewport: Size::ZERO,
+            row_height: DEFAULT_ROW_HEIGHT_COMPACT,
             visible: Vec::new(),
             cache: HashMap::new(),
             cursor: None,
@@ -379,18 +381,23 @@ impl DiffView {
 
     #[allow(clippy::cast_precision_loss)]
     fn max_scroll(&self) -> f32 {
-        (self.row_count() as f32 * ROW_HEIGHT - self.viewport.height()).max(0.0)
+        (self.row_count() as f32 * self.row_height - self.viewport.height()).max(0.0)
+    }
+
+    #[allow(clippy::cast_precision_loss)]
+    fn index_offset(&self, index: usize) -> f32 {
+        index as f32 * self.row_height
     }
 
     fn first_visible(&self) -> usize {
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let row = (self.offset.get() / ROW_HEIGHT) as usize;
+        let row = (self.offset.get() / self.row_height) as usize;
         row.saturating_sub(OVERSCAN).min(self.row_count())
     }
 
     fn last_visible(&self) -> usize {
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let row = ((self.offset.get() + self.viewport.height()) / ROW_HEIGHT).ceil() as usize;
+        let row = ((self.offset.get() + self.viewport.height()) / self.row_height).ceil() as usize;
         (row + OVERSCAN + 1).min(self.row_count())
     }
 
@@ -446,7 +453,7 @@ impl DiffView {
                 index,
                 key,
                 texts: layouts,
-                y: index_offset(index) - self.offset.get(),
+                y: self.index_offset(index) - self.offset.get(),
             });
         }
         if self.cache.len() > CACHE_LIMIT {
@@ -460,7 +467,7 @@ impl DiffView {
             return None;
         }
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let index = ((position.y + self.offset.get()) / ROW_HEIGHT) as usize;
+        let index = ((position.y + self.offset.get()) / self.row_height) as usize;
         (index < self.row_count()).then_some(index)
     }
 
@@ -482,8 +489,8 @@ impl DiffView {
     /// Scrolls so the row at `index` is fully visible. Returns whether the
     /// offset changed; the caller wakes layout in that case.
     fn ensure_visible(&mut self, index: usize) -> bool {
-        let top = index_offset(index);
-        let bottom = top + ROW_HEIGHT;
+        let top = self.index_offset(index);
+        let bottom = top + self.row_height;
         let offset = self.offset.get();
         let target = if top < offset {
             top
@@ -588,6 +595,7 @@ impl Widget for DiffView {
     ) -> LayoutResult {
         let style = context.style();
         let environment = context.environment();
+        self.row_height = environment.theme().row_height_compact();
         self.rebuild_diff();
         let mode = self.mode.get();
         if self.last_mode.is_some() && self.last_mode != Some(mode) {
@@ -657,7 +665,7 @@ impl Widget for DiffView {
             for row in &self.visible {
                 let row_bounds = Rect::new(
                     Point::new(bounds.origin.x, bounds.origin.y + row.y),
-                    size(width, ROW_HEIGHT),
+                    size(width, self.row_height),
                 );
                 // Tints per mode and row kind.
                 match self.mode.get() {
@@ -673,10 +681,10 @@ impl Widget for DiffView {
                     }
                     DiffMode::SideBySide => {
                         let kind = self.side[row.index].kind;
-                        let left = Rect::new(row_bounds.origin, size(half, ROW_HEIGHT));
+                        let left = Rect::new(row_bounds.origin, size(half, self.row_height));
                         let right = Rect::new(
                             Point::new(row_bounds.origin.x + half, row_bounds.origin.y),
-                            size(half, ROW_HEIGHT),
+                            size(half, self.row_height),
                         );
                         match kind {
                             SideKind::Change => {
@@ -699,7 +707,7 @@ impl Widget for DiffView {
                     paint_focus_bar(context, row_bounds, accent);
                 }
                 let y = row_bounds.origin.y
-                    + (ROW_HEIGHT - row.texts.last().map_or(0.0, |t| t.size().height())) / 2.0;
+                    + (self.row_height - row.texts.last().map_or(0.0, |t| t.size().height())) / 2.0;
                 match self.mode.get() {
                     DiffMode::Unified => {
                         paint_number(context, &row.texts[0], row_bounds.origin.x, y, theme);
@@ -716,7 +724,7 @@ impl Widget for DiffView {
                             size(
                                 (row_bounds.origin.x + width - text_x - HORIZONTAL_PADDING)
                                     .max(0.0),
-                                ROW_HEIGHT,
+                                self.row_height,
                             ),
                         );
                         paint_text(context, &row.texts[2], cell, foreground);
@@ -728,7 +736,7 @@ impl Widget for DiffView {
                             Point::new(left_x, row_bounds.origin.y),
                             size(
                                 (half - NUMBER_WIDTH - 2.0 * HORIZONTAL_PADDING).max(0.0),
-                                ROW_HEIGHT,
+                                self.row_height,
                             ),
                         );
                         paint_text(context, &row.texts[1], left_cell, foreground);
@@ -739,7 +747,7 @@ impl Widget for DiffView {
                             Point::new(right_x, row_bounds.origin.y),
                             size(
                                 (half - NUMBER_WIDTH - 2.0 * HORIZONTAL_PADDING).max(0.0),
-                                ROW_HEIGHT,
+                                self.row_height,
                             ),
                         );
                         paint_text(context, &row.texts[3], right_cell, foreground);
@@ -765,7 +773,7 @@ impl Widget for DiffView {
             InputEvent::Wheel(wheel) => {
                 let vertical = match wheel.delta {
                     WheelDelta::Pixels(delta) => delta.y,
-                    WheelDelta::Lines(delta) => delta.y * ROW_HEIGHT * 3.0,
+                    WheelDelta::Lines(delta) => delta.y * self.row_height * 3.0,
                 };
                 let old = self.offset.get();
                 self.offset
@@ -1018,11 +1026,6 @@ fn paint_text(
     });
 }
 
-#[allow(clippy::cast_precision_loss)]
-fn index_offset(index: usize) -> f32 {
-    index as f32 * ROW_HEIGHT
-}
-
 /// Keeps a scroll offset finite and non-negative; the dynamic upper bound is
 /// applied at layout once the content and viewport are measured.
 fn normalize_offset(offset: f32) -> f32 {
@@ -1043,12 +1046,39 @@ mod tests {
     use std::rc::Rc;
 
     use drawen_core::{
-        Clipboard, KeyCode, Modifiers, PointerButtons, PointerEvent, WheelDelta, WheelEvent,
+        Clipboard, Color, KeyCode, Modifiers, PointerButtons, PointerEvent, WheelDelta, WheelEvent,
     };
     use drawen_render::{DisplayCommand, DisplayList};
-    use drawen_ui::UiRuntime;
+    use drawen_ui::{LightTheme, Theme, UiEnvironment, UiRuntime};
 
     use super::*;
+
+    /// A light theme with taller compact rows, to prove the metric drives geometry.
+    struct TallRows(LightTheme);
+
+    impl Theme for TallRows {
+        fn background(&self) -> Color {
+            self.0.background()
+        }
+        fn foreground(&self) -> Color {
+            self.0.foreground()
+        }
+        fn accent(&self) -> Color {
+            self.0.accent()
+        }
+        fn spacing(&self) -> f32 {
+            self.0.spacing()
+        }
+        fn font_size(&self) -> f32 {
+            self.0.font_size()
+        }
+        fn corner_radius(&self) -> f32 {
+            self.0.corner_radius()
+        }
+        fn row_height_compact(&self) -> f32 {
+            30.0
+        }
+    }
 
     #[derive(Clone, Default)]
     struct SharedClipboard(Rc<RefCell<String>>);
@@ -1104,6 +1134,18 @@ mod tests {
             .iter()
             .filter(|command| matches!(command, DisplayCommand::DrawText { .. }))
             .count()
+    }
+
+    fn text_origin(list: &DisplayList, text: &str) -> Point {
+        list.commands()
+            .iter()
+            .find_map(|command| match command {
+                DisplayCommand::DrawText { layout, origin } if layout.text() == text => {
+                    Some(*origin)
+                }
+                _ => None,
+            })
+            .expect("the text is painted")
     }
 
     fn painted_texts(list: &DisplayList) -> Vec<String> {
@@ -1275,7 +1317,7 @@ mod tests {
             modifiers: Modifiers::NONE,
         });
         assert_eq!(runtime.dispatch_event(&wheel), EventStatus::Handled);
-        let max = 100.0 * ROW_HEIGHT - 100.0;
+        let max = 100.0 * DEFAULT_ROW_HEIGHT_COMPACT - 100.0;
         assert!((offset.get() - max).abs() < f32::EPSILON);
         runtime
             .layout(viewport(560.0, 100.0))
@@ -1301,7 +1343,7 @@ mod tests {
         let (mut runtime, _) = painted(view, 560.0, 280.0);
         let down = InputEvent::PointerDown(PointerEvent {
             pointer_id: drawen_core::PointerId(1),
-            position: Point::new(200.0, ROW_HEIGHT * 2.5),
+            position: Point::new(200.0, DEFAULT_ROW_HEIGHT_COMPACT * 2.5),
             button: Some(PointerButton::Primary),
             buttons: PointerButtons::PRIMARY,
             modifiers: Modifiers::NONE,
@@ -1337,5 +1379,24 @@ mod tests {
             accessibility.value.as_deref(),
             Some("1 added, 1 removed, 1 unchanged")
         );
+    }
+
+    #[test]
+    fn theme_compact_row_height_sets_the_laid_out_row_pitch() {
+        let text = numbered_lines("line ", 10);
+        let mut runtime = UiRuntime::with_environment(
+            DiffView::new(text.clone(), text),
+            UiEnvironment::new(TallRows(LightTheme)),
+        );
+        runtime
+            .layout(viewport(560.0, 280.0))
+            .expect("diff view layout succeeds");
+        let mut list = DisplayList::new();
+        runtime
+            .paint(&mut PaintContext::new(&mut list))
+            .expect("diff view paint succeeds");
+        // Adjacent unchanged rows sit one themed compact row height apart.
+        let pitch = text_origin(&list, "line 1").y - text_origin(&list, "line 0").y;
+        assert!((pitch - TallRows(LightTheme).row_height_compact()).abs() < f32::EPSILON);
     }
 }

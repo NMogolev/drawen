@@ -76,6 +76,7 @@ mod flexible;
 mod floating_host;
 mod form;
 mod gauge;
+mod glyphs;
 mod grid;
 mod heatmap;
 mod histogram;

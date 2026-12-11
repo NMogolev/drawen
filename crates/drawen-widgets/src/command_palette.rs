@@ -12,7 +12,7 @@ use drawen_ui::{
 use crate::text_editor::{TextEditor, normalize};
 
 const MIN_WIDTH: f32 = 320.0;
-const ROW_HEIGHT: f32 = 32.0;
+const DEFAULT_ROW_HEIGHT: f32 = 28.0;
 const MAX_VISIBLE_ROWS: usize = 8;
 const ITEM_INSET: f32 = 10.0;
 const HINT_GAP: f32 = 24.0;
@@ -129,6 +129,7 @@ pub struct CommandPalette {
     selection_color: Color,
     shadow_color: Color,
     radius: f32,
+    row_height: f32,
 }
 
 impl CommandPalette {
@@ -172,6 +173,7 @@ impl CommandPalette {
             selection_color: Color::TRANSPARENT,
             shadow_color: Color::TRANSPARENT,
             radius: 0.0,
+            row_height: DEFAULT_ROW_HEIGHT,
         }
     }
 
@@ -292,7 +294,7 @@ impl CommandPalette {
             return None;
         }
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let row = (offset / ROW_HEIGHT) as usize;
+        let row = (offset / self.row_height) as usize;
         let index = self.scroll + row;
         (row < self.visible_rows() && index < self.filtered.len()).then_some(index)
     }
@@ -608,7 +610,7 @@ impl CommandPalette {
                     empty.clone(),
                     Point::new(
                         surface.origin.x + self.padding.left + ITEM_INSET,
-                        rows_top + (ROW_HEIGHT - text_height) / 2.0,
+                        rows_top + (self.row_height - text_height) / 2.0,
                     ),
                 );
             }
@@ -620,10 +622,13 @@ impl CommandPalette {
                 break;
             };
             #[allow(clippy::cast_precision_loss)]
-            let row_y = rows_top + row as f32 * ROW_HEIGHT;
+            let row_y = rows_top + row as f32 * self.row_height;
             let row_rect = Rect::new(
                 Point::new(surface.origin.x + self.padding.left, row_y),
-                size(self.size.width() - self.padding.horizontal(), ROW_HEIGHT),
+                size(
+                    self.size.width() - self.padding.horizontal(),
+                    self.row_height,
+                ),
             );
             if self.active == Some(index) {
                 context.fill_rounded_rect(row_rect, self.radius * 0.6, self.hover_color);
@@ -634,7 +639,7 @@ impl CommandPalette {
                     text.clone(),
                     Point::new(
                         row_rect.origin.x + ITEM_INSET,
-                        row_rect.origin.y + (ROW_HEIGHT - text_height) / 2.0,
+                        row_rect.origin.y + (self.row_height - text_height) / 2.0,
                     ),
                 );
             }
@@ -645,7 +650,7 @@ impl CommandPalette {
                     hint.clone(),
                     Point::new(
                         row_rect.right() - ITEM_INSET - hint_width,
-                        row_rect.origin.y + (ROW_HEIGHT - hint_height) / 2.0,
+                        row_rect.origin.y + (self.row_height - hint_height) / 2.0,
                     ),
                 );
             }
@@ -687,6 +692,7 @@ impl Widget for CommandPalette {
         self.accent_color = style.accent_or(theme.accent());
         self.selection_color = theme.selection();
         self.shadow_color = theme.shadow();
+        self.row_height = theme.row_height();
         self.radius = style.corner_radius.unwrap_or_else(|| theme.corner_radius());
 
         let text_style = TextStyle::new_with_font(font.clone(), self.text_color);
@@ -740,7 +746,7 @@ impl Widget for CommandPalette {
             );
         let width = (inner_width + self.padding.horizontal()).max(MIN_WIDTH);
         #[allow(clippy::cast_precision_loss)]
-        let rows_height = self.visible_rows() as f32 * ROW_HEIGHT;
+        let rows_height = self.visible_rows() as f32 * self.row_height;
         let height =
             self.padding.vertical() + self.query_height + DIVIDER_GAP * 2.0 + 1.0 + rows_height;
         self.size = constraints.constrain(size(width, height));
@@ -754,11 +760,7 @@ impl Widget for CommandPalette {
             return;
         }
         let surface = Rect::new(bounds.origin, self.size);
-        let shadow = Rect::new(
-            Point::new(surface.origin.x, surface.origin.y + 2.0),
-            surface.size,
-        );
-        context.fill_rounded_rect(shadow, self.radius, self.shadow_color.with_alpha(0.35));
+        context.draw_shadow(surface, self.radius, 8.0, self.shadow_color);
         context.fill_rounded_rect(surface, self.radius, self.surface_color);
         context.stroke_rounded_rect(surface, self.radius, 1.0, self.border_color);
         self.paint_query(context, surface);
@@ -846,7 +848,7 @@ impl Widget for CommandPalette {
                 }
                 let delta = match wheel.delta {
                     WheelDelta::Pixels(delta) => delta.y,
-                    WheelDelta::Lines(delta) => delta.y * ROW_HEIGHT * 3.0,
+                    WheelDelta::Lines(delta) => delta.y * self.row_height * 3.0,
                 };
                 let max_scroll = self.filtered.len() - MAX_VISIBLE_ROWS;
                 #[allow(
@@ -854,7 +856,7 @@ impl Widget for CommandPalette {
                     clippy::cast_possible_truncation,
                     clippy::cast_sign_loss
                 )]
-                let next = (self.scroll as f32 - delta / ROW_HEIGHT)
+                let next = (self.scroll as f32 - delta / self.row_height)
                     .round()
                     .clamp(0.0, max_scroll as f32) as usize;
                 if next == self.scroll {
@@ -965,7 +967,7 @@ mod tests {
     use drawen_ui::UiRuntime;
 
     use super::{
-        CommandPalette, DEFAULT_PADDING, DIVIDER_GAP, PaletteCommand, Property, ROW_HEIGHT,
+        CommandPalette, DEFAULT_PADDING, DEFAULT_ROW_HEIGHT, DIVIDER_GAP, PaletteCommand, Property,
     };
     use crate::Modal;
 
@@ -1012,11 +1014,27 @@ mod tests {
             - DEFAULT_PADDING.vertical()
             - DIVIDER_GAP * 2.0
             - 1.0
-            - 3.0 * ROW_HEIGHT;
+            - 3.0 * DEFAULT_ROW_HEIGHT;
         let rows_top = DEFAULT_PADDING.top + query_height + DIVIDER_GAP * 2.0 + 1.0;
         #[allow(clippy::cast_precision_loss)]
-        let y = rows_top + row as f32 * ROW_HEIGHT + ROW_HEIGHT / 2.0;
+        let y = rows_top + row as f32 * DEFAULT_ROW_HEIGHT + DEFAULT_ROW_HEIGHT / 2.0;
         Point::new(bounds.origin.x + 20.0, bounds.origin.y + y)
+    }
+
+    #[test]
+    fn paints_a_soft_shadow_below_the_panel() {
+        let mut runtime = UiRuntime::new(sample_palette());
+        runtime
+            .layout(Constraints::loose(size(600.0, 600.0)))
+            .expect("layout succeeds");
+        let mut display_list = DisplayList::new();
+        runtime
+            .paint(&mut PaintContext::new(&mut display_list))
+            .expect("paint succeeds");
+        assert!(display_list.commands().iter().any(|command| matches!(
+            command,
+            drawen_render::DisplayCommand::Shadow { blur, .. } if *blur > 0.0
+        )));
     }
 
     #[test]

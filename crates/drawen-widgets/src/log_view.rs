@@ -20,7 +20,7 @@ use crate::row_focus::{focus_tint, paint_focus_bar};
 
 const DEFAULT_WIDTH: f32 = 420.0;
 const DEFAULT_HEIGHT: f32 = 240.0;
-const ROW_HEIGHT: f32 = 22.0;
+const DEFAULT_ROW_HEIGHT_COMPACT: f32 = 22.0;
 const HORIZONTAL_PADDING: f32 = 10.0;
 const LEVEL_WIDTH: f32 = 48.0;
 const TIMESTAMP_GAP: f32 = 8.0;
@@ -214,6 +214,7 @@ pub struct LogView {
     selection_changed: Signal<Option<usize>>,
     offset: Property<f32>,
     viewport: Size,
+    row_height: f32,
     filtered: Vec<usize>,
     filter_key: Option<(u64, LogLevel, String)>,
     visible: Vec<VisibleRow>,
@@ -246,6 +247,7 @@ impl LogView {
             selection_changed: Signal::new(),
             offset: Property::normalized(0.0, normalize_offset),
             viewport: Size::ZERO,
+            row_height: DEFAULT_ROW_HEIGHT_COMPACT,
             filtered: Vec::new(),
             filter_key: None,
             visible: Vec::new(),
@@ -388,7 +390,12 @@ impl LogView {
 
     #[allow(clippy::cast_precision_loss)]
     fn max_scroll(&self) -> f32 {
-        (self.filtered.len() as f32 * ROW_HEIGHT - self.viewport.height()).max(0.0)
+        (self.filtered.len() as f32 * self.row_height - self.viewport.height()).max(0.0)
+    }
+
+    #[allow(clippy::cast_precision_loss)]
+    fn index_offset(&self, index: usize) -> f32 {
+        index as f32 * self.row_height
     }
 
     fn at_bottom(&self) -> bool {
@@ -434,13 +441,13 @@ impl LogView {
 
     fn first_visible(&self) -> usize {
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let row = (self.offset.get() / ROW_HEIGHT) as usize;
+        let row = (self.offset.get() / self.row_height) as usize;
         row.saturating_sub(OVERSCAN).min(self.filtered.len())
     }
 
     fn last_visible(&self) -> usize {
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let row = ((self.offset.get() + self.viewport.height()) / ROW_HEIGHT).ceil() as usize;
+        let row = ((self.offset.get() + self.viewport.height()) / self.row_height).ceil() as usize;
         (row + OVERSCAN + 1).min(self.filtered.len())
     }
 
@@ -491,7 +498,7 @@ impl LogView {
                 tag,
                 timestamp,
                 message,
-                y: index_offset(index) - self.offset.get(),
+                y: self.index_offset(index) - self.offset.get(),
             });
         }
         if self.cache.len() > CACHE_LIMIT {
@@ -505,7 +512,7 @@ impl LogView {
             return None;
         }
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let index = ((position.y + self.offset.get()) / ROW_HEIGHT) as usize;
+        let index = ((position.y + self.offset.get()) / self.row_height) as usize;
         (index < self.filtered.len()).then_some(index)
     }
 
@@ -528,8 +535,8 @@ impl LogView {
     /// follow with the resulting position. Returns whether the offset
     /// changed; the caller wakes layout in that case.
     fn ensure_visible(&mut self, index: usize) -> bool {
-        let top = index_offset(index);
-        let bottom = top + ROW_HEIGHT;
+        let top = self.index_offset(index);
+        let bottom = top + self.row_height;
         let offset = self.offset.get();
         let target = if top < offset {
             top
@@ -649,6 +656,7 @@ impl Widget for LogView {
     ) -> LayoutResult {
         let style = context.style();
         let environment = context.environment();
+        self.row_height = environment.theme().row_height_compact();
         self.rebuild_filter();
 
         let max = constraints.max();
@@ -702,7 +710,7 @@ impl Widget for LogView {
                 let entry = &data.entries[self.filtered[row.index]];
                 let row_bounds = Rect::new(
                     Point::new(bounds.origin.x, bounds.origin.y + row.y),
-                    size(bounds.size.width(), ROW_HEIGHT),
+                    size(bounds.size.width(), self.row_height),
                 );
                 let focused = self.keyboard_focus && self.cursor == Some(row.index);
                 if selection == Some(row.index) {
@@ -713,7 +721,7 @@ impl Widget for LogView {
                 if focused {
                     paint_focus_bar(context, row_bounds, accent);
                 }
-                let y = row_bounds.origin.y + (ROW_HEIGHT - row.message.size().height()) / 2.0;
+                let y = row_bounds.origin.y + (self.row_height - row.message.size().height()) / 2.0;
                 let level_color = match entry.level {
                     LogLevel::Trace | LogLevel::Debug => theme.muted_foreground(),
                     LogLevel::Info => foreground,
@@ -742,7 +750,7 @@ impl Widget for LogView {
                     size(
                         (row_bounds.origin.x + row_bounds.size.width() - x - HORIZONTAL_PADDING)
                             .max(0.0),
-                        ROW_HEIGHT,
+                        self.row_height,
                     ),
                 );
                 context.with_clip(message_cell, |context| {
@@ -773,7 +781,7 @@ impl Widget for LogView {
             InputEvent::Wheel(wheel) => {
                 let vertical = match wheel.delta {
                     WheelDelta::Pixels(delta) => delta.y,
-                    WheelDelta::Lines(delta) => delta.y * ROW_HEIGHT * 3.0,
+                    WheelDelta::Lines(delta) => delta.y * self.row_height * 3.0,
                 };
                 let old = self.offset.get();
                 self.offset
@@ -835,11 +843,6 @@ fn row_key(entry: &LogEntry) -> u64 {
     hasher.finish()
 }
 
-#[allow(clippy::cast_precision_loss)]
-fn index_offset(index: usize) -> f32 {
-    index as f32 * ROW_HEIGHT
-}
-
 /// Keeps a scroll offset finite and non-negative; the dynamic upper bound is
 /// applied at layout once the content and viewport are measured.
 fn normalize_offset(offset: f32) -> f32 {
@@ -859,11 +862,38 @@ mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
 
-    use drawen_core::{Clipboard, KeyCode, Modifiers, WheelDelta, WheelEvent};
+    use drawen_core::{Clipboard, Color, KeyCode, Modifiers, WheelDelta, WheelEvent};
     use drawen_render::{DisplayCommand, DisplayList};
-    use drawen_ui::UiRuntime;
+    use drawen_ui::{LightTheme, Theme, UiEnvironment, UiRuntime};
 
     use super::*;
+
+    /// A light theme with taller compact rows, to prove the metric drives geometry.
+    struct TallRows(LightTheme);
+
+    impl Theme for TallRows {
+        fn background(&self) -> Color {
+            self.0.background()
+        }
+        fn foreground(&self) -> Color {
+            self.0.foreground()
+        }
+        fn accent(&self) -> Color {
+            self.0.accent()
+        }
+        fn spacing(&self) -> f32 {
+            self.0.spacing()
+        }
+        fn font_size(&self) -> f32 {
+            self.0.font_size()
+        }
+        fn corner_radius(&self) -> f32 {
+            self.0.corner_radius()
+        }
+        fn row_height_compact(&self) -> f32 {
+            30.0
+        }
+    }
 
     #[derive(Clone, Default)]
     struct SharedClipboard(Rc<RefCell<String>>);
@@ -929,6 +959,18 @@ mod tests {
             .collect()
     }
 
+    fn text_origin(list: &DisplayList, text: &str) -> Point {
+        list.commands()
+            .iter()
+            .find_map(|command| match command {
+                DisplayCommand::DrawText { layout, origin } if layout.text() == text => {
+                    Some(*origin)
+                }
+                _ => None,
+            })
+            .expect("the text is painted")
+    }
+
     fn wheel(delta_y: f32) -> InputEvent {
         InputEvent::Wheel(WheelEvent {
             position: Point::new(100.0, 50.0),
@@ -957,14 +999,14 @@ mod tests {
         let handle = view.handle();
         let offset = view.offset();
         let (mut runtime, _) = painted(view, 420.0, 100.0);
-        let max = 100.0 * ROW_HEIGHT - 100.0;
+        let max = 100.0 * DEFAULT_ROW_HEIGHT_COMPACT - 100.0;
         assert!((offset.get() - max).abs() < f32::EPSILON);
         handle.push(LogEntry::new(LogLevel::Info, "line 100"));
         runtime.invalidate_layout();
         runtime
             .layout(viewport(420.0, 100.0))
             .expect("log view relayout succeeds");
-        let max = 101.0 * ROW_HEIGHT - 100.0;
+        let max = 101.0 * DEFAULT_ROW_HEIGHT_COMPACT - 100.0;
         assert!((offset.get() - max).abs() < f32::EPSILON);
     }
 
@@ -1117,7 +1159,7 @@ mod tests {
             .expect("log view accepts focus");
         runtime.dispatch_event(&key_event(NamedKey::PageUp));
         assert!(!follow.get());
-        assert!(offset.get() < 100.0 * ROW_HEIGHT - 100.0);
+        assert!(offset.get() < 100.0 * DEFAULT_ROW_HEIGHT_COMPACT - 100.0);
         runtime
             .layout(viewport(420.0, 100.0))
             .expect("log view relayout succeeds");
@@ -1142,5 +1184,23 @@ mod tests {
         let accessibility = view.accessibility();
         assert_eq!(accessibility.label.as_deref(), Some("Console"));
         assert_eq!(accessibility.value.as_deref(), Some("write failed"));
+    }
+
+    #[test]
+    fn theme_compact_row_height_sets_the_laid_out_row_pitch() {
+        let mut runtime = UiRuntime::with_environment(
+            LogView::with_entries(sample_entries()),
+            UiEnvironment::new(TallRows(LightTheme)),
+        );
+        runtime
+            .layout(viewport(420.0, 240.0))
+            .expect("log view layout succeeds");
+        let mut list = DisplayList::new();
+        runtime
+            .paint(&mut PaintContext::new(&mut list))
+            .expect("log view paint succeeds");
+        // Adjacent messages sit one themed compact row height apart.
+        let pitch = text_origin(&list, "disk nearly full").y - text_origin(&list, "started").y;
+        assert!((pitch - TallRows(LightTheme).row_height_compact()).abs() < f32::EPSILON);
     }
 }

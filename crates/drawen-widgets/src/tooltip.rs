@@ -293,12 +293,10 @@ impl Widget for Tooltip {
         let background = theme.raised_surface();
         let nib_color = background.with_alpha(background.alpha * opacity);
         self.paint_nib(context, anchor, bubble, resolved.side, nib_color);
-        context.fill_rounded_rect(
-            Rect::new(
-                Point::new(bubble.origin.x, bubble.origin.y + 2.0),
-                bubble.size,
-            ),
-            self.radius + 1.0,
+        context.draw_shadow(
+            bubble,
+            self.radius,
+            4.0,
             shadow.with_alpha(shadow.alpha * opacity * 0.55),
         );
         context.fill_rounded_rect(bubble, self.radius, nib_color);
@@ -462,6 +460,12 @@ mod tests {
             command,
             DisplayCommand::FillRoundedRect { color, .. } if *color == LightTheme.raised_surface()
         )));
+        assert!(
+            display_list.commands().iter().any(
+                |command| matches!(command, DisplayCommand::Shadow { blur, .. } if *blur > 0.0)
+            ),
+            "visible bubble casts a soft shadow"
+        );
 
         let _ = runtime.dispatch_event(&pointer(Point::new(200.0, 200.0)));
         runtime.advance_animations(Duration::from_millis(200));

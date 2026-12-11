@@ -396,6 +396,23 @@ pub trait Theme {
         9999.0
     }
 
+    /// Standard interactive row height for lists, trees, property grids, and
+    /// popup entries.
+    fn row_height(&self) -> f32 {
+        28.0
+    }
+
+    /// Compact row height for dense tooling surfaces such as code, log, and
+    /// diff views.
+    fn row_height_compact(&self) -> f32 {
+        22.0
+    }
+
+    /// Column-header row height for tables and tree tables.
+    fn header_height(&self) -> f32 {
+        30.0
+    }
+
     /// Duration of hover, press, and focus color transitions.
     ///
     /// Return [`Duration::ZERO`] to switch interactions instantly for this

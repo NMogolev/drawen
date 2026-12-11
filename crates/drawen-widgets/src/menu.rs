@@ -9,7 +9,7 @@ use drawen_ui::{
 };
 
 const MIN_WIDTH: f32 = 160.0;
-const ITEM_HEIGHT: f32 = 30.0;
+const DEFAULT_ITEM_HEIGHT: f32 = 28.0;
 const SEPARATOR_HEIGHT: f32 = 9.0;
 const ITEM_INSET: f32 = 8.0;
 const SHORTCUT_GAP: f32 = 24.0;
@@ -128,6 +128,7 @@ pub struct Menu {
     border_color: Color,
     radius: f32,
     shadow_color: Color,
+    item_height: f32,
 }
 
 impl Menu {
@@ -152,6 +153,7 @@ impl Menu {
             border_color: Color::TRANSPARENT,
             radius: 0.0,
             shadow_color: Color::TRANSPARENT,
+            item_height: DEFAULT_ITEM_HEIGHT,
         }
     }
 
@@ -175,11 +177,11 @@ impl Menu {
         self.selected.clone()
     }
 
-    fn entry_height(entry: &MenuEntry) -> f32 {
+    fn entry_height(&self, entry: &MenuEntry) -> f32 {
         if entry.is_separator() {
             SEPARATOR_HEIGHT
         } else {
-            ITEM_HEIGHT
+            self.item_height
         }
     }
 
@@ -193,7 +195,7 @@ impl Menu {
         }
         let mut y = self.padding.top - self.scroll_y;
         for (index, entry) in self.entries.iter().enumerate() {
-            let height = Self::entry_height(entry);
+            let height = self.entry_height(entry);
             if point.y >= y && point.y < y + height {
                 return (!entry.is_separator()).then_some(index);
             }
@@ -210,7 +212,7 @@ impl Menu {
     fn row_extent(&self, index: usize) -> (f32, f32) {
         let mut y = self.padding.top;
         for (current, entry) in self.entries.iter().enumerate() {
-            let height = Self::entry_height(entry);
+            let height = self.entry_height(entry);
             if current == index {
                 return (y, y + height);
             }
@@ -323,6 +325,7 @@ impl Widget for Menu {
             .map_or_else(|| theme.border(), |border| border.color);
         self.radius = style.corner_radius.unwrap_or_else(|| theme.corner_radius());
         self.shadow_color = theme.shadow();
+        self.item_height = theme.row_height();
 
         self.text_layouts.clear();
         self.shortcut_layouts.clear();
@@ -330,7 +333,7 @@ impl Widget for Menu {
         let mut shortcut_width: f32 = 0.0;
         let mut height = self.padding.vertical();
         for entry in &self.entries {
-            height += Self::entry_height(entry);
+            height += self.entry_height(entry);
             if entry.is_separator() {
                 self.text_layouts.push(None);
                 self.shortcut_layouts.push(None);
@@ -373,18 +376,14 @@ impl Widget for Menu {
             return;
         }
         let surface = Rect::new(bounds.origin, self.size);
-        let shadow = Rect::new(
-            Point::new(surface.origin.x, surface.origin.y + 2.0),
-            surface.size,
-        );
-        context.fill_rounded_rect(shadow, self.radius, self.shadow_color.with_alpha(0.35));
+        context.draw_shadow(surface, self.radius, 6.0, self.shadow_color);
         context.fill_rounded_rect(surface, self.radius, self.surface_color);
         context.stroke_rounded_rect(surface, self.radius, 1.0, self.border_color);
 
         context.with_clip(surface, |context| {
             let mut y = surface.origin.y + self.padding.top - self.scroll_y;
             for (index, entry) in self.entries.iter().enumerate() {
-                let height = Self::entry_height(entry);
+                let height = self.entry_height(entry);
                 let visible = y + height > surface.origin.y && y < surface.bottom();
                 if entry.is_separator() {
                     if visible {
@@ -406,7 +405,7 @@ impl Widget for Menu {
                     Point::new(surface.origin.x + self.padding.left, y),
                     size(
                         surface.size.width() - self.padding.horizontal(),
-                        ITEM_HEIGHT,
+                        self.item_height,
                     ),
                 );
                 if self.active == Some(index) && entry.is_enabled() {
@@ -424,7 +423,7 @@ impl Widget for Menu {
                         text,
                         Point::new(
                             row.origin.x + ITEM_INSET,
-                            row.origin.y + (ITEM_HEIGHT - text_height) / 2.0,
+                            row.origin.y + (self.item_height - text_height) / 2.0,
                         ),
                     );
                 }
@@ -442,7 +441,7 @@ impl Widget for Menu {
                         shortcut,
                         Point::new(
                             row.right() - ITEM_INSET - shortcut_width,
-                            row.origin.y + (ITEM_HEIGHT - shortcut_height) / 2.0,
+                            row.origin.y + (self.item_height - shortcut_height) / 2.0,
                         ),
                     );
                 }
@@ -495,7 +494,7 @@ impl Widget for Menu {
                 }
                 let delta = match wheel.delta {
                     drawen_core::WheelDelta::Pixels(delta) => delta.y,
-                    drawen_core::WheelDelta::Lines(delta) => delta.y * ITEM_HEIGHT,
+                    drawen_core::WheelDelta::Lines(delta) => delta.y * self.item_height,
                 };
                 let next = (self.scroll_y - delta).clamp(0.0, self.max_scroll_y());
                 if (next - self.scroll_y).abs() > f32::EPSILON {
@@ -625,7 +624,23 @@ mod tests {
             .expect("layout succeeds");
         let bounds = runtime.bounds(runtime.root()).expect("root has bounds");
         assert!((bounds.size.width() - 160.0).abs() < f32::EPSILON);
-        assert!((bounds.size.height() - (8.0 + 3.0 * 30.0 + 9.0)).abs() < f32::EPSILON);
+        assert!((bounds.size.height() - (8.0 + 3.0 * 28.0 + 9.0)).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn paints_a_soft_shadow_below_the_surface() {
+        let mut runtime = UiRuntime::new(sample_menu());
+        runtime
+            .layout(Constraints::loose(size(400.0, 400.0)))
+            .expect("layout succeeds");
+        let mut display_list = drawen_render::DisplayList::new();
+        runtime
+            .paint(&mut drawen_render::PaintContext::new(&mut display_list))
+            .expect("paint succeeds");
+        assert!(display_list.commands().iter().any(|command| matches!(
+            command,
+            drawen_render::DisplayCommand::Shadow { blur, .. } if *blur > 0.0
+        )));
     }
 
     #[test]

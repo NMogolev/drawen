@@ -384,8 +384,12 @@ impl Widget for ToastHost {
         for index in ordered {
             let (origin, card_size, tone, alpha, layout) = cards[index].clone();
             let card = Rect::new(Point::new(origin.x, y), card_size);
-            let shadow = Rect::new(Point::new(card.origin.x, card.origin.y + 2.0), card.size);
-            context.fill_rounded_rect(shadow, self.radius, theme.shadow().with_alpha(0.35 * alpha));
+            context.draw_shadow(
+                card,
+                self.radius,
+                6.0,
+                theme.shadow().with_alpha(0.35 * alpha),
+            );
             context.fill_rounded_rect(
                 card,
                 self.radius,
@@ -546,6 +550,14 @@ mod tests {
 
         let texts = painted_texts(&mut runtime);
         assert!(texts.iter().any(|(text, _)| text == "Project saved"));
+        let mut display_list = DisplayList::new();
+        runtime
+            .paint(&mut PaintContext::new(&mut display_list))
+            .expect("paint succeeds");
+        assert!(display_list.commands().iter().any(|command| matches!(
+            command,
+            DisplayCommand::Shadow { blur, .. } if *blur > 0.0
+        )));
     }
 
     #[test]

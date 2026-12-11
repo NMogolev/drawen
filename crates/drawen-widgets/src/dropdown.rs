@@ -287,14 +287,17 @@ impl Widget for Dropdown {
                 ),
             );
         }
-        let arrow = Rect::new(
+        crate::glyphs::paint_chevron(
+            context,
             Point::new(
-                header.right() - padding.right - 6.0,
-                header.origin.y + header.size.height() / 2.0 - 2.0,
+                header.right() - padding.right - 4.0,
+                header.origin.y + header.size.height() / 2.0,
             ),
-            size(6.0, 4.0),
+            8.0,
+            1.6,
+            self.open,
+            foreground,
         );
-        context.fill_rect(arrow, foreground);
 
         if !self.open {
             return;

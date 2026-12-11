@@ -29,8 +29,8 @@ use crate::text_editor::TextEditor;
 
 const DEFAULT_WIDTH: f32 = 240.0;
 const DEFAULT_HEIGHT: f32 = 180.0;
-const ROW_HEIGHT: f32 = 28.0;
-const HEADER_HEIGHT: f32 = 30.0;
+const DEFAULT_ROW_HEIGHT: f32 = 28.0;
+const DEFAULT_HEADER_HEIGHT: f32 = 30.0;
 const HORIZONTAL_PADDING: f32 = 10.0;
 const ROW_VERTICAL_PADDING: f32 = 4.0;
 const OVERSCAN: usize = 1;
@@ -1458,8 +1458,8 @@ impl<D: VirtualTableSource> VirtualTable<D> {
         Self {
             data,
             columns,
-            row_height: ROW_HEIGHT,
-            header_height: HEADER_HEIGHT,
+            row_height: DEFAULT_ROW_HEIGHT,
+            header_height: DEFAULT_HEADER_HEIGHT,
             offset: Property::normalized(0.0, normalize_offset),
             viewport: Size::ZERO,
             visible: Vec::new(),
@@ -2127,6 +2127,8 @@ impl<D: VirtualTableSource + 'static> Widget for VirtualTable<D> {
     ) -> LayoutResult {
         let style = context.style();
         let environment = context.environment();
+        self.row_height = environment.theme().row_height();
+        self.header_height = environment.theme().header_height();
         let max = constraints.max();
         let width = if max.width().is_finite() {
             max.width()

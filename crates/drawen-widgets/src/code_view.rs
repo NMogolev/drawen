@@ -20,7 +20,7 @@ use crate::row_focus::{focus_tint, paint_focus_bar};
 
 const DEFAULT_WIDTH: f32 = 560.0;
 const DEFAULT_HEIGHT: f32 = 280.0;
-const ROW_HEIGHT: f32 = 22.0;
+const DEFAULT_ROW_HEIGHT_COMPACT: f32 = 22.0;
 const NUMBER_GAP: f32 = 8.0;
 const OVERSCAN: usize = 1;
 const CACHE_LIMIT: usize = 2048;
@@ -264,6 +264,7 @@ pub struct CodeView {
     offset: Property<f32>,
     viewport: Size,
     gutter: f32,
+    row_height: f32,
     visible: Vec<VisibleLine>,
     cache: HashMap<u64, LineVisual>,
     cursor: Option<usize>,
@@ -290,6 +291,7 @@ impl CodeView {
             offset: Property::normalized(0.0, normalize_offset),
             viewport: Size::ZERO,
             gutter: 0.0,
+            row_height: DEFAULT_ROW_HEIGHT_COMPACT,
             visible: Vec::new(),
             cache: HashMap::new(),
             cursor: None,
@@ -416,18 +418,23 @@ impl CodeView {
 
     #[allow(clippy::cast_precision_loss)]
     fn max_scroll(&self) -> f32 {
-        (self.lines.len() as f32 * ROW_HEIGHT - self.viewport.height()).max(0.0)
+        (self.lines.len() as f32 * self.row_height - self.viewport.height()).max(0.0)
+    }
+
+    #[allow(clippy::cast_precision_loss)]
+    fn index_offset(&self, index: usize) -> f32 {
+        index as f32 * self.row_height
     }
 
     fn first_visible(&self) -> usize {
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let row = (self.offset.get() / ROW_HEIGHT) as usize;
+        let row = (self.offset.get() / self.row_height) as usize;
         row.saturating_sub(OVERSCAN).min(self.lines.len())
     }
 
     fn last_visible(&self) -> usize {
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let row = ((self.offset.get() + self.viewport.height()) / ROW_HEIGHT).ceil() as usize;
+        let row = ((self.offset.get() + self.viewport.height()) / self.row_height).ceil() as usize;
         (row + OVERSCAN + 1).min(self.lines.len())
     }
 
@@ -471,7 +478,7 @@ impl CodeView {
                 key,
                 number,
                 fragments,
-                y: index_offset(index) - self.offset.get(),
+                y: self.index_offset(index) - self.offset.get(),
             });
         }
         if self.cache.len() > CACHE_LIMIT {
@@ -485,7 +492,7 @@ impl CodeView {
             return None;
         }
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let index = ((position.y + self.offset.get()) / ROW_HEIGHT) as usize;
+        let index = ((position.y + self.offset.get()) / self.row_height) as usize;
         (index < self.lines.len()).then_some(index)
     }
 
@@ -507,8 +514,8 @@ impl CodeView {
     /// Scrolls so the row at `index` is fully visible. Returns whether the
     /// offset changed; the caller wakes layout in that case.
     fn ensure_visible(&mut self, index: usize) -> bool {
-        let top = index_offset(index);
-        let bottom = top + ROW_HEIGHT;
+        let top = self.index_offset(index);
+        let bottom = top + self.row_height;
         let offset = self.offset.get();
         let target = if top < offset {
             top
@@ -608,6 +615,7 @@ impl Widget for CodeView {
     ) -> LayoutResult {
         let style = context.style();
         let environment = context.environment();
+        self.row_height = environment.theme().row_height_compact();
         self.rebuild();
 
         let max = constraints.max();
@@ -671,7 +679,7 @@ impl Widget for CodeView {
             for line in &self.visible {
                 let row_bounds = Rect::new(
                     Point::new(bounds.origin.x, bounds.origin.y + line.y),
-                    size(bounds.size.width(), ROW_HEIGHT),
+                    size(bounds.size.width(), self.row_height),
                 );
                 let focused = self.keyboard_focus && self.cursor == Some(line.index);
                 if selection == Some(line.index) {
@@ -682,7 +690,7 @@ impl Widget for CodeView {
                 if focused {
                     paint_focus_bar(context, row_bounds, accent);
                 }
-                let y = row_bounds.origin.y + (ROW_HEIGHT - line.number.size().height()) / 2.0;
+                let y = row_bounds.origin.y + (self.row_height - line.number.size().height()) / 2.0;
                 let number = tinted(&line.number, theme.muted_foreground());
                 let number_x =
                     row_bounds.origin.x + self.gutter - NUMBER_GAP - number.size().width();
@@ -692,7 +700,7 @@ impl Widget for CodeView {
                     Point::new(text_x, row_bounds.origin.y),
                     size(
                         (row_bounds.origin.x + row_bounds.size.width() - text_x).max(0.0),
-                        ROW_HEIGHT,
+                        self.row_height,
                     ),
                 );
                 context.with_clip(cell, |context| {
@@ -731,7 +739,7 @@ impl Widget for CodeView {
             InputEvent::Wheel(wheel) => {
                 let vertical = match wheel.delta {
                     WheelDelta::Pixels(delta) => delta.y,
-                    WheelDelta::Lines(delta) => delta.y * ROW_HEIGHT * 3.0,
+                    WheelDelta::Lines(delta) => delta.y * self.row_height * 3.0,
                 };
                 let status = self.scroll_page(-vertical, context);
                 if status == EventStatus::Handled {
@@ -1001,11 +1009,6 @@ fn line_key(line: &str, language: CodeLanguage, index: usize) -> u64 {
     hasher.finish()
 }
 
-#[allow(clippy::cast_precision_loss)]
-fn index_offset(index: usize) -> f32 {
-    index as f32 * ROW_HEIGHT
-}
-
 /// Keeps a scroll offset finite and non-negative; the dynamic upper bound is
 /// applied at layout once the content and viewport are measured.
 fn normalize_offset(offset: f32) -> f32 {
@@ -1026,12 +1029,39 @@ mod tests {
     use std::rc::Rc;
 
     use drawen_core::{
-        Clipboard, KeyCode, Modifiers, PointerButtons, PointerEvent, WheelDelta, WheelEvent,
+        Clipboard, Color, KeyCode, Modifiers, PointerButtons, PointerEvent, WheelDelta, WheelEvent,
     };
     use drawen_render::{DisplayCommand, DisplayList};
-    use drawen_ui::UiRuntime;
+    use drawen_ui::{LightTheme, Theme, UiEnvironment, UiRuntime};
 
     use super::*;
+
+    /// A light theme with taller compact rows, to prove the metric drives geometry.
+    struct TallRows(LightTheme);
+
+    impl Theme for TallRows {
+        fn background(&self) -> Color {
+            self.0.background()
+        }
+        fn foreground(&self) -> Color {
+            self.0.foreground()
+        }
+        fn accent(&self) -> Color {
+            self.0.accent()
+        }
+        fn spacing(&self) -> f32 {
+            self.0.spacing()
+        }
+        fn font_size(&self) -> f32 {
+            self.0.font_size()
+        }
+        fn corner_radius(&self) -> f32 {
+            self.0.corner_radius()
+        }
+        fn row_height_compact(&self) -> f32 {
+            30.0
+        }
+    }
 
     #[derive(Clone, Default)]
     struct SharedClipboard(Rc<RefCell<String>>);
@@ -1080,6 +1110,18 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    fn text_origin(list: &DisplayList, text: &str) -> Point {
+        list.commands()
+            .iter()
+            .find_map(|command| match command {
+                DisplayCommand::DrawText { layout, origin } if layout.text() == text => {
+                    Some(*origin)
+                }
+                _ => None,
+            })
+            .expect("the text is painted")
     }
 
     fn colored_texts(list: &DisplayList) -> Vec<(String, drawen_core::Color)> {
@@ -1304,7 +1346,7 @@ mod tests {
         let (mut runtime, _) = painted(view, 560.0, 280.0);
         let down = InputEvent::PointerDown(PointerEvent {
             pointer_id: drawen_core::PointerId(1),
-            position: Point::new(200.0, ROW_HEIGHT * 1.5),
+            position: Point::new(200.0, DEFAULT_ROW_HEIGHT_COMPACT * 1.5),
             button: Some(PointerButton::Primary),
             buttons: PointerButtons::PRIMARY,
             modifiers: Modifiers::NONE,
@@ -1350,7 +1392,7 @@ mod tests {
             modifiers: Modifiers::NONE,
         });
         assert_eq!(runtime.dispatch_event(&down), EventStatus::Handled);
-        let max = 100.0 * ROW_HEIGHT - 100.0;
+        let max = 100.0 * DEFAULT_ROW_HEIGHT_COMPACT - 100.0;
         assert!((offset.get() - max).abs() < f32::EPSILON);
         runtime
             .layout(viewport(560.0, 100.0))
@@ -1389,5 +1431,23 @@ mod tests {
         let accessibility = view.accessibility();
         assert_eq!(accessibility.label.as_deref(), Some("Source"));
         assert_eq!(accessibility.value.as_deref(), Some("b"));
+    }
+
+    #[test]
+    fn theme_compact_row_height_sets_the_laid_out_row_pitch() {
+        let mut runtime = UiRuntime::with_environment(
+            CodeView::new("a\nb\nc"),
+            UiEnvironment::new(TallRows(LightTheme)),
+        );
+        runtime
+            .layout(viewport(560.0, 280.0))
+            .expect("code view layout succeeds");
+        let mut list = DisplayList::new();
+        runtime
+            .paint(&mut PaintContext::new(&mut list))
+            .expect("code view paint succeeds");
+        // Adjacent lines sit one themed compact row height apart.
+        let pitch = text_origin(&list, "b").y - text_origin(&list, "a").y;
+        assert!((pitch - TallRows(LightTheme).row_height_compact()).abs() < f32::EPSILON);
     }
 }

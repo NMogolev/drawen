@@ -8,7 +8,6 @@ use drawen_ui::{
 };
 
 const CONTROL_SIZE: f32 = 18.0;
-const MARK_INSET: f32 = 5.0;
 
 /// A two-state control with an optional runtime-owned label child.
 ///
@@ -240,7 +239,7 @@ impl Widget for Checkbox {
             } else {
                 mark.mix(theme.disabled_foreground(), 0.5)
             };
-            context.fill_rect(indicator.inset(drawen_core::Insets::all(MARK_INSET)), mark);
+            crate::glyphs::paint_tick(context, indicator, 2.0, mark);
         }
     }
 
@@ -365,6 +364,45 @@ mod tests {
         let _ = runtime.dispatch_event(&key());
 
         assert_eq!(*values.borrow(), vec![true, false]);
+    }
+
+    #[test]
+    fn checked_paints_a_tick_not_a_filled_square() {
+        let mut runtime = UiRuntime::new(Checkbox::with_checked(true));
+        runtime
+            .layout(Constraints::UNBOUNDED)
+            .expect("checkbox layout succeeds");
+        let mut display_list = drawen_render::DisplayList::new();
+        runtime
+            .paint(&mut PaintContext::new(&mut display_list))
+            .expect("checkbox paint succeeds");
+        let capsules = display_list
+            .commands()
+            .iter()
+            .filter(|command| {
+                matches!(
+                    command,
+                    drawen_render::DisplayCommand::FillRoundedRect { radius, .. } if *radius > 0.0
+                )
+            })
+            .count();
+        // Indicator surface plus the two tick capsules; the tick is drawn
+        // under rotation transforms, never as an axis-aligned inner square.
+        assert!(capsules >= 3, "tick capsules painted");
+        assert!(
+            display_list
+                .commands()
+                .iter()
+                .any(|command| matches!(command, drawen_render::DisplayCommand::Transform { .. })),
+            "tick segments are rotated"
+        );
+        assert!(
+            !display_list
+                .commands()
+                .iter()
+                .any(|command| matches!(command, drawen_render::DisplayCommand::FillRect { .. })),
+            "no square mark remains"
+        );
     }
 
     #[test]

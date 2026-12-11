@@ -23,7 +23,7 @@ use crate::tree_view::paint_twisty;
 
 const DEFAULT_WIDTH: f32 = 280.0;
 const DEFAULT_HEIGHT: f32 = 240.0;
-const ROW_HEIGHT: f32 = 28.0;
+const DEFAULT_ROW_HEIGHT: f32 = 28.0;
 const HORIZONTAL_PADDING: f32 = 10.0;
 const DEFAULT_LABEL_WIDTH: f32 = 140.0;
 const MIN_LABEL_WIDTH: f32 = 24.0;
@@ -250,6 +250,7 @@ pub struct PropertyGrid {
     changed: Signal<(String, PropertyValue)>,
     offset: Property<f32>,
     viewport: Size,
+    row_height: f32,
     visible: Vec<VisibleRow>,
     cache: HashMap<u64, (Arc<TextLayout>, Arc<TextLayout>)>,
     cursor: Option<usize>,
@@ -274,6 +275,7 @@ impl PropertyGrid {
             changed: Signal::new(),
             offset: Property::normalized(0.0, normalize_offset),
             viewport: Size::ZERO,
+            row_height: DEFAULT_ROW_HEIGHT,
             visible: Vec::new(),
             cache: HashMap::new(),
             cursor: None,
@@ -472,12 +474,17 @@ impl PropertyGrid {
     #[allow(clippy::cast_precision_loss)]
     fn max_scroll(&self) -> f32 {
         let count = self.data.borrow().entries.len() as f32;
-        (count * ROW_HEIGHT - self.viewport.height()).max(0.0)
+        (count * self.row_height - self.viewport.height()).max(0.0)
+    }
+
+    #[allow(clippy::cast_precision_loss)]
+    fn index_offset(&self, index: usize) -> f32 {
+        index as f32 * self.row_height
     }
 
     fn first_visible(&self) -> usize {
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let row = (self.offset.get() / ROW_HEIGHT) as usize;
+        let row = (self.offset.get() / self.row_height) as usize;
         row.saturating_sub(OVERSCAN)
             .min(self.data.borrow().entries.len())
     }
@@ -485,7 +492,7 @@ impl PropertyGrid {
     fn last_visible(&self) -> usize {
         let count = self.data.borrow().entries.len();
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let row = ((self.offset.get() + self.viewport.height()) / ROW_HEIGHT).ceil() as usize;
+        let row = ((self.offset.get() + self.viewport.height()) / self.row_height).ceil() as usize;
         (row + OVERSCAN + 1).min(count)
     }
 
@@ -525,7 +532,7 @@ impl PropertyGrid {
                 key,
                 label,
                 value,
-                y: index_offset(index) - self.offset.get(),
+                y: self.index_offset(index) - self.offset.get(),
             });
         }
         if self.cache.len() > CACHE_LIMIT {
@@ -539,7 +546,7 @@ impl PropertyGrid {
             return None;
         }
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let index = ((position.y + self.offset.get()) / ROW_HEIGHT) as usize;
+        let index = ((position.y + self.offset.get()) / self.row_height) as usize;
         (index < self.data.borrow().entries.len()).then_some(index)
     }
 
@@ -562,8 +569,8 @@ impl PropertyGrid {
     /// Scrolls so the row at `index` is fully visible. Returns whether the
     /// offset changed; the caller wakes layout in that case.
     fn ensure_visible(&mut self, index: usize) -> bool {
-        let top = index_offset(index);
-        let bottom = top + ROW_HEIGHT;
+        let top = self.index_offset(index);
+        let bottom = top + self.row_height;
         let offset = self.offset.get();
         let target = if top < offset {
             top
@@ -621,8 +628,8 @@ impl PropertyGrid {
         let Some(edit) = &self.edit else {
             return false;
         };
-        let y = index_offset(edit.index) - self.offset.get();
-        position.x >= self.label_width && position.y >= y && position.y < y + ROW_HEIGHT
+        let y = self.index_offset(edit.index) - self.offset.get();
+        position.x >= self.label_width && position.y >= y && position.y < y + self.row_height
     }
 
     /// Moves the inline edit caret to the pointer position.
@@ -633,8 +640,11 @@ impl PropertyGrid {
         let Some(layout) = &edit.layout else {
             return;
         };
-        let cell_y = index_offset(edit.index) - self.offset.get();
-        let text_y = cell_y + (ROW_HEIGHT - layout.size().height()) / 2.0;
+        // `edit` mutably borrows `self.edit`; read the disjoint row-height and
+        // offset fields directly instead of calling `self.index_offset`.
+        #[allow(clippy::cast_precision_loss)]
+        let cell_y = edit.index as f32 * self.row_height - self.offset.get();
+        let text_y = cell_y + (self.row_height - layout.size().height()) / 2.0;
         let byte = layout.byte_at_point(Point::new(
             pointer.position.x - (self.label_width + HORIZONTAL_PADDING) + edit.scroll_x,
             pointer.position.y - text_y,
@@ -848,6 +858,7 @@ impl Widget for PropertyGrid {
     ) -> LayoutResult {
         let style = context.style();
         let environment = context.environment();
+        self.row_height = environment.theme().row_height();
         // Drop a selection whose id vanished from the entries.
         let vanished = {
             let data = self.data.borrow();
@@ -960,7 +971,7 @@ impl Widget for PropertyGrid {
                 let entry = &data.entries[row.index];
                 let row_bounds = Rect::new(
                     Point::new(bounds.origin.x, bounds.origin.y + row.y),
-                    size(bounds.size.width(), ROW_HEIGHT),
+                    size(bounds.size.width(), self.row_height),
                 );
                 let focused = self.keyboard_focus && self.cursor == Some(row.index);
                 if selected.as_deref() == Some(entry.id.as_str()) {
@@ -972,9 +983,10 @@ impl Widget for PropertyGrid {
                     paint_focus_bar(context, row_bounds, accent);
                 }
                 let text_height = row.label.size().height();
-                let y = row_bounds.origin.y + (ROW_HEIGHT - text_height) / 2.0;
+                let y = row_bounds.origin.y + (self.row_height - text_height) / 2.0;
                 // Label column.
-                let label_cell = Rect::new(row_bounds.origin, size(self.label_width, ROW_HEIGHT));
+                let label_cell =
+                    Rect::new(row_bounds.origin, size(self.label_width, self.row_height));
                 context.with_clip(label_cell.inset(horizontal_insets()), |context| {
                     let label = if row.label.color() == theme.muted_foreground() {
                         Arc::clone(&row.label)
@@ -991,7 +1003,7 @@ impl Widget for PropertyGrid {
                     Point::new(row_bounds.origin.x + self.label_width, row_bounds.origin.y),
                     size(
                         (bounds.size.width() - self.label_width).max(0.0),
-                        ROW_HEIGHT,
+                        self.row_height,
                     ),
                 );
                 if self
@@ -1012,7 +1024,7 @@ impl Widget for PropertyGrid {
                     let check = Rect::new(
                         Point::new(
                             text_x,
-                            row_bounds.origin.y + (ROW_HEIGHT - CHECKBOX_SIZE) / 2.0,
+                            row_bounds.origin.y + (self.row_height - CHECKBOX_SIZE) / 2.0,
                         ),
                         size(CHECKBOX_SIZE, CHECKBOX_SIZE),
                     );
@@ -1030,7 +1042,7 @@ impl Widget for PropertyGrid {
                             - text_x
                             - HORIZONTAL_PADDING)
                             .max(0.0),
-                        ROW_HEIGHT,
+                        self.row_height,
                     ),
                 );
                 context.with_clip(inner, |context| {
@@ -1049,7 +1061,7 @@ impl Widget for PropertyGrid {
                             value_cell.origin.x + value_cell.size.width()
                                 - HORIZONTAL_PADDING
                                 - 8.0,
-                            row_bounds.origin.y + (ROW_HEIGHT - 8.0) / 2.0,
+                            row_bounds.origin.y + (self.row_height - 8.0) / 2.0,
                         ),
                         true,
                         theme.muted_foreground(),
@@ -1123,7 +1135,7 @@ impl Widget for PropertyGrid {
             InputEvent::Wheel(wheel) => {
                 let vertical = match wheel.delta {
                     WheelDelta::Pixels(delta) => delta.y,
-                    WheelDelta::Lines(delta) => delta.y * ROW_HEIGHT * 3.0,
+                    WheelDelta::Lines(delta) => delta.y * self.row_height * 3.0,
                 };
                 let old = self.offset.get();
                 self.offset
@@ -1222,7 +1234,7 @@ impl PropertyGrid {
         let text_height = layout.size().height();
         let origin = Point::new(
             inner.origin.x - edit.scroll_x,
-            cell.origin.y + (ROW_HEIGHT - text_height) / 2.0,
+            cell.origin.y + (self.row_height - text_height) / 2.0,
         );
         context.with_clip(inner, |context| {
             let layout = if layout.color() == foreground {
@@ -1268,11 +1280,6 @@ fn row_key(entry: &PropertyEntry) -> u64 {
     hasher.finish()
 }
 
-#[allow(clippy::cast_precision_loss)]
-fn index_offset(index: usize) -> f32 {
-    index as f32 * ROW_HEIGHT
-}
-
 /// Keeps a scroll offset finite and non-negative; the dynamic upper bound is
 /// applied at layout once the content and viewport are measured.
 fn normalize_offset(offset: f32) -> f32 {
@@ -1297,11 +1304,40 @@ mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
 
-    use drawen_core::{KeyCode, Modifiers, PointerButtons, PointerEvent, WheelDelta, WheelEvent};
+    use drawen_core::{
+        Color, KeyCode, Modifiers, PointerButtons, PointerEvent, WheelDelta, WheelEvent,
+    };
     use drawen_render::{DisplayCommand, DisplayList};
-    use drawen_ui::UiRuntime;
+    use drawen_ui::{LightTheme, Theme, UiEnvironment, UiRuntime};
 
     use super::*;
+
+    /// A light theme with taller rows, to prove the metric drives geometry.
+    struct TallRows(LightTheme);
+
+    impl Theme for TallRows {
+        fn background(&self) -> Color {
+            self.0.background()
+        }
+        fn foreground(&self) -> Color {
+            self.0.foreground()
+        }
+        fn accent(&self) -> Color {
+            self.0.accent()
+        }
+        fn spacing(&self) -> f32 {
+            self.0.spacing()
+        }
+        fn font_size(&self) -> f32 {
+            self.0.font_size()
+        }
+        fn corner_radius(&self) -> f32 {
+            self.0.corner_radius()
+        }
+        fn row_height(&self) -> f32 {
+            40.0
+        }
+    }
 
     fn pointer(position: Point) -> PointerEvent {
         PointerEvent {
@@ -1358,11 +1394,23 @@ mod tests {
             .count()
     }
 
+    fn text_origin(list: &DisplayList, text: &str) -> Point {
+        list.commands()
+            .iter()
+            .find_map(|command| match command {
+                DisplayCommand::DrawText { layout, origin } if layout.text() == text => {
+                    Some(*origin)
+                }
+                _ => None,
+            })
+            .expect("the text is painted")
+    }
+
     #[allow(clippy::cast_precision_loss)]
     fn value_position(row: usize) -> Point {
         Point::new(
             DEFAULT_LABEL_WIDTH + HORIZONTAL_PADDING + 2.0,
-            row as f32 * ROW_HEIGHT + ROW_HEIGHT / 2.0,
+            row as f32 * DEFAULT_ROW_HEIGHT + DEFAULT_ROW_HEIGHT / 2.0,
         )
     }
 
@@ -1585,7 +1633,7 @@ mod tests {
         runtime
             .layout(viewport(280.0, 100.0))
             .expect("property grid relayout succeeds");
-        let offset = 500.0 * ROW_HEIGHT;
+        let offset = 500.0 * DEFAULT_ROW_HEIGHT;
         let wheel = InputEvent::Wheel(WheelEvent {
             position: Point::new(140.0, 50.0),
             delta: WheelDelta::Pixels(Point::new(0.0, -offset)),
@@ -1628,5 +1676,23 @@ mod tests {
         let accessibility = grid.accessibility();
         assert_eq!(accessibility.label.as_deref(), Some("Inspector"));
         assert_eq!(accessibility.value.as_deref(), Some("Visible: true"));
+    }
+
+    #[test]
+    fn theme_row_height_sets_the_laid_out_row_pitch() {
+        let mut runtime = UiRuntime::with_environment(
+            PropertyGrid::new(sample_entries()),
+            UiEnvironment::new(TallRows(LightTheme)),
+        );
+        runtime
+            .layout(viewport(280.0, 240.0))
+            .expect("property grid layout succeeds");
+        let mut list = DisplayList::new();
+        runtime
+            .paint(&mut PaintContext::new(&mut list))
+            .expect("property grid paint succeeds");
+        // Adjacent value cells sit one themed row height apart.
+        let pitch = text_origin(&list, "2").y - text_origin(&list, "Alice").y;
+        assert!((pitch - TallRows(LightTheme).row_height()).abs() < f32::EPSILON);
     }
 }

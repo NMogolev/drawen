@@ -19,7 +19,7 @@ use crate::text_editor::{TextEditor, normalize};
 const DEFAULT_WIDTH: f32 = 200.0;
 const HORIZONTAL_PADDING: f32 = 8.0;
 const VERTICAL_PADDING: f32 = 6.0;
-const POPUP_ROW_HEIGHT: f32 = 28.0;
+const DEFAULT_ROW_HEIGHT: f32 = 28.0;
 const MAX_POPUP_ROWS: usize = 8;
 
 type OptionFilter = dyn Fn(&str, &str) -> bool;
@@ -143,6 +143,7 @@ impl Autocomplete {
         AutocompletePopup {
             shared: Rc::clone(&self.shared),
             size: Size::ZERO,
+            row_height: DEFAULT_ROW_HEIGHT,
         }
     }
 
@@ -776,6 +777,7 @@ impl Widget for Autocomplete {
 pub struct AutocompletePopup {
     shared: Rc<RefCell<PopupState>>,
     size: Size,
+    row_height: f32,
 }
 
 impl AutocompletePopup {
@@ -784,7 +786,7 @@ impl AutocompletePopup {
             return None;
         }
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let row = (position.y / POPUP_ROW_HEIGHT) as usize + self.shared.borrow().scroll;
+        let row = (position.y / self.row_height) as usize + self.shared.borrow().scroll;
         (row < self.shared.borrow().rows.len()).then_some(row)
     }
 }
@@ -804,9 +806,10 @@ impl Widget for AutocompletePopup {
 
     fn layout(
         &mut self,
-        _context: &mut LayoutContext<'_>,
+        context: &mut LayoutContext<'_>,
         constraints: Constraints,
     ) -> LayoutResult {
+        self.row_height = context.environment().theme().row_height();
         let mut shared = self.shared.borrow_mut();
         let visible = shared.rows.len().min(MAX_POPUP_ROWS);
         if let Some(active) = shared.active {
@@ -818,7 +821,7 @@ impl Widget for AutocompletePopup {
         }
         shared.scroll = shared.scroll.min(shared.rows.len().saturating_sub(visible));
         #[allow(clippy::cast_precision_loss)]
-        let height = visible as f32 * POPUP_ROW_HEIGHT;
+        let height = visible as f32 * self.row_height;
         self.size = constraints.constrain(size(shared.width.max(1.0), height.max(1.0)));
         LayoutResult::new(self.size)
     }
@@ -839,7 +842,7 @@ impl Widget for AutocompletePopup {
         );
         let font = environment.font_for(&DssStyle::default());
         let style = TextStyle::new_with_font(font, theme.foreground());
-        let visible = self.size.height() / POPUP_ROW_HEIGHT;
+        let visible = self.size.height() / self.row_height;
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let visible = visible as usize;
         for (slot, (_, label)) in shared
@@ -850,10 +853,10 @@ impl Widget for AutocompletePopup {
             .take(visible)
         {
             #[allow(clippy::cast_precision_loss)]
-            let row_y = (slot - shared.scroll) as f32 * POPUP_ROW_HEIGHT;
+            let row_y = (slot - shared.scroll) as f32 * self.row_height;
             let row_bounds = Rect::new(
                 Point::new(bounds.origin.x, bounds.origin.y + row_y),
-                size(self.size.width(), POPUP_ROW_HEIGHT),
+                size(self.size.width(), self.row_height),
             );
             if shared.active == Some(slot) || shared.hovered == Some(slot) {
                 context.fill_rect(row_bounds, theme.selection());
@@ -865,7 +868,7 @@ impl Widget for AutocompletePopup {
                     layout,
                     Point::new(
                         row_bounds.origin.x + HORIZONTAL_PADDING,
-                        row_bounds.origin.y + (POPUP_ROW_HEIGHT - text_height) / 2.0,
+                        row_bounds.origin.y + (self.row_height - text_height) / 2.0,
                     ),
                 );
             });
@@ -899,13 +902,13 @@ impl Widget for AutocompletePopup {
             InputEvent::Wheel(wheel) => {
                 let delta = match wheel.delta {
                     WheelDelta::Pixels(delta) => delta.y,
-                    WheelDelta::Lines(delta) => delta.y * POPUP_ROW_HEIGHT * 3.0,
+                    WheelDelta::Lines(delta) => delta.y * self.row_height * 3.0,
                 };
                 let mut shared = self.shared.borrow_mut();
                 let visible = shared.rows.len().min(MAX_POPUP_ROWS);
                 let max_scroll = shared.rows.len().saturating_sub(visible);
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                let steps = (-delta / POPUP_ROW_HEIGHT).round() as i32;
+                let steps = (-delta / self.row_height).round() as i32;
                 #[allow(
                     clippy::cast_possible_truncation,
                     clippy::cast_possible_wrap,
@@ -956,9 +959,36 @@ mod tests {
 
     use drawen_core::{KeyCode, KeyEvent, PointerButtons, PointerEvent, PointerId};
     use drawen_render::{DisplayList, PaintContext};
-    use drawen_ui::UiRuntime;
+    use drawen_ui::{LightTheme, Theme, UiEnvironment, UiRuntime};
 
     use super::*;
+
+    /// A light theme with taller rows, to prove the metric drives popup geometry.
+    struct TallRows(LightTheme);
+
+    impl Theme for TallRows {
+        fn background(&self) -> Color {
+            self.0.background()
+        }
+        fn foreground(&self) -> Color {
+            self.0.foreground()
+        }
+        fn accent(&self) -> Color {
+            self.0.accent()
+        }
+        fn spacing(&self) -> f32 {
+            self.0.spacing()
+        }
+        fn font_size(&self) -> f32 {
+            self.0.font_size()
+        }
+        fn corner_radius(&self) -> f32 {
+            self.0.corner_radius()
+        }
+        fn row_height(&self) -> f32 {
+            40.0
+        }
+    }
 
     fn viewport() -> Constraints {
         Constraints::loose(Size::new(300.0, 200.0).expect("valid viewport"))
@@ -1084,7 +1114,7 @@ mod tests {
 
         // The popup floats below the field with the default overlay margin;
         // with an empty query the second row is bob (option index 1).
-        let y = field_height + 8.0 + POPUP_ROW_HEIGHT + 5.0;
+        let y = field_height + 8.0 + DEFAULT_ROW_HEIGHT + 5.0;
         assert!(runtime.dispatch_event(&pointer_down(10.0, y)).is_handled());
         runtime.layout(viewport()).expect("layout succeeds");
 
@@ -1223,5 +1253,39 @@ mod tests {
 
         // Committing a suggestion is a user edit: the query property follows it.
         assert_eq!(query.get(), "bob");
+    }
+
+    #[test]
+    fn theme_row_height_sets_the_popup_row_geometry() {
+        let field = Autocomplete::new(["alice", "bob", "carol"]);
+        let selected = field.selected();
+        let observed = Rc::new(RefCell::new(Vec::new()));
+        let _subscription = selected.subscribe({
+            let observed = Rc::clone(&observed);
+            move |index| observed.borrow_mut().push(*index)
+        });
+        let popup = field.popup();
+        let mut runtime =
+            UiRuntime::with_environment(field, UiEnvironment::new(TallRows(LightTheme)));
+        let root = runtime.root();
+        runtime.append_child(root, popup).expect("popup appends");
+        runtime.layout(viewport()).expect("layout succeeds");
+        assert!(
+            runtime
+                .dispatch_event(&pointer_down(10.0, 5.0))
+                .is_handled()
+        );
+        let field_height = runtime
+            .layout(viewport())
+            .expect("layout succeeds")
+            .size()
+            .height();
+        // 1.5 themed rows (40px) below the popup top lands on bob; the default
+        // 28px rows would land on carol instead.
+        let y = field_height + 8.0 + 65.0;
+        assert!(runtime.dispatch_event(&pointer_down(10.0, y)).is_handled());
+        runtime.layout(viewport()).expect("layout succeeds");
+        assert_eq!(*observed.borrow(), vec![1]);
+        drop(selected);
     }
 }

@@ -23,8 +23,8 @@ use crate::virtual_list::Column;
 
 const DEFAULT_WIDTH: f32 = 320.0;
 const DEFAULT_HEIGHT: f32 = 240.0;
-const ROW_HEIGHT: f32 = 28.0;
-const HEADER_HEIGHT: f32 = 30.0;
+const DEFAULT_ROW_HEIGHT: f32 = 28.0;
+const DEFAULT_HEADER_HEIGHT: f32 = 30.0;
 const HORIZONTAL_PADDING: f32 = 10.0;
 const LEFT_PADDING: f32 = 8.0;
 const INDENT: f32 = 16.0;
@@ -168,6 +168,8 @@ pub struct TreeTable {
     flat_key: Option<(u64, u64)>,
     offset: Property<f32>,
     viewport: Size,
+    row_height: f32,
+    header_height: f32,
     visible: Vec<VisibleRow>,
     cache: HashMap<u64, Vec<Arc<TextLayout>>>,
     header_cache: Option<(TextStyle, Vec<Arc<TextLayout>>)>,
@@ -195,6 +197,8 @@ impl TreeTable {
             flat_key: None,
             offset: Property::normalized(0.0, normalize_offset),
             viewport: Size::ZERO,
+            row_height: DEFAULT_ROW_HEIGHT,
+            header_height: DEFAULT_HEADER_HEIGHT,
             visible: Vec::new(),
             cache: HashMap::new(),
             header_cache: None,
@@ -392,12 +396,17 @@ impl TreeTable {
     }
 
     fn body_height(&self) -> f32 {
-        (self.viewport.height() - HEADER_HEIGHT).max(0.0)
+        (self.viewport.height() - self.header_height).max(0.0)
     }
 
     #[allow(clippy::cast_precision_loss)]
     fn max_scroll(&self) -> f32 {
-        (self.flat.len() as f32 * ROW_HEIGHT - self.body_height()).max(0.0)
+        (self.flat.len() as f32 * self.row_height - self.body_height()).max(0.0)
+    }
+
+    #[allow(clippy::cast_precision_loss)]
+    fn index_offset(&self, index: usize) -> f32 {
+        index as f32 * self.row_height
     }
 
     fn column_widths(&self, available: f32) -> Vec<f32> {
@@ -428,13 +437,13 @@ impl TreeTable {
 
     fn first_visible(&self) -> usize {
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let row = (self.offset.get() / ROW_HEIGHT) as usize;
+        let row = (self.offset.get() / self.row_height) as usize;
         row.saturating_sub(OVERSCAN).min(self.flat.len())
     }
 
     fn last_visible(&self) -> usize {
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let row = ((self.offset.get() + self.body_height()) / ROW_HEIGHT).ceil() as usize;
+        let row = ((self.offset.get() + self.body_height()) / self.row_height).ceil() as usize;
         (row + OVERSCAN + 1).min(self.flat.len())
     }
 
@@ -465,7 +474,7 @@ impl TreeTable {
                 index,
                 key,
                 layouts,
-                y: index_offset(index) - self.offset.get(),
+                y: self.index_offset(index) - self.offset.get(),
             });
         }
         if self.cache.len() > CACHE_LIMIT {
@@ -475,15 +484,15 @@ impl TreeTable {
     }
 
     fn row_at(&self, position: Point) -> Option<usize> {
-        if position.y < HEADER_HEIGHT {
+        if position.y < self.header_height {
             return None;
         }
-        let local = position.y - HEADER_HEIGHT + self.offset.get();
+        let local = position.y - self.header_height + self.offset.get();
         if local < 0.0 {
             return None;
         }
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let index = (local / ROW_HEIGHT) as usize;
+        let index = (local / self.row_height) as usize;
         (index < self.flat.len()).then_some(index)
     }
 
@@ -538,8 +547,8 @@ impl TreeTable {
     /// Scrolls the body so the row at `index` is fully visible. Returns
     /// whether the offset changed; the caller wakes layout in that case.
     fn ensure_visible(&mut self, index: usize) -> bool {
-        let top = index_offset(index);
-        let bottom = top + ROW_HEIGHT;
+        let top = self.index_offset(index);
+        let bottom = top + self.row_height;
         let offset = self.offset.get();
         let body = self.body_height();
         let target = if top < offset {
@@ -645,6 +654,8 @@ impl Widget for TreeTable {
     ) -> LayoutResult {
         let style = context.style();
         let environment = context.environment();
+        self.row_height = environment.theme().row_height();
+        self.header_height = environment.theme().header_height();
         self.rebuild_flat();
         // Drop a selection whose id vanished from the data; a selection
         // hidden inside a collapsed branch keeps its id.
@@ -727,7 +738,7 @@ impl Widget for TreeTable {
 
         // Pinned header, reusing the titles shaped during layout when the
         // paint style matches; a differing style reshapes this frame.
-        let header = Rect::new(bounds.origin, size(width, HEADER_HEIGHT));
+        let header = Rect::new(bounds.origin, size(width, self.header_height));
         context.fill_rect(header, theme.control_background());
         let header_style = TextStyle::new_with_font(environment.font_for(style), foreground);
         let cached = self
@@ -741,7 +752,7 @@ impl Widget for TreeTable {
             for column in 0..self.columns.len() {
                 let cell = Rect::new(
                     Point::new(bounds.origin.x + origins[column], bounds.origin.y),
-                    size(column_widths[column], HEADER_HEIGHT),
+                    size(column_widths[column], self.header_height),
                 );
                 let layout = cached.map_or_else(
                     || {
@@ -764,7 +775,7 @@ impl Widget for TreeTable {
 
         // Virtualized body.
         let body = Rect::new(
-            Point::new(bounds.origin.x, bounds.origin.y + HEADER_HEIGHT),
+            Point::new(bounds.origin.x, bounds.origin.y + self.header_height),
             size(width, self.body_height()),
         );
         let selected = self.selected.get();
@@ -773,7 +784,7 @@ impl Widget for TreeTable {
                 let flat = &self.flat[row.index];
                 let row_bounds = Rect::new(
                     Point::new(body.origin.x, body.origin.y + row.y),
-                    size(width, ROW_HEIGHT),
+                    size(width, self.row_height),
                 );
                 let focused = self.keyboard_focus && self.cursor == Some(row.index);
                 if selected.as_deref() == Some(flat.id.as_str()) {
@@ -789,7 +800,7 @@ impl Widget for TreeTable {
                 for (column, layout) in row.layouts.iter().enumerate() {
                     let cell = Rect::new(
                         Point::new(body.origin.x + origins[column], row_bounds.origin.y),
-                        size(column_widths[column], ROW_HEIGHT),
+                        size(column_widths[column], self.row_height),
                     );
                     let layout = if layout.color() == foreground {
                         Arc::clone(layout)
@@ -797,7 +808,7 @@ impl Widget for TreeTable {
                         Arc::new((**layout).clone().with_color(foreground))
                     };
                     let text_height = layout.size().height();
-                    let y = cell.origin.y + (ROW_HEIGHT - text_height) / 2.0;
+                    let y = cell.origin.y + (self.row_height - text_height) / 2.0;
                     if column == 0 {
                         #[allow(clippy::cast_precision_loss)]
                         let twisty_x = cell.origin.x + LEFT_PADDING + flat.depth as f32 * INDENT;
@@ -806,7 +817,7 @@ impl Widget for TreeTable {
                                 context,
                                 Point::new(
                                     twisty_x + (TWISTY_WIDTH - 8.0) / 2.0,
-                                    row_bounds.origin.y + (ROW_HEIGHT - 8.0) / 2.0,
+                                    row_bounds.origin.y + (self.row_height - 8.0) / 2.0,
                                 ),
                                 flat.expanded,
                                 foreground,
@@ -872,7 +883,7 @@ impl Widget for TreeTable {
             InputEvent::Wheel(wheel) => {
                 let vertical = match wheel.delta {
                     WheelDelta::Pixels(delta) => delta.y,
-                    WheelDelta::Lines(delta) => delta.y * ROW_HEIGHT * 3.0,
+                    WheelDelta::Lines(delta) => delta.y * self.row_height * 3.0,
                 };
                 let old = self.offset.get();
                 self.offset
@@ -941,11 +952,6 @@ fn row_key(row: &FlatRow, cells: &[String]) -> u64 {
     hasher.finish()
 }
 
-#[allow(clippy::cast_precision_loss)]
-fn index_offset(index: usize) -> f32 {
-    index as f32 * ROW_HEIGHT
-}
-
 /// Keeps a scroll offset finite and non-negative; the dynamic upper bound is
 /// applied at layout once the content and viewport are measured.
 fn normalize_offset(offset: f32) -> f32 {
@@ -970,11 +976,43 @@ mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
 
-    use drawen_core::{KeyCode, Modifiers, PointerButtons, PointerEvent, WheelDelta, WheelEvent};
+    use drawen_core::{
+        Color, KeyCode, Modifiers, PointerButtons, PointerEvent, WheelDelta, WheelEvent,
+    };
     use drawen_render::{DisplayCommand, DisplayList};
-    use drawen_ui::UiRuntime;
+    use drawen_ui::{LightTheme, Theme, UiEnvironment, UiRuntime};
 
     use super::*;
+
+    /// A light theme with taller rows, to prove the metrics drive geometry.
+    struct TallRows(LightTheme);
+
+    impl Theme for TallRows {
+        fn background(&self) -> Color {
+            self.0.background()
+        }
+        fn foreground(&self) -> Color {
+            self.0.foreground()
+        }
+        fn accent(&self) -> Color {
+            self.0.accent()
+        }
+        fn spacing(&self) -> f32 {
+            self.0.spacing()
+        }
+        fn font_size(&self) -> f32 {
+            self.0.font_size()
+        }
+        fn corner_radius(&self) -> f32 {
+            self.0.corner_radius()
+        }
+        fn row_height(&self) -> f32 {
+            40.0
+        }
+        fn header_height(&self) -> f32 {
+            36.0
+        }
+    }
 
     fn pointer(position: Point) -> PointerEvent {
         PointerEvent {
@@ -1034,6 +1072,18 @@ mod tests {
             .count()
     }
 
+    fn text_origin(list: &DisplayList, text: &str) -> Point {
+        list.commands()
+            .iter()
+            .find_map(|command| match command {
+                DisplayCommand::DrawText { layout, origin } if layout.text() == text => {
+                    Some(*origin)
+                }
+                _ => None,
+            })
+            .expect("the text is painted")
+    }
+
     #[test]
     fn collapsed_branches_paint_only_roots() {
         let (_, list) = painted(sample_table(), 320.0, 240.0);
@@ -1052,7 +1102,10 @@ mod tests {
         let (mut runtime, list) = painted(table, 320.0, 240.0);
         assert_eq!(text_count(&list), 6);
         // The twisty of the first root row sits at the left padding.
-        let position = Point::new(LEFT_PADDING + 2.0, HEADER_HEIGHT + ROW_HEIGHT / 2.0);
+        let position = Point::new(
+            LEFT_PADDING + 2.0,
+            DEFAULT_HEADER_HEIGHT + DEFAULT_ROW_HEIGHT / 2.0,
+        );
         let down = InputEvent::PointerDown(pointer(position));
         assert_eq!(runtime.dispatch_event(&down), EventStatus::Handled);
         assert_eq!(*observed.borrow(), vec![("src".to_string(), true)]);
@@ -1078,7 +1131,7 @@ mod tests {
         let selected = table.selected();
         let (mut runtime, _) = painted(table, 320.0, 240.0);
         // The second root row (docs), well past the twisty zone.
-        let position = Point::new(120.0, HEADER_HEIGHT + ROW_HEIGHT * 1.5);
+        let position = Point::new(120.0, DEFAULT_HEADER_HEIGHT + DEFAULT_ROW_HEIGHT * 1.5);
         let down = InputEvent::PointerDown(pointer(position));
         assert_eq!(runtime.dispatch_event(&down), EventStatus::Handled);
         assert_eq!(selected.get().as_deref(), Some("docs"));
@@ -1094,7 +1147,7 @@ mod tests {
             move |id| observed.borrow_mut().push(id.clone())
         });
         let (mut runtime, _) = painted(table, 320.0, 240.0);
-        let position = Point::new(120.0, HEADER_HEIGHT + ROW_HEIGHT * 1.5);
+        let position = Point::new(120.0, DEFAULT_HEADER_HEIGHT + DEFAULT_ROW_HEIGHT * 1.5);
         let down = InputEvent::PointerDown(pointer(position));
         runtime.dispatch_event(&down);
         runtime.dispatch_event(&down);
@@ -1167,7 +1220,7 @@ mod tests {
             modifiers: Modifiers::NONE,
         });
         assert_eq!(runtime.dispatch_event(&wheel), EventStatus::Handled);
-        let max = 40.0 * ROW_HEIGHT - (100.0 - HEADER_HEIGHT);
+        let max = 40.0 * DEFAULT_ROW_HEIGHT - (100.0 - DEFAULT_HEADER_HEIGHT);
         assert!(
             (offset.get() - max).abs() < f32::EPSILON,
             "clamped at the bottom"
@@ -1293,5 +1346,21 @@ mod tests {
         let accessibility = table.accessibility();
         assert_eq!(accessibility.label.as_deref(), Some("Files"));
         assert_eq!(accessibility.value.as_deref(), Some("docs: Docs, —"));
+    }
+
+    #[test]
+    fn theme_row_height_sets_the_laid_out_row_pitch() {
+        let mut runtime =
+            UiRuntime::with_environment(sample_table(), UiEnvironment::new(TallRows(LightTheme)));
+        runtime
+            .layout(viewport(320.0, 240.0))
+            .expect("tree table layout succeeds");
+        let mut list = DisplayList::new();
+        runtime
+            .paint(&mut PaintContext::new(&mut list))
+            .expect("tree table paint succeeds");
+        // The two root rows sit one themed row height apart, not the default.
+        let pitch = text_origin(&list, "Docs").y - text_origin(&list, "Source").y;
+        assert!((pitch - TallRows(LightTheme).row_height()).abs() < f32::EPSILON);
     }
 }
