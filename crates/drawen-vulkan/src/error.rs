@@ -13,6 +13,8 @@ pub enum Error {
     UnmatchedRestore,
     /// A clip pop was issued without a preceding clip.
     UnmatchedClipPop,
+    /// An opacity pop was issued without a preceding opacity push.
+    UnmatchedOpacityPop,
     /// Rendering ended with a state that was never restored.
     UnmatchedSave,
     /// The display list uses a command this milestone does not execute yet.
@@ -60,6 +62,9 @@ impl fmt::Display for Error {
             }
             Self::UnmatchedClipPop => {
                 formatter.write_str("display list popped an empty clip stack")
+            }
+            Self::UnmatchedOpacityPop => {
+                formatter.write_str("display list popped an empty opacity stack")
             }
             Self::UnmatchedSave => {
                 formatter.write_str("display list ended with an unbalanced save")

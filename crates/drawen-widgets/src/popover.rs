@@ -1,10 +1,14 @@
-use drawen_core::{Constraints, InputEvent, Key, NamedKey, Point, PointerButton, Rect, Size};
+use std::{cell::OnceCell, rc::Rc, time::Duration};
+
+use drawen_core::{
+    Affine, Constraints, InputEvent, Key, NamedKey, Point, PointerButton, Rect, Size,
+};
 use drawen_render::PaintContext;
 use drawen_ui::{
     Accessibility, AccessibilityAction, AccessibilityActions, AccessibilityRole,
     AccessibilityState, ChildLayout, DismissPolicy, EventContext, EventPhase, EventStatus,
-    LayoutContext, LayoutResult, OverlayOptions, OverlayPlacement, Signal, StyleTarget,
-    UiEnvironment, Widget,
+    LayoutContext, LayoutResult, OverlayOptions, OverlayPlacement, PropertyDamage,
+    PropertyRegistration, Signal, StyleTarget, UiEnvironment, Widget,
 };
 
 /// How a [`Popover`] reacts to pointer input on its anchor.
@@ -46,6 +50,10 @@ pub struct Popover {
     pointer_anchor: Option<Point>,
     opened: Signal<()>,
     closed: Signal<()>,
+    progress: f32,
+    animation: Duration,
+    reduced_motion: bool,
+    damage: OnceCell<Rc<PropertyDamage>>,
 }
 
 impl Popover {
@@ -62,6 +70,10 @@ impl Popover {
             pointer_anchor: None,
             opened: Signal::new(),
             closed: Signal::new(),
+            progress: 0.0,
+            animation: Duration::ZERO,
+            reduced_motion: false,
+            damage: OnceCell::new(),
         }
     }
 
@@ -171,11 +183,18 @@ impl Widget for Popover {
         self
     }
 
+    fn register_properties(&self, properties: &PropertyRegistration<'_>) {
+        let _ = self.damage.set(properties.damage());
+    }
+
     fn layout(
         &mut self,
         context: &mut LayoutContext<'_>,
         constraints: Constraints,
     ) -> LayoutResult {
+        let environment = context.environment();
+        self.animation = environment.theme().animation_duration();
+        self.reduced_motion = !environment.animations_enabled() || self.animation.is_zero();
         if context.child_count() == 0 {
             self.anchor_size = Size::ZERO;
             self.content_rect = Rect::ZERO;
@@ -187,7 +206,9 @@ impl Widget for Popover {
         self.anchor_size = anchor_layout.size();
         self.content_rect = Rect::ZERO;
         let mut children = vec![ChildLayout::new(anchor, Point::ZERO)];
-        if self.open && context.child_count() > 1 {
+        // Keep the content mounted through the exit fade; the animation marks
+        // layout damage when it settles closed so the next layout drops it.
+        if (self.open || self.progress > 0.0) && context.child_count() > 1 {
             let anchor_rect = self.pointer_anchor.map_or_else(
                 || Rect::new(Point::ZERO, self.anchor_size),
                 |point| Rect::new(point, Size::ZERO),
@@ -211,6 +232,54 @@ impl Widget for Popover {
 
     fn style_target(&self) -> StyleTarget {
         StyleTarget::new("popover")
+    }
+
+    // Exact comparison is intentional: progress only moves between exact
+    // targets or by clamped arithmetic, so equality marks a settled fade.
+    #[allow(clippy::float_cmp)]
+    fn advance_animation(&mut self, delta: Duration, settle: bool) -> bool {
+        let target = if self.open { 1.0 } else { 0.0 };
+        let previous = self.progress;
+        if settle || self.reduced_motion || self.animation.is_zero() {
+            self.progress = target;
+        } else {
+            let step = (delta.as_secs_f32() / self.animation.as_secs_f32()).clamp(0.0, 1.0);
+            if (self.progress - target).abs() <= step {
+                self.progress = target;
+            } else if self.progress < target {
+                self.progress += step;
+            } else {
+                self.progress -= step;
+            }
+        }
+        if self.progress != previous {
+            if self.progress <= 0.0 && !self.open {
+                // The exit fade finished: drop the content from the tree.
+                if let Some(damage) = self.damage.get() {
+                    damage.mark_layout();
+                }
+            }
+            return true;
+        }
+        false
+    }
+
+    fn is_animating(&self) -> bool {
+        let target = if self.open { 1.0 } else { 0.0 };
+        (self.progress - target).abs() > f32::EPSILON
+    }
+
+    fn subtree_opacity(&self) -> f32 {
+        self.progress.clamp(0.0, 1.0)
+    }
+
+    fn subtree_transform(&self, _bounds: Rect) -> Affine {
+        let progress = self.progress.clamp(0.0, 1.0);
+        if progress >= 1.0 {
+            Affine::IDENTITY
+        } else {
+            Affine::translate(0.0, (1.0 - progress) * 6.0)
+        }
     }
 
     fn paint(&self, _: &mut PaintContext<'_>, _: &UiEnvironment, _: Rect) {}
@@ -313,9 +382,10 @@ impl Widget for Popover {
 
 #[cfg(test)]
 mod tests {
-    use std::{cell::RefCell, rc::Rc};
+    use std::{cell::RefCell, rc::Rc, time::Duration};
 
     use drawen_core::{Modifiers, PointerButtons, PointerEvent, PointerId, Size};
+    use drawen_render::{DisplayCommand, DisplayList, PaintContext};
     use drawen_ui::UiRuntime;
 
     use super::*;
@@ -323,6 +393,61 @@ mod tests {
 
     fn size(width: f32, height: f32) -> Size {
         Size::new(width, height).expect("valid test size")
+    }
+
+    fn has_fade(runtime: &mut UiRuntime) -> bool {
+        let mut list = DisplayList::new();
+        runtime
+            .paint(&mut PaintContext::new(&mut list))
+            .expect("popover paint succeeds");
+        list.commands().iter().any(
+            |command| matches!(command, DisplayCommand::PushOpacity { opacity } if *opacity < 1.0),
+        )
+    }
+
+    #[test]
+    fn content_fades_in_and_out() {
+        let mut runtime = UiRuntime::new(Popover::new());
+        let root = runtime.root();
+        runtime
+            .append_child(
+                root,
+                Button::new().with_padding(drawen_core::Insets::all(20.0)),
+            )
+            .expect("anchor");
+        runtime
+            .append_child(
+                root,
+                crate::Box::new().with_background(drawen_core::Color::WHITE),
+            )
+            .expect("content");
+        let constraints = Constraints::tight(size(320.0, 240.0)).expect("valid constraints");
+        runtime.layout(constraints).expect("layout succeeds");
+
+        runtime
+            .widget_mut_as::<Popover>(root)
+            .expect("popover root")
+            .set_open(true);
+        runtime.layout(constraints).expect("open layout succeeds");
+        runtime.advance_animations(Duration::from_millis(70));
+        assert!(has_fade(&mut runtime), "enter fade is in flight");
+        runtime.advance_animations(Duration::from_millis(300));
+        assert!(!has_fade(&mut runtime), "settled content is fully opaque");
+
+        runtime
+            .widget_mut_as::<Popover>(root)
+            .expect("popover root")
+            .set_open(false);
+        runtime
+            .layout(constraints)
+            .expect("closing layout succeeds");
+        runtime.advance_animations(Duration::from_millis(70));
+        assert!(
+            has_fade(&mut runtime),
+            "exit fade keeps the content painted"
+        );
+        runtime.advance_animations(Duration::from_millis(300));
+        assert!(!has_fade(&mut runtime), "settled exit drops the fade");
     }
 
     fn pointer(position: Point, button: PointerButton) -> InputEvent {

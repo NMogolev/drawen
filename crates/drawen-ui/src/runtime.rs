@@ -10,8 +10,8 @@ use std::{
 };
 
 use drawen_core::{
-    Clipboard, Color, Constraints, Diagnostic, DiagnosticReporter, FocusChanged, InputEvent, Key,
-    Modifiers, NamedKey, Point, PointerButton, PointerId, Rect, Size, WidgetId,
+    Affine, Clipboard, Color, Constraints, Diagnostic, DiagnosticReporter, FocusChanged,
+    InputEvent, Key, Modifiers, NamedKey, Point, PointerButton, PointerId, Rect, Size, WidgetId,
 };
 use drawen_render::{
     DisplayList, DisplayListStats, FrameDamage, PaintContext, PaintTransition, TextLayoutCacheStats,
@@ -2487,6 +2487,15 @@ impl UiRuntime {
         let delta = now.saturating_duration_since(self.last_animation_tick);
         self.last_animation_tick = now;
         self.advance_animations(delta);
+        // Widget-owned transitions may mark layout damage while advancing (an
+        // overlay exit completing drops its panel). Drain again and re-lay out
+        // so this frame records the settled tree, not a stale one.
+        self.drain_property_damage();
+        if self.layout.is_none()
+            && let Some(constraints) = self.last_constraints
+        {
+            self.layout(constraints)?;
+        }
         let command_count_before = context.command_count();
         let started = Instant::now();
         if let Some(cached) = &self.cached_display_list {
@@ -2509,25 +2518,7 @@ impl UiRuntime {
             self.style_tree();
             let mut paint = PaintContext::new(&mut cached);
             self.paint_node(self.root, &mut paint);
-            // The overlay stack only changes during layout, so painting walks
-            // it by index instead of snapshotting a copy; a panicking widget
-            // must not leave the runtime with a taken-away stack either.
-            let mut overlay = 0;
-            while overlay < self.overlay_roots.len() {
-                let id = self.overlay_roots[overlay];
-                overlay += 1;
-                if !self.is_visible(id) {
-                    continue;
-                }
-                if self
-                    .node(id)
-                    .is_some_and(|node| node.overlay.is_some_and(|record| record.modal))
-                    && let Some(viewport) = self.viewport
-                {
-                    paint.fill_rect(viewport, self.environment.theme().scrim());
-                }
-                self.paint_node(id, &mut paint);
-            }
+            self.paint_overlay_layer(&mut paint);
             self.paint_floating(&mut paint);
             self.paint_focus_ring(&mut paint);
         })) {
@@ -2565,6 +2556,64 @@ impl UiRuntime {
             text_cache,
         );
         result
+    }
+
+    /// Paints the overlay layer above the tree, scrim first for modal roots.
+    ///
+    /// The overlay stack only changes during layout, so painting walks it by
+    /// index instead of snapshotting a copy; a panicking widget must not leave
+    /// the runtime with a taken-away stack either.
+    fn paint_overlay_layer(&self, paint: &mut PaintContext<'_>) {
+        let mut overlay = 0;
+        while overlay < self.overlay_roots.len() {
+            let id = self.overlay_roots[overlay];
+            overlay += 1;
+            if !self.is_visible(id) {
+                continue;
+            }
+            // The overlay host (Modal, Popover, Drawer) is the root's tree
+            // parent; it drives enter and exit transitions, fading and
+            // shifting the panel and the scrim together.
+            let (opacity, transform) = self
+                .node(id)
+                .and_then(|node| node.parent)
+                .and_then(|owner| self.node(owner))
+                .map_or((1.0, Affine::IDENTITY), |node| {
+                    let widget = node
+                        .widget
+                        .as_ref()
+                        .expect("widget is present outside layout call");
+                    (
+                        widget.subtree_opacity(),
+                        widget.subtree_transform(node.bounds),
+                    )
+                });
+            if self
+                .node(id)
+                .is_some_and(|node| node.overlay.is_some_and(|record| record.modal))
+                && let Some(viewport) = self.viewport
+            {
+                let scrim = self.environment.theme().scrim();
+                paint.fill_rect(
+                    viewport,
+                    scrim.with_alpha(scrim.alpha * opacity.clamp(0.0, 1.0)),
+                );
+            }
+            if opacity >= 1.0 && transform == Affine::IDENTITY {
+                self.paint_node(id, paint);
+            } else {
+                paint.with_save(|paint| {
+                    if transform != Affine::IDENTITY {
+                        paint.transform(transform);
+                    }
+                    if opacity < 1.0 {
+                        paint.with_opacity(opacity, |paint| self.paint_node(id, paint));
+                    } else {
+                        self.paint_node(id, paint);
+                    }
+                });
+            }
+        }
     }
 
     /// Delivers an input event through capture, target, and bubble phases.
@@ -3127,6 +3176,44 @@ impl UiRuntime {
         if !node.visible {
             return;
         }
+        let widget = node
+            .widget
+            .as_ref()
+            .expect("widget is present outside layout call");
+        let opacity = widget.subtree_opacity();
+        let transform = widget.subtree_transform(node.bounds);
+        if opacity >= 1.0 && transform == Affine::IDENTITY {
+            self.paint_node_content(node, context);
+            return;
+        }
+        // An overlay host's fade and shift belong to its floating panel in the
+        // overlay layer, not to the in-tree anchor; only scan for that rare
+        // case when the widget actually reports an effect.
+        if node
+            .children
+            .iter()
+            .any(|child| self.is_overlay_root(*child))
+        {
+            self.paint_node_content(node, context);
+            return;
+        }
+        // Subtree effects (overlay fades, pressed scales) wrap the widget and
+        // every descendant; the common unaffected case pays no state commands.
+        context.with_save(|context| {
+            if transform != Affine::IDENTITY {
+                context.transform(transform);
+            }
+            if opacity < 1.0 {
+                context.with_opacity(opacity, |context| {
+                    self.paint_node_content(node, context);
+                });
+            } else {
+                self.paint_node_content(node, context);
+            }
+        });
+    }
+
+    fn paint_node_content(&self, node: &Node, context: &mut PaintContext<'_>) {
         context.set_transition(node.transition.eased());
         node.widget
             .as_ref()
@@ -3257,8 +3344,9 @@ impl UiRuntime {
             .corner_radius
             .unwrap_or_else(|| theme.corner_radius());
         let color = theme.focus_ring();
+        let halo = theme.shadow_subtle();
         let paint_indicator = |context: &mut PaintContext<'_>| {
-            Self::paint_focus_shape(context, style, bounds, radius, progress, color);
+            Self::paint_focus_shape(context, style, bounds, radius, progress, color, halo);
         };
         if let Some(region) = clip {
             context.with_clip(region, paint_indicator);
@@ -3275,6 +3363,7 @@ impl UiRuntime {
         radius: f32,
         progress: f32,
         color: Color,
+        halo: Color,
     ) {
         let alpha = color.alpha * progress;
         match style {
@@ -3288,6 +3377,7 @@ impl UiRuntime {
                     )
                     .expect("focus ring inflation stays finite"),
                 );
+                Self::paint_focus_halo(context, ring, radius + gap, halo, progress);
                 let width = FOCUS_RING_WIDTH * (0.5 + progress * 0.5);
                 context.stroke_rounded_rect(ring, radius + gap, width, color.with_alpha(alpha));
             }
@@ -3338,6 +3428,58 @@ impl UiRuntime {
                 context.fill_rounded_rect(underline, 1.0, color.with_alpha(alpha));
             }
             FocusStyle::None => {}
+        }
+    }
+
+    /// Paints the soft halo around a focus ring without tinting the control.
+    ///
+    /// A shadow is a filled blurred rectangle, so the halo records it four
+    /// times, each clipped to a band outside the ring: the filled core never
+    /// lands on the focused control, only the soft falloff around it does.
+    fn paint_focus_halo(
+        context: &mut PaintContext<'_>,
+        ring: Rect,
+        radius: f32,
+        color: Color,
+        progress: f32,
+    ) {
+        const ELEVATION: f32 = 3.0;
+        let color = color.with_alpha(color.alpha * progress);
+        if color.alpha <= 0.0 {
+            return;
+        }
+        // The blur plus the downward cast offset bounds every band.
+        let reach = ELEVATION * 1.35;
+        let left = ring.origin.x - reach;
+        let top = ring.origin.y - reach;
+        let right = ring.right() + reach;
+        let bottom = ring.bottom() + reach;
+        let band = |x: f32, y: f32, width: f32, height: f32| {
+            Rect::new(
+                Point::new(x, y),
+                Size::new(width, height).expect("focus halo band stays finite"),
+            )
+        };
+        let bands = [
+            band(left, top, right - left, ring.origin.y - top),
+            band(left, ring.bottom(), right - left, bottom - ring.bottom()),
+            band(
+                left,
+                ring.origin.y,
+                ring.origin.x - left,
+                ring.size.height(),
+            ),
+            band(
+                ring.right(),
+                ring.origin.y,
+                right - ring.right(),
+                ring.size.height(),
+            ),
+        ];
+        for region in bands {
+            context.with_clip(region, |context| {
+                context.draw_shadow(ring, radius, ELEVATION, color);
+            });
         }
     }
 
@@ -3606,16 +3748,32 @@ impl UiRuntime {
             return false;
         };
         let bounds = node.bounds;
-        if bounds.is_empty() {
-            return false;
-        }
-        if self.under_scrim(id, modal) {
-            return false;
+        if bounds.is_empty() || self.under_scrim(id, modal) {
+            // Overlay hosts (Modal, Drawer) have empty bounds and sit under
+            // the scrim they own, yet their panel paints above it: the host
+            // animates whenever its overlay root is visible at or above the
+            // topmost modal.
+            return self.overlay_host_visible(id, modal);
         }
         match self.visible_clip(id) {
             Some(region) => !bounds.intersection(region).is_empty(),
             None => true,
         }
+    }
+
+    /// Whether `id` owns a visible overlay root painting at or above the
+    /// topmost modal scrim, so its enter/exit transition keeps advancing.
+    fn overlay_host_visible(&self, id: WidgetId, modal: Option<WidgetId>) -> bool {
+        let modal_position =
+            modal.and_then(|top| self.overlay_roots.iter().position(|root| *root == top));
+        self.overlay_roots
+            .iter()
+            .enumerate()
+            .any(|(position, root)| {
+                self.node(*root).and_then(|node| node.parent) == Some(id)
+                    && self.is_visible(*root)
+                    && modal_position.is_none_or(|top| position >= top)
+            })
     }
 
     /// Returns the region a node's pixels are confined to: the viewport
@@ -5186,21 +5344,42 @@ mod tests {
             .paint(&mut PaintContext::new(&mut display_list))
             .expect("paint succeeds");
 
-        let [
-            DisplayCommand::StrokeRoundedRect {
-                rect,
-                radius,
-                width,
-                color,
-            },
-        ] = display_list.commands()
-        else {
-            panic!("expected exactly one focus ring stroke");
-        };
-        assert_eq!(*rect, Rect::new(Point::new(-2.0, -2.0), size(14.0, 14.0)));
-        assert!((*radius - 10.0).abs() < f32::EPSILON);
-        assert!((*width - 2.0).abs() < f32::EPSILON);
-        assert_eq!(*color, LightTheme.focus_ring());
+        let ring_rect = Rect::new(Point::new(-2.0, -2.0), size(14.0, 14.0));
+        let mut shadows = 0;
+        let mut stroke = None;
+        let mut clip: Option<Rect> = None;
+        for command in display_list.commands() {
+            match command {
+                DisplayCommand::PushClip { rect } => clip = Some(*rect),
+                DisplayCommand::PopClip => clip = None,
+                DisplayCommand::Shadow { blur, color, .. } => {
+                    shadows += 1;
+                    assert!(*blur > 0.0);
+                    assert_eq!(*color, LightTheme.shadow_subtle());
+                    let region = clip.expect("halo shadow is clipped");
+                    assert!(
+                        region.intersection(ring_rect).is_empty(),
+                        "halo band must stay outside the ring"
+                    );
+                }
+                DisplayCommand::StrokeRoundedRect {
+                    rect,
+                    radius,
+                    width,
+                    color,
+                } => {
+                    assert!(stroke.is_none(), "expected exactly one focus ring stroke");
+                    stroke = Some((*rect, *radius, *width, *color));
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(shadows, 4, "halo paints one clipped shadow per outer band");
+        let (rect, radius, width, color) = stroke.expect("focus ring stroke");
+        assert_eq!(rect, ring_rect);
+        assert!((radius - 10.0).abs() < f32::EPSILON);
+        assert!((width - 2.0).abs() < f32::EPSILON);
+        assert_eq!(color, LightTheme.focus_ring());
     }
 
     fn focused_recorder() -> UiRuntime {
@@ -5360,10 +5539,13 @@ mod tests {
             FocusStyle::Ring
         );
         let list = painted_commands(&mut styled);
-        assert!(matches!(
-            list.commands(),
-            [DisplayCommand::StrokeRoundedRect { .. }]
-        ));
+        let ring_strokes = |list: &DisplayList| {
+            list.commands()
+                .iter()
+                .filter(|command| matches!(command, DisplayCommand::StrokeRoundedRect { .. }))
+                .count()
+        };
+        assert_eq!(ring_strokes(&list), 1);
 
         // The runtime override wins over DSS, and clearing restores it.
         styled
@@ -5373,10 +5555,7 @@ mod tests {
         styled
             .clear_focus_style(styled.root())
             .expect("root is live");
-        assert!(matches!(
-            painted_commands(&mut styled).commands(),
-            [DisplayCommand::StrokeRoundedRect { .. }]
-        ));
+        assert_eq!(ring_strokes(&painted_commands(&mut styled)), 1);
     }
 
     #[test]
@@ -8740,7 +8919,11 @@ mod tests {
             .paint(&mut PaintContext::new(&mut list))
             .expect("paint succeeds");
         assert_eq!(count(&list, false), 1, "ring is drawn");
-        assert_eq!(count(&list, true), 2, "tree clip plus ring clip");
+        assert_eq!(
+            count(&list, true),
+            6,
+            "tree clip, ring clip, four halo bands"
+        );
 
         // Fully scrolled out: no ring at all, only the tree's own clip.
         let mut runtime = UiRuntime::new(ClipBox {

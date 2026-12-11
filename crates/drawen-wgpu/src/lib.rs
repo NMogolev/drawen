@@ -153,11 +153,13 @@ const TEXT_SHADER: &str = r"
 struct VertexInput {
     @location(0) position: vec2<f32>,
     @location(1) uv: vec2<f32>,
+    @location(2) opacity: f32,
 };
 
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
     @location(0) uv: vec2<f32>,
+    @location(1) opacity: f32,
 };
 
 @vertex
@@ -165,6 +167,7 @@ fn vertex(input: VertexInput) -> VertexOutput {
     var output: VertexOutput;
     output.position = vec4(input.position, 0.0, 1.0);
     output.uv = input.uv;
+    output.opacity = input.opacity;
     return output;
 }
 
@@ -182,7 +185,8 @@ fn srgb_to_linear(color: vec3<f32>) -> vec3<f32> {
 @fragment
 fn fragment(input: VertexOutput) -> @location(0) vec4<f32> {
     let sample = textureSample(glyph_texture, glyph_sampler, input.uv);
-    return vec4(srgb_to_linear(sample.rgb) * sample.a, sample.a);
+    let alpha = sample.a * input.opacity;
+    return vec4(srgb_to_linear(sample.rgb) * alpha, alpha);
 }
 ";
 
@@ -190,11 +194,13 @@ const TEXTURE_SHADER: &str = r"
 struct VertexInput {
     @location(0) position: vec2<f32>,
     @location(1) uv: vec2<f32>,
+    @location(2) opacity: f32,
 };
 
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
     @location(0) uv: vec2<f32>,
+    @location(1) opacity: f32,
 };
 
 @vertex
@@ -202,6 +208,7 @@ fn vertex(input: VertexInput) -> VertexOutput {
     var output: VertexOutput;
     output.position = vec4(input.position, 0.0, 1.0);
     output.uv = input.uv;
+    output.opacity = input.opacity;
     return output;
 }
 
@@ -224,9 +231,11 @@ fn fragment(input: VertexOutput) -> @location(0) vec4<f32> {
         return vec4(0.0);
     }
     // Browser compositors produce premultiplied sRGB values. Drawen's blend
-    // state expects premultiplied linear values.
+    // state expects premultiplied linear values. Unpremultiply before fading
+    // so the layer opacity scales the coverage, not the premultiplied color.
     let straight = sample.rgb / alpha;
-    return vec4(srgb_to_linear(straight) * alpha, alpha);
+    let faded = alpha * input.opacity;
+    return vec4(srgb_to_linear(straight) * faded, faded);
 }
 ";
 
@@ -234,11 +243,13 @@ const IMAGE_SHADER: &str = r"
 struct VertexInput {
     @location(0) position: vec2<f32>,
     @location(1) uv: vec2<f32>,
+    @location(2) opacity: f32,
 };
 
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
     @location(0) uv: vec2<f32>,
+    @location(1) opacity: f32,
 };
 
 @vertex
@@ -246,6 +257,7 @@ fn vertex(input: VertexInput) -> VertexOutput {
     var output: VertexOutput;
     output.position = vec4(input.position, 0.0, 1.0);
     output.uv = input.uv;
+    output.opacity = input.opacity;
     return output;
 }
 
@@ -263,7 +275,7 @@ fn srgb_to_linear(color: vec3<f32>) -> vec3<f32> {
 @fragment
 fn fragment(input: VertexOutput) -> @location(0) vec4<f32> {
     let sample = textureSample(source_texture, source_sampler, input.uv);
-    let alpha = clamp(sample.a, 0.0, 1.0);
+    let alpha = clamp(sample.a, 0.0, 1.0) * input.opacity;
     if (alpha <= 0.0) {
         return vec4(0.0);
     }
@@ -288,6 +300,7 @@ struct VertexInput {
     @location(4) axis: vec4<f32>,
     // cx, cy, radius_px, unused.
     @location(5) radial: vec4<f32>,
+    @location(6) opacity: f32,
 };
 
 struct VertexOutput {
@@ -297,6 +310,7 @@ struct VertexOutput {
     @location(2) radius: f32,
     @location(3) axis: vec4<f32>,
     @location(4) radial: vec4<f32>,
+    @location(5) opacity: f32,
 };
 
 @vertex
@@ -308,6 +322,7 @@ fn vertex(input: VertexInput) -> VertexOutput {
     output.radius = input.radius;
     output.axis = input.axis;
     output.radial = input.radial;
+    output.opacity = input.opacity;
     return output;
 }
 
@@ -357,7 +372,7 @@ fn fragment(input: VertexOutput) -> @location(0) vec4<f32> {
     // 256-texel ramp instead of a half-texel blend past them.
     let uv = vec2((t * 255.0 + 0.5) / 256.0, 0.5);
     let sample = textureSample(ramp_texture, ramp_sampler, uv);
-    let alpha = clamp(sample.a, 0.0, 1.0) * coverage;
+    let alpha = clamp(sample.a, 0.0, 1.0) * coverage * input.opacity;
     return vec4(srgb_to_linear(clamp(sample.rgb, vec3(0.0), vec3(1.0))) * alpha, alpha);
 }
 ";
@@ -492,11 +507,13 @@ const SCENE_COMPOSITE_SHADER: &str = r"
 struct VertexInput {
     @location(0) position: vec2<f32>,
     @location(1) uv: vec2<f32>,
+    @location(2) opacity: f32,
 };
 
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
     @location(0) uv: vec2<f32>,
+    @location(1) opacity: f32,
 };
 
 @vertex
@@ -504,6 +521,7 @@ fn vertex(input: VertexInput) -> VertexOutput {
     var output: VertexOutput;
     output.position = vec4(input.position, 0.0, 1.0);
     output.uv = input.uv;
+    output.opacity = input.opacity;
     return output;
 }
 
@@ -513,7 +531,7 @@ fn vertex(input: VertexInput) -> VertexOutput {
 @fragment
 fn fragment(input: VertexOutput) -> @location(0) vec4<f32> {
     let sample = textureSample(source_texture, source_sampler, input.uv);
-    let alpha = clamp(sample.a, 0.0, 1.0);
+    let alpha = clamp(sample.a, 0.0, 1.0) * input.opacity;
     if (alpha <= 0.0) {
         return vec4(0.0);
     }
@@ -579,6 +597,8 @@ pub enum GpuRendererError {
     UnmatchedRestore,
     /// A clip pop was issued without a preceding clip.
     UnmatchedClipPop,
+    /// An opacity pop was issued without a preceding opacity push.
+    UnmatchedOpacityPop,
     /// Rendering ended with a state that was never restored.
     UnmatchedSave,
     /// A display list referenced a texture that was not registered with this
@@ -601,6 +621,7 @@ impl fmt::Display for GpuRendererError {
             Self::InvalidScaleFactor => "render scale factor must be finite and positive",
             Self::UnmatchedRestore => "display list restored an empty state stack",
             Self::UnmatchedClipPop => "display list popped an empty clip stack",
+            Self::UnmatchedOpacityPop => "display list popped an empty opacity stack",
             Self::UnmatchedSave => "display list ended with an unbalanced save",
             Self::UnknownTexture => "display list referenced an unregistered GPU texture",
             Self::TextAtlasFull => {
@@ -2037,6 +2058,7 @@ impl GpuRenderer {
                     batch.vertices.push(TextVertex {
                         position: vertex.position,
                         uv,
+                        opacity: vertex.opacity,
                     });
                 }
                 let draw_index =
@@ -2098,6 +2120,8 @@ struct GradientVertex {
     axis: [f32; 4],
     /// cx, cy, `radius_px`, unused.
     radial: [f32; 4],
+    /// Layer opacity multiplied into the sampled ramp alpha.
+    opacity: f32,
 }
 
 #[repr(C)]
@@ -2105,12 +2129,16 @@ struct GradientVertex {
 struct TextVertex {
     position: [f32; 2],
     uv: [f32; 2],
+    /// Layer opacity multiplied into the sampled alpha in the fragment stage,
+    /// so faded text reuses the opacity-free cached bitmap.
+    opacity: f32,
 }
 
 #[derive(Clone)]
 struct RenderState {
     transform: Affine,
     clips: ClipStack,
+    opacity: f32,
 }
 
 impl Default for RenderState {
@@ -2118,6 +2146,7 @@ impl Default for RenderState {
         Self {
             transform: Affine::IDENTITY,
             clips: ClipStack::default(),
+            opacity: 1.0,
         }
     }
 }
@@ -3316,6 +3345,7 @@ struct PreparedFrame {
     operations: Vec<PreparedOperation>,
     state: RenderState,
     saved_states: Vec<RenderState>,
+    opacities: Vec<f32>,
     max_texture_dimension_2d: u32,
 }
 
@@ -3361,6 +3391,7 @@ impl PreparedFrame {
             operations: Vec::new(),
             state: RenderState::default(),
             saved_states: Vec::new(),
+            opacities: Vec::new(),
             max_texture_dimension_2d: u32::MAX,
         }
     }
@@ -3389,8 +3420,10 @@ impl PreparedFrame {
         self.operations.clear();
         self.state = RenderState::default();
         self.saved_states.clear();
+        self.opacities.clear();
     }
 
+    #[allow(clippy::too_many_lines)]
     fn record(
         &mut self,
         display_list: &DisplayList,
@@ -3421,6 +3454,8 @@ impl PreparedFrame {
                         .pop()
                         .ok_or(GpuRendererError::UnmatchedClipPop)?;
                 }
+                DisplayCommand::PushOpacity { opacity } => self.push_opacity(*opacity)?,
+                DisplayCommand::PopOpacity => self.pop_opacity()?,
                 DisplayCommand::Transform { transform } => {
                     if !transform.is_finite() {
                         return Err(GpuRendererError::NonFiniteGeometry);
@@ -3504,6 +3539,26 @@ impl PreparedFrame {
             .ok_or(GpuRendererError::UnmatchedSave)
     }
 
+    /// Multiplies the layer opacity, remembering the previous value for
+    /// [`Self::pop_opacity`].
+    fn push_opacity(&mut self, opacity: f32) -> Result<(), GpuRendererError> {
+        if !opacity.is_finite() {
+            return Err(GpuRendererError::NonFiniteGeometry);
+        }
+        self.opacities.push(self.state.opacity);
+        self.state.opacity *= opacity.clamp(0.0, 1.0);
+        Ok(())
+    }
+
+    /// Restores the opacity in effect before the most recent push.
+    fn pop_opacity(&mut self) -> Result<(), GpuRendererError> {
+        self.state.opacity = self
+            .opacities
+            .pop()
+            .ok_or(GpuRendererError::UnmatchedOpacityPop)?;
+        Ok(())
+    }
+
     fn add_shape(
         &mut self,
         rect: Rect,
@@ -3517,9 +3572,12 @@ impl PreparedFrame {
         validate_stroke_width(stroke_width)?;
         validate_blur(blur)?;
         validate_color(color)?;
+        // Layer opacity fades the shape color at record time; the shape shader
+        // keeps its premultiplied output unchanged.
+        let alpha = color.alpha * self.state.opacity;
         if rect.size.width() == 0.0
             || rect.size.height() == 0.0
-            || stroke_width == 0.0 && color.alpha <= 0.0
+            || stroke_width == 0.0 && alpha <= 0.0
         {
             return Ok(());
         }
@@ -3575,7 +3633,7 @@ impl PreparedFrame {
                 size,
                 radius,
                 stroke_width,
-                color: [color.red, color.green, color.blue, color.alpha],
+                color: [color.red, color.green, color.blue, alpha],
                 blur,
             });
         }
@@ -3675,6 +3733,7 @@ impl PreparedFrame {
             *vertex = TextVertex {
                 position: self.ndc(self.state.transform.transform_point(position)),
                 uv,
+                opacity: self.state.opacity,
             };
         }
         let index = self.texts.len();
@@ -3727,6 +3786,7 @@ impl PreparedFrame {
             *vertex = TextVertex {
                 position: self.ndc(self.state.transform.transform_point(position)),
                 uv,
+                opacity: self.state.opacity,
             };
         }
         let index = self.images.len();
@@ -3798,6 +3858,7 @@ impl PreparedFrame {
                 radius,
                 axis,
                 radial,
+                opacity: self.state.opacity,
             };
         }
         let index = self.gradients.len();
@@ -3843,6 +3904,7 @@ impl PreparedFrame {
             self.texture_vertices.push(TextVertex {
                 position: self.ndc(self.state.transform.transform_point(position)),
                 uv,
+                opacity: self.state.opacity,
             });
         }
         let end = start
@@ -3902,6 +3964,7 @@ impl PreparedFrame {
             self.scene_vertices.push(TextVertex {
                 position: self.ndc(self.state.transform.transform_point(position)),
                 uv,
+                opacity: self.state.opacity,
             });
         }
         let end = start
@@ -4412,7 +4475,8 @@ fn create_gradient_pipeline(
                     2 => Float32x2,
                     3 => Float32,
                     4 => Float32x4,
-                    5 => Float32x4
+                    5 => Float32x4,
+                    6 => Float32
                 ],
             })],
         },
@@ -4458,7 +4522,7 @@ fn create_textured_pipeline(
             buffers: &[Some(wgpu::VertexBufferLayout {
                 array_stride: std::mem::size_of::<TextVertex>() as u64,
                 step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2],
+                attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32],
             })],
         },
         primitive: wgpu::PrimitiveState::default(),
@@ -4809,8 +4873,8 @@ mod tests {
     };
 
     use super::{
-        CachedTextBitmap, Clip, ClipStack, DisplayList, GradientBatch, GradientRampCache,
-        IMAGE_SHADER, ImageBatch, PreparedFrame, PreparedOperation, Scissor,
+        CachedTextBitmap, Clip, ClipStack, DisplayList, GpuRendererError, GradientBatch,
+        GradientRampCache, IMAGE_SHADER, ImageBatch, PreparedFrame, PreparedOperation, Scissor,
         TEXT_ATLAS_INITIAL_SIZE, TEXT_ATLAS_MAX_SIZE, TEXTURE_SHADER, TextAtlas, TextBatch,
         TextBitmapCache, TextBitmapKey, TextureId, TexturePool, compose_text_bitmap,
         quantize_subpixel, raster_image_fits_device, restrict_to_damage, source_over_alpha,
@@ -5043,6 +5107,116 @@ mod tests {
 
         assert_eq!(frame.textures.len(), 1);
         assert_eq!(frame.texture_vertices.len(), 6);
+    }
+
+    #[test]
+    fn records_layer_opacity_into_every_draw_kind() {
+        let rect = Rect::new(Point::ZERO, Size::new(10.0, 10.0).expect("valid size"));
+        let layout = FontdueTextShaper::ubuntu_light().layout(
+            "T",
+            &TextStyle::new(16.0, Color::WHITE),
+            None,
+        );
+        let image = RasterImage::new(1, 1, vec![255, 255, 255, 255]).expect("valid image");
+        let mut list = DisplayList::new();
+        {
+            let mut paint = PaintContext::new(&mut list);
+            paint.with_opacity(0.5, |paint| {
+                paint.fill_rect(rect, Color::BLACK);
+                paint.fill_gradient(rect, test_gradient(90.0));
+                paint.draw_text(layout, Point::ZERO);
+                paint.draw_image(image, rect);
+                paint.draw_texture(TextureId::new(1), rect);
+            });
+            // The scope ended: this fill records at full alpha again.
+            paint.fill_rect(rect, Color::BLACK);
+        }
+        let mut frame = PreparedFrame::new(100, 100, 1.0);
+
+        frame
+            .record(&list, None, &mut TextBitmapCache::default())
+            .expect("valid display list");
+
+        assert!((frame.shape_vertices[0].color[3] - 0.5).abs() < f32::EPSILON);
+        assert!((frame.shape_vertices[6].color[3] - 1.0).abs() < f32::EPSILON);
+        assert!((frame.gradients[0].vertices[0].opacity - 0.5).abs() < f32::EPSILON);
+        assert!((frame.texts[0].vertices[0].opacity - 0.5).abs() < f32::EPSILON);
+        assert!((frame.images[0].vertices[0].opacity - 0.5).abs() < f32::EPSILON);
+        assert!((frame.texture_vertices[0].opacity - 0.5).abs() < f32::EPSILON);
+        assert_eq!(frame.opacities.len(), 0);
+        assert!((frame.state.opacity - 1.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn layer_opacity_nests_multiplicatively_and_save_restore_isolates_it() {
+        let rect = Rect::new(Point::ZERO, Size::new(10.0, 10.0).expect("valid size"));
+        let mut list = DisplayList::new();
+        {
+            let mut paint = PaintContext::new(&mut list);
+            paint.push_opacity(0.5);
+            paint.push_opacity(0.5);
+            paint.fill_rect(rect, Color::BLACK);
+            paint.pop_opacity();
+            paint.fill_rect(rect, Color::BLACK);
+            paint.save();
+            paint.push_opacity(0.5);
+            paint.restore();
+            paint.fill_rect(rect, Color::BLACK);
+            // Zero opacity emits no fill vertices at all.
+            paint.push_opacity(0.0);
+            paint.fill_rect(rect, Color::BLACK);
+            paint.pop_opacity();
+            paint.pop_opacity();
+        }
+        let mut frame = PreparedFrame::new(100, 100, 1.0);
+
+        frame
+            .record(&list, None, &mut TextBitmapCache::default())
+            .expect("valid display list");
+
+        assert_eq!(frame.shape_vertices.len(), 18);
+        assert!((frame.shape_vertices[0].color[3] - 0.25).abs() < f32::EPSILON);
+        assert!((frame.shape_vertices[6].color[3] - 0.5).abs() < f32::EPSILON);
+        assert!((frame.shape_vertices[12].color[3] - 0.5).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn reports_unmatched_and_non_finite_layer_opacity() {
+        let mut list = DisplayList::new();
+        PaintContext::new(&mut list).pop_opacity();
+        let mut frame = PreparedFrame::new(100, 100, 1.0);
+        assert_eq!(
+            frame.record(&list, None, &mut TextBitmapCache::default()),
+            Err(GpuRendererError::UnmatchedOpacityPop)
+        );
+
+        let mut list = DisplayList::new();
+        PaintContext::new(&mut list).push_opacity(f32::NAN);
+        assert_eq!(
+            frame.record(&list, None, &mut TextBitmapCache::default()),
+            Err(GpuRendererError::NonFiniteGeometry)
+        );
+    }
+
+    #[test]
+    fn reset_restores_full_opacity_and_clears_the_opacity_stack() {
+        let rect = Rect::new(Point::ZERO, Size::new(10.0, 10.0).expect("valid size"));
+        let mut list = DisplayList::new();
+        {
+            let mut paint = PaintContext::new(&mut list);
+            paint.push_opacity(0.5);
+            paint.fill_rect(rect, Color::BLACK);
+        }
+        let mut frame = PreparedFrame::new(100, 100, 1.0);
+        frame
+            .record(&list, None, &mut TextBitmapCache::default())
+            .expect("valid display list");
+        assert_eq!(frame.opacities.len(), 1);
+
+        frame.reset(100, 100, 1.0);
+
+        assert_eq!(frame.opacities.len(), 0);
+        assert!((frame.state.opacity - 1.0).abs() < f32::EPSILON);
     }
 
     #[test]

@@ -299,7 +299,9 @@ fn count_command(stats: &mut DisplayListStats, command: &DisplayCommand) {
         DisplayCommand::Save
         | DisplayCommand::Restore
         | DisplayCommand::Transform { .. }
-        | DisplayCommand::PopClip => stats.state_changes += 1,
+        | DisplayCommand::PushOpacity { .. }
+        | DisplayCommand::PopClip
+        | DisplayCommand::PopOpacity => stats.state_changes += 1,
     }
 }
 
@@ -345,7 +347,9 @@ fn command_bounds(command: &DisplayCommand) -> Option<Rect> {
         DisplayCommand::Save
         | DisplayCommand::Restore
         | DisplayCommand::Transform { .. }
-        | DisplayCommand::PopClip => None,
+        | DisplayCommand::PushOpacity { .. }
+        | DisplayCommand::PopClip
+        | DisplayCommand::PopOpacity => None,
     }
 }
 
@@ -363,9 +367,9 @@ fn inflate(rect: Rect, amount: f32) -> Rect {
 /// One backend-neutral paint operation.
 #[derive(Clone, Debug, PartialEq)]
 pub enum DisplayCommand {
-    /// Saves the current clip and transform state.
+    /// Saves the current clip, transform, and opacity state.
     Save,
-    /// Restores the most recently saved clip and transform state.
+    /// Restores the most recently saved clip, transform, and opacity state.
     Restore,
     /// Concatenates an affine transform with the current transform.
     Transform {
@@ -447,6 +451,19 @@ pub enum DisplayCommand {
     },
     /// Removes the most recently pushed clip.
     PopClip,
+    /// Multiplies the alpha of every subsequent draw command by `opacity`.
+    ///
+    /// Scopes nest multiplicatively. Backends clamp the value to `0.0..=1.0`
+    /// and report a non-finite value as an error. [`DisplayCommand::Save`]
+    /// snapshots the current opacity and [`DisplayCommand::Restore`] returns
+    /// to it, while push/pop maintain their own nesting.
+    PushOpacity {
+        /// Alpha multiplier applied to every following draw command.
+        opacity: f32,
+    },
+    /// Restores the opacity in effect before the most recent
+    /// [`DisplayCommand::PushOpacity`].
+    PopOpacity,
     /// Draws pre-laid-out text at the supplied top-left origin.
     DrawText {
         /// Pre-laid-out text data, shared with the caller so repainting an
@@ -530,7 +547,9 @@ impl DisplayCommand {
             | Self::Restore
             | Self::Transform { .. }
             | Self::PushClip { .. }
-            | Self::PopClip => return None,
+            | Self::PopClip
+            | Self::PushOpacity { .. }
+            | Self::PopOpacity => return None,
         };
         let bounds = inflate(bounds, margin);
         let points = [

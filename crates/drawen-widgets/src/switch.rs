@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use drawen_core::{
     Color, Constraints, InputEvent, Key, NamedKey, Point, PointerButton, PointerId, Rect, Size,
 };
@@ -31,6 +33,9 @@ pub struct Switch {
     on_color: Option<Color>,
     off_color: Option<Color>,
     knob_color: Option<Color>,
+    knob_progress: f32,
+    animation: Duration,
+    reduced_motion: bool,
 }
 
 impl Switch {
@@ -55,6 +60,9 @@ impl Switch {
             on_color: None,
             off_color: None,
             knob_color: None,
+            knob_progress: if checked { 1.0 } else { 0.0 },
+            animation: Duration::ZERO,
+            reduced_motion: false,
         }
     }
 
@@ -193,7 +201,14 @@ impl Widget for Switch {
         properties.paint(&self.enabled);
     }
 
-    fn layout(&mut self, _: &mut LayoutContext<'_>, constraints: Constraints) -> LayoutResult {
+    fn layout(
+        &mut self,
+        context: &mut LayoutContext<'_>,
+        constraints: Constraints,
+    ) -> LayoutResult {
+        let environment = context.environment();
+        self.animation = environment.theme().animation_duration();
+        self.reduced_motion = !environment.animations_enabled() || self.animation.is_zero();
         self.size = constraints.constrain(size(self.width, self.height));
         LayoutResult::new(self.size)
     }
@@ -214,7 +229,7 @@ impl Widget for Switch {
         style: &DssStyle,
     ) {
         let theme = environment.theme();
-        let checked = self.checked.get();
+        let progress = self.knob_progress.clamp(0.0, 1.0);
         let height = bounds.size.height().max(1.0);
         let radius = style
             .corner_radius
@@ -228,11 +243,7 @@ impl Widget for Switch {
             .off_color
             .or(style.background)
             .unwrap_or_else(|| theme.border());
-        let track = if checked {
-            checked_color
-        } else {
-            unchecked_color
-        };
+        let track = unchecked_color.mix(checked_color, progress);
         let enabled = self.is_enabled();
         let track = if enabled {
             let hover_track = track.lighten(0.08);
@@ -253,7 +264,7 @@ impl Widget for Switch {
             .min((bounds.size.height() - 2.0).max(0.0) / 2.0);
         let knob_diameter = (height - inset * 2.0).max(0.0);
         let travel = (bounds.size.width() - knob_diameter - inset * 2.0).max(0.0);
-        let knob_x = bounds.origin.x + inset + if checked { travel } else { 0.0 };
+        let knob_x = bounds.origin.x + inset + travel * progress;
         let knob = Rect::new(
             Point::new(knob_x, bounds.origin.y + inset),
             size(knob_diameter, knob_diameter),
@@ -272,6 +283,25 @@ impl Widget for Switch {
                 knob_color.mix(theme.disabled_foreground(), 0.5),
             );
         }
+    }
+
+    // Exact comparison is intentional: progress only moves between exact
+    // targets or by clamped arithmetic, so equality marks a settled fade.
+    #[allow(clippy::float_cmp)]
+    fn advance_animation(&mut self, delta: Duration, settle: bool) -> bool {
+        let target = if self.checked.get() { 1.0 } else { 0.0 };
+        if settle || self.reduced_motion || self.animation.is_zero() {
+            let changed = self.knob_progress != target;
+            self.knob_progress = target;
+            return changed;
+        }
+        let step = (delta.as_secs_f32() / self.animation.as_secs_f32()).clamp(0.0, 1.0);
+        approach(&mut self.knob_progress, target, step)
+    }
+
+    fn is_animating(&self) -> bool {
+        let target = if self.checked.get() { 1.0 } else { 0.0 };
+        (self.knob_progress - target).abs() > f32::EPSILON
     }
 
     fn handle_event(&mut self, context: &mut EventContext<'_>, event: &InputEvent) -> EventStatus {
@@ -354,6 +384,23 @@ impl Widget for Switch {
     }
 }
 
+/// Moves `current` toward `target` by at most `step`, returning whether it
+/// changed.
+// Exact comparisons are intentional: values only move between exact targets
+// or by clamped arithmetic, so equality marks a settled slide.
+#[allow(clippy::float_cmp)]
+fn approach(current: &mut f32, target: f32, step: f32) -> bool {
+    let previous = *current;
+    if (*current - target).abs() <= step {
+        *current = target;
+    } else if *current < target {
+        *current += step;
+    } else {
+        *current -= step;
+    }
+    *current != previous
+}
+
 fn size(width: f32, height: f32) -> Size {
     Size::new(width, height).expect("switch sizes are non-negative and not NaN")
 }
@@ -363,9 +410,46 @@ mod tests {
     use std::{cell::RefCell, rc::Rc};
 
     use drawen_core::{Constraints, KeyCode, Modifiers, PointerButtons, PointerEvent};
-    use drawen_ui::UiRuntime;
+    use drawen_render::{DisplayCommand, DisplayList, PaintContext};
+    use drawen_ui::{LightTheme, Theme, UiRuntime};
 
     use super::*;
+
+    fn knob_x(runtime: &mut UiRuntime) -> f32 {
+        let mut list = DisplayList::new();
+        runtime
+            .paint(&mut PaintContext::new(&mut list))
+            .expect("switch paint succeeds");
+        list.commands()
+            .iter()
+            .find_map(|command| match command {
+                DisplayCommand::FillRoundedRect { rect, color, .. }
+                    if *color == LightTheme.accent_foreground() =>
+                {
+                    Some(rect.origin.x)
+                }
+                _ => None,
+            })
+            .expect("knob is painted")
+    }
+
+    #[test]
+    fn knob_slides_between_states() {
+        let switch = Switch::new();
+        let checked = switch.checked();
+        let mut runtime = UiRuntime::new(switch);
+        runtime
+            .layout(Constraints::UNBOUNDED)
+            .expect("switch layout succeeds");
+
+        let off = knob_x(&mut runtime);
+        checked.set(true);
+        runtime.advance_animations(Duration::from_millis(70));
+        let mid = knob_x(&mut runtime);
+        runtime.advance_animations(Duration::from_millis(300));
+        let on = knob_x(&mut runtime);
+        assert!(off < mid && mid < on, "knob slides: {off} -> {mid} -> {on}");
+    }
 
     #[test]
     fn toggles_with_pointer_and_keyboard() {

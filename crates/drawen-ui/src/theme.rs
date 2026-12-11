@@ -77,8 +77,13 @@ pub trait Theme {
     }
 
     /// Color of the keyboard focus ring painted around the focused control.
+    ///
+    /// The default softens the accent to ~0.7 alpha so the ring reads as a
+    /// hint rather than a second border; the runtime pairs the ring with a
+    /// soft halo tinted by [`Self::shadow_subtle`].
     fn focus_ring(&self) -> Color {
-        self.accent()
+        let accent = self.accent();
+        accent.with_alpha(accent.alpha * 0.7)
     }
 
     /// Indicator the runtime paints around the keyboard-focused control.
@@ -483,10 +488,6 @@ impl Theme for DarkTheme {
         Color::rgba8(44, 53, 72, 255)
     }
 
-    fn focus_ring(&self) -> Color {
-        Color::rgba8(143, 180, 255, 255)
-    }
-
     fn shadow(&self) -> Color {
         // A blue-tinted shadow reads as depth on the dark palette instead of
         // the flat black hole a pure black tint produces.
@@ -587,10 +588,6 @@ impl Theme for LightTheme {
 
     fn border(&self) -> Color {
         Color::rgba8(213, 219, 230, 255)
-    }
-
-    fn focus_ring(&self) -> Color {
-        Color::rgba8(59, 130, 246, 255)
     }
 
     fn shadow(&self) -> Color {

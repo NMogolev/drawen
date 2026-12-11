@@ -123,6 +123,7 @@ impl SoftwareRenderer {
         }
         let mut state = RenderState::default();
         let mut saved_states = Vec::new();
+        let mut opacities = Vec::new();
         if let Some(damage) = damage {
             // Renderer-owned base clip: no repainted pixel may fall outside
             // the damage region, or translucent content would composite over
@@ -154,6 +155,16 @@ impl SoftwareRenderer {
                         return Err(RenderError::UnmatchedClipPop);
                     }
                     state.clips.pop();
+                }
+                DisplayCommand::PushOpacity { opacity } => {
+                    if !opacity.is_finite() {
+                        return Err(RenderError::NonFiniteGeometry);
+                    }
+                    opacities.push(state.opacity);
+                    state.opacity *= opacity.clamp(0.0, 1.0);
+                }
+                DisplayCommand::PopOpacity => {
+                    state.opacity = opacities.pop().ok_or(RenderError::UnmatchedOpacityPop)?;
                 }
                 DisplayCommand::Transform { transform } => {
                     if !transform.is_finite() {
@@ -328,7 +339,7 @@ impl SoftwareRenderer {
                 shape,
                 inverse,
                 (start_x, start_y, end_x, end_y),
-                |target, y, first, last| fill_row(target, y, first, last, color),
+                |target, y, first, last| fill_row(target, y, first, last, color, state.opacity),
             );
             return Ok(());
         }
@@ -356,7 +367,7 @@ impl SoftwareRenderer {
         let step_local_x = inverse.xx * inv_scale;
         let step_local_y = inverse.xy * inv_scale;
         let has_clips = !state.clips.is_empty();
-        let solid_source = (shape.blur == 0.0).then(|| SourceOver::new(color));
+        let solid_source = (shape.blur == 0.0).then(|| SourceOver::new(color, state.opacity));
 
         let mut point_y = logical_pixel_center(0, start_y, scale_factor).y;
         for y in start_y..end_y {
@@ -367,7 +378,13 @@ impl SoftwareRenderer {
                     if shape.blur > 0.0 {
                         let coverage = shadow_coverage(shape.rect, shape.radius, shape.blur, local);
                         if coverage > 0.0 {
-                            blend_pixel(target, x, y, color.with_alpha(color.alpha * coverage));
+                            blend_pixel(
+                                target,
+                                x,
+                                y,
+                                color.with_alpha(color.alpha * coverage),
+                                state.opacity,
+                            );
                         }
                     } else {
                         let inside = match shape.stroke_width {
@@ -378,7 +395,7 @@ impl SoftwareRenderer {
                             if let Some(source) = solid_source {
                                 blend_pixel_source(target, x, y, source);
                             } else {
-                                blend_pixel(target, x, y, color);
+                                blend_pixel(target, x, y, color, state.opacity);
                             }
                         }
                     }
@@ -434,7 +451,7 @@ impl SoftwareRenderer {
                 let mut local =
                     inverse.transform_point(logical_pixel_center(first, y, scale_factor));
                 for x in first..last {
-                    blend_pixel(target, x, y, sampler.sample(local));
+                    blend_pixel(target, x, y, sampler.sample(local), state.opacity);
                     local.x += step_local_x;
                     local.y += step_local_y;
                 }
@@ -466,7 +483,12 @@ impl SoftwareRenderer {
         let source_green = component(text_color.green);
         let source_blue = component(text_color.blue);
         let source_alpha = component(text_color.alpha);
-        let base_source = GlyphSource::new(source_red, source_green, source_blue, source_alpha);
+        let base_source = GlyphSource::new(
+            source_red,
+            source_green,
+            source_blue,
+            source_alpha * state.opacity,
+        );
         let run_colors = layout.run_colors();
         // Match the GPU compose: fold the fractional destination origin into
         // the glyph placement and keep every bitmap on the integer physical
@@ -492,7 +514,7 @@ impl SoftwareRenderer {
                     component(color.red),
                     component(color.green),
                     component(color.blue),
-                    component(color.alpha),
+                    component(color.alpha) * state.opacity,
                 )
             });
             for glyph in run.glyphs() {
@@ -602,7 +624,13 @@ impl SoftwareRenderer {
                         .saturating_add(source_x)
                         .saturating_mul(4);
                     if let Some(rgba) = image.pixels().get(offset..offset.saturating_add(4)) {
-                        blend_pixel_rgba8(target, x, y, [rgba[0], rgba[1], rgba[2], rgba[3]]);
+                        blend_pixel_rgba8(
+                            target,
+                            x,
+                            y,
+                            [rgba[0], rgba[1], rgba[2], rgba[3]],
+                            state.opacity,
+                        );
                     }
                 }
                 point_x += inv_scale;
@@ -649,10 +677,21 @@ impl SoftwareRenderer {
     }
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct RenderState {
     transform: Affine,
     clips: ClipStack,
+    opacity: f32,
+}
+
+impl Default for RenderState {
+    fn default() -> Self {
+        Self {
+            transform: Affine::default(),
+            clips: ClipStack::default(),
+            opacity: 1.0,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -763,6 +802,8 @@ pub enum RenderError {
     UnmatchedRestore,
     /// A clip pop was issued without a preceding clip.
     UnmatchedClipPop,
+    /// An opacity pop was issued without a preceding opacity push.
+    UnmatchedOpacityPop,
     /// Rendering ended with a state that was never restored.
     UnmatchedSave,
     /// The display list referenced a GPU texture that the software renderer
@@ -784,6 +825,7 @@ impl fmt::Display for RenderError {
             Self::SingularTransform => "renderer received a singular transform",
             Self::UnmatchedRestore => "display list restored an empty state stack",
             Self::UnmatchedClipPop => "display list popped an empty clip stack",
+            Self::UnmatchedOpacityPop => "display list popped an empty opacity stack",
             Self::UnmatchedSave => "display list ended with an unbalanced save",
             Self::UnsupportedExternalTexture => {
                 "software renderer cannot sample GPU external textures"
@@ -1107,8 +1149,8 @@ fn stroke_convex_shape(
             )
             .unwrap_or((outer_first, outer_first))
         };
-        fill_row(target, y, outer_first, inner_first, color);
-        fill_row(target, y, inner_last, outer_last, color);
+        fill_row(target, y, outer_first, inner_first, color, state.opacity);
+        fill_row(target, y, inner_last, outer_last, color, state.opacity);
     }
 }
 
@@ -1276,7 +1318,14 @@ fn active_distance_term(value: f32, low: f32, high: f32) -> (bool, f32) {
     }
 }
 
-fn fill_row(target: &mut PixelBuffer, y: u32, start_x: u32, end_x: u32, color: Color) {
+fn fill_row(
+    target: &mut PixelBuffer,
+    y: u32,
+    start_x: u32,
+    end_x: u32,
+    color: Color,
+    opacity: f32,
+) {
     let width = target.width();
     let start = usize::try_from(start_x.min(width)).unwrap_or(usize::MAX);
     let end = usize::try_from(end_x.min(width)).unwrap_or(usize::MAX);
@@ -1289,12 +1338,13 @@ fn fill_row(target: &mut PixelBuffer, y: u32, start_x: u32, end_x: u32, color: C
     let Some(span) = row.get_mut(start..end) else {
         return;
     };
-    if color.alpha.is_finite() && color.alpha >= 1.0 {
+    let alpha = color.alpha * opacity;
+    if alpha.is_finite() && alpha >= 1.0 {
         // Source-over with an opaque source ignores the destination entirely.
         let pixel = Pixel::rgba(to_u8(color.red), to_u8(color.green), to_u8(color.blue), 255);
         span.fill(pixel);
     } else {
-        let source = SourceOver::new(color);
+        let source = SourceOver::new(color, opacity);
         for destination in span {
             *destination = source.apply(*destination);
         }
@@ -1339,9 +1389,9 @@ fn logical_pixel_center(x: u32, y: u32, scale_factor: f32) -> Point {
     )
 }
 
-fn blend_pixel(target: &mut PixelBuffer, x: u32, y: u32, color: Color) {
+fn blend_pixel(target: &mut PixelBuffer, x: u32, y: u32, color: Color, opacity: f32) {
     if let Some(pixel) = target.get_mut(x, y) {
-        *pixel = blend(*pixel, color);
+        *pixel = blend(*pixel, color, opacity);
     }
 }
 
@@ -1351,9 +1401,11 @@ fn blend_pixel_source(target: &mut PixelBuffer, x: u32, y: u32, source: SourceOv
     }
 }
 
-fn blend_pixel_rgba8(target: &mut PixelBuffer, x: u32, y: u32, rgba: [u8; 4]) {
+fn blend_pixel_rgba8(target: &mut PixelBuffer, x: u32, y: u32, rgba: [u8; 4], opacity: f32) {
     if let Some(pixel) = target.get_mut(x, y) {
-        if pixel.alpha == 255 {
+        if pixel.alpha == 255 && opacity >= 1.0 {
+            // An unfaded blit over an opaque destination stays on the
+            // integer-only source-over path.
             *pixel = Pixel::rgba(
                 blend_opaque_channel(rgba[0], rgba[3], pixel.red),
                 blend_opaque_channel(rgba[1], rgba[3], pixel.green),
@@ -1361,13 +1413,17 @@ fn blend_pixel_rgba8(target: &mut PixelBuffer, x: u32, y: u32, rgba: [u8; 4]) {
                 255,
             );
         } else {
-            *pixel = blend(*pixel, Color::rgba8(rgba[0], rgba[1], rgba[2], rgba[3]));
+            *pixel = blend(
+                *pixel,
+                Color::rgba8(rgba[0], rgba[1], rgba[2], rgba[3]),
+                opacity,
+            );
         }
     }
 }
 
-fn blend(destination: Pixel, source: Color) -> Pixel {
-    SourceOver::new(source).apply(destination)
+fn blend(destination: Pixel, source: Color, opacity: f32) -> Pixel {
+    SourceOver::new(source, opacity).apply(destination)
 }
 
 /// Source-over terms that stay constant for one draw color.
@@ -1385,12 +1441,13 @@ struct SourceOver {
 }
 
 impl SourceOver {
-    fn new(source: Color) -> Self {
+    /// Builds terms from `source`, scaling its alpha by the layer `opacity`.
+    fn new(source: Color, opacity: f32) -> Self {
         Self::from_components(
             component(source.red),
             component(source.green),
             component(source.blue),
-            component(source.alpha),
+            component(source.alpha) * opacity,
         )
     }
 
@@ -1649,6 +1706,7 @@ mod tests {
     ) -> Result<(), RenderError> {
         let mut state = super::RenderState::default();
         let mut saved_states = Vec::new();
+        let mut opacities = Vec::new();
         for command in display_list.commands() {
             match command {
                 DisplayCommand::Save => saved_states.push(state.clone()),
@@ -1657,6 +1715,16 @@ mod tests {
                 }
                 DisplayCommand::PopClip => {
                     state.clips.pop().ok_or(RenderError::UnmatchedClipPop)?;
+                }
+                DisplayCommand::PushOpacity { opacity } => {
+                    if !opacity.is_finite() {
+                        return Err(RenderError::NonFiniteGeometry);
+                    }
+                    opacities.push(state.opacity);
+                    state.opacity *= opacity.clamp(0.0, 1.0);
+                }
+                DisplayCommand::PopOpacity => {
+                    state.opacity = opacities.pop().ok_or(RenderError::UnmatchedOpacityPop)?;
                 }
                 DisplayCommand::Transform { transform } => {
                     state.transform = state.transform.then(*transform);
@@ -1720,7 +1788,7 @@ mod tests {
                     continue;
                 }
                 if super::contains_rounded_rect(rect, radius, inverse.transform_point(point)) {
-                    super::blend_pixel(target, x, y, color);
+                    super::blend_pixel(target, x, y, color, state.opacity);
                 }
             }
         }
@@ -1750,7 +1818,7 @@ mod tests {
                     continue;
                 }
                 if super::contains_stroke(rect, radius, width, inverse.transform_point(point)) {
-                    super::blend_pixel(target, x, y, color);
+                    super::blend_pixel(target, x, y, color, state.opacity);
                 }
             }
         }
@@ -2577,7 +2645,7 @@ mod tests {
                 let center = super::logical_pixel_center(x, y, 1.0);
                 let local = inverse.transform_point(center);
                 if super::contains_rounded_rect(rect, 4.0, local) {
-                    super::blend_pixel(&mut reference, x, y, gradient.sample(rect, local));
+                    super::blend_pixel(&mut reference, x, y, gradient.sample(rect, local), 1.0);
                 }
             }
         }
@@ -2804,5 +2872,180 @@ mod tests {
         );
         assert_eq!(diagnostics[0].severity(), DiagnosticSeverity::Error);
         assert_eq!(diagnostics[0].component(), "drawen-software");
+    }
+
+    #[test]
+    fn layer_opacity_fades_a_fill_over_a_known_background() {
+        let mut list = DisplayList::new();
+        let mut paint = PaintContext::new(&mut list);
+        paint.fill_rect(rect(0.0, 0.0, 1.0, 1.0), Color::WHITE);
+        paint.with_opacity(0.5, |context| {
+            context.fill_rect(rect(0.0, 0.0, 1.0, 1.0), Color::BLACK);
+        });
+        let mut pixels = PixelBuffer::new(1, 1).expect("small test buffer");
+
+        SoftwareRenderer
+            .render(&list, &mut pixels)
+            .expect("valid display list");
+
+        // Half-alpha black over white lands halfway between the two.
+        assert_eq!(pixels.get(0, 0), Some(Pixel::rgba(127, 127, 127, 255)));
+    }
+
+    #[test]
+    fn nested_layer_opacity_multiplies() {
+        let mut list = DisplayList::new();
+        let mut paint = PaintContext::new(&mut list);
+        paint.fill_rect(rect(0.0, 0.0, 1.0, 1.0), Color::WHITE);
+        paint.with_opacity(0.5, |outer| {
+            outer.with_opacity(0.5, |inner| {
+                inner.fill_rect(rect(0.0, 0.0, 1.0, 1.0), Color::BLACK);
+            });
+        });
+        let mut pixels = PixelBuffer::new(1, 1).expect("small test buffer");
+
+        SoftwareRenderer
+            .render(&list, &mut pixels)
+            .expect("valid display list");
+
+        // 0.5 * 0.5 == 0.25 alpha black over white.
+        assert_eq!(pixels.get(0, 0), Some(Pixel::rgba(191, 191, 191, 255)));
+    }
+
+    #[test]
+    fn save_and_restore_isolate_the_layer_opacity() {
+        let mut list = DisplayList::new();
+        let mut paint = PaintContext::new(&mut list);
+        paint.fill_rect(rect(0.0, 0.0, 3.0, 1.0), Color::WHITE);
+        paint.save();
+        paint.with_opacity(0.5, |context| {
+            context.fill_rect(rect(0.0, 0.0, 1.0, 1.0), Color::BLACK);
+            // The restore returns to the opacity captured by the save, even
+            // though the opacity scope is still open.
+            context.restore();
+            context.fill_rect(rect(1.0, 0.0, 1.0, 1.0), Color::BLACK);
+        });
+        paint.fill_rect(rect(2.0, 0.0, 1.0, 1.0), Color::BLACK);
+        let mut pixels = PixelBuffer::new(3, 1).expect("small test buffer");
+
+        SoftwareRenderer
+            .render(&list, &mut pixels)
+            .expect("valid display list");
+
+        assert_eq!(pixels.get(0, 0), Some(Pixel::rgba(127, 127, 127, 255)));
+        assert_eq!(pixels.get(1, 0), Some(Pixel::rgba(0, 0, 0, 255)));
+        assert_eq!(pixels.get(2, 0), Some(Pixel::rgba(0, 0, 0, 255)));
+    }
+
+    #[test]
+    fn zero_layer_opacity_paints_nothing() {
+        let mut list = DisplayList::new();
+        let mut paint = PaintContext::new(&mut list);
+        paint.fill_rect(rect(0.0, 0.0, 2.0, 2.0), Color::WHITE);
+        paint.push_opacity(0.0);
+        paint.fill_rect(rect(0.0, 0.0, 2.0, 2.0), Color::BLACK);
+        paint.pop_opacity();
+        let mut pixels = PixelBuffer::new(2, 2).expect("small test buffer");
+
+        SoftwareRenderer
+            .render(&list, &mut pixels)
+            .expect("valid display list");
+
+        assert!(
+            pixels
+                .pixels()
+                .iter()
+                .all(|pixel| *pixel == Pixel::rgba(255, 255, 255, 255))
+        );
+    }
+
+    #[test]
+    fn clamps_out_of_range_layer_opacity() {
+        let mut list = DisplayList::new();
+        let mut paint = PaintContext::new(&mut list);
+        paint.push_opacity(2.0);
+        paint.fill_rect(rect(0.0, 0.0, 1.0, 1.0), Color::BLACK);
+        paint.pop_opacity();
+        paint.push_opacity(-1.0);
+        paint.fill_rect(rect(0.0, 0.0, 1.0, 1.0), Color::WHITE);
+        paint.pop_opacity();
+        let mut pixels = PixelBuffer::new(1, 1).expect("small test buffer");
+
+        SoftwareRenderer
+            .render(&list, &mut pixels)
+            .expect("valid display list");
+
+        assert_eq!(pixels.get(0, 0), Some(Pixel::rgba(0, 0, 0, 255)));
+    }
+
+    #[test]
+    fn reports_an_unmatched_opacity_pop() {
+        let mut list = DisplayList::new();
+        PaintContext::new(&mut list).pop_opacity();
+        let mut pixels = PixelBuffer::new(1, 1).expect("small test buffer");
+
+        assert_eq!(
+            SoftwareRenderer.render(&list, &mut pixels),
+            Err(RenderError::UnmatchedOpacityPop)
+        );
+    }
+
+    #[test]
+    fn reports_non_finite_layer_opacity() {
+        let mut list = DisplayList::new();
+        PaintContext::new(&mut list).push_opacity(f32::NAN);
+        let mut pixels = PixelBuffer::new(1, 1).expect("small test buffer");
+
+        assert_eq!(
+            SoftwareRenderer.render(&list, &mut pixels),
+            Err(RenderError::NonFiniteGeometry)
+        );
+    }
+
+    #[test]
+    fn layer_opacity_fades_a_raster_image() {
+        let image = RasterImage::new(1, 1, vec![0, 0, 0, 255]).expect("valid RGBA image");
+        let mut list = DisplayList::new();
+        let mut paint = PaintContext::new(&mut list);
+        paint.fill_rect(rect(0.0, 0.0, 1.0, 1.0), Color::WHITE);
+        paint.with_opacity(0.5, |context| {
+            context.draw_image(image, rect(0.0, 0.0, 1.0, 1.0));
+        });
+        let mut pixels = PixelBuffer::new(1, 1).expect("small test buffer");
+
+        SoftwareRenderer
+            .render(&list, &mut pixels)
+            .expect("valid display list");
+
+        assert_eq!(pixels.get(0, 0), Some(Pixel::rgba(127, 127, 127, 255)));
+    }
+
+    #[test]
+    fn layer_opacity_fades_text_like_a_half_alpha_color() {
+        let shaper = FontdueTextShaper::ubuntu_light();
+        let opaque = shaper.layout("fade", &TextStyle::new(16.0, Color::BLACK), None);
+        let half = shaper.layout(
+            "fade",
+            &TextStyle::new(16.0, Color::rgba(0.0, 0.0, 0.0, 0.5)),
+            None,
+        );
+        let mut faded_list = DisplayList::new();
+        PaintContext::new(&mut faded_list).with_opacity(0.5, |context| {
+            context.draw_text(opaque, Point::ZERO);
+        });
+        let mut half_list = DisplayList::new();
+        PaintContext::new(&mut half_list).draw_text(half, Point::ZERO);
+        let mut faded = PixelBuffer::new(64, 24).expect("test buffer");
+        let mut expected = PixelBuffer::new(64, 24).expect("test buffer");
+
+        SoftwareRenderer
+            .render(&faded_list, &mut faded)
+            .expect("valid display list");
+        SoftwareRenderer
+            .render(&half_list, &mut expected)
+            .expect("valid display list");
+
+        assert_eq!(faded, expected);
+        assert!(faded.pixels().iter().any(|pixel| pixel.alpha > 0));
     }
 }

@@ -17,6 +17,7 @@ struct VertexInput {
     @location(4) axis: vec4<f32>,
     // cx, cy, radius_px, unused.
     @location(5) radial: vec4<f32>,
+    @location(6) opacity: f32,
 };
 
 struct VertexOutput {
@@ -26,6 +27,7 @@ struct VertexOutput {
     @location(2) radius: f32,
     @location(3) axis: vec4<f32>,
     @location(4) radial: vec4<f32>,
+    @location(5) opacity: f32,
 };
 
 @vertex
@@ -37,6 +39,7 @@ fn vertex(input: VertexInput) -> VertexOutput {
     output.radius = input.radius;
     output.axis = input.axis;
     output.radial = input.radial;
+    output.opacity = input.opacity;
     return output;
 }
 
@@ -86,6 +89,6 @@ fn fragment(input: VertexOutput) -> @location(0) vec4<f32> {
     // 256-texel ramp instead of a half-texel blend past them.
     let uv = vec2((t * 255.0 + 0.5) / 256.0, 0.5);
     let sample = textureSample(ramp_texture, ramp_sampler, uv);
-    let alpha = clamp(sample.a, 0.0, 1.0) * coverage;
+    let alpha = clamp(sample.a, 0.0, 1.0) * coverage * input.opacity;
     return vec4(srgb_to_linear(clamp(sample.rgb, vec3(0.0), vec3(1.0))) * alpha, alpha);
 }

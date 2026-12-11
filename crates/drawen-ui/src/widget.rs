@@ -1,6 +1,6 @@
 use std::{any::Any, rc::Rc, time::Duration};
 
-use drawen_core::{Constraints, InputEvent, Rect};
+use drawen_core::{Affine, Constraints, InputEvent, Rect};
 use drawen_render::PaintContext;
 
 use crate::{
@@ -39,6 +39,18 @@ impl<'a> PropertyRegistration<'a> {
     /// the widget reconciles the property in its `layout` method.
     pub fn layout<T: Clone + PartialEq + 'static>(&self, property: &Property<T>) {
         property.watch(self.damage, true);
+    }
+
+    /// Returns the runtime damage handle for widget-owned invalidation.
+    ///
+    /// Widgets whose time-driven transitions change which children are laid
+    /// out — an overlay exit completing, for example — store this clone and
+    /// call [`PropertyDamage::mark_layout`] from [`Widget::advance_animation`].
+    /// The runtime drains the mark at the frame boundary and re-lays out
+    /// before recording, so the settled tree is what paints.
+    #[must_use]
+    pub fn damage(&self) -> Rc<PropertyDamage> {
+        Rc::clone(self.damage)
     }
 }
 
@@ -160,6 +172,26 @@ pub trait Widget {
     /// falls back to full-frame damage, which is always correct.
     fn local_animation_damage(&self) -> bool {
         false
+    }
+
+    /// Returns the opacity the runtime applies to this widget's whole subtree.
+    ///
+    /// Values below 1 fade the widget and every descendant together — the
+    /// enter and exit transition of floating surfaces. The default is fully
+    /// opaque. This is a visual effect only: layout, hit testing, and focus
+    /// keep using the unmodified bounds.
+    fn subtree_opacity(&self) -> f32 {
+        1.0
+    }
+
+    /// Returns the transform the runtime applies to this widget's whole subtree.
+    ///
+    /// `bounds` is the widget's laid-out rectangle, so effects such as a
+    /// pressed scale can pivot on the widget center. The default is the
+    /// identity. This is a visual effect only: layout, hit testing, and focus
+    /// keep using the unmodified bounds.
+    fn subtree_transform(&self, _bounds: Rect) -> Affine {
+        Affine::IDENTITY
     }
 
     /// Returns whether this widget must keep advancing while it is not visible.
@@ -368,6 +400,14 @@ where
 
     fn local_animation_damage(&self) -> bool {
         (**self).local_animation_damage()
+    }
+
+    fn subtree_opacity(&self) -> f32 {
+        (**self).subtree_opacity()
+    }
+
+    fn subtree_transform(&self, bounds: Rect) -> Affine {
+        (**self).subtree_transform(bounds)
     }
 
     fn advances_while_hidden(&self) -> bool {

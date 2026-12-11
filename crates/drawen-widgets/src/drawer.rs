@@ -6,11 +6,12 @@
 //! tree over a themed scrim, blocks pointer input behind it, and traps
 //! sequential focus. The panel hugs its edge instead of centering.
 
-use std::{cell::Cell, rc::Rc};
+use std::{cell::Cell, cell::OnceCell, rc::Rc, time::Duration};
 
-use drawen_core::{Constraints, Point, Rect, Size};
+use drawen_core::{Affine, Constraints, Point, Rect, Size};
 use drawen_ui::{
-    ChildLayout, DismissPolicy, LayoutContext, LayoutResult, Signal, StyleTarget, Widget,
+    ChildLayout, DismissPolicy, LayoutContext, LayoutResult, PropertyDamage, PropertyRegistration,
+    Signal, StyleTarget, Widget,
 };
 
 /// The window edge a [`Drawer`] panel hugs.
@@ -126,6 +127,10 @@ pub struct Drawer {
     margin: f32,
     opened: Signal<()>,
     closed: Signal<()>,
+    progress: f32,
+    animation: Duration,
+    reduced_motion: bool,
+    damage: OnceCell<Rc<PropertyDamage>>,
 }
 
 impl Drawer {
@@ -139,6 +144,10 @@ impl Drawer {
             margin: 0.0,
             opened: Signal::new(),
             closed: Signal::new(),
+            progress: 0.0,
+            animation: Duration::ZERO,
+            reduced_motion: false,
+            damage: OnceCell::new(),
         }
     }
 
@@ -146,8 +155,9 @@ impl Drawer {
     ///
     /// This does not emit `opened`; it configures the first layout.
     #[must_use]
-    pub fn with_open(self, open: bool) -> Self {
+    pub fn with_open(mut self, open: bool) -> Self {
         self.open.set(open);
+        self.progress = if open { 1.0 } else { 0.0 };
         self
     }
 
@@ -230,12 +240,21 @@ impl Widget for Drawer {
         self
     }
 
+    fn register_properties(&self, properties: &PropertyRegistration<'_>) {
+        let _ = self.damage.set(properties.damage());
+    }
+
     fn layout(
         &mut self,
         context: &mut LayoutContext<'_>,
         constraints: Constraints,
     ) -> LayoutResult {
-        if context.child_count() == 0 || !self.open.get() {
+        let environment = context.environment();
+        self.animation = environment.theme().animation_duration();
+        self.reduced_motion = !environment.animations_enabled() || self.animation.is_zero();
+        // Keep the panel mounted through the exit fade; the animation marks
+        // layout damage when it settles closed so the next layout drops it.
+        if context.child_count() == 0 || (!self.open.get() && self.progress <= 0.0) {
             return LayoutResult::new(Size::ZERO);
         }
         let viewport = context.viewport();
@@ -260,6 +279,60 @@ impl Widget for Drawer {
 
     fn style_target(&self) -> StyleTarget {
         StyleTarget::new("drawer")
+    }
+
+    // Exact comparison is intentional: progress only moves between exact
+    // targets or by clamped arithmetic, so equality marks a settled fade.
+    #[allow(clippy::float_cmp)]
+    fn advance_animation(&mut self, delta: Duration, settle: bool) -> bool {
+        let target = if self.open.get() { 1.0 } else { 0.0 };
+        let previous = self.progress;
+        if settle || self.reduced_motion || self.animation.is_zero() {
+            self.progress = target;
+        } else {
+            let step = (delta.as_secs_f32() / self.animation.as_secs_f32()).clamp(0.0, 1.0);
+            if (self.progress - target).abs() <= step {
+                self.progress = target;
+            } else if self.progress < target {
+                self.progress += step;
+            } else {
+                self.progress -= step;
+            }
+        }
+        if self.progress != previous {
+            if self.progress <= 0.0 && !self.open.get() {
+                // The exit fade finished: drop the panel from the tree.
+                if let Some(damage) = self.damage.get() {
+                    damage.mark_layout();
+                }
+            }
+            return true;
+        }
+        false
+    }
+
+    fn is_animating(&self) -> bool {
+        let target = if self.open.get() { 1.0 } else { 0.0 };
+        (self.progress - target).abs() > f32::EPSILON
+    }
+
+    fn subtree_opacity(&self) -> f32 {
+        self.progress.clamp(0.0, 1.0)
+    }
+
+    fn subtree_transform(&self, _bounds: Rect) -> Affine {
+        let progress = self.progress.clamp(0.0, 1.0);
+        if progress >= 1.0 {
+            return Affine::IDENTITY;
+        }
+        // The panel drifts 6 logical pixels toward its own edge while fading.
+        let shift = (1.0 - progress) * 6.0;
+        match self.edge {
+            DrawerEdge::Left => Affine::translate(-shift, 0.0),
+            DrawerEdge::Right => Affine::translate(shift, 0.0),
+            DrawerEdge::Top => Affine::translate(0.0, -shift),
+            DrawerEdge::Bottom => Affine::translate(0.0, shift),
+        }
     }
 
     fn dismiss_overlay(&mut self) -> bool {
@@ -374,6 +447,26 @@ impl Widget for BottomSheet {
         StyleTarget::new("bottom-sheet")
     }
 
+    fn register_properties(&self, properties: &PropertyRegistration<'_>) {
+        self.drawer.register_properties(properties);
+    }
+
+    fn advance_animation(&mut self, delta: Duration, settle: bool) -> bool {
+        self.drawer.advance_animation(delta, settle)
+    }
+
+    fn is_animating(&self) -> bool {
+        self.drawer.is_animating()
+    }
+
+    fn subtree_opacity(&self) -> f32 {
+        self.drawer.subtree_opacity()
+    }
+
+    fn subtree_transform(&self, bounds: Rect) -> Affine {
+        self.drawer.subtree_transform(bounds)
+    }
+
     fn dismiss_overlay(&mut self) -> bool {
         self.drawer.dismiss_overlay()
     }
@@ -446,6 +539,50 @@ mod tests {
             repeat: false,
             modifiers: Modifiers::NONE,
         })
+    }
+
+    fn has_fade(runtime: &mut UiRuntime) -> bool {
+        let mut list = drawen_render::DisplayList::new();
+        runtime
+            .paint(&mut drawen_render::PaintContext::new(&mut list))
+            .expect("drawer paint succeeds");
+        list.commands().iter().any(|command| {
+            matches!(
+                command,
+                drawen_render::DisplayCommand::PushOpacity { opacity } if *opacity < 1.0
+            )
+        })
+    }
+
+    #[test]
+    fn panel_fades_in_and_out_at_the_edge() {
+        let drawer = Drawer::new(DrawerEdge::Left);
+        let handle = drawer.handle();
+        let mut runtime = UiRuntime::new(drawer);
+        let root = runtime.root();
+        runtime
+            .append_child(root, SizedBox::new(Some(200.0), None))
+            .expect("panel appends");
+        let constraints = Constraints::tight(size(800.0, 600.0)).expect("tight size is finite");
+        runtime.layout(constraints).expect("closed layout succeeds");
+
+        handle.open();
+        runtime.invalidate_layout();
+        runtime.layout(constraints).expect("open layout succeeds");
+        runtime.advance_animations(Duration::from_millis(70));
+        assert!(has_fade(&mut runtime), "enter fade is in flight");
+        runtime.advance_animations(Duration::from_millis(300));
+        assert!(!has_fade(&mut runtime), "settled panel is fully opaque");
+
+        handle.close();
+        runtime.invalidate_layout();
+        runtime
+            .layout(constraints)
+            .expect("closing layout succeeds");
+        runtime.advance_animations(Duration::from_millis(70));
+        assert!(has_fade(&mut runtime), "exit fade keeps the panel painted");
+        runtime.advance_animations(Duration::from_millis(300));
+        assert!(!has_fade(&mut runtime), "settled exit drops the fade");
     }
 
     fn open_runtime(

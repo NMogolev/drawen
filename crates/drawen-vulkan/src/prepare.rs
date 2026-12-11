@@ -45,6 +45,9 @@ pub(crate) struct ShapeDraw {
 pub(crate) struct QuadVertex {
     pub position: [f32; 2],
     pub uv: [f32; 2],
+    /// Layer opacity multiplied into the sampled alpha in the fragment stage,
+    /// so faded text reuses the opacity-free cached bitmap.
+    pub opacity: f32,
 }
 
 /// One gradient vertex, laid out exactly like the wgpu executor's
@@ -60,6 +63,8 @@ pub(crate) struct GradientVertex {
     pub axis: [f32; 4],
     /// cx, cy, `radius_px`, unused.
     pub radial: [f32; 4],
+    /// Layer opacity multiplied into the sampled ramp alpha.
+    pub opacity: f32,
 }
 
 /// A raster image drawn as a textured quad, kept shared so repainting an
@@ -121,6 +126,7 @@ pub(crate) enum PreparedOperation {
 struct RenderState {
     transform: Affine,
     clips: ClipStack,
+    opacity: f32,
 }
 
 impl Default for RenderState {
@@ -128,6 +134,7 @@ impl Default for RenderState {
         Self {
             transform: Affine::IDENTITY,
             clips: ClipStack::default(),
+            opacity: 1.0,
         }
     }
 }
@@ -285,6 +292,7 @@ pub(crate) struct PreparedFrame {
     pub textures: Vec<PreparedTexture>,
     state: RenderState,
     saved_states: Vec<RenderState>,
+    opacities: Vec<f32>,
 }
 
 impl PreparedFrame {
@@ -304,6 +312,7 @@ impl PreparedFrame {
             textures: Vec::new(),
             state: RenderState::default(),
             saved_states: Vec::new(),
+            opacities: Vec::new(),
         }
     }
 
@@ -322,6 +331,7 @@ impl PreparedFrame {
         self.textures.clear();
         self.state = RenderState::default();
         self.saved_states.clear();
+        self.opacities.clear();
     }
 
     /// Records the display list, culling draws outside `damage` when given.
@@ -348,6 +358,16 @@ impl PreparedFrame {
                 }
                 DisplayCommand::PopClip => {
                     self.state.clips.pop().ok_or(Error::UnmatchedClipPop)?;
+                }
+                DisplayCommand::PushOpacity { opacity } => {
+                    if !opacity.is_finite() {
+                        return Err(Error::NonFiniteGeometry);
+                    }
+                    self.opacities.push(self.state.opacity);
+                    self.state.opacity *= opacity.clamp(0.0, 1.0);
+                }
+                DisplayCommand::PopOpacity => {
+                    self.state.opacity = self.opacities.pop().ok_or(Error::UnmatchedOpacityPop)?;
                 }
                 DisplayCommand::Transform { transform } => {
                     if !transform.is_finite() {
@@ -441,9 +461,12 @@ impl PreparedFrame {
         validate_stroke_width(stroke_width)?;
         validate_blur(blur)?;
         validate_color(color)?;
+        // Layer opacity fades the shape color at record time; the shape shader
+        // keeps its premultiplied output unchanged.
+        let alpha = color.alpha * self.state.opacity;
         if rect.size.width() == 0.0
             || rect.size.height() == 0.0
-            || stroke_width == 0.0 && color.alpha <= 0.0
+            || stroke_width == 0.0 && alpha <= 0.0
         {
             return Ok(());
         }
@@ -497,7 +520,7 @@ impl PreparedFrame {
                 size,
                 radius,
                 stroke_width,
-                color: [color.red, color.green, color.blue, color.alpha],
+                color: [color.red, color.green, color.blue, alpha],
                 blur,
             });
         }
@@ -599,11 +622,13 @@ impl PreparedFrame {
         let mut vertices = [QuadVertex {
             position: [0.0; 2],
             uv: [0.0; 2],
+            opacity: self.state.opacity,
         }; 6];
         for (vertex, (position, uv)) in vertices.iter_mut().zip(positions.into_iter().zip(uvs)) {
             *vertex = QuadVertex {
                 position: self.ndc(self.state.transform.transform_point(position)),
                 uv,
+                opacity: self.state.opacity,
             };
         }
         let index = self.texts.len();
@@ -634,6 +659,7 @@ impl PreparedFrame {
         let mut vertices = [QuadVertex {
             position: [0.0; 2],
             uv: [0.0; 2],
+            opacity: self.state.opacity,
         }; 6];
         for (vertex, (x, y, uv)) in vertices.iter_mut().zip([
             (0.0, 0.0, [0.0, 0.0]),
@@ -701,6 +727,7 @@ impl PreparedFrame {
             radius,
             axis,
             radial,
+            opacity: self.state.opacity,
         }; 6];
         for (vertex, (x, y)) in vertices.iter_mut().zip([
             (0.0, 0.0),
@@ -739,6 +766,7 @@ impl PreparedFrame {
         let mut vertices = [QuadVertex {
             position: [0.0; 2],
             uv: [0.0; 2],
+            opacity: self.state.opacity,
         }; 6];
         for (vertex, (x, y, uv)) in vertices.iter_mut().zip([
             (0.0, 0.0, [0.0, 0.0]),
@@ -998,11 +1026,14 @@ fn logical_to_pixel(value: f32, scale_factor: f32) -> Result<u32> {
 #[cfg(test)]
 mod tests {
     use drawen_core::{Color, Point, Rect, Size};
-    use drawen_render::{Gradient, GradientStop, PaintContext};
+    use drawen_render::{
+        FontdueTextShaper, Gradient, GradientStop, PaintContext, RasterImage, TextStyle, TextureId,
+    };
 
     use super::{
         DisplayList, GradientRampCache, PreparedFrame, PreparedOperation, Scissor, TextBitmapCache,
     };
+    use crate::error::Error;
 
     fn test_rect(width: f32, height: f32) -> Rect {
         Rect::new(Point::ZERO, Size::new(width, height).expect("valid size"))
@@ -1123,5 +1154,118 @@ mod tests {
                 height: 10,
             }
         );
+    }
+
+    #[test]
+    fn records_layer_opacity_into_every_draw_kind() {
+        let rect = test_rect(10.0, 10.0);
+        let layout = FontdueTextShaper::ubuntu_light().layout(
+            "T",
+            &TextStyle::new(16.0, Color::WHITE),
+            None,
+        );
+        let image = RasterImage::new(1, 1, vec![255, 255, 255, 255]).expect("valid image");
+        let mut list = DisplayList::new();
+        {
+            let mut paint = PaintContext::new(&mut list);
+            paint.with_opacity(0.5, |paint| {
+                paint.fill_rect(rect, Color::BLACK);
+                paint.fill_gradient(rect, test_gradient(90.0));
+                paint.draw_text(layout, Point::ZERO);
+                paint.draw_image(image, rect);
+                paint.draw_texture(TextureId::new(1), rect);
+            });
+            // The scope ended: this fill records at full alpha again.
+            paint.fill_rect(rect, Color::BLACK);
+        }
+        let mut frame = PreparedFrame::new();
+        frame.reset(100, 100, 1.0);
+
+        frame
+            .record(&list, None, &mut TextBitmapCache::default())
+            .expect("valid display list");
+
+        assert!((frame.shape_vertices[0].color[3] - 0.5).abs() < f32::EPSILON);
+        assert!((frame.shape_vertices[6].color[3] - 1.0).abs() < f32::EPSILON);
+        assert!((frame.gradients[0].vertices[0].opacity - 0.5).abs() < f32::EPSILON);
+        assert!((frame.texts[0].vertices[0].opacity - 0.5).abs() < f32::EPSILON);
+        assert!((frame.images[0].vertices[0].opacity - 0.5).abs() < f32::EPSILON);
+        assert!((frame.textures[0].vertices[0].opacity - 0.5).abs() < f32::EPSILON);
+        assert_eq!(frame.opacities.len(), 0);
+        assert!((frame.state.opacity - 1.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn layer_opacity_nests_multiplicatively_and_save_restore_isolates_it() {
+        let rect = test_rect(10.0, 10.0);
+        let mut list = DisplayList::new();
+        {
+            let mut paint = PaintContext::new(&mut list);
+            paint.push_opacity(0.5);
+            paint.push_opacity(0.5);
+            paint.fill_rect(rect, Color::BLACK);
+            paint.pop_opacity();
+            paint.fill_rect(rect, Color::BLACK);
+            paint.save();
+            paint.push_opacity(0.5);
+            paint.restore();
+            paint.fill_rect(rect, Color::BLACK);
+            // Zero opacity emits no fill vertices at all.
+            paint.push_opacity(0.0);
+            paint.fill_rect(rect, Color::BLACK);
+            paint.pop_opacity();
+            paint.pop_opacity();
+        }
+        let mut frame = PreparedFrame::new();
+        frame.reset(100, 100, 1.0);
+
+        frame
+            .record(&list, None, &mut TextBitmapCache::default())
+            .expect("valid display list");
+
+        assert_eq!(frame.shape_vertices.len(), 18);
+        assert!((frame.shape_vertices[0].color[3] - 0.25).abs() < f32::EPSILON);
+        assert!((frame.shape_vertices[6].color[3] - 0.5).abs() < f32::EPSILON);
+        assert!((frame.shape_vertices[12].color[3] - 0.5).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn reports_unmatched_and_non_finite_layer_opacity() {
+        let mut list = DisplayList::new();
+        PaintContext::new(&mut list).pop_opacity();
+        let mut frame = PreparedFrame::new();
+        frame.reset(100, 100, 1.0);
+        assert!(matches!(
+            frame.record(&list, None, &mut TextBitmapCache::default()),
+            Err(Error::UnmatchedOpacityPop)
+        ));
+
+        let mut list = DisplayList::new();
+        PaintContext::new(&mut list).push_opacity(f32::NAN);
+        assert!(matches!(
+            frame.record(&list, None, &mut TextBitmapCache::default()),
+            Err(Error::NonFiniteGeometry)
+        ));
+    }
+
+    #[test]
+    fn reset_restores_full_opacity_and_clears_the_opacity_stack() {
+        let mut list = DisplayList::new();
+        {
+            let mut paint = PaintContext::new(&mut list);
+            paint.push_opacity(0.5);
+            paint.fill_rect(test_rect(10.0, 10.0), Color::BLACK);
+        }
+        let mut frame = PreparedFrame::new();
+        frame.reset(100, 100, 1.0);
+        frame
+            .record(&list, None, &mut TextBitmapCache::default())
+            .expect("valid display list");
+        assert_eq!(frame.opacities.len(), 1);
+
+        frame.reset(100, 100, 1.0);
+
+        assert_eq!(frame.opacities.len(), 0);
+        assert!((frame.state.opacity - 1.0).abs() < f32::EPSILON);
     }
 }

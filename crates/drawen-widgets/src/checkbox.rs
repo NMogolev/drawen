@@ -1,4 +1,8 @@
-use drawen_core::{Constraints, InputEvent, Key, NamedKey, Point, PointerButton, Rect, Size};
+use std::time::Duration;
+
+use drawen_core::{
+    Affine, Constraints, InputEvent, Key, NamedKey, Point, PointerButton, Rect, Size,
+};
 use drawen_render::PaintContext;
 use drawen_ui::{
     Accessibility, AccessibilityAction, AccessibilityActions, AccessibilityRole,
@@ -20,6 +24,9 @@ pub struct Checkbox {
     toggled: Signal<bool>,
     pressed_pointer: Option<drawen_core::PointerId>,
     size: Size,
+    mark_progress: f32,
+    animation: Duration,
+    reduced_motion: bool,
 }
 
 impl Checkbox {
@@ -38,6 +45,9 @@ impl Checkbox {
             toggled: Signal::new(),
             pressed_pointer: None,
             size: Size::ZERO,
+            mark_progress: if checked { 1.0 } else { 0.0 },
+            animation: Duration::ZERO,
+            reduced_motion: false,
         }
     }
 
@@ -143,10 +153,13 @@ impl Widget for Checkbox {
         context: &mut LayoutContext<'_>,
         constraints: Constraints,
     ) -> LayoutResult {
+        let environment = context.environment();
+        self.animation = environment.theme().animation_duration();
+        self.reduced_motion = !environment.animations_enabled() || self.animation.is_zero();
         let gap = context
             .style()
             .spacing
-            .unwrap_or_else(|| context.environment().theme().spacing());
+            .unwrap_or_else(|| environment.theme().spacing());
         let mut children = Vec::new();
         let label_size = if context.child_count() == 1 {
             let max = constraints.max();
@@ -180,6 +193,32 @@ impl Widget for Checkbox {
 
     fn style_target(&self) -> StyleTarget {
         StyleTarget::new("checkbox")
+    }
+
+    // Exact comparison is intentional: progress only moves between exact
+    // targets or by clamped arithmetic, so equality marks a settled fade.
+    #[allow(clippy::float_cmp)]
+    fn advance_animation(&mut self, delta: Duration, settle: bool) -> bool {
+        let target = if self.checked.get() { 1.0 } else { 0.0 };
+        let previous = self.mark_progress;
+        if settle || self.reduced_motion || self.animation.is_zero() {
+            self.mark_progress = target;
+        } else {
+            let step = (delta.as_secs_f32() / self.animation.as_secs_f32()).clamp(0.0, 1.0);
+            if (self.mark_progress - target).abs() <= step {
+                self.mark_progress = target;
+            } else if self.mark_progress < target {
+                self.mark_progress += step;
+            } else {
+                self.mark_progress -= step;
+            }
+        }
+        self.mark_progress != previous
+    }
+
+    fn is_animating(&self) -> bool {
+        let target = if self.checked.get() { 1.0 } else { 0.0 };
+        (self.mark_progress - target).abs() > f32::EPSILON
     }
 
     fn paint(&self, context: &mut PaintContext<'_>, environment: &UiEnvironment, bounds: Rect) {
@@ -239,7 +278,26 @@ impl Widget for Checkbox {
             } else {
                 mark.mix(theme.disabled_foreground(), 0.5)
             };
-            crate::glyphs::paint_tick(context, indicator, 2.0, mark);
+            // The tick fades and scales in around the indicator center; a
+            // settled mark paints without extra state commands.
+            let progress = self.mark_progress.clamp(0.0, 1.0);
+            if progress > 0.0 {
+                let center_x = indicator.origin.x + indicator.size.width() / 2.0;
+                let center_y = indicator.origin.y + indicator.size.height() / 2.0;
+                let scale = 0.8 + 0.2 * progress;
+                context.with_opacity(progress, |context| {
+                    if progress < 1.0 {
+                        let transform = Affine::translate(-center_x, -center_y)
+                            .then(Affine::scale(scale, scale))
+                            .then(Affine::translate(center_x, center_y));
+                        context.with_transform(transform, |context| {
+                            crate::glyphs::paint_tick(context, indicator, 2.0, mark);
+                        });
+                    } else {
+                        crate::glyphs::paint_tick(context, indicator, 2.0, mark);
+                    }
+                });
+            }
         }
     }
 
@@ -342,9 +400,53 @@ mod tests {
     use std::{cell::RefCell, rc::Rc};
 
     use drawen_core::{KeyCode, Modifiers, PointerButtons, PointerEvent, PointerId};
+    use drawen_render::{DisplayCommand, DisplayList, PaintContext};
     use drawen_ui::UiRuntime;
 
     use super::*;
+
+    #[test]
+    fn mark_fades_and_scales_in() {
+        let checkbox = Checkbox::new();
+        let checked = checkbox.checked();
+        let mut runtime = UiRuntime::new(checkbox);
+        runtime
+            .layout(Constraints::UNBOUNDED)
+            .expect("checkbox layout succeeds");
+
+        checked.set(true);
+        runtime.advance_animations(Duration::from_millis(70));
+        let mut list = DisplayList::new();
+        runtime
+            .paint(&mut PaintContext::new(&mut list))
+            .expect("checkbox paint succeeds");
+        assert!(
+            list.commands().iter().any(|command| matches!(
+                command,
+                DisplayCommand::PushOpacity { opacity } if *opacity > 0.0 && *opacity < 1.0
+            )),
+            "the mark fades in"
+        );
+        assert!(
+            list.commands()
+                .iter()
+                .any(|command| matches!(command, DisplayCommand::Transform { .. })),
+            "the mark scales in around the indicator center"
+        );
+
+        runtime.advance_animations(Duration::from_millis(300));
+        let mut settled = DisplayList::new();
+        runtime
+            .paint(&mut PaintContext::new(&mut settled))
+            .expect("checkbox paint succeeds");
+        assert!(
+            !settled
+                .commands()
+                .iter()
+                .any(|command| matches!(command, DisplayCommand::PushOpacity { .. })),
+            "a settled mark paints without extra state commands"
+        );
+    }
 
     #[test]
     fn toggles_with_pointer_and_keyboard() {

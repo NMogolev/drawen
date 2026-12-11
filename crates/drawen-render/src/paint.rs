@@ -187,17 +187,17 @@ impl<'a> PaintContext<'a> {
         });
     }
 
-    /// Saves the current clip and transform state.
+    /// Saves the current clip, transform, and opacity state.
     pub fn save(&mut self) {
         self.display_list.push(DisplayCommand::Save);
     }
 
-    /// Restores the most recently saved clip and transform state.
+    /// Restores the most recently saved clip, transform, and opacity state.
     pub fn restore(&mut self) {
         self.display_list.push(DisplayCommand::Restore);
     }
 
-    /// Executes `paint` with an isolated clip and transform state.
+    /// Executes `paint` with an isolated clip, transform, and opacity state.
     ///
     /// The state is restored when `paint` returns, preventing an unbalanced
     /// scope from leaking into subsequent drawing operations.
@@ -248,6 +248,38 @@ impl<'a> PaintContext<'a> {
             context.transform(transform);
             paint(context);
         });
+    }
+
+    /// Multiplies the alpha of every following draw command by `opacity`.
+    ///
+    /// Scopes nest multiplicatively. Prefer [`Self::with_opacity`], which
+    /// restores the previous opacity when the scope ends.
+    pub fn push_opacity(&mut self, opacity: f32) {
+        self.display_list
+            .push(DisplayCommand::PushOpacity { opacity });
+    }
+
+    /// Restores the opacity in effect before the most recent
+    /// [`Self::push_opacity`].
+    pub fn pop_opacity(&mut self) {
+        self.display_list.push(DisplayCommand::PopOpacity);
+    }
+
+    /// Paints `paint` with every recorded command's alpha multiplied by `opacity`.
+    ///
+    /// Values >= 1 paint unchanged; values <= 0 paint nothing. The opacity is
+    /// scoped: it cannot leak into commands recorded after `paint` returns.
+    pub fn with_opacity(&mut self, opacity: f32, paint: impl FnOnce(&mut Self)) {
+        if opacity >= 1.0 {
+            paint(self);
+            return;
+        }
+        if !opacity.is_finite() || opacity <= 0.0 {
+            return;
+        }
+        self.push_opacity(opacity);
+        paint(self);
+        self.pop_opacity();
     }
 
     /// Records a draw operation for already shaped and measured text.
@@ -483,6 +515,59 @@ mod tests {
                 },
             ]
         ));
+    }
+
+    #[test]
+    fn with_opacity_records_a_push_and_pop_around_the_paint() {
+        let rect = Rect::new(Point::ZERO, size(1.0, 1.0));
+        let mut display_list = DisplayList::new();
+        let mut paint = PaintContext::new(&mut display_list);
+
+        paint.with_opacity(0.5, |context| context.fill_rect(rect, Color::BLACK));
+
+        assert_eq!(
+            display_list.commands(),
+            &[
+                DisplayCommand::PushOpacity { opacity: 0.5 },
+                DisplayCommand::FillRect {
+                    rect,
+                    color: Color::BLACK,
+                },
+                DisplayCommand::PopOpacity,
+            ]
+        );
+        // Opacity commands are state changes and contribute no bounds.
+        assert_eq!(display_list.stats().state_changes, 2);
+        assert_eq!(display_list.bounds(), Some(rect));
+    }
+
+    #[test]
+    fn with_opacity_paints_unchanged_at_full_opacity_and_nothing_at_zero() {
+        let rect = Rect::new(Point::ZERO, size(1.0, 1.0));
+        let mut display_list = DisplayList::new();
+        let mut paint = PaintContext::new(&mut display_list);
+
+        paint.with_opacity(1.0, |context| context.fill_rect(rect, Color::BLACK));
+        paint.with_opacity(2.0, |context| context.fill_rect(rect, Color::BLACK));
+        paint.with_opacity(0.0, |context| context.fill_rect(rect, Color::WHITE));
+        paint.with_opacity(-0.5, |context| context.fill_rect(rect, Color::WHITE));
+        paint.with_opacity(f32::NAN, |context| {
+            context.fill_rect(rect, Color::WHITE);
+        });
+
+        assert_eq!(
+            display_list.commands(),
+            &[
+                DisplayCommand::FillRect {
+                    rect,
+                    color: Color::BLACK,
+                },
+                DisplayCommand::FillRect {
+                    rect,
+                    color: Color::BLACK,
+                },
+            ]
+        );
     }
 
     #[test]

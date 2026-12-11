@@ -1,5 +1,7 @@
+use std::time::Duration;
+
 use drawen_core::{
-    Color, Constraints, InputEvent, Insets, Key, NamedKey, Point, PointerButton, Rect, Size,
+    Affine, Color, Constraints, InputEvent, Insets, Key, NamedKey, Point, PointerButton, Rect, Size,
 };
 use drawen_render::PaintContext;
 use drawen_ui::{
@@ -37,6 +39,9 @@ pub struct Button {
     pressed_pointer: Option<drawen_core::PointerId>,
     pointer_inside: bool,
     size: Size,
+    press_progress: f32,
+    animation: Duration,
+    reduced_motion: bool,
 }
 
 impl Button {
@@ -54,6 +59,9 @@ impl Button {
             pressed_pointer: None,
             pointer_inside: false,
             size: Size::ZERO,
+            press_progress: 0.0,
+            animation: Duration::ZERO,
+            reduced_motion: false,
         }
     }
 
@@ -203,12 +211,15 @@ impl Widget for Button {
         constraints: Constraints,
     ) -> LayoutResult {
         let style = context.style();
+        let environment = context.environment();
+        self.animation = environment.theme().animation_duration();
+        self.reduced_motion = !environment.animations_enabled() || self.animation.is_zero();
         let padding = self
             .style
             .surface
             .padding
             .or(style.padding)
-            .unwrap_or_else(|| context.environment().theme().control_padding());
+            .unwrap_or_else(|| environment.theme().control_padding());
         let max = constraints.max();
         let child_max = size(
             (max.width() - padding.horizontal()).max(0.0),
@@ -239,6 +250,39 @@ impl Widget for Button {
         } else {
             target
         }
+    }
+
+    // Exact comparison is intentional: progress only moves between exact
+    // targets or by clamped arithmetic, so equality marks a settled press.
+    #[allow(clippy::float_cmp)]
+    fn advance_animation(&mut self, delta: Duration, settle: bool) -> bool {
+        let target = if self.pressed { 1.0 } else { 0.0 };
+        if settle || self.reduced_motion || self.animation.is_zero() {
+            let changed = self.press_progress != target;
+            self.press_progress = target;
+            return changed;
+        }
+        let step = (delta.as_secs_f32() / self.animation.as_secs_f32()).clamp(0.0, 1.0);
+        approach(&mut self.press_progress, target, step)
+    }
+
+    fn is_animating(&self) -> bool {
+        let target = if self.pressed { 1.0 } else { 0.0 };
+        (self.press_progress - target).abs() > f32::EPSILON
+    }
+
+    fn subtree_transform(&self, bounds: Rect) -> Affine {
+        if self.press_progress <= 0.0 {
+            return Affine::IDENTITY;
+        }
+        // A 1% pressed scale pivoting on the button center; the label child
+        // scales with the surface because the runtime wraps the whole subtree.
+        let scale = 1.0 - 0.01 * self.press_progress.clamp(0.0, 1.0);
+        let center_x = bounds.origin.x + bounds.size.width() / 2.0;
+        let center_y = bounds.origin.y + bounds.size.height() / 2.0;
+        Affine::translate(-center_x, -center_y)
+            .then(Affine::scale(scale, scale))
+            .then(Affine::translate(center_x, center_y))
     }
 
     fn paint(&self, context: &mut PaintContext<'_>, environment: &UiEnvironment, bounds: Rect) {
@@ -370,6 +414,23 @@ impl Widget for Button {
             false
         }
     }
+}
+
+/// Moves `current` toward `target` by at most `step`, returning whether it
+/// changed.
+// Exact comparisons are intentional: values only move between exact targets
+// or by clamped arithmetic, so equality marks a settled press.
+#[allow(clippy::float_cmp)]
+fn approach(current: &mut f32, target: f32, step: f32) -> bool {
+    let previous = *current;
+    if (*current - target).abs() <= step {
+        *current = target;
+    } else if *current < target {
+        *current += step;
+    } else {
+        *current -= step;
+    }
+    *current != previous
 }
 
 fn size(width: f32, height: f32) -> Size {
@@ -854,6 +915,54 @@ mod tests {
                 _ => None,
             })
             .expect("button should record a rounded fill command")
+    }
+
+    #[test]
+    fn pressed_scales_the_whole_subtree() {
+        let mut runtime = UiRuntime::new(Button::new());
+        runtime
+            .layout(Constraints::loose(
+                Size::new(200.0, 100.0).expect("valid size"),
+            ))
+            .expect("button layout succeeds");
+        let bounds = runtime.bounds(runtime.root()).expect("root has bounds");
+        let center = Point::new(
+            bounds.origin.x + bounds.size.width() / 2.0,
+            bounds.origin.y + bounds.size.height() / 2.0,
+        );
+
+        let _ = runtime.dispatch_event(&pointer_event(center, true));
+        runtime.advance_animations(std::time::Duration::from_millis(70));
+        let mut list = DisplayList::new();
+        runtime
+            .paint(&mut drawen_render::PaintContext::new(&mut list))
+            .expect("button paint succeeds");
+        let scale = list
+            .commands()
+            .iter()
+            .find_map(|command| match command {
+                DisplayCommand::Transform { transform } => Some(transform.xx),
+                _ => None,
+            })
+            .expect("pressed button scales its subtree");
+        assert!(
+            scale > 0.98 && scale < 1.0,
+            "press scale is subtle: {scale}"
+        );
+
+        let _ = runtime.dispatch_event(&pointer_event(center, false));
+        runtime.advance_animations(std::time::Duration::from_millis(300));
+        let mut settled = DisplayList::new();
+        runtime
+            .paint(&mut drawen_render::PaintContext::new(&mut settled))
+            .expect("button paint succeeds");
+        assert!(
+            !settled
+                .commands()
+                .iter()
+                .any(|command| matches!(command, DisplayCommand::Transform { .. })),
+            "released button settles back to identity"
+        );
     }
 
     fn pointer_move(position: Point) -> InputEvent {

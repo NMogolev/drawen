@@ -754,6 +754,7 @@ impl VulkanRenderer {
                     self.prepared.quad_vertices.push(QuadVertex {
                         position: vertex.position,
                         uv,
+                        opacity: vertex.opacity,
                     });
                 }
             }
@@ -770,7 +771,7 @@ impl VulkanRenderer {
                     .expect("quad buffer was just ensured")
                     .write(0, bytemuck::cast_slice(&self.prepared.quad_vertices))?;
             }
-            // Gradient quads carry their own six-attribute vertex layout, so
+            // Gradient quads carry their own seven-attribute vertex layout, so
             // they upload into a separate persistent buffer.
             self.prepared.gradient_vertices.clear();
             for gradient in &self.prepared.gradients {

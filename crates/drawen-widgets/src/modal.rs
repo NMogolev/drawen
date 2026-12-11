@@ -1,8 +1,9 @@
-use std::{cell::Cell, rc::Rc};
+use std::{cell::Cell, cell::OnceCell, rc::Rc, time::Duration};
 
-use drawen_core::{Constraints, Size};
+use drawen_core::{Affine, Constraints, Size};
 use drawen_ui::{
-    ChildLayout, DismissPolicy, LayoutContext, LayoutResult, Signal, StyleTarget, Widget,
+    ChildLayout, DismissPolicy, LayoutContext, LayoutResult, PropertyDamage, PropertyRegistration,
+    Signal, StyleTarget, Widget,
 };
 
 /// Shared open state for a [`Modal`].
@@ -97,6 +98,10 @@ pub struct Modal {
     margin: f32,
     opened: Signal<()>,
     closed: Signal<()>,
+    progress: f32,
+    animation: Duration,
+    reduced_motion: bool,
+    damage: OnceCell<Rc<PropertyDamage>>,
 }
 
 impl Modal {
@@ -109,6 +114,10 @@ impl Modal {
             margin: 24.0,
             opened: Signal::new(),
             closed: Signal::new(),
+            progress: 0.0,
+            animation: Duration::ZERO,
+            reduced_motion: false,
+            damage: OnceCell::new(),
         }
     }
 
@@ -116,8 +125,9 @@ impl Modal {
     ///
     /// This does not emit `opened`; it configures the first layout.
     #[must_use]
-    pub fn with_open(self, open: bool) -> Self {
+    pub fn with_open(mut self, open: bool) -> Self {
         self.open.set(open);
+        self.progress = if open { 1.0 } else { 0.0 };
         self
     }
 
@@ -192,12 +202,21 @@ impl Widget for Modal {
         self
     }
 
+    fn register_properties(&self, properties: &PropertyRegistration<'_>) {
+        let _ = self.damage.set(properties.damage());
+    }
+
     fn layout(
         &mut self,
         context: &mut LayoutContext<'_>,
         constraints: Constraints,
     ) -> LayoutResult {
-        if context.child_count() == 0 || !self.open.get() {
+        let environment = context.environment();
+        self.animation = environment.theme().animation_duration();
+        self.reduced_motion = !environment.animations_enabled() || self.animation.is_zero();
+        // Keep the panel mounted through the exit fade; the animation marks
+        // layout damage when it settles closed so the next layout drops it.
+        if context.child_count() == 0 || (!self.open.get() && self.progress <= 0.0) {
             return LayoutResult::new(Size::ZERO);
         }
         let max = context.viewport().map_or_else(
@@ -220,6 +239,54 @@ impl Widget for Modal {
         StyleTarget::new("modal")
     }
 
+    // Exact comparison is intentional: progress only moves between exact
+    // targets or by clamped arithmetic, so equality marks a settled fade.
+    #[allow(clippy::float_cmp)]
+    fn advance_animation(&mut self, delta: Duration, settle: bool) -> bool {
+        let target = if self.open.get() { 1.0 } else { 0.0 };
+        let previous = self.progress;
+        if settle || self.reduced_motion || self.animation.is_zero() {
+            self.progress = target;
+        } else {
+            let step = (delta.as_secs_f32() / self.animation.as_secs_f32()).clamp(0.0, 1.0);
+            if (self.progress - target).abs() <= step {
+                self.progress = target;
+            } else if self.progress < target {
+                self.progress += step;
+            } else {
+                self.progress -= step;
+            }
+        }
+        if self.progress != previous {
+            if self.progress <= 0.0 && !self.open.get() {
+                // The exit fade finished: drop the panel from the tree.
+                if let Some(damage) = self.damage.get() {
+                    damage.mark_layout();
+                }
+            }
+            return true;
+        }
+        false
+    }
+
+    fn is_animating(&self) -> bool {
+        let target = if self.open.get() { 1.0 } else { 0.0 };
+        (self.progress - target).abs() > f32::EPSILON
+    }
+
+    fn subtree_opacity(&self) -> f32 {
+        self.progress.clamp(0.0, 1.0)
+    }
+
+    fn subtree_transform(&self, _bounds: drawen_core::Rect) -> Affine {
+        let progress = self.progress.clamp(0.0, 1.0);
+        if progress >= 1.0 {
+            Affine::IDENTITY
+        } else {
+            Affine::translate(0.0, (1.0 - progress) * 6.0)
+        }
+    }
+
     fn dismiss_overlay(&mut self) -> bool {
         if !self.open.get() {
             return false;
@@ -235,9 +302,10 @@ impl Widget for Modal {
 
 #[cfg(test)]
 mod tests {
-    use std::{cell::Cell, rc::Rc};
+    use std::{cell::Cell, rc::Rc, time::Duration};
 
     use drawen_core::{Constraints, Key, KeyCode, Modifiers, NamedKey, Size};
+    use drawen_render::{DisplayCommand, DisplayList, PaintContext};
     use drawen_ui::{EventStatus, UiRuntime};
 
     use super::Modal;
@@ -245,6 +313,89 @@ mod tests {
 
     fn size(width: f32, height: f32) -> Size {
         Size::new(width, height).expect("valid test size")
+    }
+
+    #[test]
+    fn enter_and_exit_fade_the_panel() {
+        let modal = Modal::new();
+        let handle = modal.handle();
+        let mut runtime = UiRuntime::new(modal);
+        let root = runtime.root();
+        let panel = runtime.append_child(root, Dialog::new()).expect("panel");
+        runtime.append_child(panel, Button::new()).expect("action");
+        runtime
+            .layout(Constraints::tight(size(400.0, 300.0)).expect("valid constraints"))
+            .expect("closed layout succeeds");
+
+        handle.open();
+        runtime.invalidate_layout();
+        runtime
+            .layout(Constraints::tight(size(400.0, 300.0)).expect("valid constraints"))
+            .expect("open layout succeeds");
+        runtime.advance_animations(Duration::from_millis(70));
+        let mut entering = DisplayList::new();
+        runtime
+            .paint(&mut PaintContext::new(&mut entering))
+            .expect("paint succeeds");
+        assert!(
+            entering.commands().iter().any(|command| matches!(
+                command,
+                DisplayCommand::PushOpacity { opacity } if *opacity > 0.0 && *opacity < 1.0
+            )),
+            "enter fade is in flight"
+        );
+        assert!(
+            entering
+                .commands()
+                .iter()
+                .any(|command| matches!(command, DisplayCommand::Transform { .. })),
+            "panel drifts into place while entering"
+        );
+
+        runtime.advance_animations(Duration::from_millis(300));
+        let mut settled = DisplayList::new();
+        runtime
+            .paint(&mut PaintContext::new(&mut settled))
+            .expect("paint succeeds");
+        assert!(
+            !settled
+                .commands()
+                .iter()
+                .any(|command| matches!(command, DisplayCommand::PushOpacity { .. })),
+            "a settled panel paints fully opaque"
+        );
+        assert!(runtime.bounds(panel).is_some(), "panel stays mounted");
+
+        handle.close();
+        runtime.invalidate_layout();
+        runtime
+            .layout(Constraints::tight(size(400.0, 300.0)).expect("valid constraints"))
+            .expect("closing layout succeeds");
+        runtime.advance_animations(Duration::from_millis(70));
+        let mut exiting = DisplayList::new();
+        runtime
+            .paint(&mut PaintContext::new(&mut exiting))
+            .expect("paint succeeds");
+        assert!(
+            exiting.commands().iter().any(|command| matches!(
+                command,
+                DisplayCommand::PushOpacity { opacity } if *opacity < 1.0
+            )),
+            "exit fade keeps the panel painted while it settles"
+        );
+
+        runtime.advance_animations(Duration::from_millis(300));
+        let mut gone = DisplayList::new();
+        runtime
+            .paint(&mut PaintContext::new(&mut gone))
+            .expect("paint succeeds");
+        assert!(
+            !gone
+                .commands()
+                .iter()
+                .any(|command| matches!(command, DisplayCommand::PushOpacity { .. })),
+            "settled exit drops the panel and its fade"
+        );
     }
 
     fn escape() -> drawen_core::InputEvent {

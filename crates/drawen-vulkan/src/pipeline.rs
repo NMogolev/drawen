@@ -411,6 +411,11 @@ fn create_quad_pipeline(
             vk::Format::R32G32_SFLOAT,
             core::mem::offset_of!(QuadVertex, uv),
         ),
+        attribute(
+            2,
+            vk::Format::R32_SFLOAT,
+            core::mem::offset_of!(QuadVertex, opacity),
+        ),
     ];
     create_pipeline(
         device,
@@ -424,7 +429,7 @@ fn create_quad_pipeline(
     )
 }
 
-/// Builds the gradient pipeline: its own six-attribute vertex input, sharing
+/// Builds the gradient pipeline: its own seven-attribute vertex input, sharing
 /// the textured-quad descriptor set layout and premultiplied blending.
 fn create_gradient_pipeline(
     device: &ash::Device,
@@ -467,6 +472,11 @@ fn create_gradient_pipeline(
             5,
             vk::Format::R32G32B32A32_SFLOAT,
             core::mem::offset_of!(GradientVertex, radial),
+        ),
+        attribute(
+            6,
+            vk::Format::R32_SFLOAT,
+            core::mem::offset_of!(GradientVertex, opacity),
         ),
     ];
     create_pipeline(
