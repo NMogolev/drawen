@@ -110,6 +110,10 @@ name = "stateful_app"
 required-features = ["gpu"]
 
 [[example]]
+name = "studio_showcase"
+required-features = ["gpu"]
+
+[[example]]
 name = "style_showcase"
 required-features = ["gpu"]
 
