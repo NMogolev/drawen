@@ -24,7 +24,7 @@ struct HelloDrawen {
 impl HelloDrawen {
     fn new() -> Self {
         let clicks = Rc::new(Cell::new(0));
-        let label = Text::new(FontdueTextShaper::ubuntu_light().layout(
+        let label = Text::new(FontdueTextShaper::bundled().layout(
             "Click the button",
             &TextStyle::new(20.0, Color::BLACK),
             None,

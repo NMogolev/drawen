@@ -65,7 +65,7 @@ impl Widget for StatusView {
     }
 
     fn paint(&self, context: &mut PaintContext<'_>, _: &UiEnvironment, bounds: Rect) {
-        let text = FontdueTextShaper::ubuntu_light().layout(
+        let text = FontdueTextShaper::bundled().layout(
             &self.status.borrow(),
             &TextStyle::new(13.0, muted()),
             None,

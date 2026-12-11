@@ -1397,17 +1397,37 @@ impl FontdueTextShaper {
         self.database.system_fallback_stats()
     }
 
-    /// Creates a shaper using Drawen's bundled Ubuntu Light font.
+    /// Creates a shaper using Drawen's bundled Ubuntu family.
+    ///
+    /// Regular is the default face; Medium, Bold, and Light serve weight
+    /// requests through the family's closest-match selection. This is the
+    /// recommended bundled constructor for application text.
+    #[must_use]
+    pub fn bundled() -> Self {
+        static BUNDLED: OnceLock<FontdueTextShaper> = OnceLock::new();
+
+        BUNDLED
+            .get_or_init(|| Self::from_database(FontDatabase::bundled()))
+            .clone()
+    }
+
+    /// Creates a shaper using only Drawen's bundled Ubuntu Light font.
+    ///
+    /// Every weight shapes in Light because no other face is registered.
+    /// Prefer [`Self::bundled`] for application text; this constructor stays
+    /// for callers that deliberately want the single-weight Light appearance.
     #[must_use]
     pub fn ubuntu_light() -> Self {
         static UBUNTU_LIGHT: OnceLock<FontdueTextShaper> = OnceLock::new();
 
         UBUNTU_LIGHT
-            .get_or_init(|| Self::from_database(FontDatabase::bundled()))
+            .get_or_init(|| {
+                Self::from_database(FontDatabase::with_default(FontFace::ubuntu_light()))
+            })
             .clone()
     }
 
-    /// Creates a shaper with Drawen's bundled face plus lazy system fallback.
+    /// Creates a shaper with Drawen's bundled family plus lazy system fallback.
     ///
     /// Registered faces keep Drawen's deterministic typography for Latin,
     /// Greek, and Cyrillic. Characters outside their coverage are resolved from

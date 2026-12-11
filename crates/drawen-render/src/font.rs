@@ -628,6 +628,82 @@ impl FontFace {
             .clone()
     }
 
+    /// Returns Drawen's bundled Ubuntu Regular font.
+    ///
+    /// This is the default face of [`FontDatabase::bundled`], so unqualified
+    /// text requests shape at normal weight instead of falling back to Light.
+    /// The font is licensed under the Ubuntu Font Licence 1.0; its full text is
+    /// included alongside the font asset in this crate.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the bundled font asset is corrupt. This is a build-time
+    /// invariant maintained with the crate source.
+    #[must_use]
+    pub fn ubuntu_regular() -> Self {
+        static UBUNTU_REGULAR: OnceLock<FontFace> = OnceLock::new();
+
+        UBUNTU_REGULAR
+            .get_or_init(|| {
+                Self::from_bytes_with_descriptor(
+                    include_bytes!("../assets/Ubuntu-Regular.ttf").as_slice(),
+                    FontDescriptor::new("Ubuntu", FontWeight::NORMAL, FontStyle::Normal),
+                )
+                .expect("the bundled Ubuntu Regular font must be valid")
+            })
+            .clone()
+    }
+
+    /// Returns Drawen's bundled Ubuntu Medium font.
+    ///
+    /// Registered at weight 500, it serves medium and semibold requests as the
+    /// closest available face. The font is licensed under the Ubuntu Font
+    /// Licence 1.0; its full text is included alongside the font asset in this
+    /// crate.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the bundled font asset is corrupt. This is a build-time
+    /// invariant maintained with the crate source.
+    #[must_use]
+    pub fn ubuntu_medium() -> Self {
+        static UBUNTU_MEDIUM: OnceLock<FontFace> = OnceLock::new();
+
+        UBUNTU_MEDIUM
+            .get_or_init(|| {
+                Self::from_bytes_with_descriptor(
+                    include_bytes!("../assets/Ubuntu-Medium.ttf").as_slice(),
+                    FontDescriptor::new("Ubuntu", FontWeight::MEDIUM, FontStyle::Normal),
+                )
+                .expect("the bundled Ubuntu Medium font must be valid")
+            })
+            .clone()
+    }
+
+    /// Returns Drawen's bundled Ubuntu Bold font.
+    ///
+    /// The font is licensed under the Ubuntu Font Licence 1.0; its full text is
+    /// included alongside the font asset in this crate.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the bundled font asset is corrupt. This is a build-time
+    /// invariant maintained with the crate source.
+    #[must_use]
+    pub fn ubuntu_bold() -> Self {
+        static UBUNTU_BOLD: OnceLock<FontFace> = OnceLock::new();
+
+        UBUNTU_BOLD
+            .get_or_init(|| {
+                Self::from_bytes_with_descriptor(
+                    include_bytes!("../assets/Ubuntu-Bold.ttf").as_slice(),
+                    FontDescriptor::new("Ubuntu", FontWeight::BOLD, FontStyle::Normal),
+                )
+                .expect("the bundled Ubuntu Bold font must be valid")
+            })
+            .clone()
+    }
+
     /// Returns the face's registration metadata.
     #[must_use]
     pub const fn descriptor(&self) -> &FontDescriptor {
@@ -1526,10 +1602,17 @@ impl FontDatabase {
         Self::default()
     }
 
-    /// Creates a database containing Drawen's bundled Ubuntu Light face.
+    /// Creates a database containing Drawen's bundled Ubuntu family.
+    ///
+    /// Regular is the default face; Medium, Bold, and Light are registered
+    /// under the same `"Ubuntu"` family, so weight requests resolve to the
+    /// closest bundled face instead of silently shaping everything in Light.
     #[must_use]
     pub fn bundled() -> Self {
         let mut database = Self::new();
+        database.add_face(FontFace::ubuntu_regular());
+        database.add_face(FontFace::ubuntu_medium());
+        database.add_face(FontFace::ubuntu_bold());
         database.add_face(FontFace::ubuntu_light());
         database
     }
@@ -1764,10 +1847,12 @@ impl FontDatabase {
 
     /// Resolves `font` to an ordered list of faces.
     ///
-    /// Requested families come first, followed by the default face when no
-    /// family matched, and finally every other registered face as a
-    /// per-character fallback. The returned list is never empty when the
-    /// database contains a face.
+    /// Requested families come first. When no family matched, the default
+    /// face's family is re-matched against the requested weight and style, so
+    /// an unqualified bold request selects the bundled bold face instead of
+    /// silently shaping in the default weight. Every other registered face
+    /// follows as a per-character fallback. The returned list is never empty
+    /// when the database contains a face.
     #[must_use]
     pub fn resolve(&self, font: &Font) -> Vec<FontFace> {
         let mut resolved = Vec::new();
@@ -1777,9 +1862,12 @@ impl FontDatabase {
             }
         }
         if resolved.is_empty()
-            && let Some(face) = self.default_face()
+            && let Some(default) = self.default_face()
         {
-            push_unique(&mut resolved, face.clone());
+            let face = self
+                .best_face(default.family(), font.weight(), font.style())
+                .unwrap_or_else(|| default.clone());
+            push_unique(&mut resolved, face);
         }
         for face in &self.faces {
             push_unique(&mut resolved, face.clone());
@@ -2269,6 +2357,32 @@ mod tests {
         let faces = database.resolve(&font);
         assert_eq!(faces[0].family().as_str(), "Test Sans");
         assert_eq!(faces[0].weight(), FontWeight::NORMAL);
+    }
+
+    #[test]
+    fn bundled_family_defaults_to_regular_and_matches_weights() {
+        let database = FontDatabase::bundled();
+        let default = database
+            .default_face()
+            .expect("bundled database has a default");
+        assert_eq!(default.family().as_str(), "Ubuntu");
+        assert_eq!(default.weight(), FontWeight::NORMAL);
+
+        for (requested, expected) in [
+            (FontWeight::LIGHT, FontWeight::LIGHT),
+            (FontWeight::NORMAL, FontWeight::NORMAL),
+            (FontWeight::MEDIUM, FontWeight::MEDIUM),
+            (FontWeight::SEMI_BOLD, FontWeight::MEDIUM),
+            (FontWeight::BOLD, FontWeight::BOLD),
+            (FontWeight::BLACK, FontWeight::BOLD),
+        ] {
+            // Unqualified requests re-match the default family by weight, so
+            // bold text no longer silently shapes in the default face.
+            let faces = database.resolve(&Font::new().with_weight(requested));
+            assert_eq!(faces[0].weight(), expected, "requested {requested:?}");
+            let qualified = database.resolve(&Font::from_family("Ubuntu").with_weight(requested));
+            assert_eq!(qualified[0].weight(), expected, "requested {requested:?}");
+        }
     }
 
     #[test]

@@ -97,7 +97,7 @@ impl Widget for Readout {
             .get()
             .map_or_else(|| "none".to_string(), |index| format!("#{index}"));
         let line = format!("{cursor}     category {category}     bucket {bucket}");
-        let shaper = FontdueTextShaper::ubuntu_light();
+        let shaper = FontdueTextShaper::bundled();
         let layout = shaper.layout(
             &line,
             &TextStyle::new(13.0, Color::rgba8(90, 100, 110, 255)),

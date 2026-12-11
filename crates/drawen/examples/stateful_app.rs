@@ -62,7 +62,7 @@ impl Widget for CounterView {
     fn paint(&self, context: &mut PaintContext<'_>, _: &UiEnvironment, bounds: Rect) {
         context.fill_rect(bounds, Color::WHITE);
 
-        let shaper = FontdueTextShaper::ubuntu_light();
+        let shaper = FontdueTextShaper::bundled();
         let title = shaper.layout(
             "Drawen counter",
             &TextStyle::new(14.0, Color::rgba8(90, 100, 110, 255)),

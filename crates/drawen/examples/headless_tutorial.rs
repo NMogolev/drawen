@@ -11,7 +11,7 @@ use drawen::{
 
 fn main() -> Result<(), std::boxed::Box<dyn std::error::Error>> {
     let click_count = Rc::new(Cell::new(0));
-    let label = Text::new(FontdueTextShaper::ubuntu_light().layout(
+    let label = Text::new(FontdueTextShaper::bundled().layout(
         "Click the button",
         &TextStyle::new(16.0, Color::BLACK),
         None,

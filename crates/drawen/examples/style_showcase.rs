@@ -234,7 +234,7 @@ mod text_memo {
         let mut environment = UiEnvironment::default();
         environment.set_text_shaper(CountingShaper {
             calls: Rc::clone(&calls),
-            inner: FontdueTextShaper::ubuntu_light(),
+            inner: FontdueTextShaper::bundled(),
         });
         (environment, calls)
     }

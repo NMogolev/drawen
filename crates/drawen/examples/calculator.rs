@@ -328,7 +328,7 @@ impl Widget for StudioShell {
 
     fn paint(&self, context: &mut PaintContext<'_>, _: &UiEnvironment, bounds: Rect) {
         let palette = self.state.borrow().theme.palette();
-        let shaper = FontdueTextShaper::ubuntu_light();
+        let shaper = FontdueTextShaper::bundled();
         context.fill_rect(bounds, palette.background);
         context.fill_rect(
             Rect::new(
@@ -389,7 +389,7 @@ impl Widget for MetricsPanel {
     fn paint(&self, context: &mut PaintContext<'_>, _: &UiEnvironment, bounds: Rect) {
         let palette = self.state.borrow().theme.palette();
         let metrics = self.metrics.borrow();
-        let shaper = FontdueTextShaper::ubuntu_light();
+        let shaper = FontdueTextShaper::bundled();
         context.fill_rect(bounds, palette.background);
         paint_panel_header(
             context,
@@ -466,7 +466,7 @@ impl Widget for ThemePanel {
 
     fn paint(&self, context: &mut PaintContext<'_>, _: &UiEnvironment, bounds: Rect) {
         let palette = self.state.borrow().theme.palette();
-        let shaper = FontdueTextShaper::ubuntu_light();
+        let shaper = FontdueTextShaper::bundled();
         context.fill_rect(bounds, palette.background);
         paint_panel_header(
             context,
@@ -839,7 +839,7 @@ impl Widget for Calculator {
 
     fn paint(&self, context: &mut PaintContext<'_>, _: &UiEnvironment, bounds: Rect) {
         let layout = CalculatorLayout::new(bounds);
-        let shaper = FontdueTextShaper::ubuntu_light();
+        let shaper = FontdueTextShaper::bundled();
         let palette = self.state.borrow().theme.palette();
 
         context.fill_rect(bounds, palette.background);

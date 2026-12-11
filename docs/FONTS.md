@@ -54,7 +54,8 @@ performs Qt-style matching:
 1. For each requested family, in order, choose the face in that family with the
    closest style and then the closest weight. Family matching is
    case-insensitive.
-2. If no requested family matched, use the database default face.
+2. If no requested family matched, re-match the default face's family against
+   the requested weight and style, falling back to the default face itself.
 3. Append every other registered face as a per-character fallback, skipping
    duplicates of the same physical font file.
 
@@ -64,15 +65,24 @@ contains a glyph for the cluster's first printable character wins, consecutive
 clusters using the same face are merged into one run, and `?` is substituted
 only when no face can render the cluster.
 
-The first face added to a database becomes its default. Drawen ships with Ubuntu
-Light registered under the `"Ubuntu"` family at `FontWeight::LIGHT`:
+The first face added to a database becomes its default. Drawen ships the Ubuntu
+family — Regular (the default), Medium, Bold, and Light — under the `"Ubuntu"`
+family, so weight requests resolve to the closest bundled face instead of
+silently shaping everything in one weight:
 
 ```rust
-use drawen::{FontDatabase, FontFace};
+use drawen::{FontDatabase, FontWeight};
 
 let database = FontDatabase::bundled();
-assert_eq!(database.default_face().unwrap().family().as_str(), "Ubuntu");
+let default = database.default_face().unwrap();
+assert_eq!(default.family().as_str(), "Ubuntu");
+assert_eq!(default.weight(), FontWeight::NORMAL);
 ```
+
+Ubuntu has no semibold cut; `FontWeight::SEMI_BOLD` requests resolve to Medium
+(500), the closest registered weight. `FontFace::ubuntu_regular()`,
+`ubuntu_medium()`, `ubuntu_bold()`, and `ubuntu_light()` expose the individual
+faces.
 
 Register additional faces explicitly when their family, weight, or style should
 differ from the name embedded in the file:
@@ -134,7 +144,7 @@ fallback cost stays visible in diagnostics.
 use drawen::render::{FontdueTextShaper, TextStyle};
 use drawen::Color;
 
-// Ubuntu Light for Latin, Greek, and Cyrillic; system fonts for everything else.
+// The bundled Ubuntu family for Latin, Greek, and Cyrillic; system fonts for everything else.
 let shaper = FontdueTextShaper::multilingual();
 let layout = shaper.layout(
     "Ελληνικά · 日本語 · العربية · हिन्दी",
@@ -211,7 +221,7 @@ size:
 use drawen::render::{FontdueTextShaper, TextStyle};
 use drawen::{Color, Font, FontSize, FontWeight};
 
-let shaper = FontdueTextShaper::ubuntu_light();
+let shaper = FontdueTextShaper::bundled();
 let style = TextStyle::new_with_font(
     Font::new()
         .with_family("Ubuntu")

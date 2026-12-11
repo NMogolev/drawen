@@ -109,7 +109,7 @@ let font = Font::new()
     .with_family("Ubuntu")
     .with_size(FontSize::pixels(16.0))
     .with_weight(FontWeight::LIGHT);
-let label = Text::new(FontdueTextShaper::ubuntu_light().layout(
+let label = Text::new(FontdueTextShaper::bundled().layout(
     "Click the button",
     &TextStyle::new_with_font(font, Color::BLACK),
     None,

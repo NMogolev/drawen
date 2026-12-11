@@ -77,7 +77,7 @@ impl UiEnvironment {
             scale_factor: 1.0,
             logical_dpi: DEFAULT_DPI,
             application_font: None,
-            text_shaper: Box::new(FontdueTextShaper::ubuntu_light()),
+            text_shaper: Box::new(FontdueTextShaper::bundled()),
             text_shaper_generation: 0,
             locale: "und".to_owned(),
             animations_enabled: true,
@@ -325,15 +325,15 @@ impl UiEnvironment {
 
     /// Restores Drawen's bundled default text shaper.
     pub fn clear_text_shaper(&mut self) {
-        let mut shaper = FontdueTextShaper::ubuntu_light();
+        let mut shaper = FontdueTextShaper::bundled();
         shaper.set_locale(Some(&self.locale));
         self.text_shaper = Box::new(shaper);
         self.text_shaper_generation = self.text_shaper_generation.saturating_add(1);
     }
 
-    /// Installs Drawen's bundled face with lazy system font fallback.
+    /// Installs Drawen's bundled family with lazy system font fallback.
     ///
-    /// The bundled face keeps deterministic typography for Latin, Greek, and
+    /// The bundled family keeps deterministic typography for Latin, Greek, and
     /// Cyrillic. Characters outside its coverage are resolved from the
     /// operating system's installed fonts on demand. Use this for
     /// user-supplied text that may contain any script; the default environment

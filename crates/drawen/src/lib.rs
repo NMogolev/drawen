@@ -18,7 +18,7 @@
 //!     render::{DisplayList, FontdueTextShaper, PaintContext, TextStyle},
 //! };
 //!
-//! let label = Text::new(FontdueTextShaper::ubuntu_light().layout(
+//! let label = Text::new(FontdueTextShaper::bundled().layout(
 //!     "Hello, Drawen",
 //!     &TextStyle::new(16.0, Color::BLACK),
 //!     None,
@@ -301,7 +301,7 @@ mod tests {
         let button = runtime
             .append_child(runtime.root(), Button::new())
             .expect("root exists");
-        let label = FontdueTextShaper::ubuntu_light().layout(
+        let label = FontdueTextShaper::bundled().layout(
             "Drawen",
             &TextStyle::new(16.0, Color::BLACK),
             None,

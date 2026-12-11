@@ -120,7 +120,7 @@ impl Widget for TaskView {
 
     fn paint(&self, context: &mut PaintContext<'_>, _: &UiEnvironment, bounds: Rect) {
         context.fill_rect(bounds, Color::WHITE);
-        let shaper = FontdueTextShaper::ubuntu_light();
+        let shaper = FontdueTextShaper::bundled();
 
         let title = shaper.layout(
             "Background work",

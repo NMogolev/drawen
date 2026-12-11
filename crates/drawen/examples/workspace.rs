@@ -461,7 +461,7 @@ impl Widget for Panel {
 
     fn paint(&self, context: &mut PaintContext<'_>, _: &UiEnvironment, bounds: Rect) {
         context.fill_rect(bounds, self.color);
-        let shaper = FontdueTextShaper::ubuntu_light();
+        let shaper = FontdueTextShaper::bundled();
         context.draw_text(
             shaper.layout(self.title, &TextStyle::new(19.0, Color::WHITE), None),
             Point::new(bounds.origin.x + 18.0, bounds.origin.y + 18.0),
@@ -568,11 +568,7 @@ fn append_project_panel(
 }
 
 fn label(text: &str, size: f32, color: Color) -> drawen::Text {
-    drawen::Text::new(FontdueTextShaper::ubuntu_light().layout(
-        text,
-        &TextStyle::new(size, color),
-        None,
-    ))
+    drawen::Text::new(FontdueTextShaper::bundled().layout(text, &TextStyle::new(size, color), None))
 }
 
 fn available_size(constraints: Constraints) -> Size {
