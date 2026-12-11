@@ -14,6 +14,31 @@ layout and paint work, and remain independent of the renderer and windowing
 system. The same tree can run headlessly in tests, render deterministically to a
 pixel buffer, or be presented through `wgpu` in a native `winit` window.
 
+<p align="center">
+  <img src="Screenshots/text.png" width="1000" alt="The Drawen Style Lab window: menus, tabs, text fields, a multiline editor, selectable labels, and theme controls">
+</p>
+
+*The bundled Style Lab example: menus, tabs, text editing, selectable labels, choice controls, and themes in one native window.*
+
+## Contents
+
+- [Quick start](#quick-start)
+- [Features](#features)
+- [Screenshots](#screenshots)
+- [Common recipes](#common-recipes)
+- [Workspace](#workspace)
+- [Optional features](#optional-features)
+- [Media capabilities](#media-capabilities)
+- [Background playback](#background-playback)
+- [Current limits](#current-limits)
+- [Examples](#examples)
+- [Documentation](#documentation)
+- [Using an AI assistant](#using-an-ai-assistant)
+- [Platform support](#platform-support)
+- [Requirements](#requirements)
+- [Development](#development)
+- [License](#license)
+
 ## Quick start
 
 ### Headless: build, lay out, paint, write a PNG
@@ -170,6 +195,9 @@ timing; `stateful_app` adds application state.
 - **Application building blocks.** Buttons, text fields, editors, lists, virtual
   tables, menus, toolbars, tabs, splitters, scrolling, cards, alerts, progress
   controls, and more.
+- **Analytics, tooling, and navigation.** Plots and charts, tree tables, property
+  grids, log and diff viewers, markdown and code views, plus overlays, command
+  palettes, toasts, sidebars, breadcrumbs, wizards, and pagination.
 - **Docking and workspaces.** A serializable layout model with split panels,
   tabs, floating windows, MDI documents, and versioned JSON persistence.
 - **Accessibility.** Semantic roles, states, actions, and an AccessKit bridge.
@@ -177,6 +205,64 @@ timing; `stateful_app` adds application state.
   VP9, AV1, and audio, an optional FFmpeg command-line backend, Servo
   shared-texture embedding, and the pure-Rust CubeX 3D layer with CPU and GPU
   backends.
+
+## Screenshots
+
+All screenshots are real frames from the bundled **Style Lab** example
+(`style_showcase`), a single native window that exercises the component
+gallery, theming, and the optional media and agent surfaces.
+
+### Analytics and trends
+
+![Sparkline, BarChart, and Histogram widgets over plain data](Screenshots/charts.png)
+
+`Plot`, `Sparkline`, `BarChart`, and `Histogram` turn plain data into compact
+dashboards. Bars and buckets expose a typed `selected()` property and emit
+`changed()` only on user picks; cloneable handles replace series, bars, and
+buckets without rebuilding the widget tree.
+
+### Overlays, toasts, and the command palette
+
+![Queued toast notifications, a modal command palette, and a split button](Screenshots/command_palette.png)
+
+`ToastHost` stacks transient notifications in any window corner. `Modal` and
+`CommandPalette` share the runtime overlay layer, trap sequential focus, and
+dismiss on Escape or a scrim click. `SplitButton` keeps the default action on
+the main segment and opens a floating `Menu` from the arrow.
+
+### Media players
+
+![Video playback with native transport controls](Screenshots/player.png)
+
+`Video` and `AudioPlayer` ship configurable native controls: transport,
+scrubbable timeline, volume, and playback rate; `Video` also emits a fullscreen
+request signal. Both share `PlayerTheme` and `PlayerBehavior`, and the previews
+run on local frames and manual clocks, so they need no decoder or external
+media file.
+
+### Trees and tooling surfaces
+
+![TreeView with expandable branches and a selected node](Screenshots/treeview.png)
+
+`TreeView` renders expandable branches over plain data. Selection addresses
+stable node ids, so it survives expanding, collapsing, and replacing the roots.
+`TreeTable`, `PropertyGrid`/`Inspector`, `LogView`, `DiffView`, and `MarkdownView`
+follow the same pattern: retained widgets over application-owned data.
+
+### Agent and inspection views
+
+![Compact semantic tree report from the drawen-agent bridge](Screenshots/uinspector.png)
+
+The `drawen-agent` bridge prints the laid-out semantic tree as compact text:
+ids, roles, focus, states, and bounds. An LLM can capture the tree, address a
+node by id, and send input through the same dispatch path as a window, with no
+display server involved.
+
+Run the gallery yourself:
+
+```text
+cargo run -p drawen --example style_showcase
+```
 
 ## Common recipes
 
@@ -440,11 +526,12 @@ cargo run -p drawen --example custom_titlebar
 cargo run -p drawen --example cubex_showcase
 ```
 
-`headless_tutorial` and `style_showcase` render without opening a window.
-`minimal_window`, `stateful_app`, `hello_drawen`, `calculator`,
-`custom_titlebar`, and `cubex_showcase` use the native `winit` adapter.
-`workspace` demonstrates docking, tabs, floating panels, and persisted layout
-data.
+`headless_tutorial` renders without opening a window. Running
+`cargo run -p drawen --example style_showcase -- --snapshot` writes the gallery
+pages to `target/showcase` with no display server. The native `winit` examples
+are `minimal_window`, `stateful_app`, `hello_drawen`, `style_showcase`,
+`calculator`, `custom_titlebar`, and `cubex_showcase`. `workspace` demonstrates
+docking, tabs, floating panels, and persisted layout data.
 
 The `audio` invocation enables the Style Lab's local video-with-audio and audio
 file import controls.
