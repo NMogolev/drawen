@@ -7,7 +7,7 @@ use drawen_core::{
 use drawen_render::{PaintContext, TextLayout, TextStyle};
 use drawen_ui::{
     Accessibility, AccessibilityAction, AccessibilityActions, AccessibilityRole,
-    AccessibilityState, DssStyle, EventContext, EventPhase, EventStatus, LayoutContext,
+    AccessibilityState, DssStyle, EventContext, EventPhase, EventStatus, FocusStyle, LayoutContext,
     LayoutResult, Property, PropertyRegistration, Signal, StyleTarget, UiEnvironment, Widget,
 };
 
@@ -556,6 +556,11 @@ impl Widget for TextField {
         ))
     }
 
+    fn focus_style(&self) -> Option<FocusStyle> {
+        // The border already tints toward the accent on focus.
+        Some(FocusStyle::None)
+    }
+
     fn accepts_focus(&self) -> bool {
         self.is_enabled()
     }
@@ -806,6 +811,31 @@ mod tests {
         assert!((focused.red - LightTheme.accent().red).abs() < 0.01);
         assert!((focused.green - LightTheme.accent().green).abs() < 0.01);
         assert!((focused.blue - LightTheme.accent().blue).abs() < 0.01);
+    }
+
+    #[test]
+    fn focused_field_paints_no_runtime_ring() {
+        let mut runtime = UiRuntime::new(TextField::new());
+        runtime.layout(viewport()).expect("field layout succeeds");
+        runtime.focus_widget(runtime.root()).expect("field focuses");
+        runtime.settle_animations();
+        let list = paint_list(&mut runtime);
+        // The border tint is the field's own focus indicator; the runtime
+        // adds no outline on top of it.
+        let strokes: Vec<Color> = list
+            .commands()
+            .iter()
+            .filter_map(|command| match command {
+                DisplayCommand::StrokeRoundedRect { color, .. } => Some(*color),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(strokes.len(), 1);
+        let accent = LightTheme.accent();
+        let border = strokes[0];
+        assert!((border.red - accent.red).abs() < 0.01);
+        assert!((border.green - accent.green).abs() < 0.01);
+        assert!((border.blue - accent.blue).abs() < 0.01);
     }
 
     #[test]

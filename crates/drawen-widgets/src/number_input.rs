@@ -7,7 +7,7 @@ use drawen_core::{
 use drawen_render::{PaintContext, TextLayout, TextStyle};
 use drawen_ui::{
     Accessibility, AccessibilityAction, AccessibilityActions, AccessibilityRole,
-    AccessibilityState, DssStyle, EventContext, EventPhase, EventStatus, LayoutContext,
+    AccessibilityState, DssStyle, EventContext, EventPhase, EventStatus, FocusStyle, LayoutContext,
     LayoutResult, Property, PropertyRegistration, Signal, StyleTarget, UiEnvironment, Widget,
 };
 
@@ -606,6 +606,11 @@ impl Widget for NumberInput {
             }
             _ => EventStatus::Ignored,
         }
+    }
+
+    fn focus_style(&self) -> Option<FocusStyle> {
+        // The border already tints toward the accent on focus.
+        Some(FocusStyle::None)
     }
 
     fn accepts_focus(&self) -> bool {

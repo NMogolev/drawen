@@ -6,8 +6,9 @@ use drawen_core::{
 use drawen_render::{PaintContext, TextStyle};
 use drawen_ui::{
     Accessibility, AccessibilityAction, AccessibilityActions, AccessibilityRole,
-    AccessibilityState, Border, DssStyle, EventContext, EventPhase, EventStatus, LayoutContext,
-    LayoutResult, Property, PropertyRegistration, Signal, StyleTarget, UiEnvironment, Widget,
+    AccessibilityState, Border, DssStyle, EventContext, EventPhase, EventStatus, FocusStyle,
+    LayoutContext, LayoutResult, Property, PropertyRegistration, Signal, StyleTarget,
+    UiEnvironment, Widget,
 };
 
 const DEFAULT_WIDTH: f32 = 160.0;
@@ -461,6 +462,11 @@ impl Widget for MultiSelect {
             },
             _ => EventStatus::Ignored,
         }
+    }
+
+    fn focus_style(&self) -> Option<FocusStyle> {
+        // The border already tints toward the accent on focus.
+        Some(FocusStyle::None)
     }
 
     fn accepts_focus(&self) -> bool {

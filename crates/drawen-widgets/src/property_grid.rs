@@ -13,10 +13,11 @@ use drawen_core::{
 use drawen_render::{PaintContext, TextLayout, TextStyle};
 use drawen_ui::{
     Accessibility, AccessibilityRole, AccessibilityState, DssStyle, EventContext, EventPhase,
-    EventStatus, LayoutContext, LayoutResult, Property, PropertyRegistration, Signal, StyleTarget,
-    UiEnvironment, Widget,
+    EventStatus, FocusStyle, LayoutContext, LayoutResult, Property, PropertyRegistration, Signal,
+    StyleTarget, UiEnvironment, Widget,
 };
 
+use crate::row_focus::{focus_tint, paint_focus_bar};
 use crate::text_editor::TextEditor;
 use crate::tree_view::paint_twisty;
 
@@ -961,10 +962,14 @@ impl Widget for PropertyGrid {
                     Point::new(bounds.origin.x, bounds.origin.y + row.y),
                     size(bounds.size.width(), ROW_HEIGHT),
                 );
+                let focused = self.keyboard_focus && self.cursor == Some(row.index);
                 if selected.as_deref() == Some(entry.id.as_str()) {
                     context.fill_rect(row_bounds, theme.selection());
-                } else if self.keyboard_focus && self.cursor == Some(row.index) {
-                    context.stroke_rect(row_bounds, 1.0, accent.with_alpha(0.5));
+                } else if focused {
+                    context.fill_rect(row_bounds, focus_tint(theme));
+                }
+                if focused {
+                    paint_focus_bar(context, row_bounds, accent);
                 }
                 let text_height = row.label.size().height();
                 let y = row_bounds.origin.y + (ROW_HEIGHT - text_height) / 2.0;
@@ -1164,6 +1169,11 @@ impl Widget for PropertyGrid {
 
     fn accepts_focus(&self) -> bool {
         true
+    }
+
+    fn focus_style(&self) -> Option<FocusStyle> {
+        // The focused row paints its own tint and leading accent bar.
+        Some(FocusStyle::None)
     }
 
     fn accessibility(&self) -> Accessibility {

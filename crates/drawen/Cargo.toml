@@ -94,6 +94,10 @@ name = "custom_titlebar"
 required-features = ["gpu"]
 
 [[example]]
+name = "focus_styles"
+required-features = ["gpu"]
+
+[[example]]
 name = "hello_drawen"
 required-features = ["gpu"]
 

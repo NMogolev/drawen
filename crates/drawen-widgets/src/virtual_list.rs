@@ -19,11 +19,12 @@ use drawen_core::{
 use drawen_render::{PaintContext, TextLayout, TextStyle};
 use drawen_ui::{
     Accessibility, AccessibilityAction, AccessibilityActions, AccessibilityRole,
-    AccessibilityState, DssStyle, EventContext, EventPhase, EventStatus, LayoutContext,
+    AccessibilityState, DssStyle, EventContext, EventPhase, EventStatus, FocusStyle, LayoutContext,
     LayoutResult, Property, PropertyRegistration, Signal, StyleTarget, Theme, UiEnvironment,
     Widget,
 };
 
+use crate::row_focus::{focus_tint, paint_focus_bar};
 use crate::text_editor::TextEditor;
 
 const DEFAULT_WIDTH: f32 = 240.0;
@@ -1026,15 +1027,16 @@ impl<D: VirtualDataSource + 'static> Widget for VirtualList<D> {
                     Point::new(bounds.origin.x, bounds.origin.y + row.y),
                     size(width, row.height),
                 );
+                let focused = self.keyboard_focus && self.selection.focused() == Some(row.index);
                 if self.selection.contains(row.index) {
                     context.fill_rect(row_bounds, theme.selection());
-                } else {
-                    if self.hovered_row == Some(row.index) {
-                        context.fill_rect(row_bounds, theme.control_hover_background());
-                    }
-                    if self.selection.focused() == Some(row.index) && self.keyboard_focus {
-                        context.stroke_rect(row_bounds, 1.0, accent);
-                    }
+                } else if self.hovered_row == Some(row.index) {
+                    context.fill_rect(row_bounds, theme.control_hover_background());
+                } else if focused {
+                    context.fill_rect(row_bounds, focus_tint(theme));
+                }
+                if focused {
+                    paint_focus_bar(context, row_bounds, accent);
                 }
                 // The layout was shaped with this same foreground in the common
                 // case; share it instead of cloning the whole shaped text just
@@ -1143,6 +1145,11 @@ impl<D: VirtualDataSource + 'static> Widget for VirtualList<D> {
 
     fn accepts_focus(&self) -> bool {
         true
+    }
+
+    fn focus_style(&self) -> Option<FocusStyle> {
+        // The focused row paints its own tint and leading accent bar.
+        Some(FocusStyle::None)
     }
 
     fn clips_children(&self) -> bool {
@@ -2250,7 +2257,8 @@ impl<D: VirtualTableSource + 'static> Widget for VirtualTable<D> {
                 );
                 let selected = self.selection.contains(row.index);
                 let hovered = self.hovered_row == Some(row.index);
-                self.paint_row_highlight(context, row_bounds, row.index, theme, accent);
+                let focused = self.keyboard_focus && self.selection.focused() == Some(row.index);
+                self.paint_row_highlight(context, row_bounds, row.index, theme);
                 context.with_clip(scroll_region, |context| {
                     for (column, layout) in row.layouts.iter().enumerate() {
                         if self.columns[column].pinned() || self.is_editing(row.index, column) {
@@ -2276,8 +2284,13 @@ impl<D: VirtualTableSource + 'static> Widget for VirtualTable<D> {
                         context.fill_rect(cell, theme.selection());
                     } else if hovered {
                         context.fill_rect(cell, theme.control_hover_background());
+                    } else if focused {
+                        context.fill_rect(cell, focus_tint(theme));
                     }
                     self.paint_cell_text(context, layout, &cell, foreground);
+                }
+                if focused {
+                    paint_focus_bar(context, row_bounds, accent);
                 }
                 if self.keyboard_focus && self.selection.focused() == Some(row.index) {
                     let column = self
@@ -2399,6 +2412,11 @@ impl<D: VirtualTableSource + 'static> Widget for VirtualTable<D> {
 
     fn accepts_focus(&self) -> bool {
         true
+    }
+
+    fn focus_style(&self) -> Option<FocusStyle> {
+        // The focused row paints its own tint and leading accent bar.
+        Some(FocusStyle::None)
     }
 
     fn clips_children(&self) -> bool {
@@ -2561,25 +2579,22 @@ impl<D: VirtualTableSource> VirtualTable<D> {
         });
     }
 
-    /// Paints a body row's selection tint or hover tint, plus the keyboard
-    /// focus outline when the row holds the selection cursor.
+    /// Paints a body row's selection tint or hover tint, or the weaker focus
+    /// tint when the row holds the keyboard cursor. The leading focus bar is
+    /// painted separately, above the pinned cell fills.
     fn paint_row_highlight(
         &self,
         context: &mut PaintContext<'_>,
         row_bounds: Rect,
         index: usize,
         theme: &dyn Theme,
-        accent: Color,
     ) {
         if self.selection.contains(index) {
             context.fill_rect(row_bounds, theme.selection());
-        } else {
-            if self.hovered_row == Some(index) {
-                context.fill_rect(row_bounds, theme.control_hover_background());
-            }
-            if self.selection.focused() == Some(index) && self.keyboard_focus {
-                context.stroke_rect(row_bounds, 1.0, accent);
-            }
+        } else if self.hovered_row == Some(index) {
+            context.fill_rect(row_bounds, theme.control_hover_background());
+        } else if self.keyboard_focus && self.selection.focused() == Some(index) {
+            context.fill_rect(row_bounds, focus_tint(theme));
         }
     }
 
@@ -3007,7 +3022,7 @@ mod tests {
         PointerButtons, PointerEvent, PointerId, Size,
     };
     use drawen_render::{DisplayCommand, DisplayList, PaintContext};
-    use drawen_ui::UiRuntime;
+    use drawen_ui::{LightTheme, Theme, UiRuntime};
 
     use super::*;
 
@@ -3083,6 +3098,67 @@ mod tests {
             .iter()
             .filter(|command| matches!(command, DisplayCommand::DrawText { .. }))
             .count()
+    }
+
+    #[test]
+    fn keyboard_focused_row_paints_a_bar_and_the_runtime_adds_no_ring() {
+        let mut runtime = UiRuntime::new(VirtualList::new(Rows(100), 20.0));
+        runtime
+            .layout(viewport(200.0, 100.0))
+            .expect("layout succeeds");
+        runtime.focus_widget(runtime.root()).expect("list focuses");
+        assert!(
+            runtime
+                .dispatch_event(&key(NamedKey::ArrowDown))
+                .is_handled()
+        );
+        runtime
+            .layout(viewport(200.0, 100.0))
+            .expect("layout succeeds");
+        runtime.settle_animations();
+        let mut list = DisplayList::new();
+        runtime
+            .paint(&mut PaintContext::new(&mut list))
+            .expect("paint succeeds");
+
+        // The cursor row carries the leading accent bar...
+        assert!(list.commands().iter().any(|command| matches!(
+            command,
+            DisplayCommand::FillRoundedRect { rect, color, .. }
+                if *rect == Rect::new(Point::new(2.0, 4.0), size(3.0, 12.0))
+                    && *color == LightTheme.accent()
+        )));
+        // ...and the runtime paints no outline around the whole list.
+        assert!(
+            !list
+                .commands()
+                .iter()
+                .any(|command| matches!(command, DisplayCommand::StrokeRoundedRect { .. }))
+        );
+
+        // With the selection cleared the cursor row falls back to the weaker
+        // focus tint instead of the selection tint. `clear` drops the cursor
+        // too, so restore it to keep the keyboard focus on row 0.
+        let model = runtime
+            .widget_mut_as::<VirtualList<Rows>>(runtime.root())
+            .expect("root is the list")
+            .selection_mut();
+        model.clear();
+        model.focused = Some(0);
+        runtime
+            .layout(viewport(200.0, 100.0))
+            .expect("layout succeeds");
+        let mut list = DisplayList::new();
+        runtime
+            .paint(&mut PaintContext::new(&mut list))
+            .expect("paint succeeds");
+        let selection = LightTheme.selection();
+        let tint = selection.with_alpha(selection.alpha * 0.6);
+        assert!(list.commands().iter().any(|command| matches!(
+            command,
+            DisplayCommand::FillRect { rect, color }
+                if *rect == Rect::new(Point::ZERO, size(200.0, 20.0)) && *color == tint
+        )));
     }
 
     #[test]

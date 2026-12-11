@@ -108,6 +108,7 @@ mod radial_progress;
 mod radio_button;
 mod range_slider;
 mod rating;
+mod row_focus;
 mod scroll_view;
 mod search_field;
 mod segmented_control;
