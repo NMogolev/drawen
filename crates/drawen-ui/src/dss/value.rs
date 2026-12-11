@@ -1,10 +1,17 @@
+use std::time::Duration;
+
 use drawen_core::{Color, Insets};
 use drawen_render::{FontFamily, FontSize, FontStyle, FontWeight};
 
 use crate::Border;
 
 use super::DssError;
-use super::style::DssStyle;
+use super::style::{DssStyle, DssTokens};
+
+/// Returns the rule's theme-token group, allocating it on first use.
+fn tokens_mut(style: &mut DssStyle) -> &mut DssTokens {
+    style.tokens.get_or_insert_with(Box::<DssTokens>::default)
+}
 
 pub(super) fn set_property(
     style: &mut DssStyle,
@@ -30,6 +37,37 @@ pub(super) fn set_property(
         "min-height" => style.min_height = Some(parse_length(value, position)?),
         "max-width" => style.max_width = Some(parse_length(value, position)?),
         "max-height" => style.max_height = Some(parse_length(value, position)?),
+        "surface-color" => tokens_mut(style).surface = Some(parse_color(value, position)?),
+        "raised-color" => tokens_mut(style).raised_surface = Some(parse_color(value, position)?),
+        "shadow-color" => tokens_mut(style).shadow = Some(parse_color(value, position)?),
+        "scrim-color" => tokens_mut(style).scrim = Some(parse_color(value, position)?),
+        "selection-color" => tokens_mut(style).selection = Some(parse_color(value, position)?),
+        "muted-color" => tokens_mut(style).muted_foreground = Some(parse_color(value, position)?),
+        "disabled-color" => {
+            tokens_mut(style).disabled_foreground = Some(parse_color(value, position)?);
+        }
+        "accent-foreground-color" => {
+            tokens_mut(style).accent_foreground = Some(parse_color(value, position)?);
+        }
+        "focus-ring-color" => tokens_mut(style).focus_ring = Some(parse_color(value, position)?),
+        "control-color" => {
+            tokens_mut(style).control_background = Some(parse_color(value, position)?);
+        }
+        "control-hover-color" => {
+            tokens_mut(style).control_hover_background = Some(parse_color(value, position)?);
+        }
+        "control-pressed-color" => {
+            tokens_mut(style).control_pressed_background = Some(parse_color(value, position)?);
+        }
+        "success-color" => tokens_mut(style).success = Some(parse_color(value, position)?),
+        "warning-color" => tokens_mut(style).warning = Some(parse_color(value, position)?),
+        "danger-color" => tokens_mut(style).danger = Some(parse_color(value, position)?),
+        "control-padding" => {
+            tokens_mut(style).control_padding = Some(parse_padding(value, position)?);
+        }
+        "animation-duration" => {
+            tokens_mut(style).animation_duration = Some(parse_duration(value, position)?);
+        }
         _ => {
             return Err(DssError::new(
                 position,
@@ -566,6 +604,46 @@ fn parse_padding(value: &str, position: usize) -> Result<Insets, DssError> {
             "padding requires between one and four lengths",
         )),
     }
+}
+
+fn parse_duration(value: &str, position: usize) -> Result<Duration, DssError> {
+    let value = value.trim();
+    let (number, scale) = if let Some(number) = value.strip_suffix("ms") {
+        (number, 1.0)
+    } else if let Some(number) = value.strip_suffix('s') {
+        (number, 1000.0)
+    } else if value == "0" {
+        ("0", 1.0)
+    } else {
+        return Err(DssError::new(
+            position,
+            "animation-duration must be a non-negative `ms` or `s` value",
+        ));
+    };
+    let number = number
+        .trim()
+        .parse::<f64>()
+        .map_err(|_| DssError::new(position, format!("invalid duration `{value}`")))?;
+    if !number.is_finite() || number < 0.0 {
+        return Err(DssError::new(
+            position,
+            "duration must be finite and non-negative",
+        ));
+    }
+    // Round to whole nanoseconds so `120ms` stays exactly 120ms instead of
+    // drifting through a float seconds conversion.
+    let nanos = (number * scale * 1_000_000.0).round();
+    // 2^64 is exactly representable and is the first value beyond `u64`'s
+    // range; every smaller float nanosecond count converts losslessly enough.
+    if nanos >= 18_446_744_073_709_551_616.0 {
+        return Err(DssError::new(
+            position,
+            format!("duration `{value}` is out of range"),
+        ));
+    }
+    // `nanos` is finite, non-negative, and below 2^64 here.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    Ok(Duration::from_nanos(nanos as u64))
 }
 
 fn parse_font_families(value: &str, position: usize) -> Result<Vec<FontFamily>, DssError> {

@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use drawen_core::{Color, Insets};
 use drawen_render::{FontFamily, FontSize, FontStyle, FontWeight};
 
@@ -84,6 +86,182 @@ fn root_supplies_theme_tokens_without_rewriting_control_values() {
     assert_eq!(hovered.background, Some(Color::rgba8(52, 81, 107, 255)));
     assert_eq!(pressed.background, Some(Color::rgba8(24, 40, 56, 255)));
     assert_eq!(button.padding, Some(Insets::new(6.0, 10.0, 6.0, 10.0)));
+}
+
+#[test]
+fn root_token_properties_forward_into_the_theme() {
+    let stylesheet = StyleSheet::parse(
+        r"
+            :root {
+                surface-color: #101418;
+                raised-color: #1c2230;
+                shadow-color: rgba(4, 8, 20, 0.6);
+                scrim-color: rgba(0, 0, 0, 0.55);
+                selection-color: rgba(46, 220, 179, 0.3);
+                muted-color: #8a93a6;
+                disabled-color: #5a6272;
+                accent-foreground-color: #06121f;
+                focus-ring-color: #7ee0c8;
+                control-color: #232a38;
+                control-hover-color: #2c3547;
+                control-pressed-color: #1a2130;
+                success-color: #34d399;
+                warning-color: #fbbf24;
+                danger-color: #f87171;
+                control-padding: 6px 14px;
+                animation-duration: 180ms;
+            }
+        ",
+    )
+    .expect("valid DSS");
+    let theme = stylesheet.theme(LightTheme);
+
+    assert_eq!(theme.surface(), Color::rgba8(16, 20, 24, 255));
+    assert_eq!(theme.raised_surface(), Color::rgba8(28, 34, 48, 255));
+    assert_eq!(theme.shadow(), Color::rgba8(4, 8, 20, 153));
+    assert_eq!(theme.scrim(), Color::rgba8(0, 0, 0, 140));
+    assert_eq!(theme.selection(), Color::rgba8(46, 220, 179, 77));
+    assert_eq!(theme.muted_foreground(), Color::rgba8(138, 147, 166, 255));
+    assert_eq!(theme.disabled_foreground(), Color::rgba8(90, 98, 114, 255));
+    assert_eq!(theme.accent_foreground(), Color::rgba8(6, 18, 31, 255));
+    assert_eq!(theme.focus_ring(), Color::rgba8(126, 224, 200, 255));
+    assert_eq!(theme.control_background(), Color::rgba8(35, 42, 56, 255));
+    assert_eq!(
+        theme.control_hover_background(),
+        Color::rgba8(44, 53, 71, 255)
+    );
+    assert_eq!(
+        theme.control_pressed_background(),
+        Color::rgba8(26, 33, 48, 255)
+    );
+    assert_eq!(theme.success(), Color::rgba8(52, 211, 153, 255));
+    assert_eq!(theme.warning(), Color::rgba8(251, 191, 36, 255));
+    assert_eq!(theme.danger(), Color::rgba8(248, 113, 113, 255));
+    assert_eq!(theme.control_padding(), Insets::new(6.0, 14.0, 6.0, 14.0));
+    assert_eq!(theme.animation_duration(), Duration::from_millis(180));
+}
+
+#[test]
+fn token_scales_derive_from_root_base_values() {
+    let stylesheet = StyleSheet::parse(
+        r"
+            :root {
+                gap: 16px;
+                border-radius: 4px;
+                font-size: 16px;
+                animation-duration: 0.2s;
+            }
+        ",
+    )
+    .expect("valid DSS");
+    let theme = stylesheet.theme(LightTheme);
+
+    assert!((theme.spacing_xs() - 8.0).abs() < f32::EPSILON);
+    assert!((theme.spacing_sm() - 16.0).abs() < f32::EPSILON);
+    assert!((theme.spacing_md() - 24.0).abs() < f32::EPSILON);
+    assert!((theme.spacing_lg() - 32.0).abs() < f32::EPSILON);
+    assert!((theme.spacing_xl() - 48.0).abs() < f32::EPSILON);
+    assert!((theme.corner_radius_sm() - 2.0).abs() < f32::EPSILON);
+    assert!((theme.corner_radius_md() - 4.0).abs() < f32::EPSILON);
+    assert!((theme.corner_radius_lg() - 6.0).abs() < f32::EPSILON);
+    assert!((theme.corner_radius_xl() - 8.0).abs() < f32::EPSILON);
+    assert!((theme.font_size_sm() - 14.0).abs() < f32::EPSILON);
+    assert!((theme.font_size_md() - 16.0).abs() < f32::EPSILON);
+    assert!((theme.font_size_lg() - 18.0).abs() < f32::EPSILON);
+    assert!((theme.font_size_xl() - 22.0).abs() < f32::EPSILON);
+    assert!((theme.font_size_xxl() - 26.0).abs() < f32::EPSILON);
+    assert!((theme.letter_spacing_wide() - 0.8).abs() < 1e-6);
+    assert_eq!(theme.motion_fast(), Duration::from_millis(100));
+    assert_eq!(theme.motion_normal(), Duration::from_millis(200));
+    assert_eq!(theme.motion_slow(), Duration::from_millis(400));
+}
+
+#[test]
+fn explicit_tokens_win_over_derived_root_values() {
+    let stylesheet = StyleSheet::parse(
+        r"
+            :root {
+                background: #101820;
+                accent-color: #2edcb3;
+                surface-color: #20242c;
+                selection-color: #123456;
+                focus-ring-color: #abcdef;
+            }
+        ",
+    )
+    .expect("valid DSS");
+    let theme = stylesheet.theme(LightTheme);
+    assert_eq!(theme.surface(), Color::rgba8(32, 36, 44, 255));
+    assert_eq!(theme.selection(), Color::rgba8(18, 52, 86, 255));
+    assert_eq!(theme.focus_ring(), Color::rgba8(171, 205, 239, 255));
+
+    // Without explicit tokens the historic derivations still apply.
+    let derived = StyleSheet::parse(
+        r"
+            :root { background: #101820; accent-color: #2edcb3; }
+        ",
+    )
+    .expect("valid DSS")
+    .theme(LightTheme);
+    assert_eq!(derived.surface(), Color::rgba8(16, 24, 32, 255));
+    assert_eq!(
+        derived.selection(),
+        Color::rgba8(46, 220, 179, 255).with_alpha(0.24)
+    );
+    assert_eq!(derived.focus_ring(), Color::rgba8(46, 220, 179, 255));
+}
+
+#[test]
+fn token_group_allocates_only_when_declared_and_merges_across_rules() {
+    let plain = resolve("button { background: #111; }", &StyleTarget::new("button"));
+    assert!(plain.tokens.is_none());
+
+    let root = resolve(
+        r"
+            :root { shadow-color: #000000; }
+            :root { scrim-color: #111111; }
+        ",
+        &StyleTarget::root(),
+    );
+    let tokens = root.tokens.expect("token rules allocate the group");
+    assert_eq!(tokens.shadow, Some(Color::rgba8(0, 0, 0, 255)));
+    assert_eq!(tokens.scrim, Some(Color::rgba8(17, 17, 17, 255)));
+}
+
+#[test]
+fn parses_animation_duration_units_and_rejects_invalid_values() {
+    for (value, milliseconds) in [("0", 0), ("120ms", 120), ("0.2s", 200), ("1s", 1000)] {
+        let theme = StyleSheet::parse(&format!(":root {{ animation-duration: {value}; }}"))
+            .expect("valid duration")
+            .theme(LightTheme);
+        assert_eq!(
+            theme.animation_duration(),
+            Duration::from_millis(milliseconds),
+            "value {value}"
+        );
+    }
+    for value in ["fast", "-5ms", "10", "1.5", "ms"] {
+        assert!(
+            StyleSheet::parse(&format!(":root {{ animation-duration: {value}; }}")).is_err(),
+            "value {value} must be rejected"
+        );
+    }
+}
+
+#[test]
+fn muted_and_disabled_follow_root_color_without_explicit_tokens() {
+    let theme = StyleSheet::parse(":root { color: #ff0000; }")
+        .expect("valid DSS")
+        .theme(LightTheme);
+    assert_eq!(theme.muted_foreground(), Color::rgba(1.0, 0.0, 0.0, 0.7));
+    assert_eq!(theme.disabled_foreground(), theme.muted_foreground());
+
+    let plain = StyleSheet::parse("").expect("valid DSS").theme(LightTheme);
+    assert_eq!(plain.muted_foreground(), LightTheme.muted_foreground());
+    assert_eq!(
+        plain.disabled_foreground(),
+        LightTheme.disabled_foreground()
+    );
 }
 
 #[test]

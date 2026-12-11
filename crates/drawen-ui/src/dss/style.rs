@@ -1,7 +1,109 @@
+use std::time::Duration;
+
 use drawen_core::{Color, Insets};
 use drawen_render::{DEFAULT_DPI, FontFamily, FontSize, FontStyle, FontWeight};
 
 use crate::Border;
+
+/// Global theme tokens resolved from `:root` declarations.
+///
+/// These values feed [`crate::Theme`] through [`crate::DssTheme`]; per-node
+/// widget rules do not consume them. The group lives behind one optional
+/// pointer on [`DssStyle`] so styles that declare no tokens stay as small as
+/// before — only rules that actually set theme tokens allocate it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DssTokens {
+    /// Panel and input surface from `surface-color`.
+    pub surface: Option<Color>,
+    /// Card and menu surface from `raised-color`.
+    pub raised_surface: Option<Color>,
+    /// Drop shadow tint from `shadow-color`.
+    pub shadow: Option<Color>,
+    /// Modal backdrop from `scrim-color`.
+    pub scrim: Option<Color>,
+    /// Selected text and row tint from `selection-color`.
+    pub selection: Option<Color>,
+    /// Secondary label color from `muted-color`.
+    pub muted_foreground: Option<Color>,
+    /// Disabled label color from `disabled-color`.
+    pub disabled_foreground: Option<Color>,
+    /// Color on accent fills from `accent-foreground-color`.
+    pub accent_foreground: Option<Color>,
+    /// Keyboard focus ring from `focus-ring-color`.
+    pub focus_ring: Option<Color>,
+    /// Neutral control surface from `control-color`.
+    pub control_background: Option<Color>,
+    /// Hovered control surface from `control-hover-color`.
+    pub control_hover_background: Option<Color>,
+    /// Pressed control surface from `control-pressed-color`.
+    pub control_pressed_background: Option<Color>,
+    /// Positive state color from `success-color`.
+    pub success: Option<Color>,
+    /// Warning state color from `warning-color`.
+    pub warning: Option<Color>,
+    /// Destructive state color from `danger-color`.
+    pub danger: Option<Color>,
+    /// Control content inset from `control-padding`.
+    pub control_padding: Option<Insets>,
+    /// Interaction transition length from `animation-duration`.
+    pub animation_duration: Option<Duration>,
+}
+
+impl DssTokens {
+    fn apply(&mut self, tokens: &Self) {
+        if tokens.surface.is_some() {
+            self.surface = tokens.surface;
+        }
+        if tokens.raised_surface.is_some() {
+            self.raised_surface = tokens.raised_surface;
+        }
+        if tokens.shadow.is_some() {
+            self.shadow = tokens.shadow;
+        }
+        if tokens.scrim.is_some() {
+            self.scrim = tokens.scrim;
+        }
+        if tokens.selection.is_some() {
+            self.selection = tokens.selection;
+        }
+        if tokens.muted_foreground.is_some() {
+            self.muted_foreground = tokens.muted_foreground;
+        }
+        if tokens.disabled_foreground.is_some() {
+            self.disabled_foreground = tokens.disabled_foreground;
+        }
+        if tokens.accent_foreground.is_some() {
+            self.accent_foreground = tokens.accent_foreground;
+        }
+        if tokens.focus_ring.is_some() {
+            self.focus_ring = tokens.focus_ring;
+        }
+        if tokens.control_background.is_some() {
+            self.control_background = tokens.control_background;
+        }
+        if tokens.control_hover_background.is_some() {
+            self.control_hover_background = tokens.control_hover_background;
+        }
+        if tokens.control_pressed_background.is_some() {
+            self.control_pressed_background = tokens.control_pressed_background;
+        }
+        if tokens.success.is_some() {
+            self.success = tokens.success;
+        }
+        if tokens.warning.is_some() {
+            self.warning = tokens.warning;
+        }
+        if tokens.danger.is_some() {
+            self.danger = tokens.danger;
+        }
+        if tokens.control_padding.is_some() {
+            self.control_padding = tokens.control_padding;
+        }
+        if tokens.animation_duration.is_some() {
+            self.animation_duration = tokens.animation_duration;
+        }
+    }
+}
 
 /// Typed visual values produced by the DSS cascade.
 ///
@@ -43,6 +145,8 @@ pub struct DssStyle {
     pub max_width: Option<f32>,
     /// Upper height bound from `max-height`.
     pub max_height: Option<f32>,
+    /// Global theme tokens from `:root` declarations, allocated on demand.
+    pub tokens: Option<Box<DssTokens>>,
 }
 
 impl DssStyle {
@@ -98,6 +202,11 @@ impl DssStyle {
         if style.max_height.is_some() {
             self.max_height = style.max_height;
         }
+        if let Some(tokens) = &style.tokens {
+            self.tokens
+                .get_or_insert_with(Box::<DssTokens>::default)
+                .apply(tokens);
+        }
     }
 
     /// Returns whether [`Self::inherit_from`] would copy a value from `parent`.
@@ -118,6 +227,7 @@ impl DssStyle {
     /// `color`, `font-family`, `font-size`, `font-weight`, `font-style`, and
     /// `accent-color` inherit from a parent node. Surface properties such as
     /// `background`, `border`, `padding`, `gap`, and `border-radius` do not.
+    /// Theme tokens are global `:root` values and never inherit.
     pub fn inherit_from(&mut self, parent: &Self) {
         self.foreground = self.foreground.or(parent.foreground);
         if self.font_families.is_none() {
@@ -149,6 +259,7 @@ impl DssStyle {
             && self.min_height.is_none()
             && self.max_width.is_none()
             && self.max_height.is_none()
+            && self.tokens.is_none()
     }
 
     /// Returns `background`, or `fallback` when DSS did not supply it.

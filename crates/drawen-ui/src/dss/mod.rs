@@ -17,7 +17,7 @@ mod tests;
 
 pub use error::DssError;
 pub use selector::{Ancestors, ChildPosition, PseudoClass, Selector, StyleTarget};
-pub use style::DssStyle;
+pub use style::{DssStyle, DssTokens};
 pub use theme::DssTheme;
 
 use std::{collections::HashMap, str::FromStr};

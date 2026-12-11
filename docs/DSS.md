@@ -29,6 +29,8 @@ let environment = UiEnvironment::from_dss(
             font-size: 15px;
             font-weight: normal;
             border-radius: 6px;
+            surface-color: #16202b;
+            animation-duration: 160ms;
         }
 
         button {
@@ -245,6 +247,14 @@ Standard widget type names include `box`, `text`, `button`, `checkbox`,
 | `border-radius` | A non-negative length. | Rounded surfaces. |
 | `width`, `height` | A non-negative length. | The node's own size, clamped to what the parent offers. |
 | `min-width`, `min-height`, `max-width`, `max-height` | A non-negative length. | Bounds on the node's size; minimums win over maximums. |
+| `surface-color`, `raised-color` | A supported color. | `:root` theme tokens for panel and floating surfaces. |
+| `shadow-color`, `scrim-color` | A supported color. | `:root` theme tokens for drop shadows and modal backdrops. |
+| `selection-color`, `muted-color`, `disabled-color` | A supported color. | `:root` theme tokens for selection tints and secondary or disabled text. |
+| `accent-foreground-color`, `focus-ring-color` | A supported color. | `:root` theme tokens for content on accent fills and the keyboard focus ring. |
+| `control-color`, `control-hover-color`, `control-pressed-color` | A supported color. | `:root` theme tokens for the neutral control surface and its interaction states. |
+| `success-color`, `warning-color`, `danger-color` | A supported color. | `:root` theme tokens for semantic state colors. |
+| `control-padding` | One to four lengths. | `:root` theme token for the control content inset. |
+| `animation-duration` | A non-negative `ms` or `s` value, or `0`. | `:root` theme token for hover, press, and focus transition length. |
 
 Non-zero lengths require the `px` unit. DSS accepts `0` without a unit. Any
 length also accepts `calc(...)`.
@@ -276,6 +286,33 @@ ordered family preference list, `font-size` keeps its unit so point sizes can be
 resolved at the environment's logical DPI, and weight/style participate in face
 selection. See [`FONTS.md`](FONTS.md) for the request/face model, fallback rules,
 and how to register additional faces.
+
+### Theme tokens
+
+Token properties are global theme values consumed from `:root` through
+`DssTheme`; they do not style individual nodes and never inherit. Explicit
+tokens win over derived values: `surface-color` overrides the `background`
+fallback, `selection-color` overrides the tint derived from `accent-color`, and
+`focus-ring-color` overrides the accent fallback. Without a `color` declaration
+the fallback theme's muted and disabled colors apply; with one, they derive from
+it unless `muted-color`/`disabled-color` say otherwise.
+
+The `Theme` scale steps are default methods derived from the base tokens, so
+overriding `gap`, `font-size`, `border-radius`, or `animation-duration` in
+`:root` rescales the whole family:
+
+- Spacing: `spacing_xs`/`sm`/`md`/`lg`/`xl` = 0.5/1/1.5/2/3 × `spacing()`.
+- Type: `font_size_sm`/`md`/`lg`/`xl`/`xxl` = base −2/base/+2/+6/+10 px.
+- Radius: `corner_radius_sm`/`md`/`lg`/`xl` = 0.5/1/1.5/2 × `corner_radius()`,
+  plus `corner_radius_pill()` for capsules.
+- Tracking: `letter_spacing_tight`/`normal`/`wide` = −2%/0/+5% of the font size.
+- Motion: `motion_fast`/`normal`/`slow` = 0.5/1/2 × `animation_duration()`.
+- Elevation: `shadow_subtle()`/`shadow()`/`shadow_strong()` scale the shadow
+  alpha by 0.5/1/1.5.
+
+`Theme::overlay(alpha)` returns a translucent foreground tint for interaction
+states: mixing it into a surface brightens dark palettes and darkens light ones,
+so one formula serves both appearances.
 
 Unknown properties, undefined custom properties, and unsupported syntax produce
 `DssError`; Drawen never silently drops a style declaration. Selectors must be a

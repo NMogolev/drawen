@@ -3,7 +3,12 @@ use std::time::Duration;
 use drawen_core::{Color, Insets};
 use drawen_render::{DEFAULT_DPI, FontFamily, FontStyle, FontWeight};
 
-use crate::{Theme, dss::StyleSheet, dss::StyleTarget, dss::style::DssStyle};
+use crate::{
+    Theme,
+    dss::StyleSheet,
+    dss::StyleTarget,
+    dss::style::{DssStyle, DssTokens},
+};
 
 /// A [`Theme`] whose values are resolved from a [`StyleSheet`].
 ///
@@ -21,6 +26,10 @@ impl<T> DssTheme<T> {
     #[must_use]
     pub const fn fallback(&self) -> &T {
         &self.fallback
+    }
+
+    fn tokens(&self) -> Option<&DssTokens> {
+        self.root.tokens.as_deref()
     }
 }
 
@@ -53,13 +62,16 @@ impl<T: Theme> Theme for DssTheme<T> {
     }
 
     fn surface(&self) -> Color {
-        self.root
-            .background
+        self.tokens()
+            .and_then(|tokens| tokens.surface)
+            .or(self.root.background)
             .unwrap_or_else(|| self.fallback.surface())
     }
 
     fn raised_surface(&self) -> Color {
-        self.fallback.raised_surface()
+        self.tokens()
+            .and_then(|tokens| tokens.raised_surface)
+            .unwrap_or_else(|| self.fallback.raised_surface())
     }
 
     fn border(&self) -> Color {
@@ -69,44 +81,104 @@ impl<T: Theme> Theme for DssTheme<T> {
     }
 
     fn focus_ring(&self) -> Color {
-        self.root
-            .accent
+        self.tokens()
+            .and_then(|tokens| tokens.focus_ring)
+            .or(self.root.accent)
             .unwrap_or_else(|| self.fallback.focus_ring())
     }
 
     fn shadow(&self) -> Color {
-        self.fallback.shadow()
+        self.tokens()
+            .and_then(|tokens| tokens.shadow)
+            .unwrap_or_else(|| self.fallback.shadow())
+    }
+
+    fn scrim(&self) -> Color {
+        self.tokens()
+            .and_then(|tokens| tokens.scrim)
+            .unwrap_or_else(|| self.fallback.scrim())
     }
 
     fn accent_foreground(&self) -> Color {
-        self.fallback.accent_foreground()
+        self.tokens()
+            .and_then(|tokens| tokens.accent_foreground)
+            .unwrap_or_else(|| self.fallback.accent_foreground())
     }
 
     fn selection(&self) -> Color {
-        self.root.accent.map_or_else(
-            || self.fallback.selection(),
-            |accent| accent.with_alpha(0.24),
-        )
+        self.tokens()
+            .and_then(|tokens| tokens.selection)
+            .or_else(|| self.root.accent.map(|accent| accent.with_alpha(0.24)))
+            .unwrap_or_else(|| self.fallback.selection())
+    }
+
+    fn muted_foreground(&self) -> Color {
+        if let Some(color) = self.tokens().and_then(|tokens| tokens.muted_foreground) {
+            return color;
+        }
+        // A DSS `color` keeps driving the derived muted tint, matching the
+        // trait default; without it the fallback theme's own value applies.
+        if let Some(foreground) = self.root.foreground {
+            return Color::rgba(
+                foreground.red,
+                foreground.green,
+                foreground.blue,
+                foreground.alpha * 0.7,
+            );
+        }
+        self.fallback.muted_foreground()
     }
 
     fn disabled_foreground(&self) -> Color {
+        if let Some(color) = self.tokens().and_then(|tokens| tokens.disabled_foreground) {
+            return color;
+        }
+        if self.root.foreground.is_some() {
+            return self.muted_foreground();
+        }
         self.fallback.disabled_foreground()
     }
 
+    fn success(&self) -> Color {
+        self.tokens()
+            .and_then(|tokens| tokens.success)
+            .unwrap_or_else(|| self.fallback.success())
+    }
+
+    fn warning(&self) -> Color {
+        self.tokens()
+            .and_then(|tokens| tokens.warning)
+            .unwrap_or_else(|| self.fallback.warning())
+    }
+
+    fn danger(&self) -> Color {
+        self.tokens()
+            .and_then(|tokens| tokens.danger)
+            .unwrap_or_else(|| self.fallback.danger())
+    }
+
     fn control_background(&self) -> Color {
-        self.fallback.control_background()
+        self.tokens()
+            .and_then(|tokens| tokens.control_background)
+            .unwrap_or_else(|| self.fallback.control_background())
     }
 
     fn control_pressed_background(&self) -> Color {
-        self.fallback.control_pressed_background()
+        self.tokens()
+            .and_then(|tokens| tokens.control_pressed_background)
+            .unwrap_or_else(|| self.fallback.control_pressed_background())
     }
 
     fn control_hover_background(&self) -> Color {
-        self.fallback.control_hover_background()
+        self.tokens()
+            .and_then(|tokens| tokens.control_hover_background)
+            .unwrap_or_else(|| self.fallback.control_hover_background())
     }
 
     fn control_padding(&self) -> Insets {
-        self.fallback.control_padding()
+        self.tokens()
+            .and_then(|tokens| tokens.control_padding)
+            .unwrap_or_else(|| self.fallback.control_padding())
     }
 
     fn spacing(&self) -> f32 {
@@ -147,6 +219,8 @@ impl<T: Theme> Theme for DssTheme<T> {
     }
 
     fn animation_duration(&self) -> Duration {
-        self.fallback.animation_duration()
+        self.tokens()
+            .and_then(|tokens| tokens.animation_duration)
+            .unwrap_or_else(|| self.fallback.animation_duration())
     }
 }

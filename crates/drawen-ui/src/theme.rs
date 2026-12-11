@@ -8,6 +8,10 @@ use drawen_render::{Font, FontStyle, FontWeight};
 /// The trait intentionally exposes semantic values rather than a generic
 /// key-value map. A future `.dss` stylesheet can resolve its cascade into a
 /// `Theme` without changing widget APIs.
+///
+/// Scale steps (spacing, type, radius, motion, and elevation) are default
+/// methods derived from the base tokens, so overriding a base value —
+/// including through a DSS `:root` rule — rescales the whole family.
 pub trait Theme {
     /// Main background color for application surfaces.
     fn background(&self) -> Color;
@@ -54,6 +58,39 @@ pub trait Theme {
     /// Tint used for a soft drop shadow below elevated surfaces.
     fn shadow(&self) -> Color {
         Color::rgba(0.0, 0.0, 0.0, 0.45)
+    }
+
+    /// A softer variant of [`Self::shadow`] for barely-raised surfaces.
+    ///
+    /// The default halves the shadow's alpha, so it follows any custom shadow
+    /// tint without another theme value.
+    fn shadow_subtle(&self) -> Color {
+        let shadow = self.shadow();
+        shadow.with_alpha(shadow.alpha * 0.5)
+    }
+
+    /// A stronger variant of [`Self::shadow`] for floating surfaces.
+    ///
+    /// The default scales the shadow's alpha by 1.5, clamped to fully opaque.
+    fn shadow_strong(&self) -> Color {
+        let shadow = self.shadow();
+        shadow.with_alpha((shadow.alpha * 1.5).min(1.0))
+    }
+
+    /// A translucent foreground tint for layering over surfaces.
+    ///
+    /// This is the building block for interaction states: mixing
+    /// `overlay(alpha)` into a surface color brightens it on dark palettes and
+    /// darkens it on light palettes, so one formula serves both appearances.
+    /// `alpha` is clamped to `0.0..=1.0`.
+    fn overlay(&self, alpha: f32) -> Color {
+        let foreground = self.foreground();
+        Color::rgba(
+            foreground.red,
+            foreground.green,
+            foreground.blue,
+            alpha.clamp(0.0, 1.0),
+        )
     }
 
     /// Translucent backdrop painted behind a modal overlay.
@@ -186,8 +223,73 @@ pub trait Theme {
     /// Standard gap between related controls, in logical pixels.
     fn spacing(&self) -> f32;
 
+    /// Extra-tight spacing: half of [`Self::spacing`].
+    fn spacing_xs(&self) -> f32 {
+        self.spacing() * 0.5
+    }
+
+    /// Small spacing: [`Self::spacing`] itself.
+    fn spacing_sm(&self) -> f32 {
+        self.spacing()
+    }
+
+    /// Medium spacing: 1.5 × [`Self::spacing`].
+    fn spacing_md(&self) -> f32 {
+        self.spacing() * 1.5
+    }
+
+    /// Large spacing: 2 × [`Self::spacing`].
+    fn spacing_lg(&self) -> f32 {
+        self.spacing() * 2.0
+    }
+
+    /// Extra-large spacing: 3 × [`Self::spacing`].
+    fn spacing_xl(&self) -> f32 {
+        self.spacing() * 3.0
+    }
+
     /// Default text size, in logical pixels.
     fn font_size(&self) -> f32;
+
+    /// Small text: [`Self::font_size`] minus 2px, never below 1px.
+    fn font_size_sm(&self) -> f32 {
+        (self.font_size() - 2.0).max(1.0)
+    }
+
+    /// Body text: [`Self::font_size`] itself.
+    fn font_size_md(&self) -> f32 {
+        self.font_size()
+    }
+
+    /// Large text: [`Self::font_size`] plus 2px.
+    fn font_size_lg(&self) -> f32 {
+        self.font_size() + 2.0
+    }
+
+    /// Heading text: [`Self::font_size`] plus 6px.
+    fn font_size_xl(&self) -> f32 {
+        self.font_size() + 6.0
+    }
+
+    /// Display text: [`Self::font_size`] plus 10px.
+    fn font_size_xxl(&self) -> f32 {
+        self.font_size() + 10.0
+    }
+
+    /// Tight letter spacing: −2% of [`Self::font_size`], for dense labels.
+    fn letter_spacing_tight(&self) -> f32 {
+        self.font_size() * -0.02
+    }
+
+    /// Default letter spacing: zero extra gap between clusters.
+    fn letter_spacing_normal(&self) -> f32 {
+        0.0
+    }
+
+    /// Wide letter spacing: +5% of [`Self::font_size`], for caps and badges.
+    fn letter_spacing_wide(&self) -> f32 {
+        self.font_size() * 0.05
+    }
 
     /// Preferred font family for application text.
     ///
@@ -226,6 +328,34 @@ pub trait Theme {
     /// Default corner radius for controls, in logical pixels.
     fn corner_radius(&self) -> f32;
 
+    /// Small corner radius: half of [`Self::corner_radius`].
+    fn corner_radius_sm(&self) -> f32 {
+        self.corner_radius() * 0.5
+    }
+
+    /// Medium corner radius: [`Self::corner_radius`] itself.
+    fn corner_radius_md(&self) -> f32 {
+        self.corner_radius()
+    }
+
+    /// Large corner radius: 1.5 × [`Self::corner_radius`].
+    fn corner_radius_lg(&self) -> f32 {
+        self.corner_radius() * 1.5
+    }
+
+    /// Extra-large corner radius: 2 × [`Self::corner_radius`].
+    fn corner_radius_xl(&self) -> f32 {
+        self.corner_radius() * 2.0
+    }
+
+    /// Pill corner radius: large enough to fully round any control edge.
+    ///
+    /// Renderers clamp the radius to half the smaller side, so this value
+    /// produces a capsule on short controls and a circle on square ones.
+    fn corner_radius_pill(&self) -> f32 {
+        9999.0
+    }
+
     /// Duration of hover, press, and focus color transitions.
     ///
     /// Return [`Duration::ZERO`] to switch interactions instantly for this
@@ -233,6 +363,21 @@ pub trait Theme {
     /// [`crate::UiEnvironment::set_animations_enabled`].
     fn animation_duration(&self) -> Duration {
         Duration::from_millis(140)
+    }
+
+    /// Fast motion: half of [`Self::animation_duration`], for micro-feedback.
+    fn motion_fast(&self) -> Duration {
+        self.animation_duration().mul_f32(0.5)
+    }
+
+    /// Standard motion: [`Self::animation_duration`] itself.
+    fn motion_normal(&self) -> Duration {
+        self.animation_duration()
+    }
+
+    /// Slow motion: 2 × [`Self::animation_duration`], for large surfaces.
+    fn motion_slow(&self) -> Duration {
+        self.animation_duration().mul_f32(2.0)
     }
 }
 
@@ -659,6 +804,8 @@ impl Theme for SystemTheme {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use drawen_core::{Color, Insets};
 
     use super::{DarkTheme, LightTheme, SystemAppearance, SystemTheme, Theme};
@@ -694,5 +841,50 @@ mod tests {
             Insets::new(7.0, 12.0, 7.0, 12.0)
         );
         assert!((DarkTheme.corner_radius() - 8.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn token_scales_derive_from_the_base_values() {
+        assert!((DarkTheme.spacing_xs() - 4.0).abs() < f32::EPSILON);
+        assert!((DarkTheme.spacing_sm() - 8.0).abs() < f32::EPSILON);
+        assert!((DarkTheme.spacing_md() - 12.0).abs() < f32::EPSILON);
+        assert!((DarkTheme.spacing_lg() - 16.0).abs() < f32::EPSILON);
+        assert!((DarkTheme.spacing_xl() - 24.0).abs() < f32::EPSILON);
+        assert!((DarkTheme.corner_radius_sm() - 4.0).abs() < f32::EPSILON);
+        assert!((DarkTheme.corner_radius_md() - 8.0).abs() < f32::EPSILON);
+        assert!((DarkTheme.corner_radius_lg() - 12.0).abs() < f32::EPSILON);
+        assert!((DarkTheme.corner_radius_xl() - 16.0).abs() < f32::EPSILON);
+        assert!(DarkTheme.corner_radius_pill() > 1000.0);
+        assert!((DarkTheme.font_size_sm() - 12.0).abs() < f32::EPSILON);
+        assert!((DarkTheme.font_size_md() - 14.0).abs() < f32::EPSILON);
+        assert!((DarkTheme.font_size_lg() - 16.0).abs() < f32::EPSILON);
+        assert!((DarkTheme.font_size_xl() - 20.0).abs() < f32::EPSILON);
+        assert!((DarkTheme.font_size_xxl() - 24.0).abs() < f32::EPSILON);
+        assert!((DarkTheme.letter_spacing_tight() + 0.28).abs() < 1e-6);
+        assert!((DarkTheme.letter_spacing_normal()).abs() < f32::EPSILON);
+        assert!((DarkTheme.letter_spacing_wide() - 0.7).abs() < 1e-6);
+        assert_eq!(DarkTheme.motion_fast(), Duration::from_millis(70));
+        assert_eq!(DarkTheme.motion_normal(), Duration::from_millis(140));
+        assert_eq!(DarkTheme.motion_slow(), Duration::from_millis(280));
+        assert_eq!(
+            DarkTheme.shadow_subtle().alpha,
+            DarkTheme.shadow().alpha * 0.5
+        );
+        assert_eq!(
+            DarkTheme.shadow_strong().alpha,
+            (DarkTheme.shadow().alpha * 1.5).min(1.0)
+        );
+    }
+
+    #[test]
+    fn overlay_tints_with_the_foreground_color() {
+        let foreground = DarkTheme.foreground();
+        let overlay = DarkTheme.overlay(0.08);
+        assert_eq!(overlay.red, foreground.red);
+        assert_eq!(overlay.green, foreground.green);
+        assert_eq!(overlay.blue, foreground.blue);
+        assert_eq!(overlay.alpha, 0.08);
+        assert_eq!(DarkTheme.overlay(2.0).alpha, 1.0);
+        assert_eq!(DarkTheme.overlay(-1.0).alpha, 0.0);
     }
 }
