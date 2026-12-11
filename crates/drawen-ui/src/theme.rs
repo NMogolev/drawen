@@ -3,6 +3,28 @@ use std::time::Duration;
 use drawen_core::{Color, Insets};
 use drawen_render::{Font, FontStyle, FontWeight};
 
+/// How the runtime marks the keyboard-focused control.
+///
+/// The indicator is painted by the runtime above the whole tree, so every
+/// focusable control gains one without painting it itself. Widgets that paint
+/// their own focus state (row cursors, tinted input borders) return
+/// [`FocusStyle::None`] from [`crate::Widget::focus_style`]; applications
+/// override the choice per node through DSS `focus-style` or
+/// [`crate::UiRuntime::set_focus_style`].
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub enum FocusStyle {
+    /// Animated rounded outline just outside the control bounds.
+    #[default]
+    Ring,
+    /// Accent bar on the leading edge inside the bounds, the list-row pattern
+    /// used by settings and service panels.
+    Bar,
+    /// Accent underline along the bottom edge, growing from the center.
+    Underline,
+    /// No runtime indicator; the widget paints its own focus state.
+    None,
+}
+
 /// A small, typed set of visual values shared by standard widgets.
 ///
 /// The trait intentionally exposes semantic values rather than a generic
@@ -53,6 +75,15 @@ pub trait Theme {
     /// Color of the keyboard focus ring painted around the focused control.
     fn focus_ring(&self) -> Color {
         self.accent()
+    }
+
+    /// Indicator the runtime paints around the keyboard-focused control.
+    ///
+    /// The default keeps the animated outline. Themes whose controls paint
+    /// their own focus state can return [`FocusStyle::None`]; DSS `:root`
+    /// `focus-style` overrides this through [`crate::DssTheme`].
+    fn focus_style(&self) -> FocusStyle {
+        FocusStyle::Ring
     }
 
     /// Tint used for a soft drop shadow below elevated surfaces.

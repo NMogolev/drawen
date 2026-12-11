@@ -20,10 +20,10 @@ use drawen_signals::{Binding, Property, PropertyDamage};
 
 use crate::{
     AccessibilityAction, AccessibilityActions, AccessibilityRole, AccessibilityState,
-    DismissPolicy, DssStyle, EventContext, EventPhase, EventStatus, Gem, KeyboardCommand,
-    LayoutResult, OverlayOptions, OverlaySide, PlacedGem, PropertyRegistration, PseudoClass,
-    SemanticTree, SemanticsBuilder, StratagemError, StyleTarget, UiEnvironment, Widget,
-    WindowCommand, event, overlay, stratagem::MAX_EXPANSION_DEPTH,
+    DismissPolicy, DssStyle, EventContext, EventPhase, EventStatus, FocusStyle, Gem,
+    KeyboardCommand, LayoutResult, OverlayOptions, OverlaySide, PlacedGem, PropertyRegistration,
+    PseudoClass, SemanticTree, SemanticsBuilder, StratagemError, StyleTarget, UiEnvironment,
+    Widget, WindowCommand, event, overlay, stratagem::MAX_EXPANSION_DEPTH,
 };
 use event::{EventEffects, FocusRequest};
 
@@ -587,6 +587,9 @@ struct Node {
     paint_order: i32,
     accepts_focus: bool,
     tab_index: Option<i32>,
+    /// Application-set focus indicator, winning over DSS and the widget's own
+    /// opinion. `None` keeps the cascade in charge.
+    focus_style: Option<FocusStyle>,
     style_target: StyleTarget,
     style: Arc<DssStyle>,
     transition: NodeTransition,
@@ -1995,6 +1998,64 @@ impl UiRuntime {
         Ok(true)
     }
 
+    /// Overrides the focus indicator for one node.
+    ///
+    /// The override wins over the DSS `focus-style` declaration, the widget's
+    /// own [`Widget::focus_style`] opinion, and the theme default. An equal
+    /// write is a silent no-op returning `false`; a change invalidates paint.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`UiRuntimeError::InvalidWidgetId`] when `node` is stale.
+    pub fn set_focus_style(
+        &mut self,
+        node: WidgetId,
+        style: FocusStyle,
+    ) -> Result<bool, UiRuntimeError> {
+        let retained = self.node_mut(node).ok_or(UiRuntimeError::InvalidWidgetId)?;
+        if retained.focus_style == Some(style) {
+            return Ok(false);
+        }
+        retained.focus_style = Some(style);
+        self.invalidate_paint();
+        Ok(true)
+    }
+
+    /// Removes a [`Self::set_focus_style`] override, returning the node to the
+    /// DSS, widget, and theme cascade.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`UiRuntimeError::InvalidWidgetId`] when `node` is stale.
+    pub fn clear_focus_style(&mut self, node: WidgetId) -> Result<bool, UiRuntimeError> {
+        let retained = self.node_mut(node).ok_or(UiRuntimeError::InvalidWidgetId)?;
+        if retained.focus_style.take().is_none() {
+            return Ok(false);
+        }
+        self.invalidate_paint();
+        Ok(true)
+    }
+
+    /// Returns the focus indicator resolved for a node.
+    ///
+    /// The cascade is: runtime override, DSS `focus-style`, the widget's
+    /// [`Widget::focus_style`] opinion, then [`crate::Theme::focus_style`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`UiRuntimeError::InvalidWidgetId`] when `node` is stale.
+    pub fn focus_style(&self, node: WidgetId) -> Result<FocusStyle, UiRuntimeError> {
+        let retained = self.node(node).ok_or(UiRuntimeError::InvalidWidgetId)?;
+        Ok(self.resolved_focus_style(retained))
+    }
+
+    fn resolved_focus_style(&self, node: &Node) -> FocusStyle {
+        node.focus_style
+            .or(node.style.focus_style)
+            .or_else(|| node.widget.as_ref().and_then(Widget::focus_style))
+            .unwrap_or_else(|| self.environment.theme().focus_style())
+    }
+
     /// Drops an override record once every field is empty again, so nodes
     /// nobody restyles carry no allocation.
     fn prune_style_overrides(retained: &mut Node) {
@@ -3148,11 +3209,13 @@ impl UiRuntime {
         })
     }
 
-    /// Paints the standard keyboard focus ring around the focused control.
+    /// Paints the keyboard focus indicator around the focused control.
     ///
-    /// The ring belongs to the runtime rather than each widget so custom
-    /// controls gain an accessible, theme-aware focus indicator for free. It is
+    /// The indicator belongs to the runtime rather than each widget so custom
+    /// controls gain an accessible, theme-aware focus marker for free. It is
     /// recorded after the tree and is therefore never covered by descendants.
+    /// The resolved [`FocusStyle`] picks the shape: an outer ring, a leading
+    /// bar, a bottom underline, or nothing for widgets that paint their own.
     fn paint_focus_ring(&self, context: &mut PaintContext<'_>) {
         let Some(id) = self.focused else {
             return;
@@ -3169,43 +3232,76 @@ impl UiRuntime {
         if !widget.accepts_focus() {
             return;
         }
+        let style = self.resolved_focus_style(node);
+        if style == FocusStyle::None {
+            return;
+        }
         let progress = node.transition.eased().focus();
         if progress <= TRANSITION_EPSILON {
             return;
         }
         let bounds = node.bounds;
-        // The ring is painted above the whole tree, so it must re-apply the
-        // ancestor clips the tree paint used; otherwise a control scrolled
-        // under a sticky header draws its ring over that header.
+        // The indicator is painted above the whole tree, so it must re-apply
+        // the ancestor clips the tree paint used; otherwise a control scrolled
+        // under a sticky header draws its marker over that header.
         let clip = self.visible_clip(id);
         if let Some(region) = clip
             && bounds.intersection(region).is_empty()
         {
             return;
         }
-        let gap = FOCUS_RING_GAP + (1.0 - progress) * 3.0;
-        let ring = Rect::new(
-            Point::new(bounds.origin.x - gap, bounds.origin.y - gap),
-            Size::new(
-                bounds.size.width() + gap * 2.0,
-                bounds.size.height() + gap * 2.0,
-            )
-            .expect("focus ring inflation stays finite"),
-        );
-        let radius = node
-            .style
-            .corner_radius
-            .unwrap_or_else(|| self.environment.theme().corner_radius());
-        let color = self.environment.theme().focus_ring();
-        let width = FOCUS_RING_WIDTH * (0.5 + progress * 0.5);
+        let theme = self.environment.theme();
+        let color = theme.focus_ring();
         let alpha = color.alpha * progress;
-        let paint_ring = |context: &mut PaintContext<'_>| {
-            context.stroke_rounded_rect(ring, radius + gap, width, color.with_alpha(alpha));
+        let paint_indicator = |context: &mut PaintContext<'_>| match style {
+            FocusStyle::Ring => {
+                let gap = FOCUS_RING_GAP + (1.0 - progress) * 3.0;
+                let ring = Rect::new(
+                    Point::new(bounds.origin.x - gap, bounds.origin.y - gap),
+                    Size::new(
+                        bounds.size.width() + gap * 2.0,
+                        bounds.size.height() + gap * 2.0,
+                    )
+                    .expect("focus ring inflation stays finite"),
+                );
+                let radius = node
+                    .style
+                    .corner_radius
+                    .unwrap_or_else(|| theme.corner_radius());
+                let width = FOCUS_RING_WIDTH * (0.5 + progress * 0.5);
+                context.stroke_rounded_rect(ring, radius + gap, width, color.with_alpha(alpha));
+            }
+            FocusStyle::Bar => {
+                let height = bounds.size.height();
+                let inset = (height * 0.2).clamp(2.0, 6.0);
+                let thickness = 3.0 * (0.5 + progress * 0.5);
+                let bar = Rect::new(
+                    Point::new(bounds.origin.x + 2.0, bounds.origin.y + inset),
+                    Size::new(thickness, (height - inset * 2.0).max(1.0))
+                        .expect("focus bar stays finite"),
+                );
+                context.fill_rounded_rect(bar, thickness / 2.0, color.with_alpha(alpha));
+            }
+            FocusStyle::Underline => {
+                let span = (bounds.size.width() - 8.0).max(0.0) * progress;
+                if span <= TRANSITION_EPSILON {
+                    return;
+                }
+                let underline = Rect::new(
+                    Point::new(
+                        bounds.origin.x + (bounds.size.width() - span) / 2.0,
+                        bounds.origin.y + bounds.size.height() - 3.0,
+                    ),
+                    Size::new(span, 2.0).expect("focus underline stays finite"),
+                );
+                context.fill_rounded_rect(underline, 1.0, color.with_alpha(alpha));
+            }
+            FocusStyle::None => {}
         };
         if let Some(region) = clip {
-            context.with_clip(region, paint_ring);
+            context.with_clip(region, paint_indicator);
         } else {
-            paint_ring(context);
+            paint_indicator(context);
         }
     }
 
@@ -3927,6 +4023,7 @@ impl UiRuntime {
             paint_order: 0,
             accepts_focus: false,
             tab_index: None,
+            focus_style: None,
             style_target: StyleTarget::empty(),
             style: Arc::default(),
             transition: NodeTransition::default(),
@@ -4130,9 +4227,10 @@ mod tests {
     use drawen_render::{DisplayCommand, DisplayList, FrameDamage, PaintContext};
 
     use crate::{
-        ChildLayout, DismissPolicy, EventContext, EventPhase, EventStatus, LayoutContext,
-        LayoutResult, LightTheme, Property, PropertyRegistration, PseudoClass, Row, Signal,
-        StyleTarget, Styled, Theme, UiEnvironment, UiRuntime, UiRuntimeError, Widget, event,
+        ChildLayout, DismissPolicy, EventContext, EventPhase, EventStatus, FocusStyle,
+        LayoutContext, LayoutResult, LightTheme, Property, PropertyRegistration, PseudoClass, Row,
+        Signal, StyleTarget, Styled, Theme, UiEnvironment, UiRuntime, UiRuntimeError, Widget,
+        event,
     };
 
     type EventRecord = (&'static str, EventPhase, Point);
@@ -5067,6 +5165,184 @@ mod tests {
         assert!((*radius - 10.0).abs() < f32::EPSILON);
         assert!((*width - 2.0).abs() < f32::EPSILON);
         assert_eq!(*color, LightTheme.focus_ring());
+    }
+
+    fn focused_recorder() -> UiRuntime {
+        let mut runtime = UiRuntime::new(Recorder {
+            size: size(10.0, 10.0),
+            name: "root",
+            events: Rc::new(RefCell::new(Vec::new())),
+            capture_on_down: false,
+            focus_on_down: true,
+        });
+        runtime
+            .layout(Constraints::UNBOUNDED)
+            .expect("layout succeeds");
+        let _ = runtime.dispatch_event(&pointer(Point::new(5.0, 5.0), true));
+        runtime.settle_animations();
+        runtime
+    }
+
+    fn painted_commands(runtime: &mut UiRuntime) -> DisplayList {
+        let mut list = DisplayList::new();
+        runtime
+            .paint(&mut PaintContext::new(&mut list))
+            .expect("paint succeeds");
+        list
+    }
+
+    #[test]
+    fn focus_style_bar_paints_a_leading_bar_inside_the_bounds() {
+        let mut runtime = focused_recorder();
+        runtime
+            .set_focus_style(runtime.root(), FocusStyle::Bar)
+            .expect("root is live");
+        let list = painted_commands(&mut runtime);
+        let [
+            DisplayCommand::FillRoundedRect {
+                rect,
+                radius,
+                color,
+            },
+        ] = list.commands()
+        else {
+            panic!("expected exactly one focus bar fill");
+        };
+        assert_eq!(*rect, Rect::new(Point::new(2.0, 2.0), size(3.0, 6.0)));
+        assert!((*radius - 1.5).abs() < f32::EPSILON);
+        assert_eq!(*color, LightTheme.focus_ring());
+    }
+
+    #[test]
+    fn focus_style_underline_paints_along_the_bottom_edge() {
+        let mut runtime = focused_recorder();
+        runtime
+            .set_focus_style(runtime.root(), FocusStyle::Underline)
+            .expect("root is live");
+        let list = painted_commands(&mut runtime);
+        let [
+            DisplayCommand::FillRoundedRect {
+                rect,
+                radius,
+                color,
+            },
+        ] = list.commands()
+        else {
+            panic!("expected exactly one focus underline fill");
+        };
+        assert_eq!(*rect, Rect::new(Point::new(4.0, 7.0), size(2.0, 2.0)));
+        assert!((*radius - 1.0).abs() < f32::EPSILON);
+        assert_eq!(*color, LightTheme.focus_ring());
+    }
+
+    #[test]
+    fn focus_style_none_paints_no_indicator() {
+        let mut runtime = focused_recorder();
+        runtime
+            .set_focus_style(runtime.root(), FocusStyle::None)
+            .expect("root is live");
+        assert_eq!(painted_commands(&mut runtime).commands(), []);
+    }
+
+    struct OwnFocus;
+
+    impl Widget for OwnFocus {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+
+        fn layout(&mut self, _: &mut LayoutContext<'_>, constraints: Constraints) -> LayoutResult {
+            LayoutResult::new(constraints.constrain(size(10.0, 10.0)))
+        }
+
+        fn style_target(&self) -> StyleTarget {
+            StyleTarget::new("own-focus")
+        }
+
+        fn accepts_focus(&self) -> bool {
+            true
+        }
+
+        fn focus_style(&self) -> Option<FocusStyle> {
+            Some(FocusStyle::None)
+        }
+    }
+
+    #[test]
+    fn widget_focus_opinion_suppresses_the_ring_and_dss_overrides_it() {
+        let mut runtime = UiRuntime::new(OwnFocus);
+        runtime
+            .layout(Constraints::UNBOUNDED)
+            .expect("layout succeeds");
+        runtime.focus_widget(runtime.root()).expect("root focuses");
+        runtime.settle_animations();
+        assert_eq!(
+            runtime.focus_style(runtime.root()).expect("root is live"),
+            FocusStyle::None
+        );
+        assert_eq!(painted_commands(&mut runtime).commands(), []);
+
+        // An explicit DSS declaration wins over the widget's opinion.
+        let environment = UiEnvironment::from_dss(LightTheme, "own-focus { focus-style: ring; }")
+            .expect("valid DSS");
+        let mut styled = UiRuntime::with_environment(OwnFocus, environment);
+        styled
+            .layout(Constraints::UNBOUNDED)
+            .expect("layout succeeds");
+        styled.focus_widget(styled.root()).expect("root focuses");
+        styled.settle_animations();
+        assert_eq!(
+            styled.focus_style(styled.root()).expect("root is live"),
+            FocusStyle::Ring
+        );
+        let list = painted_commands(&mut styled);
+        assert!(matches!(
+            list.commands(),
+            [DisplayCommand::StrokeRoundedRect { .. }]
+        ));
+
+        // The runtime override wins over DSS, and clearing restores it.
+        styled
+            .set_focus_style(styled.root(), FocusStyle::None)
+            .expect("root is live");
+        assert_eq!(painted_commands(&mut styled).commands(), []);
+        styled
+            .clear_focus_style(styled.root())
+            .expect("root is live");
+        assert!(matches!(
+            painted_commands(&mut styled).commands(),
+            [DisplayCommand::StrokeRoundedRect { .. }]
+        ));
+    }
+
+    #[test]
+    fn root_focus_style_token_feeds_the_theme_default() {
+        let environment = UiEnvironment::from_dss(LightTheme, ":root { focus-style: underline; }")
+            .expect("valid DSS");
+        assert_eq!(environment.theme().focus_style(), FocusStyle::Underline);
+        let mut runtime = UiRuntime::with_environment(
+            Recorder {
+                size: size(10.0, 10.0),
+                name: "root",
+                events: Rc::new(RefCell::new(Vec::new())),
+                capture_on_down: false,
+                focus_on_down: true,
+            },
+            environment,
+        );
+        runtime
+            .layout(Constraints::UNBOUNDED)
+            .expect("layout succeeds");
+        let _ = runtime.dispatch_event(&pointer(Point::new(5.0, 5.0), true));
+        runtime.settle_animations();
+        assert!(matches!(
+            painted_commands(&mut runtime).commands(),
+            [DisplayCommand::FillRoundedRect { .. }]
+        ));
     }
 
     #[test]

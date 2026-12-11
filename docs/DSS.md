@@ -245,6 +245,7 @@ Standard widget type names include `box`, `text`, `button`, `checkbox`,
 | `font-weight` | `normal`, `bold`, or an integer from 100 through 900. | Text shaped during layout; inherits to descendants. |
 | `font-style` | `normal`, `italic`, or `oblique`. | Text shaped during layout; inherits to descendants. |
 | `border-radius` | A non-negative length. | Rounded surfaces. |
+| `focus-style` | `ring`, `bar`, `underline`, or `none`. | The keyboard focus indicator for the node; on `:root` it also sets the theme-wide default. |
 | `width`, `height` | A non-negative length. | The node's own size, clamped to what the parent offers. |
 | `min-width`, `min-height`, `max-width`, `max-height` | A non-negative length. | Bounds on the node's size; minimums win over maximums. |
 | `surface-color`, `raised-color` | A supported color. | `:root` theme tokens for panel and floating surfaces. |
@@ -313,6 +314,37 @@ overriding `gap`, `font-size`, `border-radius`, or `animation-duration` in
 `Theme::overlay(alpha)` returns a translucent foreground tint for interaction
 states: mixing it into a surface brightens dark palettes and darkens light ones,
 so one formula serves both appearances.
+
+### Focus indicators
+
+The runtime paints one focus indicator above the whole tree for the focused
+control, so custom widgets gain an accessible marker without painting it
+themselves. `focus-style` chooses its shape:
+
+- `ring` — the animated rounded outline just outside the control bounds
+  (the default).
+- `bar` — an accent bar on the leading edge inside the bounds, the settings
+  and service-list pattern.
+- `underline` — an accent underline along the bottom edge, growing from the
+  center.
+- `none` — no runtime indicator, for widgets that paint their own focus state
+  such as a row cursor or a tinted input border.
+
+The indicator color is `focus-ring-color` (or the accent fallback), and its
+fade-in follows `animation-duration`. The resolved choice cascades: a
+`UiRuntime::set_focus_style` override wins over the node's `focus-style`
+declaration, which wins over the widget's own opinion
+(`Widget::focus_style`), which wins over the theme default
+(`Theme::focus_style`, fed by `:root { focus-style: ...; }`). Row-based widgets
+(lists, tables, tree tables, code and log views) declare `none` and paint the
+focused row themselves as a soft tint plus a leading accent bar; text inputs
+declare `none` because their border already tints toward the accent on focus.
+
+```dss
+:root { focus-style: bar; }          /* whole app prefers the leading bar */
+button { focus-style: ring; }        /* buttons keep the outline */
+virtual-table { focus-style: none; } /* rows paint their own cursor */
+```
 
 Unknown properties, undefined custom properties, and unsupported syntax produce
 `DssError`; Drawen never silently drops a style declaration. Selectors must be a

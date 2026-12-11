@@ -4,6 +4,7 @@ use drawen_core::{Color, Insets};
 use drawen_render::{FontFamily, FontSize, FontStyle, FontWeight};
 
 use crate::Border;
+use crate::FocusStyle;
 
 use super::DssError;
 use super::style::{DssStyle, DssTokens};
@@ -31,6 +32,7 @@ pub(super) fn set_property(
         "font-weight" => style.font_weight = Some(parse_font_weight(value, position)?),
         "font-style" => style.font_style = Some(parse_font_style(value, position)?),
         "border-radius" => style.corner_radius = Some(parse_length(value, position)?),
+        "focus-style" => style.focus_style = Some(parse_focus_style(value, position)?),
         "width" => style.width = Some(parse_length(value, position)?),
         "height" => style.height = Some(parse_length(value, position)?),
         "min-width" => style.min_width = Some(parse_length(value, position)?),
@@ -757,6 +759,19 @@ fn parse_font_style(value: &str, position: usize) -> Result<FontStyle, DssError>
         _ => Err(DssError::new(
             position,
             format!("invalid font-style `{value}`"),
+        )),
+    }
+}
+
+fn parse_focus_style(value: &str, position: usize) -> Result<FocusStyle, DssError> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "ring" => Ok(FocusStyle::Ring),
+        "bar" => Ok(FocusStyle::Bar),
+        "underline" => Ok(FocusStyle::Underline),
+        "none" => Ok(FocusStyle::None),
+        _ => Err(DssError::new(
+            position,
+            format!("invalid focus-style `{value}`"),
         )),
     }
 }

@@ -4,7 +4,7 @@ use drawen_core::{Color, Insets};
 use drawen_render::{DEFAULT_DPI, FontFamily, FontStyle, FontWeight};
 
 use crate::{
-    Theme,
+    FocusStyle, Theme,
     dss::StyleSheet,
     dss::StyleTarget,
     dss::style::{DssStyle, DssTokens},
@@ -85,6 +85,12 @@ impl<T: Theme> Theme for DssTheme<T> {
             .and_then(|tokens| tokens.focus_ring)
             .or(self.root.accent)
             .unwrap_or_else(|| self.fallback.focus_ring())
+    }
+
+    fn focus_style(&self) -> FocusStyle {
+        self.root
+            .focus_style
+            .unwrap_or_else(|| self.fallback.focus_style())
     }
 
     fn shadow(&self) -> Color {

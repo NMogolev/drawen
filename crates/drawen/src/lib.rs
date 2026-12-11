@@ -83,7 +83,7 @@ pub use drawen_ui::{
     Accessibility, AccessibilityAction, AccessibilityActions, AccessibilityRole,
     AccessibilityState, AccessibilityTextSelection, AlignItems, Binding, Border, ChildLayout,
     ChildPosition, Column, DEFAULT_DPI, DarkTheme, DismissPolicy, DssError, DssStyle, DssTheme,
-    DssTokens, EventContext, EventPhase, EventStatus, FlexParams, Font, FontDatabase,
+    DssTokens, EventContext, EventPhase, EventStatus, FlexParams, FocusStyle, Font, FontDatabase,
     FontDescriptor, FontFamily, FontMetrics, FontSize, FontStyle, FontWeight, FrameDiagnostics,
     Gem, GemContext, JustifyContent, KeyChord, KeyboardCommand, LayoutContext, LayoutResult,
     LightTheme, MAX_EXPANSION_DEPTH, OverlayAlign, OverlayOptions, OverlayPlacement, OverlaySide,

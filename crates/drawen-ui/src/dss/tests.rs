@@ -3,7 +3,7 @@ use std::time::Duration;
 use drawen_core::{Color, Insets};
 use drawen_render::{FontFamily, FontSize, FontStyle, FontWeight};
 
-use crate::{Border, LightTheme, PseudoClass, StyleSheet, StyleTarget, Theme};
+use crate::{Border, FocusStyle, LightTheme, PseudoClass, StyleSheet, StyleTarget, Theme};
 
 use super::DssStyle;
 
@@ -174,6 +174,46 @@ fn token_scales_derive_from_root_base_values() {
     assert_eq!(theme.motion_fast(), Duration::from_millis(100));
     assert_eq!(theme.motion_normal(), Duration::from_millis(200));
     assert_eq!(theme.motion_slow(), Duration::from_millis(400));
+}
+
+#[test]
+fn focus_style_cascades_per_node_and_feeds_the_root_default() {
+    let stylesheet = StyleSheet::parse(
+        r"
+            :root { focus-style: bar; }
+            button { focus-style: underline; }
+            button:disabled { focus-style: none; }
+        ",
+    )
+    .expect("valid DSS");
+    assert_eq!(stylesheet.theme(LightTheme).focus_style(), FocusStyle::Bar);
+    assert_eq!(
+        resolve(
+            "button { focus-style: underline; } button:disabled { focus-style: none; }",
+            &StyleTarget::new("button")
+        )
+        .focus_style,
+        Some(FocusStyle::Underline)
+    );
+    assert_eq!(
+        resolve(
+            "button { focus-style: underline; } button:disabled { focus-style: none; }",
+            &StyleTarget::new("button").with_state(PseudoClass::Disabled)
+        )
+        .focus_style,
+        Some(FocusStyle::None)
+    );
+    // Without a declaration the node keeps no opinion of its own.
+    assert_eq!(
+        resolve("button { color: #111; }", &StyleTarget::new("button")).focus_style,
+        None
+    );
+}
+
+#[test]
+fn invalid_focus_style_is_an_error() {
+    let error = StyleSheet::parse("button { focus-style: glow; }").expect_err("invalid keyword");
+    assert!(error.to_string().contains("focus-style"));
 }
 
 #[test]

@@ -5,7 +5,8 @@ use drawen_render::PaintContext;
 
 use crate::{
     Accessibility, AccessibilityAction, AccessibilityRole, DssStyle, EventContext, EventStatus,
-    FlexParams, LayoutContext, LayoutResult, Property, PropertyDamage, StyleTarget, UiEnvironment,
+    FlexParams, FocusStyle, LayoutContext, LayoutResult, Property, PropertyDamage, StyleTarget,
+    UiEnvironment,
 };
 
 /// Declares a widget's bindable properties for automatic watching.
@@ -227,6 +228,17 @@ pub trait Widget {
         false
     }
 
+    /// Returns the focus indicator this widget wants instead of the theme's.
+    ///
+    /// `None` leaves the choice to the DSS cascade and the theme. Widgets that
+    /// paint their own focus state — a row cursor, a tinted input border —
+    /// return `Some(FocusStyle::None)` so the runtime does not add a second
+    /// indicator on top. An explicit DSS `focus-style` or
+    /// [`crate::UiRuntime::set_focus_style`] still overrides this opinion.
+    fn focus_style(&self) -> Option<FocusStyle> {
+        None
+    }
+
     /// Describes this widget to assistive technologies.
     ///
     /// The runtime adds focus state and absolute bounds. Widgets should report
@@ -376,6 +388,10 @@ where
 
     fn accepts_focus(&self) -> bool {
         (**self).accepts_focus()
+    }
+
+    fn focus_style(&self) -> Option<FocusStyle> {
+        (**self).focus_style()
     }
 
     fn accessibility(&self) -> Accessibility {

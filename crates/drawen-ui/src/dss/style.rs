@@ -3,7 +3,7 @@ use std::time::Duration;
 use drawen_core::{Color, Insets};
 use drawen_render::{DEFAULT_DPI, FontFamily, FontSize, FontStyle, FontWeight};
 
-use crate::Border;
+use crate::{Border, FocusStyle};
 
 /// Global theme tokens resolved from `:root` declarations.
 ///
@@ -133,6 +133,9 @@ pub struct DssStyle {
     pub font_style: Option<FontStyle>,
     /// Surface corner radius from `border-radius`.
     pub corner_radius: Option<f32>,
+    /// Keyboard focus indicator from `focus-style`. On `:root` it also feeds
+    /// [`crate::DssTheme::focus_style`] as the global default.
+    pub focus_style: Option<FocusStyle>,
     /// Preferred width from `width`.
     pub width: Option<f32>,
     /// Preferred height from `height`.
@@ -183,6 +186,9 @@ impl DssStyle {
         }
         if style.corner_radius.is_some() {
             self.corner_radius = style.corner_radius;
+        }
+        if style.focus_style.is_some() {
+            self.focus_style = style.focus_style;
         }
         if style.width.is_some() {
             self.width = style.width;
@@ -253,6 +259,7 @@ impl DssStyle {
             && self.font_weight.is_none()
             && self.font_style.is_none()
             && self.corner_radius.is_none()
+            && self.focus_style.is_none()
             && self.width.is_none()
             && self.height.is_none()
             && self.min_width.is_none()
