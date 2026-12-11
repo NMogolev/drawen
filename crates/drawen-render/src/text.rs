@@ -2591,6 +2591,12 @@ fn shape_line(
     language: Option<&Language>,
     rich: Option<&RichSpans>,
 ) -> Vec<ShapedGlyph> {
+    // An empty line (a blank line inside a multi-line paragraph) has no bidi
+    // levels at all; `visual_runs` would index into the empty level vec. The
+    // line still occupies its line box, it simply carries no glyphs.
+    if span.is_empty() {
+        return Vec::new();
+    }
     let (_, runs) = bidi.visual_runs(span.clone());
     let mut result = Vec::new();
     let mut x = 0.0;
@@ -2799,6 +2805,27 @@ mod tests {
 
         assert!(layout.lines().len() > 1);
         assert!(layout.size().height() > 16.0);
+    }
+
+    #[test]
+    fn blank_lines_keep_their_line_box_without_glyphs() {
+        let shaper = FontdueTextShaper::ubuntu_light();
+        let style = TextStyle::new(16.0, Color::BLACK);
+        let single = shaper.layout("a", &style, None).size().height();
+        for width in [None, Some(40.0)] {
+            let layout = shaper.layout("a\n\nb", &style, width);
+            assert_eq!(layout.lines().len(), 3, "blank line keeps a box: {width:?}");
+            assert!(
+                (layout.size().height() - single * 3.0).abs() < 0.01,
+                "three line boxes tall: {width:?}"
+            );
+            let glyphs = layout
+                .glyph_runs()
+                .iter()
+                .flat_map(GlyphRun::glyphs)
+                .count();
+            assert_eq!(glyphs, 2, "the blank line carries no glyphs: {width:?}");
+        }
     }
 
     #[test]
