@@ -766,6 +766,7 @@ fn parse_font_style(value: &str, position: usize) -> Result<FontStyle, DssError>
 fn parse_focus_style(value: &str, position: usize) -> Result<FocusStyle, DssError> {
     match value.trim().to_ascii_lowercase().as_str() {
         "ring" => Ok(FocusStyle::Ring),
+        "border" => Ok(FocusStyle::Border),
         "bar" => Ok(FocusStyle::Bar),
         "underline" => Ok(FocusStyle::Underline),
         "none" => Ok(FocusStyle::None),

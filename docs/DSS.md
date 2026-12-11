@@ -245,7 +245,7 @@ Standard widget type names include `box`, `text`, `button`, `checkbox`,
 | `font-weight` | `normal`, `bold`, or an integer from 100 through 900. | Text shaped during layout; inherits to descendants. |
 | `font-style` | `normal`, `italic`, or `oblique`. | Text shaped during layout; inherits to descendants. |
 | `border-radius` | A non-negative length. | Rounded surfaces. |
-| `focus-style` | `ring`, `bar`, `underline`, or `none`. | The keyboard focus indicator for the node; on `:root` it also sets the theme-wide default. |
+| `focus-style` | `ring`, `border`, `bar`, `underline`, or `none`. | The keyboard focus indicator for the node; on `:root` it also sets the theme-wide default. |
 | `width`, `height` | A non-negative length. | The node's own size, clamped to what the parent offers. |
 | `min-width`, `min-height`, `max-width`, `max-height` | A non-negative length. | Bounds on the node's size; minimums win over maximums. |
 | `surface-color`, `raised-color` | A supported color. | `:root` theme tokens for panel and floating surfaces. |
@@ -323,6 +323,9 @@ themselves. `focus-style` chooses its shape:
 
 - `ring` — the animated rounded outline just outside the control bounds
   (the default).
+- `border` — a rounded accent border hugging the control bounds from the
+  inside, following the node's corner radius: the focused-panel pattern for
+  file trees and code views. Row widgets keep their own cursor tint below it.
 - `bar` — an accent bar on the leading edge inside the bounds, the settings
   and service-list pattern.
 - `underline` — an accent underline along the bottom edge, growing from the
@@ -343,6 +346,7 @@ declare `none` because their border already tints toward the accent on focus.
 ```dss
 :root { focus-style: bar; }          /* whole app prefers the leading bar */
 button { focus-style: ring; }        /* buttons keep the outline */
+code-view { focus-style: border; }   /* focused panel hugs an accent border */
 virtual-table { focus-style: none; } /* rows paint their own cursor */
 ```
 

@@ -4,8 +4,10 @@
 //! `focus-style` picks its shape. This app prefers the leading bar app-wide
 //! (`:root { focus-style: bar; }`), keeps the classic ring on buttons through
 //! DSS, overrides one button to an underline at runtime, and lets the text
-//! field and the service list paint their own focus state: a tinted border
-//! and a tinted cursor row with a leading accent bar, no outline.
+//! field paint its own focus state (a tinted border). The service list opts
+//! into the panel border through DSS — a rounded accent outline hugging its
+//! bounds, like a focused code view — while still painting its cursor row
+//! with a tint and a leading accent bar.
 //!
 //! Tab and Shift+Tab move the focus; arrow keys move the list cursor.
 //!
@@ -26,6 +28,7 @@ fn main() -> Result<(), drawen_platform_winit::RunError> {
 const FOCUS_DSS: &str = r"
     :root { focus-style: bar; }
     button { focus-style: ring; }
+    virtual-list { focus-style: border; }
 ";
 
 /// The service list behind the demo: plain rows, no widget state.
@@ -86,8 +89,8 @@ impl Widget for FocusView {
         );
         for (line, y) in [
             "Tab moves focus. Buttons keep the ring; the second button is",
-            "overridden to an underline. The field tints its border and the list",
-            "marks its cursor row with a tint and a leading bar — no outlines.",
+            "overridden to an underline. The field tints its border; the list",
+            "hugs an accent border and marks its cursor row with a tint and bar.",
         ]
         .iter()
         .zip([48.0, 64.0, 80.0])

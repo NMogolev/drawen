@@ -10,7 +10,7 @@ use std::{
 };
 
 use drawen_core::{
-    Clipboard, Constraints, Diagnostic, DiagnosticReporter, FocusChanged, InputEvent, Key,
+    Clipboard, Color, Constraints, Diagnostic, DiagnosticReporter, FocusChanged, InputEvent, Key,
     Modifiers, NamedKey, Point, PointerButton, PointerId, Rect, Size, WidgetId,
 };
 use drawen_render::{
@@ -3214,8 +3214,9 @@ impl UiRuntime {
     /// The indicator belongs to the runtime rather than each widget so custom
     /// controls gain an accessible, theme-aware focus marker for free. It is
     /// recorded after the tree and is therefore never covered by descendants.
-    /// The resolved [`FocusStyle`] picks the shape: an outer ring, a leading
-    /// bar, a bottom underline, or nothing for widgets that paint their own.
+    /// The resolved [`FocusStyle`] picks the shape: an outer ring, a border
+    /// hugging the bounds, a leading bar, a bottom underline, or nothing for
+    /// widgets that paint their own.
     fn paint_focus_ring(&self, context: &mut PaintContext<'_>) {
         let Some(id) = self.focused else {
             return;
@@ -3251,9 +3252,32 @@ impl UiRuntime {
             return;
         }
         let theme = self.environment.theme();
+        let radius = node
+            .style
+            .corner_radius
+            .unwrap_or_else(|| theme.corner_radius());
         let color = theme.focus_ring();
+        let paint_indicator = |context: &mut PaintContext<'_>| {
+            Self::paint_focus_shape(context, style, bounds, radius, progress, color);
+        };
+        if let Some(region) = clip {
+            context.with_clip(region, paint_indicator);
+        } else {
+            paint_indicator(context);
+        }
+    }
+
+    /// Draws one focus indicator shape; the caller applies the ancestor clip.
+    fn paint_focus_shape(
+        context: &mut PaintContext<'_>,
+        style: FocusStyle,
+        bounds: Rect,
+        radius: f32,
+        progress: f32,
+        color: Color,
+    ) {
         let alpha = color.alpha * progress;
-        let paint_indicator = |context: &mut PaintContext<'_>| match style {
+        match style {
             FocusStyle::Ring => {
                 let gap = FOCUS_RING_GAP + (1.0 - progress) * 3.0;
                 let ring = Rect::new(
@@ -3264,12 +3288,29 @@ impl UiRuntime {
                     )
                     .expect("focus ring inflation stays finite"),
                 );
-                let radius = node
-                    .style
-                    .corner_radius
-                    .unwrap_or_else(|| theme.corner_radius());
                 let width = FOCUS_RING_WIDTH * (0.5 + progress * 0.5);
                 context.stroke_rounded_rect(ring, radius + gap, width, color.with_alpha(alpha));
+            }
+            FocusStyle::Border => {
+                // The stroke is inset by half its width so it hugs the bounds
+                // from the inside, and its outer corner follows the widget's
+                // own radius.
+                let width = 1.5 * (0.5 + progress * 0.5);
+                let inset = width / 2.0;
+                let border = Rect::new(
+                    Point::new(bounds.origin.x + inset, bounds.origin.y + inset),
+                    Size::new(
+                        (bounds.size.width() - width).max(0.0),
+                        (bounds.size.height() - width).max(0.0),
+                    )
+                    .expect("focus border stays finite"),
+                );
+                context.stroke_rounded_rect(
+                    border,
+                    (radius - inset).max(0.0),
+                    width,
+                    color.with_alpha(alpha),
+                );
             }
             FocusStyle::Bar => {
                 let height = bounds.size.height();
@@ -3297,11 +3338,6 @@ impl UiRuntime {
                 context.fill_rounded_rect(underline, 1.0, color.with_alpha(alpha));
             }
             FocusStyle::None => {}
-        };
-        if let Some(region) = clip {
-            context.with_clip(region, paint_indicator);
-        } else {
-            paint_indicator(context);
         }
     }
 
@@ -5189,6 +5225,30 @@ mod tests {
             .paint(&mut PaintContext::new(&mut list))
             .expect("paint succeeds");
         list
+    }
+
+    #[test]
+    fn focus_style_border_hugs_the_bounds_with_the_widget_radius() {
+        let mut runtime = focused_recorder();
+        runtime
+            .set_focus_style(runtime.root(), FocusStyle::Border)
+            .expect("root is live");
+        let list = painted_commands(&mut runtime);
+        let [
+            DisplayCommand::StrokeRoundedRect {
+                rect,
+                radius,
+                width,
+                color,
+            },
+        ] = list.commands()
+        else {
+            panic!("expected exactly one focus border stroke");
+        };
+        assert_eq!(*rect, Rect::new(Point::new(0.75, 0.75), size(8.5, 8.5)));
+        assert!((*radius - (LightTheme.corner_radius() - 0.75)).abs() < f32::EPSILON);
+        assert!((*width - 1.5).abs() < f32::EPSILON);
+        assert_eq!(*color, LightTheme.focus_ring());
     }
 
     #[test]

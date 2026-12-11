@@ -211,6 +211,18 @@ fn focus_style_cascades_per_node_and_feeds_the_root_default() {
 }
 
 #[test]
+fn focus_style_border_is_a_valid_keyword() {
+    assert_eq!(
+        resolve(
+            "code-view { focus-style: border; }",
+            &StyleTarget::new("code-view")
+        )
+        .focus_style,
+        Some(FocusStyle::Border)
+    );
+}
+
+#[test]
 fn invalid_focus_style_is_an_error() {
     let error = StyleSheet::parse("button { focus-style: glow; }").expect_err("invalid keyword");
     assert!(error.to_string().contains("focus-style"));

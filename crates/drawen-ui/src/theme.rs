@@ -16,6 +16,10 @@ pub enum FocusStyle {
     /// Animated rounded outline just outside the control bounds.
     #[default]
     Ring,
+    /// Rounded accent border hugging the control bounds, the focused-panel
+    /// pattern used by file trees and code views. Row widgets keep painting
+    /// their own cursor tint underneath it.
+    Border,
     /// Accent bar on the leading edge inside the bounds, the list-row pattern
     /// used by settings and service panels.
     Bar,
