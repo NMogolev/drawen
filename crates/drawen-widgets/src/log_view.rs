@@ -703,7 +703,7 @@ impl Widget for LogView {
                     size(bounds.size.width(), ROW_HEIGHT),
                 );
                 if selection == Some(row.index) {
-                    context.fill_rect(row_bounds, accent.with_alpha(0.22));
+                    context.fill_rect(row_bounds, theme.selection());
                 } else if self.keyboard_focus && self.cursor == Some(row.index) {
                     context.stroke_rect(row_bounds, 1.0, accent.with_alpha(0.5));
                 }

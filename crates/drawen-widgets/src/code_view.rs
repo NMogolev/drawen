@@ -672,7 +672,7 @@ impl Widget for CodeView {
                     size(bounds.size.width(), ROW_HEIGHT),
                 );
                 if selection == Some(line.index) {
-                    context.fill_rect(row_bounds, accent.with_alpha(0.22));
+                    context.fill_rect(row_bounds, theme.selection());
                 } else if self.keyboard_focus && self.cursor == Some(line.index) {
                     context.stroke_rect(row_bounds, 1.0, accent.with_alpha(0.5));
                 }

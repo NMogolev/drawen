@@ -198,18 +198,23 @@ pub trait Theme {
 
     /// Background color for a pressed control.
     ///
-    /// The default keeps existing custom themes source-compatible. New themes
-    /// should override it with an interaction-state color.
+    /// The default composites a 12% [`Self::overlay`] over
+    /// [`Self::control_background`], so custom themes get a visible pressed
+    /// state on both light and dark palettes without extra values.
     fn control_pressed_background(&self) -> Color {
-        self.accent()
+        let base = self.control_background();
+        let overlay = self.overlay(0.12);
+        base.mix(overlay, overlay.alpha).with_alpha(base.alpha)
     }
 
     /// Background color for a control whose pointer is hovering over it.
     ///
-    /// The default preserves the appearance of themes written before hover
-    /// styling was introduced.
+    /// The default composites an 8% [`Self::overlay`] over
+    /// [`Self::control_background`], a subtler step than the pressed state.
     fn control_hover_background(&self) -> Color {
-        self.control_background()
+        let base = self.control_background();
+        let overlay = self.overlay(0.08);
+        base.mix(overlay, overlay.alpha).with_alpha(base.alpha)
     }
 
     /// Default inset between a control edge and its content, in logical pixels.
@@ -431,7 +436,9 @@ impl Theme for DarkTheme {
     }
 
     fn shadow(&self) -> Color {
-        Color::rgba8(0, 0, 0, 150)
+        // A blue-tinted shadow reads as depth on the dark palette instead of
+        // the flat black hole a pure black tint produces.
+        Color::rgba8(4, 8, 20, 128)
     }
 
     fn selection(&self) -> Color {
@@ -493,7 +500,9 @@ impl Theme for LightTheme {
     }
 
     fn surface(&self) -> Color {
-        Color::rgba8(255, 255, 255, 255)
+        // Slightly off-white so a pure-white raised card or menu still reads
+        // as elevated above the panel surface.
+        Color::rgba8(251, 252, 254, 255)
     }
 
     fn raised_surface(&self) -> Color {
@@ -815,9 +824,50 @@ mod tests {
         assert_ne!(DarkTheme.background(), LightTheme.background());
         assert_ne!(DarkTheme.surface(), DarkTheme.background());
         assert_ne!(LightTheme.surface(), LightTheme.background());
+        assert_ne!(LightTheme.raised_surface(), LightTheme.surface());
+        assert_ne!(DarkTheme.raised_surface(), DarkTheme.surface());
         assert_eq!(DarkTheme.foreground(), Color::rgba8(231, 235, 243, 255));
         assert_eq!(DarkTheme.accent_foreground(), Color::rgba8(11, 16, 32, 255));
         assert!(LightTheme.shadow().alpha < DarkTheme.shadow().alpha);
+        // The dark shadow is a blue tint, not pure black.
+        assert!(DarkTheme.shadow().blue > DarkTheme.shadow().red);
+    }
+
+    #[test]
+    fn default_control_states_composite_foreground_overlays() {
+        struct MinimalTheme;
+        impl Theme for MinimalTheme {
+            fn background(&self) -> Color {
+                Color::rgba8(20, 24, 32, 255)
+            }
+            fn foreground(&self) -> Color {
+                Color::rgba8(220, 228, 240, 255)
+            }
+            fn accent(&self) -> Color {
+                Color::rgba8(90, 140, 250, 255)
+            }
+            fn spacing(&self) -> f32 {
+                8.0
+            }
+            fn font_size(&self) -> f32 {
+                14.0
+            }
+            fn corner_radius(&self) -> f32 {
+                6.0
+            }
+        }
+
+        let theme = MinimalTheme;
+        let base = theme.control_background();
+        let hover = theme.control_hover_background();
+        let pressed = theme.control_pressed_background();
+        assert_eq!(hover, base.mix(theme.foreground(), 0.08));
+        assert_eq!(pressed, base.mix(theme.foreground(), 0.12));
+        assert_ne!(hover, base);
+        assert_ne!(pressed, hover);
+        // On a dark palette the overlays brighten the control surface.
+        assert!(hover.red > base.red);
+        assert!(pressed.red > hover.red);
     }
 
     #[test]

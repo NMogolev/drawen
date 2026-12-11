@@ -17,6 +17,7 @@ const MARK_INSET: f32 = 5.0;
 /// directly. User interaction additionally emits [`Self::toggled`].
 pub struct Checkbox {
     checked: Property<bool>,
+    enabled: Property<bool>,
     toggled: Signal<bool>,
     pressed_pointer: Option<drawen_core::PointerId>,
     size: Size,
@@ -34,6 +35,7 @@ impl Checkbox {
     pub fn with_checked(checked: bool) -> Self {
         Self {
             checked: Property::new(checked),
+            enabled: Property::new(true),
             toggled: Signal::new(),
             pressed_pointer: None,
             size: Size::ZERO,
@@ -73,6 +75,38 @@ impl Checkbox {
         self.toggled.clone()
     }
 
+    /// Returns the enabled property shared with this checkbox.
+    ///
+    /// A disabled checkbox ignores pointer and keyboard activation, skips
+    /// sequential focus, reports the disabled accessibility state (styled as
+    /// `checkbox:disabled` in DSS), and paints muted colors. Bind application
+    /// state to it with `runtime.bind(&checkbox.enabled(), &state.editable)`.
+    pub fn enabled(&self) -> Property<bool> {
+        self.enabled.clone()
+    }
+
+    /// Returns whether the checkbox accepts interaction.
+    #[must_use]
+    pub fn is_enabled(&self) -> bool {
+        self.enabled.get()
+    }
+
+    /// Sets whether the checkbox accepts interaction.
+    ///
+    /// Disabling cancels an in-flight press without toggling; the captured
+    /// pointer is still released on its up event. When the property is
+    /// watched or bound through the runtime, the change invalidates paint.
+    pub fn set_enabled(&mut self, enabled: bool) {
+        self.enabled.set(enabled);
+    }
+
+    /// Returns this checkbox with the supplied enabled state.
+    #[must_use]
+    pub fn with_enabled(mut self, enabled: bool) -> Self {
+        self.set_enabled(enabled);
+        self
+    }
+
     fn toggle(&mut self, context: &mut EventContext<'_>) {
         self.toggle_state();
         context.request_redraw();
@@ -102,6 +136,7 @@ impl Widget for Checkbox {
 
     fn register_properties(&self, properties: &PropertyRegistration<'_>) {
         properties.paint(&self.checked);
+        properties.paint(&self.enabled);
     }
 
     fn layout(
@@ -187,15 +222,25 @@ impl Widget for Checkbox {
             .corner_radius
             .unwrap_or_else(|| theme.corner_radius())
             .min(CONTROL_SIZE / 2.0);
+        let enabled = self.is_enabled();
+        let (background, border_color) = if enabled {
+            (background, border.color)
+        } else {
+            let muted = theme.disabled_foreground();
+            (background.mix(muted, 0.5), border.color.mix(muted, 0.5))
+        };
         context.fill_rounded_rect(indicator, radius, background);
-        context.stroke_rounded_rect(indicator, radius, border.width, border.color);
+        context.stroke_rounded_rect(indicator, radius, border.width, border_color);
         if checked {
-            context.fill_rect(
-                indicator.inset(drawen_core::Insets::all(MARK_INSET)),
-                style
-                    .foreground
-                    .unwrap_or_else(|| theme.accent_foreground()),
-            );
+            let mark = style
+                .foreground
+                .unwrap_or_else(|| theme.accent_foreground());
+            let mark = if enabled {
+                mark
+            } else {
+                mark.mix(theme.disabled_foreground(), 0.5)
+            };
+            context.fill_rect(indicator.inset(drawen_core::Insets::all(MARK_INSET)), mark);
         }
     }
 
@@ -204,7 +249,9 @@ impl Widget for Checkbox {
             return EventStatus::Ignored;
         }
         match event {
-            InputEvent::PointerDown(pointer) if pointer.button == Some(PointerButton::Primary) => {
+            InputEvent::PointerDown(pointer)
+                if pointer.button == Some(PointerButton::Primary) && self.is_enabled() =>
+            {
                 self.pressed_pointer = Some(pointer.pointer_id);
                 context.capture_pointer(pointer.pointer_id);
                 context.request_focus();
@@ -216,7 +263,7 @@ impl Widget for Checkbox {
             {
                 self.pressed_pointer = None;
                 context.release_pointer(pointer.pointer_id);
-                if self.size.contains(pointer.position) {
+                if self.is_enabled() && self.size.contains(pointer.position) {
                     self.toggle(context);
                 }
                 EventStatus::Handled
@@ -230,6 +277,7 @@ impl Widget for Checkbox {
             }
             InputEvent::KeyDown(key)
                 if !key.repeat
+                    && self.is_enabled()
                     && matches!(key.key, Key::Named(NamedKey::Space | NamedKey::Enter)) =>
             {
                 self.toggle(context);
@@ -240,10 +288,14 @@ impl Widget for Checkbox {
     }
 
     fn accepts_focus(&self) -> bool {
-        true
+        self.is_enabled()
     }
 
     fn accessibility(&self) -> Accessibility {
+        if !self.is_enabled() {
+            return Accessibility::new(AccessibilityRole::CheckBox)
+                .with_states(AccessibilityState::DISABLED);
+        }
         let mut accessibility = Accessibility::new(AccessibilityRole::CheckBox)
             .with_states(AccessibilityState::FOCUSABLE)
             .with_actions(
@@ -258,10 +310,12 @@ impl Widget for Checkbox {
     }
 
     fn accessibility_action(&mut self, action: &AccessibilityAction) -> bool {
-        if matches!(
-            action,
-            AccessibilityAction::Click | AccessibilityAction::Toggle
-        ) {
+        if self.is_enabled()
+            && matches!(
+                action,
+                AccessibilityAction::Click | AccessibilityAction::Toggle
+            )
+        {
             self.toggle_state();
             true
         } else {
@@ -361,6 +415,40 @@ mod tests {
         let _ = runtime.dispatch_event(&pointer(false));
         assert_eq!(*changed_values.borrow(), vec![true, false]);
         assert_eq!(*toggled_values.borrow(), vec![false]);
+    }
+
+    #[test]
+    fn disabled_checkbox_ignores_pointer_and_keyboard() {
+        let checkbox = Checkbox::new().with_enabled(false);
+        let values = Rc::new(RefCell::new(Vec::new()));
+        let _subscription = checkbox.toggled().subscribe({
+            let values = Rc::clone(&values);
+            move |value| values.borrow_mut().push(*value)
+        });
+        let enabled = checkbox.enabled();
+        let mut runtime = UiRuntime::new(checkbox);
+        runtime
+            .layout(Constraints::UNBOUNDED)
+            .expect("checkbox layout succeeds");
+
+        let _ = runtime.dispatch_event(&pointer(true));
+        let _ = runtime.dispatch_event(&pointer(false));
+        let _ = runtime.dispatch_event(&key());
+        assert!(values.borrow().is_empty());
+        assert!(
+            runtime
+                .widget_as::<Checkbox>(runtime.root())
+                .expect("root is the checkbox")
+                .accessibility()
+                .states
+                .contains(AccessibilityState::DISABLED)
+        );
+
+        // Re-enabling through the bound property restores interaction.
+        enabled.set(true);
+        let _ = runtime.dispatch_event(&pointer(true));
+        let _ = runtime.dispatch_event(&pointer(false));
+        assert_eq!(*values.borrow(), vec![true]);
     }
 
     fn pointer(down: bool) -> InputEvent {

@@ -856,7 +856,7 @@ impl Widget for AutocompletePopup {
                 size(self.size.width(), POPUP_ROW_HEIGHT),
             );
             if shared.active == Some(slot) || shared.hovered == Some(slot) {
-                context.fill_rect(row_bounds, theme.accent().with_alpha(0.22));
+                context.fill_rect(row_bounds, theme.selection());
             }
             let layout = environment.text_shaper().layout(label, &style, None);
             let text_height = layout.size().height();

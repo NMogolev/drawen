@@ -20,7 +20,8 @@ use drawen_render::{PaintContext, TextLayout, TextStyle};
 use drawen_ui::{
     Accessibility, AccessibilityAction, AccessibilityActions, AccessibilityRole,
     AccessibilityState, DssStyle, EventContext, EventPhase, EventStatus, LayoutContext,
-    LayoutResult, Property, PropertyRegistration, Signal, StyleTarget, UiEnvironment, Widget,
+    LayoutResult, Property, PropertyRegistration, Signal, StyleTarget, Theme, UiEnvironment,
+    Widget,
 };
 
 use crate::text_editor::TextEditor;
@@ -395,6 +396,7 @@ pub struct VirtualList<D> {
     activated: Signal<usize>,
     keyboard_focus: bool,
     dragging: bool,
+    hovered_row: Option<usize>,
     variable: bool,
     measured: HashMap<u64, f32>,
     heights: HeightIndex,
@@ -448,6 +450,7 @@ impl<D: VirtualDataSource> VirtualList<D> {
             activated: Signal::new(),
             keyboard_focus: false,
             dragging: false,
+            hovered_row: None,
             variable: false,
             measured: HashMap::new(),
             heights: HeightIndex::default(),
@@ -1024,9 +1027,14 @@ impl<D: VirtualDataSource + 'static> Widget for VirtualList<D> {
                     size(width, row.height),
                 );
                 if self.selection.contains(row.index) {
-                    context.fill_rect(row_bounds, accent.with_alpha(0.22));
-                } else if self.selection.focused() == Some(row.index) && self.keyboard_focus {
-                    context.stroke_rect(row_bounds, 1.0, accent);
+                    context.fill_rect(row_bounds, theme.selection());
+                } else {
+                    if self.hovered_row == Some(row.index) {
+                        context.fill_rect(row_bounds, theme.control_hover_background());
+                    }
+                    if self.selection.focused() == Some(row.index) && self.keyboard_focus {
+                        context.stroke_rect(row_bounds, 1.0, accent);
+                    }
                 }
                 // The layout was shaped with this same foreground in the common
                 // case; share it instead of cloning the whole shaped text just
@@ -1075,14 +1083,25 @@ impl<D: VirtualDataSource + 'static> Widget for VirtualList<D> {
                 EventStatus::Handled
             }
             InputEvent::PointerMove(pointer) => {
-                if !self.dragging || !pointer.buttons.contains_button(PointerButton::Primary) {
-                    return EventStatus::Ignored;
+                if self.dragging && pointer.buttons.contains_button(PointerButton::Primary) {
+                    if let Some(row) = self.row_at(pointer.position) {
+                        let changed = self.selection.extend_to(row);
+                        self.set_selection(context, changed);
+                    }
+                    return EventStatus::Handled;
                 }
-                if let Some(row) = self.row_at(pointer.position) {
-                    let changed = self.selection.extend_to(row);
-                    self.set_selection(context, changed);
+                let hovered = self.row_at(pointer.position);
+                if hovered != self.hovered_row {
+                    self.hovered_row = hovered;
+                    context.request_redraw();
                 }
-                EventStatus::Handled
+                EventStatus::Ignored
+            }
+            InputEvent::PointerLeave(_) => {
+                if self.hovered_row.take().is_some() {
+                    context.request_redraw();
+                }
+                EventStatus::Ignored
             }
             InputEvent::PointerUp(pointer) => {
                 if !self.dragging {
@@ -2230,11 +2249,8 @@ impl<D: VirtualTableSource + 'static> Widget for VirtualTable<D> {
                     size(width, self.row_height),
                 );
                 let selected = self.selection.contains(row.index);
-                if selected {
-                    context.fill_rect(row_bounds, accent.with_alpha(0.22));
-                } else if self.selection.focused() == Some(row.index) && self.keyboard_focus {
-                    context.stroke_rect(row_bounds, 1.0, accent);
-                }
+                let hovered = self.hovered_row == Some(row.index);
+                self.paint_row_highlight(context, row_bounds, row.index, theme, accent);
                 context.with_clip(scroll_region, |context| {
                     for (column, layout) in row.layouts.iter().enumerate() {
                         if self.columns[column].pinned() || self.is_editing(row.index, column) {
@@ -2257,7 +2273,9 @@ impl<D: VirtualTableSource + 'static> Widget for VirtualTable<D> {
                     );
                     context.fill_rect(cell, background);
                     if selected {
-                        context.fill_rect(cell, accent.with_alpha(0.22));
+                        context.fill_rect(cell, theme.selection());
+                    } else if hovered {
+                        context.fill_rect(cell, theme.control_hover_background());
                     }
                     self.paint_cell_text(context, layout, &cell, foreground);
                 }
@@ -2313,16 +2331,14 @@ impl<D: VirtualTableSource + 'static> Widget for VirtualTable<D> {
                     .as_ref()
                     .map(|resize| (resize.column, resize.start_x, resize.start_width))
                 else {
-                    if !self.row_actions.is_empty() {
-                        let hovered = if pointer.position.y < self.header_height {
-                            None
-                        } else {
-                            self.row_at(pointer.position)
-                        };
-                        if hovered != self.hovered_row {
-                            self.hovered_row = hovered;
-                            context.request_redraw();
-                        }
+                    let hovered = if pointer.position.y < self.header_height {
+                        None
+                    } else {
+                        self.row_at(pointer.position)
+                    };
+                    if hovered != self.hovered_row {
+                        self.hovered_row = hovered;
+                        context.request_redraw();
                     }
                     return EventStatus::Ignored;
                 };
@@ -2543,6 +2559,28 @@ impl<D: VirtualTableSource> VirtualTable<D> {
                 );
             }
         });
+    }
+
+    /// Paints a body row's selection tint or hover tint, plus the keyboard
+    /// focus outline when the row holds the selection cursor.
+    fn paint_row_highlight(
+        &self,
+        context: &mut PaintContext<'_>,
+        row_bounds: Rect,
+        index: usize,
+        theme: &dyn Theme,
+        accent: Color,
+    ) {
+        if self.selection.contains(index) {
+            context.fill_rect(row_bounds, theme.selection());
+        } else {
+            if self.hovered_row == Some(index) {
+                context.fill_rect(row_bounds, theme.control_hover_background());
+            }
+            if self.selection.focused() == Some(index) && self.keyboard_focus {
+                context.stroke_rect(row_bounds, 1.0, accent);
+            }
+        }
     }
 
     /// Paints one body cell's text, clipped to the cell and vertically centered.

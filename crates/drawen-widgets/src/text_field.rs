@@ -38,6 +38,7 @@ const DOUBLE_CLICK_INTERVAL: Duration = Duration::from_millis(400);
 pub struct TextField {
     editor: TextEditor,
     text: Property<String>,
+    enabled: Property<bool>,
     changed: Signal<String>,
     focused: bool,
     preedit: Option<TextPreedit>,
@@ -67,6 +68,7 @@ impl TextField {
         Self {
             editor,
             text: text_property,
+            enabled: Property::new(true),
             changed: Signal::new(),
             focused: false,
             preedit: None,
@@ -129,6 +131,42 @@ impl TextField {
     #[must_use]
     pub fn changed(&self) -> Signal<String> {
         self.changed.clone()
+    }
+
+    /// Returns the enabled property shared with this field.
+    ///
+    /// A disabled field ignores pointer, keyboard, and text input, skips
+    /// sequential focus, reports the disabled accessibility state (styled as
+    /// `text-field:disabled` in DSS), and paints muted colors. Bind
+    /// application state to it with
+    /// `runtime.bind(&field.enabled(), &state.editable)`.
+    pub fn enabled(&self) -> Property<bool> {
+        self.enabled.clone()
+    }
+
+    /// Returns whether the field accepts editing.
+    #[must_use]
+    pub fn is_enabled(&self) -> bool {
+        self.enabled.get()
+    }
+
+    /// Sets whether the field accepts editing.
+    ///
+    /// Disabling ends an in-flight drag selection. The text stays readable
+    /// and copyable through application code; only user interaction stops.
+    /// When the property is watched or bound through the runtime, the change
+    /// invalidates paint.
+    pub fn set_enabled(&mut self, enabled: bool) {
+        if self.enabled.set(enabled) && !enabled {
+            self.dragging = false;
+        }
+    }
+
+    /// Returns this field with the supplied enabled state.
+    #[must_use]
+    pub fn with_enabled(mut self, enabled: bool) -> Self {
+        self.set_enabled(enabled);
+        self
     }
 
     /// Applies an external property write (for example a binding copy) to the
@@ -288,6 +326,7 @@ impl Widget for TextField {
 
     fn register_properties(&self, properties: &PropertyRegistration<'_>) {
         properties.layout(&self.text);
+        properties.paint(&self.enabled);
     }
 
     fn layout(
@@ -333,12 +372,34 @@ impl Widget for TextField {
     ) {
         let theme = environment.theme();
         let radius = style.corner_radius_or(theme.corner_radius());
-        let foreground = style.foreground_or(theme.foreground());
+        let enabled = self.is_enabled();
+        let foreground = if enabled {
+            style.foreground_or(theme.foreground())
+        } else {
+            style.foreground_or(theme.disabled_foreground())
+        };
         let accent = style.accent_or(theme.accent());
         let transition = context.transition();
-        context.fill_rounded_rect(bounds, radius, style.background_or(theme.surface()));
+        let background = style.background_or(theme.surface());
+        let background = if enabled {
+            background
+        } else {
+            background.mix(theme.disabled_foreground(), 0.25)
+        };
+        context.fill_rounded_rect(bounds, radius, background);
         let border = style.border.map_or_else(
-            || transition.focus_color(theme.border(), accent),
+            || {
+                if enabled {
+                    // Hover strengthens the outline toward the foreground;
+                    // focus still wins and tints it with the accent.
+                    let idle = theme
+                        .border()
+                        .mix(theme.foreground(), 0.25 * transition.hover());
+                    transition.focus_color(idle, accent)
+                } else {
+                    theme.border()
+                }
+            },
             |border| border.color,
         );
         let border_width = style.border.map_or(BORDER_WIDTH, |border| border.width);
@@ -364,7 +425,7 @@ impl Widget for TextField {
                 }
             }
             context.draw_text(layout.clone(), origin);
-            if self.focused {
+            if self.focused && enabled {
                 let (_, caret) = self.display();
                 let caret_rect = layout.caret_rect(caret, 1.0);
                 context.fill_rect(
@@ -383,6 +444,9 @@ impl Widget for TextField {
             return EventStatus::Ignored;
         }
         self.reconcile_text();
+        if !self.is_enabled() && !matches!(event, InputEvent::FocusChanged(_)) {
+            return EventStatus::Ignored;
+        }
         match event {
             InputEvent::PointerDown(pointer) => {
                 if pointer.button != Some(PointerButton::Primary) {
@@ -479,7 +543,7 @@ impl Widget for TextField {
     }
 
     fn ime_cursor_area(&self) -> Option<Rect> {
-        if !self.focused {
+        if !self.focused || !self.is_enabled() {
             return None;
         }
         let caret = self.text_layout.caret_rect(self.display().1, 1.0);
@@ -493,10 +557,15 @@ impl Widget for TextField {
     }
 
     fn accepts_focus(&self) -> bool {
-        true
+        self.is_enabled()
     }
 
     fn accessibility(&self) -> Accessibility {
+        if !self.is_enabled() {
+            return Accessibility::new(AccessibilityRole::TextField)
+                .with_value(self.editor.text())
+                .with_states(AccessibilityState::DISABLED);
+        }
         let mut accessibility = Accessibility::new(AccessibilityRole::TextField)
             .with_value(self.editor.text())
             .with_states(AccessibilityState::FOCUSABLE)
@@ -513,6 +582,9 @@ impl Widget for TextField {
     }
 
     fn accessibility_action(&mut self, action: &AccessibilityAction) -> bool {
+        if !self.is_enabled() {
+            return false;
+        }
         match action {
             AccessibilityAction::SetValue(value) => {
                 self.set_text(value.clone());
@@ -645,13 +717,95 @@ fn empty_layout() -> TextLayout {
 mod tests {
     use std::{cell::RefCell, rc::Rc};
 
-    use drawen_render::{DisplayList, PaintContext};
-    use drawen_ui::UiRuntime;
+    use drawen_core::{PointerButtons, PointerEvent, PointerId};
+    use drawen_render::{DisplayCommand, DisplayList, PaintContext};
+    use drawen_ui::{LightTheme, Theme, UiRuntime};
 
     use super::*;
 
     fn viewport() -> Constraints {
         Constraints::tight(Size::new(200.0, 40.0).expect("valid size")).expect("valid constraints")
+    }
+
+    fn paint_list(runtime: &mut UiRuntime) -> DisplayList {
+        let mut list = DisplayList::new();
+        runtime
+            .paint(&mut PaintContext::new(&mut list))
+            .expect("field paint succeeds");
+        list
+    }
+
+    fn border_color(list: &DisplayList) -> Color {
+        list.commands()
+            .iter()
+            .find_map(|command| match command {
+                DisplayCommand::StrokeRoundedRect { color, .. } => Some(*color),
+                _ => None,
+            })
+            .expect("field should record a rounded stroke command")
+    }
+
+    fn pointer_move(position: Point) -> InputEvent {
+        InputEvent::PointerMove(PointerEvent {
+            pointer_id: PointerId(1),
+            position,
+            button: None,
+            buttons: PointerButtons::NONE,
+            modifiers: Modifiers::NONE,
+        })
+    }
+
+    #[test]
+    fn disabled_field_ignores_user_input() {
+        let field = TextField::with_text("hello").with_enabled(false);
+        let text = field.text();
+        let enabled = field.enabled();
+        let mut runtime = UiRuntime::new(field);
+        runtime.layout(viewport()).expect("field layout succeeds");
+
+        let _ = runtime.dispatch_event(&InputEvent::TextInput("X".into()));
+        assert_eq!(text.get(), "hello");
+        assert!(
+            runtime
+                .widget_as::<TextField>(runtime.root())
+                .expect("root is the field")
+                .accessibility()
+                .states
+                .contains(AccessibilityState::DISABLED)
+        );
+
+        // Re-enabling through the property restores editing.
+        enabled.set(true);
+        runtime.invalidate_layout();
+        runtime.layout(viewport()).expect("field layout succeeds");
+        runtime.focus_widget(runtime.root()).expect("field focuses");
+        let _ = runtime.dispatch_event(&InputEvent::TextInput("X".into()));
+        assert!(text.get().contains('X'));
+    }
+
+    #[test]
+    fn hover_strengthens_the_border_and_focus_tints_it() {
+        let mut runtime = UiRuntime::with_environment(
+            TextField::new(),
+            drawen_ui::UiEnvironment::new(LightTheme),
+        );
+        runtime.layout(viewport()).expect("field layout succeeds");
+        assert_eq!(border_color(&paint_list(&mut runtime)), LightTheme.border());
+
+        let _ = runtime.dispatch_event(&pointer_move(Point::new(10.0, 10.0)));
+        runtime.advance_animations(LightTheme.animation_duration());
+        let hovered = border_color(&paint_list(&mut runtime));
+        let expected = LightTheme.border().mix(LightTheme.foreground(), 0.25);
+        assert!((hovered.red - expected.red).abs() < 0.01);
+        assert!((hovered.green - expected.green).abs() < 0.01);
+        assert!((hovered.blue - expected.blue).abs() < 0.01);
+
+        runtime.focus_widget(runtime.root()).expect("field focuses");
+        runtime.advance_animations(LightTheme.animation_duration());
+        let focused = border_color(&paint_list(&mut runtime));
+        assert!((focused.red - LightTheme.accent().red).abs() < 0.01);
+        assert!((focused.green - LightTheme.accent().green).abs() < 0.01);
+        assert!((focused.blue - LightTheme.accent().blue).abs() < 0.01);
     }
 
     #[test]

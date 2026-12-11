@@ -21,6 +21,7 @@ const DEFAULT_INSET: f32 = 3.0;
 /// additionally emits [`Self::toggled`].
 pub struct Switch {
     checked: Property<bool>,
+    enabled: Property<bool>,
     toggled: Signal<bool>,
     pressed_pointer: Option<PointerId>,
     size: Size,
@@ -44,6 +45,7 @@ impl Switch {
     pub fn with_checked(checked: bool) -> Self {
         Self {
             checked: Property::new(checked),
+            enabled: Property::new(true),
             toggled: Signal::new(),
             pressed_pointer: None,
             size: Size::ZERO,
@@ -87,6 +89,39 @@ impl Switch {
     #[must_use]
     pub fn toggled(&self) -> Signal<bool> {
         self.toggled.clone()
+    }
+
+    /// Returns the enabled property shared with this switch.
+    ///
+    /// A disabled switch ignores pointer and keyboard activation, skips
+    /// sequential focus, reports the disabled accessibility state (styled as
+    /// `switch:disabled` in DSS), and paints muted track and knob colors. Bind
+    /// application state to it with
+    /// `runtime.bind(&switch.enabled(), &state.editable)`.
+    pub fn enabled(&self) -> Property<bool> {
+        self.enabled.clone()
+    }
+
+    /// Returns whether the switch accepts interaction.
+    #[must_use]
+    pub fn is_enabled(&self) -> bool {
+        self.enabled.get()
+    }
+
+    /// Sets whether the switch accepts interaction.
+    ///
+    /// Disabling cancels an in-flight press without toggling; the captured
+    /// pointer is still released on its up event. When the property is
+    /// watched or bound through the runtime, the change invalidates paint.
+    pub fn set_enabled(&mut self, enabled: bool) {
+        self.enabled.set(enabled);
+    }
+
+    /// Returns this switch with the supplied enabled state.
+    #[must_use]
+    pub fn with_enabled(mut self, enabled: bool) -> Self {
+        self.set_enabled(enabled);
+        self
     }
 
     /// Returns this switch with an explicit track size.
@@ -155,6 +190,7 @@ impl Widget for Switch {
 
     fn register_properties(&self, properties: &PropertyRegistration<'_>) {
         properties.paint(&self.checked);
+        properties.paint(&self.enabled);
     }
 
     fn layout(&mut self, _: &mut LayoutContext<'_>, constraints: Constraints) -> LayoutResult {
@@ -197,15 +233,17 @@ impl Widget for Switch {
         } else {
             unchecked_color
         };
-        let hover_track = track.lighten(0.08);
-        let pressed_track = track.lighten(0.16);
-        context.fill_rounded_rect(
-            bounds,
-            radius,
+        let enabled = self.is_enabled();
+        let track = if enabled {
+            let hover_track = track.lighten(0.08);
+            let pressed_track = track.lighten(0.16);
             context
                 .transition()
-                .control_color(track, hover_track, pressed_track),
-        );
+                .control_color(track, hover_track, pressed_track)
+        } else {
+            track.mix(theme.disabled_foreground(), 0.5)
+        };
+        context.fill_rounded_rect(bounds, radius, track);
         if let Some(border) = style.border {
             context.stroke_rounded_rect(bounds, radius, border.width, border.color);
         }
@@ -220,9 +258,20 @@ impl Widget for Switch {
             Point::new(knob_x, bounds.origin.y + inset),
             size(knob_diameter, knob_diameter),
         );
-        let knob_color = self.knob_color.or(style.foreground).unwrap_or(Color::WHITE);
-        context.draw_shadow(knob, knob_diameter / 2.0, 2.0, theme.shadow());
-        context.fill_rounded_rect(knob, knob_diameter / 2.0, knob_color);
+        let knob_color = self
+            .knob_color
+            .or(style.foreground)
+            .unwrap_or_else(|| theme.accent_foreground());
+        if enabled {
+            context.draw_shadow(knob, knob_diameter / 2.0, 2.0, theme.shadow());
+            context.fill_rounded_rect(knob, knob_diameter / 2.0, knob_color);
+        } else {
+            context.fill_rounded_rect(
+                knob,
+                knob_diameter / 2.0,
+                knob_color.mix(theme.disabled_foreground(), 0.5),
+            );
+        }
     }
 
     fn handle_event(&mut self, context: &mut EventContext<'_>, event: &InputEvent) -> EventStatus {
@@ -230,7 +279,9 @@ impl Widget for Switch {
             return EventStatus::Ignored;
         }
         match event {
-            InputEvent::PointerDown(pointer) if pointer.button == Some(PointerButton::Primary) => {
+            InputEvent::PointerDown(pointer)
+                if pointer.button == Some(PointerButton::Primary) && self.is_enabled() =>
+            {
                 self.pressed_pointer = Some(pointer.pointer_id);
                 context.capture_pointer(pointer.pointer_id);
                 context.request_focus();
@@ -242,7 +293,7 @@ impl Widget for Switch {
             {
                 self.pressed_pointer = None;
                 context.release_pointer(pointer.pointer_id);
-                if self.size.contains(pointer.position) {
+                if self.is_enabled() && self.size.contains(pointer.position) {
                     self.toggle(context);
                 }
                 EventStatus::Handled
@@ -256,6 +307,7 @@ impl Widget for Switch {
             }
             InputEvent::KeyDown(key)
                 if !key.repeat
+                    && self.is_enabled()
                     && matches!(key.key, Key::Named(NamedKey::Space | NamedKey::Enter)) =>
             {
                 self.toggle(context);
@@ -266,10 +318,14 @@ impl Widget for Switch {
     }
 
     fn accepts_focus(&self) -> bool {
-        true
+        self.is_enabled()
     }
 
     fn accessibility(&self) -> Accessibility {
+        if !self.is_enabled() {
+            return Accessibility::new(AccessibilityRole::Switch)
+                .with_states(AccessibilityState::DISABLED);
+        }
         let mut accessibility = Accessibility::new(AccessibilityRole::Switch)
             .with_states(AccessibilityState::FOCUSABLE)
             .with_actions(
@@ -284,10 +340,12 @@ impl Widget for Switch {
     }
 
     fn accessibility_action(&mut self, action: &AccessibilityAction) -> bool {
-        if matches!(
-            action,
-            AccessibilityAction::Click | AccessibilityAction::Toggle
-        ) {
+        if self.is_enabled()
+            && matches!(
+                action,
+                AccessibilityAction::Click | AccessibilityAction::Toggle
+            )
+        {
             self.toggle_state();
             true
         } else {
@@ -375,6 +433,40 @@ mod tests {
         let _ = runtime.dispatch_event(&pointer(false));
         assert_eq!(*changed_values.borrow(), vec![true, false]);
         assert_eq!(*toggled_values.borrow(), vec![false]);
+    }
+
+    #[test]
+    fn disabled_switch_ignores_pointer_and_keyboard() {
+        let switch = Switch::new().with_enabled(false);
+        let values = Rc::new(RefCell::new(Vec::new()));
+        let _subscription = switch.toggled().subscribe({
+            let values = Rc::clone(&values);
+            move |value| values.borrow_mut().push(*value)
+        });
+        let enabled = switch.enabled();
+        let mut runtime = UiRuntime::new(switch);
+        runtime
+            .layout(Constraints::UNBOUNDED)
+            .expect("switch layout succeeds");
+
+        let _ = runtime.dispatch_event(&pointer(true));
+        let _ = runtime.dispatch_event(&pointer(false));
+        let _ = runtime.dispatch_event(&key());
+        assert!(values.borrow().is_empty());
+        assert!(
+            runtime
+                .widget_as::<Switch>(runtime.root())
+                .expect("root is the switch")
+                .accessibility()
+                .states
+                .contains(AccessibilityState::DISABLED)
+        );
+
+        // Re-enabling through the bound property restores interaction.
+        enabled.set(true);
+        let _ = runtime.dispatch_event(&pointer(true));
+        let _ = runtime.dispatch_event(&pointer(false));
+        assert_eq!(*values.borrow(), vec![true]);
     }
 
     fn pointer(down: bool) -> InputEvent {

@@ -172,6 +172,7 @@ pub struct TreeTable {
     header_cache: Option<(TextStyle, Vec<Arc<TextLayout>>)>,
     cursor: Option<usize>,
     keyboard_focus: bool,
+    hovered_row: Option<usize>,
     last_click: Option<(Instant, Point)>,
     label: Option<String>,
 }
@@ -198,6 +199,7 @@ impl TreeTable {
             header_cache: None,
             cursor: None,
             keyboard_focus: false,
+            hovered_row: None,
             last_click: None,
             label: None,
         };
@@ -773,9 +775,14 @@ impl Widget for TreeTable {
                     size(width, ROW_HEIGHT),
                 );
                 if selected.as_deref() == Some(flat.id.as_str()) {
-                    context.fill_rect(row_bounds, accent.with_alpha(0.22));
-                } else if self.keyboard_focus && self.cursor == Some(row.index) {
-                    context.stroke_rect(row_bounds, 1.0, accent.with_alpha(0.5));
+                    context.fill_rect(row_bounds, theme.selection());
+                } else {
+                    if self.hovered_row == Some(row.index) {
+                        context.fill_rect(row_bounds, theme.control_hover_background());
+                    }
+                    if self.keyboard_focus && self.cursor == Some(row.index) {
+                        context.stroke_rect(row_bounds, 1.0, accent.with_alpha(0.5));
+                    }
                 }
                 for (column, layout) in row.layouts.iter().enumerate() {
                     let cell = Rect::new(
@@ -845,6 +852,20 @@ impl Widget for TreeTable {
                     self.activated.emit(&self.flat[index].id.clone());
                 }
                 EventStatus::Handled
+            }
+            InputEvent::PointerMove(pointer) => {
+                let hovered = self.row_at(pointer.position);
+                if hovered != self.hovered_row {
+                    self.hovered_row = hovered;
+                    context.request_redraw();
+                }
+                EventStatus::Ignored
+            }
+            InputEvent::PointerLeave(_) => {
+                if self.hovered_row.take().is_some() {
+                    context.request_redraw();
+                }
+                EventStatus::Ignored
             }
             InputEvent::Wheel(wheel) => {
                 let vertical = match wheel.delta {

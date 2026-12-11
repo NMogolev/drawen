@@ -902,7 +902,8 @@ Rules that keep bindings thin:
   `Property::normalized` (as `Slider::value` does) rather than relying on
   equality to reject bad values.
 - Bindable widget properties: `Button::enabled()`, `Checkbox::checked()`,
-  `Switch::checked()`, and `Expander::expanded()` return `Property<bool>`;
+  `Checkbox::enabled()`, `Switch::checked()`, `Switch::enabled()`,
+  `TextField::enabled()`, and `Expander::expanded()` return `Property<bool>`;
   `Slider::value()`, `ProgressBar::progress()`, `ImageViewer::zoom()`,
   `Splitter::ratio()`, `ScrollView::offset()`, `ListView::offset()`,
   `VirtualList::offset()`, and `VirtualTable::offset()` return
@@ -913,8 +914,9 @@ Rules that keep bindings thin:
   `TextEdit::text()`, `Autocomplete::query()`, and `CommandPalette::query()`
   return `Property<String>`; `Text::styled`/`Text::wrapping` expose
   `text() -> Option<Property<String>>` (`None` for a pre-shaped label).
-  A disabled button ignores activation, skips focus,
-  and matches `button:disabled` in DSS.
+  A disabled button, checkbox, switch, or text field ignores user input, skips
+  focus, and matches `:disabled` in DSS (`button:disabled`, `checkbox:disabled`,
+  `switch:disabled`, `text-field:disabled`).
 
 ### Binding toggles and sliders
 

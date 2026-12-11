@@ -962,7 +962,7 @@ impl Widget for PropertyGrid {
                     size(bounds.size.width(), ROW_HEIGHT),
                 );
                 if selected.as_deref() == Some(entry.id.as_str()) {
-                    context.fill_rect(row_bounds, accent.with_alpha(0.22));
+                    context.fill_rect(row_bounds, theme.selection());
                 } else if self.keyboard_focus && self.cursor == Some(row.index) {
                     context.stroke_rect(row_bounds, 1.0, accent.with_alpha(0.5));
                 }
