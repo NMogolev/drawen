@@ -13,7 +13,7 @@ mod input;
 mod notification;
 
 pub use clipboard::{Clipboard, MemoryClipboard, NoopClipboard};
-pub use color::Color;
+pub use color::{Color, Oklab, linear_to_srgb, srgb_to_linear};
 pub use constraints::{ConstraintError, Constraints};
 pub use diagnostic::{Diagnostic, DiagnosticReporter, DiagnosticSeverity, PanicOnDiagnostic};
 pub use geometry::{Affine, Insets, Point, Rect, Size, SizeError};

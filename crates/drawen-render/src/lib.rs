@@ -26,7 +26,7 @@ pub use font::{
     FontSize, FontStyle, FontWeight, GlyphBitmap, GlyphRasterCacheStats, SubpixelGlyphBitmap,
     SystemFallbackStats, quantize_subpixel,
 };
-pub use gradient::{Gradient, GradientKind, GradientSampler, GradientStop};
+pub use gradient::{Gradient, GradientKind, GradientSampler, GradientSpace, GradientStop};
 pub use image::{RasterImage, RasterImageError};
 pub use paint::{PaintContext, PaintTransition};
 pub use text::{

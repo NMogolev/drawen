@@ -69,6 +69,19 @@ pub enum GradientKind {
     },
 }
 
+/// The color space a [`Gradient`] interpolates its stops in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GradientSpace {
+    /// Interpolate the stored sRGB values, as CSS gradients do. The default.
+    #[default]
+    Srgb,
+    /// Interpolate in [`Oklab`](drawen_core::Oklab), which is perceptually
+    /// uniform: the midpoint of two colors looks halfway between them, and a
+    /// saturated color fading to white keeps its hue instead of passing
+    /// through a duller one.
+    Oklab,
+}
+
 /// A backend-neutral gradient: a geometry plus a sorted list of color stops.
 ///
 /// Gradients are first-class paint, like [`crate::DisplayCommand::Shadow`]:
@@ -81,10 +94,15 @@ pub enum GradientKind {
 /// clamp into the unit square, radii clamp into `0.01..=4.0`, and stops are
 /// clamped, sorted by offset, and a lone stop is duplicated so sampling always
 /// has a segment. An empty stop list samples as fully transparent.
+///
+/// Stops interpolate in sRGB by default; [`Gradient::with_space`] selects
+/// [`GradientSpace::Oklab`] instead. The space changes only the ramp values,
+/// so every renderer honors it with the same texture.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Gradient {
     kind: GradientKind,
     stops: Vec<GradientStop>,
+    space: GradientSpace,
 }
 
 impl Gradient {
@@ -101,6 +119,7 @@ impl Gradient {
                 },
             },
             stops: normalize_stops(stops),
+            space: GradientSpace::Srgb,
         }
     }
 
@@ -114,7 +133,21 @@ impl Gradient {
                 radius: 0.6,
             },
             stops: normalize_stops(stops),
+            space: GradientSpace::Srgb,
         }
+    }
+
+    /// Returns this gradient interpolating its stops in `space`.
+    #[must_use]
+    pub const fn with_space(mut self, space: GradientSpace) -> Self {
+        self.space = space;
+        self
+    }
+
+    /// Returns the color space the stops interpolate in.
+    #[must_use]
+    pub const fn space(&self) -> GradientSpace {
+        self.space
     }
 
     /// Returns this gradient with an explicit radial center in normalized
@@ -201,11 +234,12 @@ impl Gradient {
     }
 
     /// Samples the stop list at `t` in `0.0..=1.0`, interpolating between the
-    /// surrounding stops in sRGB space. Values outside the first and last
-    /// offsets clamp to the end colors; an empty list is transparent.
+    /// surrounding stops in this gradient's [`GradientSpace`]. Values outside
+    /// the first and last offsets clamp to the end colors; an empty list is
+    /// transparent.
     #[must_use]
     pub fn sample_at(&self, t: f32) -> Color {
-        sample_stops(&self.stops, t)
+        sample_stops(&self.stops, t, self.space)
     }
 
     /// Renders the stop list into a `samples`×1 ramp image for GPU renderers
@@ -288,8 +322,9 @@ fn normalize_stops(stops: Vec<GradientStop>) -> Vec<GradientStop> {
     stops
 }
 
-/// Samples a sorted stop list at `t`, clamping outside the end offsets.
-fn sample_stops(stops: &[GradientStop], t: f32) -> Color {
+/// Samples a sorted stop list at `t` in `space`, clamping outside the end
+/// offsets.
+fn sample_stops(stops: &[GradientStop], t: f32, space: GradientSpace) -> Color {
     if stops.is_empty() {
         return Color::TRANSPARENT;
     }
@@ -310,7 +345,10 @@ fn sample_stops(stops: &[GradientStop], t: f32) -> Color {
             } else {
                 0.0
             };
-            return a.color.mix(b.color, amount);
+            return match space {
+                GradientSpace::Srgb => a.color.mix(b.color, amount),
+                GradientSpace::Oklab => a.color.mix_oklab(b.color, amount),
+            };
         }
     }
     stops[last].color
@@ -541,5 +579,56 @@ mod tests {
         );
         assert_eq!(gradient.ramp(0).width(), 2);
         assert_eq!(gradient.ramp(9999).width(), 1024);
+    }
+
+    #[test]
+    fn oklab_space_keeps_the_end_colors_and_the_hue_between_them() {
+        let blue = Color::rgb(0.0, 0.0, 1.0);
+        let srgb = Gradient::linear(0.0, GradientStop::even(&[blue, Color::WHITE]));
+        let oklab = srgb.clone().with_space(GradientSpace::Oklab);
+        assert_eq!(srgb.space(), GradientSpace::Srgb);
+        assert_eq!(oklab.space(), GradientSpace::Oklab);
+        assert_eq!(oklab.sample_at(0.0), blue);
+        assert_eq!(oklab.sample_at(1.0), Color::WHITE);
+        assert_eq!(oklab.sample_at(-1.0), blue);
+        assert_eq!(oklab.sample_at(2.0), Color::WHITE);
+
+        let srgb_mid = srgb.sample_at(0.5);
+        let oklab_mid = oklab.sample_at(0.5);
+        assert!((srgb_mid.red - 0.5).abs() < 1e-5, "{srgb_mid:?}");
+        assert!(
+            oklab_mid.green > oklab_mid.red + 0.1 && oklab_mid.blue > 0.99,
+            "blue fades to white through blue, not violet: {oklab_mid:?}"
+        );
+        assert_eq!(
+            oklab_mid,
+            blue.mix_oklab(Color::WHITE, 0.5),
+            "the stops mix exactly as Color::mix_oklab does"
+        );
+
+        // The ramp GPU renderers sample carries the same interpolated values.
+        let ramp = oklab.ramp(256);
+        let texel = &ramp.pixels()[128 * 4..128 * 4 + 4];
+        let mut expected = Vec::new();
+        push_color(&mut expected, oklab.sample_at(128.0 / 255.0));
+        assert_eq!(texel, expected.as_slice());
+    }
+
+    #[test]
+    fn oklab_space_interpolates_alpha_like_srgb() {
+        let stops = vec![
+            GradientStop::new(0.0, Color::rgba(1.0, 0.0, 0.0, 0.0)),
+            GradientStop::new(1.0, Color::rgba(0.0, 0.0, 1.0, 1.0)),
+        ];
+        let oklab = Gradient::linear(0.0, stops.clone()).with_space(GradientSpace::Oklab);
+        let srgb = Gradient::linear(0.0, stops);
+        assert_eq!(oklab.sample_at(0.5).alpha, srgb.sample_at(0.5).alpha);
+        assert!((oklab.sample_at(0.5).alpha - 0.5).abs() < 1e-5);
+        assert_eq!(
+            Gradient::linear(0.0, Vec::new())
+                .with_space(GradientSpace::Oklab)
+                .sample_at(0.5),
+            Color::TRANSPARENT
+        );
     }
 }

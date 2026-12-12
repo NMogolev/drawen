@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use drawen_core::{Color, Constraints, Point, Rect, Size};
-use drawen_render::{Gradient, GradientKind, PaintContext, RasterImage};
+use drawen_render::{Gradient, GradientKind, GradientSpace, PaintContext, RasterImage};
 use drawen_ui::{
     Accessibility, AccessibilityRole, ChildLayout, DssStyle, LayoutContext, LayoutResult,
     StyleTarget, UiEnvironment, Widget,
@@ -148,6 +148,14 @@ impl Background {
         self
     }
 
+    /// Returns this background interpolating its gradient stops in `space`,
+    /// such as [`GradientSpace::Oklab`]. Only affects gradients.
+    #[must_use]
+    pub fn with_space(mut self, space: GradientSpace) -> Self {
+        self.set_space(space);
+        self
+    }
+
     /// Returns this background tiled with `pattern` at a logical `spacing`.
     #[must_use]
     pub fn with_pattern(
@@ -175,21 +183,25 @@ impl Background {
         self.cache_key = None;
     }
 
-    /// Replaces the decoration with a linear gradient. Stops are clamped and
-    /// sorted by offset.
+    /// Replaces the decoration with a linear gradient, keeping the current
+    /// interpolation space. Stops are clamped and sorted by offset.
     pub fn set_linear_gradient(&mut self, angle: f32, stops: Vec<GradientStop>) {
-        self.decoration = Decoration::Gradient(Arc::new(Gradient::linear(angle, stops)));
+        let space = self.gradient_space();
+        self.decoration =
+            Decoration::Gradient(Arc::new(Gradient::linear(angle, stops).with_space(space)));
         self.cache_key = None;
     }
 
     /// Replaces the decoration with a radial gradient, keeping the current
-    /// center and radius.
+    /// center, radius, and interpolation space.
     pub fn set_radial_gradient(&mut self, stops: Vec<GradientStop>) {
         let (center, radius) = self.radial_params();
+        let space = self.gradient_space();
         self.decoration = Decoration::Gradient(Arc::new(
             Gradient::radial(stops)
                 .with_center(center.0, center.1)
-                .with_radius(radius),
+                .with_radius(radius)
+                .with_space(space),
         ));
         self.cache_key = None;
     }
@@ -212,6 +224,15 @@ impl Background {
         {
             self.decoration =
                 Decoration::Gradient(Arc::new(Gradient::clone(gradient).with_radius(radius)));
+            self.cache_key = None;
+        }
+    }
+
+    /// Sets the color space the gradient stops interpolate in.
+    pub fn set_space(&mut self, space: GradientSpace) {
+        if let Decoration::Gradient(gradient) = &self.decoration {
+            self.decoration =
+                Decoration::Gradient(Arc::new(Gradient::clone(gradient).with_space(space)));
             self.cache_key = None;
         }
     }
@@ -254,6 +275,15 @@ impl Background {
                 GradientKind::Linear { .. } => ((0.5, 0.5), 0.6),
             },
             _ => ((0.5, 0.5), 0.6),
+        }
+    }
+
+    /// The interpolation space new gradients inherit; sRGB for anything that is
+    /// not already a gradient.
+    fn gradient_space(&self) -> GradientSpace {
+        match &self.decoration {
+            Decoration::Gradient(gradient) => gradient.space(),
+            _ => GradientSpace::Srgb,
         }
     }
 
@@ -610,6 +640,44 @@ mod tests {
         assert!((center.1 - 0.75).abs() < 0.001);
         assert!((radius - 0.4).abs() < 0.001);
         assert_eq!(gradient.stops()[0].color, Color::BLACK);
+    }
+
+    #[test]
+    fn gradient_space_reaches_the_painted_gradient() {
+        let background = Background::new()
+            .with_linear_gradient(
+                0.0,
+                GradientStop::even(&[Color::rgb(0.0, 0.0, 1.0), Color::WHITE]),
+            )
+            .with_space(GradientSpace::Oklab);
+        let list = painted_commands(background, 64.0, 16.0);
+        let DisplayCommand::FillGradient { gradient, .. } = &list.commands()[0] else {
+            panic!("expected a gradient command");
+        };
+        assert_eq!(gradient.space(), GradientSpace::Oklab);
+        let mid = gradient.sample_at(0.5);
+        assert!(mid.green > mid.red + 0.1, "blue stays blue: {mid:?}");
+
+        // Replacing the stops keeps the space, like the center and radius.
+        let mut background = Background::new()
+            .with_linear_gradient(0.0, GradientStop::even(&[Color::BLACK, Color::WHITE]))
+            .with_space(GradientSpace::Oklab);
+        background.set_radial_gradient(GradientStop::even(&[Color::BLACK, Color::WHITE]));
+        let list = painted_commands(background, 64.0, 16.0);
+        let DisplayCommand::FillGradient { gradient, .. } = &list.commands()[0] else {
+            panic!("expected a gradient command");
+        };
+        assert_eq!(gradient.space(), GradientSpace::Oklab);
+        assert!(matches!(gradient.kind(), GradientKind::Radial { .. }));
+
+        // A solid background has no space to keep.
+        let mut background = Background::new().with_space(GradientSpace::Oklab);
+        background.set_linear_gradient(0.0, GradientStop::even(&[Color::BLACK, Color::WHITE]));
+        let list = painted_commands(background, 64.0, 16.0);
+        let DisplayCommand::FillGradient { gradient, .. } = &list.commands()[0] else {
+            panic!("expected a gradient command");
+        };
+        assert_eq!(gradient.space(), GradientSpace::Srgb);
     }
 
     #[test]

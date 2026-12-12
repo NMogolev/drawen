@@ -71,9 +71,9 @@ pub use drawen_core::{
     Affine, Clipboard, Color, ConstraintError, Constraints, CursorIcon, Diagnostic,
     DiagnosticReporter, DiagnosticSeverity, FocusChanged, InputEvent, Insets, Key, KeyCode,
     KeyEvent, MemoryClipboard, MemoryNotifier, Modifiers, NamedKey, NoopClipboard, NoopNotifier,
-    NotificationEvent, Notifier, PanicOnDiagnostic, Point, PointerButton, PointerButtons,
+    NotificationEvent, Notifier, Oklab, PanicOnDiagnostic, Point, PointerButton, PointerButtons,
     PointerEvent, PointerId, Rect, Size, SizeError, SystemNotification, TextPreedit, WheelDelta,
-    WheelEvent, WidgetId,
+    WheelEvent, WidgetId, linear_to_srgb, srgb_to_linear,
 };
 #[cfg(feature = "director")]
 pub use drawen_director::{
@@ -221,7 +221,7 @@ pub mod render {
     pub use drawen_render::{
         DisplayCommand, DisplayList, DisplayListStats, Easing, FontError, FontFace,
         FontdueTextShaper, FrameDamage, GlyphBitmap, GlyphRasterCacheStats, GlyphRun, Gradient,
-        GradientKind, GradientSampler, GradientStop, LineHeight, LineMetrics,
+        GradientKind, GradientSampler, GradientSpace, GradientStop, LineHeight, LineMetrics,
         PaintContext, PaintTransition, PositionedGlyph, Progress, RasterImage, RasterImageError,
         Spring, SpringMotion, SubpixelGlyphBitmap, SystemFallbackStats, TextAlign, TextIcon,
         TextLayout, TextLayoutCacheStats, TextOverflow, TextShaper, TextSpan, TextStyle, TextureId,

@@ -40,6 +40,24 @@ in the headings because the version itself must stay valid semver; see
   descendants as one group, multiplying with the opacity of their ancestors.
   See `docs/DSS.md`.
 
+### Color science: linear light and OKLab
+
+- `Color` gains color-space helpers in `drawen-core`:
+  `to_linear`/`from_linear` convert the sRGB channels to and from linear light
+  through the same transfer curve every renderer uses, `mix_linear`
+  interpolates in linear light, `to_oklab` and `mix_oklab` convert to and
+  interpolate in the perceptually uniform OKLab space, and
+  `relative_luminance` and `contrast_ratio` compute WCAG contrast for text
+  and background colors. `Oklab`, `srgb_to_linear`, and `linear_to_srgb` are
+  public for scalar use. Interpolating in OKLab keeps hue and lightness even,
+  so a blue fading to white stays blue instead of passing through violet.
+- `Gradient::with_space(GradientSpace::Oklab)` interpolates the stops in
+  OKLab instead of the stored sRGB values (`GradientSpace::Srgb`, the
+  default). `Background::with_space` exposes the choice on the widget and
+  keeps it when the stops are replaced. The interpolation space changes only
+  the values of the ramp every renderer already samples, so no shader or
+  widget cache changes.
+
 ### Breaking changes
 
 - `drawen-render`: `PaintTransition::hover`, `press`, and `focus` are no
