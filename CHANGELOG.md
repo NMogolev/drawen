@@ -40,7 +40,7 @@ in the headings because the version itself must stay valid semver; see
   descendants as one group, multiplying with the opacity of their ancestors.
   See `docs/DSS.md`.
 
-### Color science: linear light and OKLab
+### Color science: linear light, OKLab, and dithered gradients
 
 - `Color` gains color-space helpers in `drawen-core`:
   `to_linear`/`from_linear` convert the sRGB channels to and from linear light
@@ -57,6 +57,35 @@ in the headings because the version itself must stay valid semver; see
   keeps it when the stops are replaced. The interpolation space changes only
   the values of the ramp every renderer already samples, so no shader or
   widget cache changes.
+- Gradients are dithered with a 4×4 ordered Bayer matrix in the wgpu and Vulkan
+  gradient shaders and in the software renderer. The dither adds at most half
+  of one 8-bit level before linearization, breaks up the visible bands of
+  slow ramps, and costs no memory. Solid fills and images are not dithered.
+
+### Software renderer parity with the GPU
+
+- `drawen-software` follows the GPU executors' raster model instead of
+  approximating it. It evaluates the same signed distance as the shape
+  shaders, derives the antialiased edge width from the same 2×2 pixel block,
+  and blends every draw in linear light, including glyphs. Fills and shadows
+  skip the per-pixel distance work where the distance function guarantees full
+  coverage, so interior pixels are written directly.
+- Gradients sample the same 256-texel ramp as the GPU, interpolating between
+  neighboring texels with the same coordinates the shader uses. Text is
+  composed once into a bitmap through the new `drawen_render::compose_text_bitmap`,
+  shared with the Vulkan executor, and nearest-sampled. Images are sampled
+  bilinearly with clamp-to-edge, matching the GPU sampler.
+- Clips are integer scissor rectangles that intersect down the clip stack, and
+  damage repaints start from an exact scissor of the dirty rectangle.
+- The golden tests in `drawen-vulkan` now demand at most one byte level
+  inside shapes and three on antialiased edges, with a mean edge difference
+  below one half of a level. The previous tolerances allowed up to 160 levels
+  on edges, because the software renderer drew hard, unantialiased edges there.
+  The suite also covers gradients at scale factors 1.0, 1.5, and 2.0, and
+  `drawen-software` compares 1000 randomized scenes against a per-pixel
+  transcription of the shaders. Rendered output therefore changes on shape and
+  glyph edges: applications that compare their own golden images against the
+  software renderer need new references.
 
 ### Breaking changes
 

@@ -6,6 +6,7 @@
 //! without a window or a GPU. [`SoftwareRenderWorker`] moves rendering off the
 //! UI thread for windowed applications.
 
+mod linear;
 mod pixel_buffer;
 mod png;
 mod renderer;

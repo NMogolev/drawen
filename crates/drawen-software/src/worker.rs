@@ -315,17 +315,19 @@ mod tests {
         let worker = SoftwareRenderWorker::spawn().expect("worker thread starts");
         let mut display_list = DisplayList::new();
         PaintContext::new(&mut display_list)
-            .fill_rect(rect(0.0, 0.0, 2.0, 1.0), Color::rgba8(20, 40, 60, 255));
+            .fill_rect(rect(0.0, 0.0, 6.0, 6.0), Color::rgba8(20, 40, 60, 255));
 
         worker
-            .try_submit(17, display_list, 2, 1)
+            .try_submit(17, display_list, 6, 6)
             .expect("empty queue accepts a frame");
         let rendered = worker.receive().expect("worker returns a frame");
 
         assert_eq!(rendered.frame_id(), 17);
         let pixels = rendered.into_result().expect("valid display list renders");
-        assert_eq!(pixels.get(0, 0), Some(Pixel::rgba(20, 40, 60, 255)));
-        assert_eq!(pixels.get(1, 0), Some(Pixel::rgba(20, 40, 60, 255)));
+        // The border pixels are antialiased edges; the middle ones are fully
+        // covered and hold the fill's own color.
+        assert_eq!(pixels.get(2, 3), Some(Pixel::rgba(20, 40, 60, 255)));
+        assert_eq!(pixels.get(3, 3), Some(Pixel::rgba(20, 40, 60, 255)));
     }
 
     #[test]

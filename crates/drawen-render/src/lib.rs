@@ -18,6 +18,7 @@ mod gradient;
 mod image;
 mod paint;
 mod text;
+mod text_bitmap;
 
 pub use display_list::{DisplayCommand, DisplayList, DisplayListStats, FrameDamage, TextureId};
 pub use easing::{Easing, Progress, Spring, SpringMotion};
@@ -33,3 +34,4 @@ pub use text::{
     FontdueTextShaper, GlyphRun, LineHeight, LineMetrics, PositionedGlyph, TextAlign, TextIcon,
     TextLayout, TextLayoutCacheStats, TextOverflow, TextShaper, TextSpan, TextStyle,
 };
+pub use text_bitmap::{TextBitmapError, compose_text_bitmap};

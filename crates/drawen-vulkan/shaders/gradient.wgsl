@@ -6,7 +6,8 @@
 // shader's signed-distance test. Matches drawen-wgpu's GRADIENT_SHADER; the
 // ramp stores straight sRGBA bytes in a linear-format texture, so the sampled
 // color is linearized and premultiplied before source-over blending into the
-// sRGB target.
+// sRGB target. A 4x4 ordered dither of half a quantization step breaks the
+// banding an 8-bit ramp leaves on slow gradients; it needs no memory.
 
 struct VertexInput {
     @location(0) position: vec2<f32>,
@@ -57,6 +58,19 @@ fn srgb_to_linear(color: vec3<f32>) -> vec3<f32> {
     );
 }
 
+// One entry of the 2x2 seed pattern of the Bayer matrix.
+fn bayer_seed(x: u32, y: u32) -> u32 {
+    return 2 * (x ^ y) + y;
+}
+
+// The 4x4 Bayer index (0..15) of a framebuffer pixel, built from the seed
+// pattern rather than a stored table.
+fn bayer_index(pixel: vec2<u32>) -> f32 {
+    let low = bayer_seed(pixel.x & 1u, pixel.y & 1u);
+    let high = bayer_seed((pixel.x >> 1u) & 1u, (pixel.y >> 1u) & 1u);
+    return f32(4 * low + high);
+}
+
 @group(0) @binding(0) var ramp_texture: texture_2d<f32>;
 @group(0) @binding(1) var ramp_sampler: sampler;
 
@@ -89,6 +103,12 @@ fn fragment(input: VertexOutput) -> @location(0) vec4<f32> {
     // 256-texel ramp instead of a half-texel blend past them.
     let uv = vec2((t * 255.0 + 0.5) / 256.0, 0.5);
     let sample = textureSample(ramp_texture, ramp_sampler, uv);
+    // Ordered dithering before linearization: each pixel is biased by at most
+    // half of one 8-bit step, so a flat area keeps its color and a slow
+    // gradient trades visible bands for an imperceptible pattern.
+    let pixel = vec2<u32>(u32(input.position.x), u32(input.position.y));
+    let dither = ((bayer_index(pixel) + 0.5) / 16.0 - 0.5) / 255.0;
+    let dithered = clamp(sample.rgb + vec3(dither), vec3(0.0), vec3(1.0));
     let alpha = clamp(sample.a, 0.0, 1.0) * coverage * input.opacity;
-    return vec4(srgb_to_linear(clamp(sample.rgb, vec3(0.0), vec3(1.0))) * alpha, alpha);
+    return vec4(srgb_to_linear(dithered) * alpha, alpha);
 }

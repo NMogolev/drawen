@@ -13,10 +13,11 @@ use std::sync::Arc;
 use drawen_core::{Affine, Color, Point, Rect};
 use drawen_render::{
     DisplayCommand, DisplayList, Gradient, GradientKind, RasterImage, TextLayout, TextureId,
+    compose_text_bitmap,
 };
 
 use crate::error::{Error, Result};
-use crate::text_bitmap::{TextBitmapCache, TextBitmapKey, compose_text_bitmap};
+use crate::text_bitmap::{TextBitmapCache, TextBitmapKey};
 
 /// One shape vertex, laid out exactly like the wgpu executor's `ShapeVertex`.
 #[repr(C)]
@@ -590,7 +591,8 @@ impl PreparedFrame {
             pixels
         } else {
             let composed: Arc<[u8]> =
-                compose_text_bitmap(layout, self.scale_factor, width, height, frac_x, frac_y)?
+                compose_text_bitmap(layout, self.scale_factor, width, height, frac_x, frac_y)
+                    .map_err(|_| Error::NonFiniteGeometry)?
                     .into();
             text_bitmaps.insert(key, Arc::clone(&composed));
             composed

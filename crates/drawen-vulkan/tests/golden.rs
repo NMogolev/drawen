@@ -1,10 +1,13 @@
 //! Golden-image parity between the Vulkan executor and the software reference.
 //!
-//! The software renderer blends in sRGB byte space while the GPU blends in
-//! linear light, so the two agree on fully covered pixels and differ only on
-//! antialiased edges. The comparison demands near-exact equality away from
-//! edges and a bounded gamma tolerance on them (the worst case is a
-//! half-covered white-on-black edge, about 60 byte levels apart).
+//! The software renderer follows the GPU executors' model: the same signed
+//! distance and coverage on every shape edge, the same ramp sampling and
+//! dithering for gradients, blending in linear light, and glyph bitmaps composed
+//! once and nearest-sampled. The two therefore agree within rounding everywhere.
+//! The comparison demands equality within one byte level inside shapes, a few
+//! levels on antialiased edges, where GPU precision for `pow`, texture
+//! filtering, and `fwidth` varies between vendors, and a small mean difference
+//! on those edges, so a systematic shift is still caught.
 //!
 //! Machines without a Vulkan loader or device skip instead of failing.
 
@@ -12,7 +15,8 @@ use std::sync::Arc;
 
 use drawen_core::{Affine, Color, Point, Rect, Size};
 use drawen_render::{
-    DisplayList, FontdueTextShaper, FrameDamage, PaintContext, RasterImage, TextStyle, TextureId,
+    DisplayList, FontdueTextShaper, FrameDamage, Gradient, GradientStop, PaintContext, RasterImage,
+    TextStyle, TextureId,
 };
 use drawen_software::{PixelBuffer, SoftwareRenderer};
 use drawen_vulkan::{Error, PresentStatus, VulkanRenderer, WindowRenderer};
@@ -46,8 +50,8 @@ fn rect(x: f32, y: f32, width: f32, height: f32) -> Rect {
     Rect::new(Point::new(x, y), Size::new(width, height).unwrap())
 }
 
-/// The parity scene. Every color is opaque, so blending-space differences
-/// stay confined to antialiased edges. `card_x` moves the red card, which the
+/// The parity scene. Every color is opaque, so a difference inside a shape can
+/// only come from coverage or rounding. `card_x` moves the red card, which the
 /// damage test uses to change one region between frames.
 fn scene(card_x: f32) -> DisplayList {
     let mut list = DisplayList::new();
@@ -125,10 +129,75 @@ fn small_scene() -> DisplayList {
     list
 }
 
+/// A scene of gradients over the same background as [`scene`].
+///
+/// The first ramp changes by about one 8-bit level every sixteen pixels, which
+/// is where an undithered ramp shows visible bands. The others cover several
+/// stops, a radial ramp, rounded corners, a ramp that fades through a
+/// transparent stop, and a ramp drawn under a transform.
+fn gradient_scene() -> DisplayList {
+    let mut list = DisplayList::new();
+    let mut paint = PaintContext::new(&mut list);
+    paint.fill_rect(rect(0.0, 0.0, 256.0, 192.0), Color::rgba8(24, 28, 36, 255));
+    paint.fill_gradient(
+        rect(8.0, 8.0, 240.0, 36.0),
+        Gradient::linear(
+            0.0,
+            vec![
+                GradientStop::new(0.0, Color::rgb(0.50, 0.52, 0.55)),
+                GradientStop::new(1.0, Color::rgb(0.56, 0.54, 0.50)),
+            ],
+        ),
+    );
+    paint.fill_rounded_gradient(
+        rect(8.0, 56.0, 110.0, 60.0),
+        14.0,
+        Gradient::linear(
+            35.0,
+            vec![
+                GradientStop::new(0.0, Color::rgb(1.0, 0.2, 0.1)),
+                GradientStop::new(0.5, Color::rgb(1.0, 0.9, 0.2)),
+                GradientStop::new(1.0, Color::rgb(0.1, 0.3, 1.0)),
+            ],
+        ),
+    );
+    paint.fill_gradient(
+        rect(126.0, 56.0, 110.0, 60.0),
+        Gradient::radial(vec![
+            GradientStop::new(0.0, Color::rgb(1.0, 1.0, 1.0)),
+            GradientStop::new(1.0, Color::rgb(0.1, 0.2, 0.6)),
+        ]),
+    );
+    paint.fill_gradient(
+        rect(8.0, 128.0, 240.0, 24.0),
+        Gradient::linear(
+            0.0,
+            vec![
+                GradientStop::new(0.0, Color::rgba(1.0, 1.0, 1.0, 0.0)),
+                GradientStop::new(1.0, Color::rgba(1.0, 0.8, 0.4, 1.0)),
+            ],
+        ),
+    );
+    paint.with_save(|paint| {
+        paint.translate(Point::new(196.0, 160.0));
+        paint.transform(Affine::rotate(0.2));
+        paint.fill_gradient(
+            rect(-44.0, -16.0, 88.0, 32.0),
+            Gradient::linear(
+                90.0,
+                vec![
+                    GradientStop::new(0.0, Color::rgb(0.2, 1.0, 0.5)),
+                    GradientStop::new(1.0, Color::rgb(0.1, 0.2, 0.4)),
+                ],
+            ),
+        );
+    });
+    list
+}
+
 /// A 64x48 opaque test image: four colored quadrants with a white diagonal.
-/// Opaque pixels keep blend-space differences out of the comparison, and a 1:1
-/// destination makes the GPU's linear sampler land on exact texel centers, so
-/// the software's nearest sampling agrees pixel-for-pixel.
+/// A 1:1 destination puts every texel center on a pixel center, so both
+/// renderers' linear sampling reads exact texels.
 #[allow(clippy::cast_possible_wrap)]
 fn test_image() -> RasterImage {
     let (width, height) = (64u32, 48u32);
@@ -170,9 +239,9 @@ fn image_scene(image_x: f32) -> DisplayList {
 }
 
 /// A large light text run on the dark background. The font is big enough that
-/// glyph strokes have full-coverage interiors (which match the reference
-/// exactly); only the antialiased glyph edges differ, within the same gamma
-/// tolerance the shape tests use. `text_x` slides the run for the damage test.
+/// glyph strokes have full-coverage interiors, and both renderers draw the
+/// same composed glyph bitmap, so the run is compared with the same tolerances
+/// as shapes. `text_x` slides the run for the damage test.
 fn text_scene(text_x: f32) -> DisplayList {
     let layout = FontdueTextShaper::ubuntu_light().layout(
         "Drawen",
@@ -272,38 +341,16 @@ fn linear_to_srgb(value: f32) -> f32 {
 
 /// Compares straight sRGBA bytes against the software reference.
 ///
-/// The software renderer rasterizes hard edges (pixel-center containment, no
-/// antialiasing) while the GPU antialiases every shape boundary with an SDF,
-/// and the two blend in different color spaces. Fully covered pixels must
-/// therefore match within 2 byte levels (sRGB encode/decode rounding only).
-/// Edge pixels may differ in coverage — up to the measured worst case of a
-/// saturated stroke corner over a dark background — but their color must stay
-/// inside the component-wise range of the surrounding reference pixels, since
-/// blending cannot produce a color outside the gamut of its inputs.
+/// Pixels inside shapes must match within one byte level: decode, blend, and
+/// encode each round once. Edge pixels may differ by up to three levels,
+/// since GPU precision for `pow`, texture filtering, and `fwidth` varies
+/// between vendors, but their color must stay inside the component-wise range
+/// of the surrounding reference pixels, because blending cannot produce a
+/// color outside the gamut of its inputs. The mean edge difference must stay
+/// far below one level, so an edge shifted by a pixel, which differs by
+/// hundreds of levels, fails.
 fn assert_parity(reference: &PixelBuffer, actual: &[u8], width: u32, height: u32, label: &str) {
-    assert_parity_impl(reference, actual, width, height, label, 160, 20.0);
-}
-
-/// Text parity with a full-coverage edge allowance.
-///
-/// The GPU composes glyphs into a bitmap and nearest-samples it, while the
-/// software reference samples coverage directly at each pixel center. For
-/// fractional glyph bearings those two grids can land a pixel apart, so a glyph
-/// edge may shift by one whole pixel — a full text-versus-background difference,
-/// not just a blend-space one. The local-gamut constraint still bounds every
-/// edge pixel (a shifted edge stays within its inputs' color range) and
-/// interiors stay exact, so the per-pixel edge cap is relaxed to the full byte
-/// range. The mean-edge bound is doubled because a one-pixel coverage shift on
-/// dense glyph edges legitimately raises the mean above the shape calibration;
-/// a gross sampling or positioning error would push it far higher still.
-fn assert_text_parity(
-    reference: &PixelBuffer,
-    actual: &[u8],
-    width: u32,
-    height: u32,
-    label: &str,
-) {
-    assert_parity_impl(reference, actual, width, height, label, 255, 40.0);
+    assert_parity_impl(reference, actual, width, height, label, 3, 0.5);
 }
 
 #[allow(
@@ -351,8 +398,9 @@ fn assert_parity_impl(
             }
         }
     }
-    // Dilate the edge mask by one pixel: GPU antialiasing may bleed slightly
-    // past the software coverage, and that bleed is still an edge effect.
+    // Dilate the edge mask by one pixel: a small precision difference in
+    // coverage can move a blend to the next byte level one pixel further
+    // out, and that is still an edge effect.
     let mut near_edge = edge.clone();
     for y in 0..h {
         for x in 0..w {
@@ -370,9 +418,9 @@ fn assert_parity_impl(
             }
         }
     }
-    // The GPU antialiases the outer boundary of every quad, including a
-    // full-canvas background fill whose edge the software reference shows as
-    // uniform color. Treat a two-pixel canvas border as edge too.
+    // Both renderers antialias the outer boundary of every quad, including a
+    // full-canvas background fill, but the comparison stays conservative
+    // there: a two-pixel canvas border counts as edge.
     for y in 0..h {
         for x in 0..w {
             if x < 2 || y < 2 || x + 2 >= w || y + 2 >= h {
@@ -382,6 +430,8 @@ fn assert_parity_impl(
     }
     let mut failures = Vec::new();
     let mut max_edge_diff = 0u8;
+    let mut max_interior_diff = 0u8;
+    let mut interior_count = 0u64;
     let mut edge_diff_sum = 0u64;
     let mut edge_count = 0u64;
     for y in 0..h {
@@ -400,11 +450,14 @@ fn assert_parity_impl(
                 .map(|(a, b)| a.abs_diff(*b))
                 .max()
                 .unwrap();
-            let tolerance = if near_edge[index] { edge_tolerance } else { 2 };
+            let tolerance = if near_edge[index] { edge_tolerance } else { 1 };
             if near_edge[index] {
                 max_edge_diff = max_edge_diff.max(diff);
                 edge_diff_sum += u64::from(diff);
                 edge_count += 1;
+            } else {
+                max_interior_diff = max_interior_diff.max(diff);
+                interior_count += 1;
             }
             if diff > tolerance {
                 failures.push(format!(
@@ -413,11 +466,10 @@ fn assert_parity_impl(
                 continue;
             }
             if near_edge[index] {
-                // Coverage may differ, but the blended color must stay within
-                // the local reference gamut (5x5 neighborhood, small margin
-                // for unpremultiply rounding). The wider window catches stroke
-                // corners where antialiasing bleeds diagonally past the hard
-                // software edge.
+                // Coverage may differ slightly, but the blended color must stay
+                // within the local reference gamut (5x5 neighborhood, small
+                // margin for rounding). The wider window catches stroke
+                // corners, where two antialiased edges meet diagonally.
                 let mut low = [255u8; 4];
                 let mut high = [0u8; 4];
                 for dy in -2i32..=2 {
@@ -431,15 +483,10 @@ fn assert_parity_impl(
                         }
                     }
                 }
-                let border = x < 2 || y < 2 || x + 2 >= w || y + 2 >= h;
                 for c in 0..4 {
                     let in_gamut =
                         got[c] >= low[c].saturating_sub(3) && got[c] <= high[c].saturating_add(3);
-                    // The background quad's outer boundary is antialiased by
-                    // the GPU, lowering alpha below the opaque reference; at a
-                    // canvas corner two edges meet and coverage drops further.
-                    let canvas_alpha = c == 3 && border && got[3] >= 120;
-                    if !in_gamut && !canvas_alpha {
+                    if !in_gamut {
                         failures.push(format!(
                             "({x},{y}) channel {c}: got {} outside local gamut [{low:?}, {high:?}]",
                             got[c]
@@ -450,7 +497,8 @@ fn assert_parity_impl(
         }
     }
     eprintln!(
-        "{label}: max edge diff {max_edge_diff}, mean edge diff {:.2} over {edge_count} edge pixels",
+        "{label}: max edge diff {max_edge_diff}, mean edge diff {:.2} over {edge_count} edge \
+         pixels; max interior diff {max_interior_diff} over {interior_count} pixels",
         edge_diff_sum as f64 / edge_count.max(1) as f64
     );
     let mean_edge_diff = edge_diff_sum as f64 / edge_count.max(1) as f64;
@@ -483,6 +531,30 @@ fn shapes_match_software_reference() {
     let mut reference = PixelBuffer::new(WIDTH, HEIGHT).unwrap();
     SoftwareRenderer.render(&list, &mut reference).unwrap();
     assert_parity(&reference, &actual, WIDTH, HEIGHT, "shapes");
+}
+
+#[test]
+fn gradients_match_software_reference() {
+    let _gpu = gpu_lock();
+    let Some(context) = context() else { return };
+    let mut renderer = VulkanRenderer::new(&context, WIDTH, HEIGHT).unwrap();
+    let mut ring = StagingRing::new(&context).unwrap();
+    let list = gradient_scene();
+    for scale in [1.0, 1.5, 2.0] {
+        renderer.render(&list, scale, FrameDamage::Full).unwrap();
+        let actual = renderer.read_pixels(&mut ring).unwrap();
+        let mut reference = PixelBuffer::new(WIDTH, HEIGHT).unwrap();
+        SoftwareRenderer
+            .render_with_scale_factor(&list, &mut reference, scale)
+            .unwrap();
+        assert_parity(
+            &reference,
+            &actual,
+            WIDTH,
+            HEIGHT,
+            &format!("gradients at {scale}x"),
+        );
+    }
 }
 
 #[test]
@@ -544,13 +616,23 @@ fn scale_factor_matches_software() {
     let mut renderer = VulkanRenderer::new(&context, WIDTH, HEIGHT).unwrap();
     let mut ring = StagingRing::new(&context).unwrap();
     let list = small_scene();
-    renderer.render(&list, 2.0, FrameDamage::Full).unwrap();
-    let actual = renderer.read_pixels(&mut ring).unwrap();
-    let mut reference = PixelBuffer::new(WIDTH, HEIGHT).unwrap();
-    SoftwareRenderer
-        .render_with_scale_factor(&list, &mut reference, 2.0)
-        .unwrap();
-    assert_parity(&reference, &actual, WIDTH, HEIGHT, "scale 2x");
+    // A fractional scale factor puts pixel centers at arbitrary positions
+    // inside the logical rects, which is where rounding models diverge.
+    for scale in [1.5, 2.0] {
+        renderer.render(&list, scale, FrameDamage::Full).unwrap();
+        let actual = renderer.read_pixels(&mut ring).unwrap();
+        let mut reference = PixelBuffer::new(WIDTH, HEIGHT).unwrap();
+        SoftwareRenderer
+            .render_with_scale_factor(&list, &mut reference, scale)
+            .unwrap();
+        assert_parity(
+            &reference,
+            &actual,
+            WIDTH,
+            HEIGHT,
+            &format!("scale {scale}x"),
+        );
+    }
 }
 
 #[test]
@@ -666,7 +748,7 @@ fn text_matches_software_reference() {
     let actual = renderer.read_pixels(&mut ring).unwrap();
     let mut reference = PixelBuffer::new(WIDTH, HEIGHT).unwrap();
     SoftwareRenderer.render(&list, &mut reference).unwrap();
-    assert_text_parity(&reference, &actual, WIDTH, HEIGHT, "text");
+    assert_parity(&reference, &actual, WIDTH, HEIGHT, "text");
     let stats = renderer.stats();
     assert!(stats.text_atlas_bytes > 0, "glyph atlas was allocated");
     assert!(stats.text_atlas_uploads > 0, "glyphs were uploaded");
@@ -691,7 +773,7 @@ fn text_damage_repaint_matches_full_render() {
     let actual = renderer.read_pixels(&mut ring).unwrap();
     let mut reference = PixelBuffer::new(WIDTH, HEIGHT).unwrap();
     SoftwareRenderer.render(&after, &mut reference).unwrap();
-    assert_text_parity(&reference, &actual, WIDTH, HEIGHT, "text damage");
+    assert_parity(&reference, &actual, WIDTH, HEIGHT, "text damage");
     for y in 0..HEIGHT as usize {
         for x in 0..WIDTH as usize {
             let inside = (16..256).contains(&x) && (36..146).contains(&y);
@@ -756,7 +838,7 @@ fn text_respects_clip_and_transform() {
     let actual = renderer.read_pixels(&mut ring).unwrap();
     let mut reference = PixelBuffer::new(WIDTH, HEIGHT).unwrap();
     SoftwareRenderer.render(&list, &mut reference).unwrap();
-    assert_text_parity(&reference, &actual, WIDTH, HEIGHT, "text clip+transform");
+    assert_parity(&reference, &actual, WIDTH, HEIGHT, "text clip+transform");
 }
 
 #[test]

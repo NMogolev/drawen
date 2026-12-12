@@ -103,6 +103,9 @@ impl PixelBuffer {
         std::fs::write(path, self.encode_png()?).map_err(PngError::Io)
     }
 
+    /// Returns a mutable reference to one pixel, or `None` outside the
+    /// buffer. Tests seed destinations through it.
+    #[cfg(test)]
     pub(crate) fn get_mut(&mut self, x: u32, y: u32) -> Option<&mut Pixel> {
         self.index_of(x, y).map(|index| &mut self.pixels[index])
     }

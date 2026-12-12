@@ -245,29 +245,33 @@ for default builds.
 
 The shape shader and CPU vertex generation are byte-for-byte the wgpu
 executor's, so the two GPU executors agree by construction. The software
-executor is a deterministic reference but rasterizes **hard edges** (pixel
-center containment, no antialiasing) and blends in sRGB byte space, while the
-GPU antialiases every boundary and blends in linear light. Golden tests
-therefore demand near-exact equality on fully covered pixels and, on edges, a
-coverage tolerance plus a local-gamut check (a blended color must stay within
-the range of its reference neighbors). This catches color, transform, clip,
-and damage regressions without pretending the two rasterizers antialias alike.
+executor reproduces that model on the CPU instead of approximating it: for
+every pixel it evaluates the same signed distance and derives the edge width
+from the same 2×2 pixel block, so its coverage follows the shader's
+`smoothstep`; it blends in linear light and encodes once; and it samples the
+same 256-texel ramp with the same 4×4 Bayer dither for gradients. Fills and
+shadows skip the per-pixel distance work where the distance function
+guarantees full coverage. The two executors therefore differ only by
+floating-point rounding.
+
+Golden tests demand at most one byte level inside shapes, three levels on
+antialiased edges, where GPU precision for `pow`, texture filtering, and
+`fwidth` varies between vendors, and a mean edge difference far below one
+level, plus a local-gamut check (a blended color must stay within the range of
+its reference neighbors). An edge shifted by one pixel differs by hundreds of
+levels and still fails. On the reference machine every scene measures a
+maximum difference of one level. This catches color, transform, clip, and
+damage regressions.
 
 ### Parity posture (M4)
 
-Images and text reuse the M3 model: fully covered pixels match the software
-reference within sRGB rounding, and edges carry a coverage tolerance plus the
-local-gamut check. An opaque image drawn 1:1 at integer alignment samples exact
-texel centers, so linear and nearest sampling agree pixel-for-pixel. Text adds
-one wrinkle: the GPU composes glyphs into a bitmap and nearest-samples it, while
-the software reference samples coverage directly at each pixel center. For
-fractional glyph bearings those grids can land a pixel apart, shifting a glyph
-edge by one whole pixel — a full text-versus-background difference, not just a
-blend-space one. The text golden tests therefore relax the per-pixel edge cap to
-the full byte range and double the mean-edge bound, while keeping interiors
-exact and the local-gamut check (a shifted edge still stays within its inputs'
-color range). This matches the wgpu executor's own atlas behavior; it is a
-property of bitmap-atlas text, not a regression.
+Images and text reuse the M3 model. Both executors compose glyphs into a
+bitmap from their coverage once and nearest-sample that bitmap, so glyph
+interiors match exactly and glyph edges carry the same tolerances as shape
+edges. The software executor samples images bilinearly with the texel
+coordinate clamped to the image before it is split into index and fraction,
+which is what the GPU's clamp-to-edge linear sampler does, so an opaque image
+drawn 1:1 at integer alignment reads exact texels in both.
 
 ### Parity posture (M5)
 

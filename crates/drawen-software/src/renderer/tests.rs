@@ -1,0 +1,1292 @@
+//! Tests for the software renderer.
+//!
+//! The renderer follows the GPU executors. The scenarios below pin the
+//! behaviour an application relies on, and `matches_the_shader_reference_for_
+//! randomized_scenes` checks the renderer's fast paths against a plain
+//! transcription of the shaders ([`reference`]).
+
+mod reference;
+
+use drawen_core::{Affine, Color, DiagnosticSeverity, Point, Rect, Size};
+use drawen_render::{
+    DisplayCommand, DisplayList, FontdueTextShaper, FrameDamage, Gradient, GradientStop,
+    PaintContext, RasterImage, TextSpan, TextStyle, TextureId,
+};
+
+use super::{Pixel, PixelBuffer, RenderError, SoftwareRenderer};
+use reference::{ReferenceShape, View, to_encoded, to_linear};
+
+fn rect(x: f32, y: f32, width: f32, height: f32) -> Rect {
+    Rect::new(
+        Point::new(x, y),
+        Size::new(width, height).expect("valid test size"),
+    )
+}
+
+fn render(list: &DisplayList, width: u32, height: u32) -> PixelBuffer {
+    let mut pixels = PixelBuffer::new(width, height).expect("test buffer");
+    SoftwareRenderer
+        .render(list, &mut pixels)
+        .expect("valid display list");
+    pixels
+}
+
+/// The sRGB bytes of `source` at `alpha` over an opaque `destination`,
+/// blended in linear light and computed without the renderer's tables.
+fn blended(destination: Pixel, source: Color, alpha: f32) -> Pixel {
+    let channel = |under: u8, over: f32| {
+        to_encoded(
+            to_linear(over.clamp(0.0, 1.0)) * alpha
+                + to_linear(f32::from(under) / 255.0) * (1.0 - alpha),
+        )
+    };
+    Pixel::rgba(
+        channel(destination.red, source.red),
+        channel(destination.green, source.green),
+        channel(destination.blue, source.blue),
+        255,
+    )
+}
+
+/// The sRGB byte of a linear-light value.
+fn encoded(linear: f32) -> u8 {
+    to_encoded(linear)
+}
+
+/// Shaders, transcribed: every pixel is evaluated on its own.
+fn reference_render(list: &DisplayList, target: &mut PixelBuffer, scale_factor: f32) {
+    let (width, height) = (target.width(), target.height());
+    let mut view = View::new();
+    let mut saved = Vec::new();
+    let mut opacities = Vec::new();
+    for command in list.commands() {
+        match command {
+            DisplayCommand::Save => saved.push(view.clone()),
+            DisplayCommand::Restore => view = saved.pop().expect("a balanced save stack"),
+            DisplayCommand::PopClip => {
+                view.clips.pop().expect("a balanced clip stack");
+            }
+            DisplayCommand::PushOpacity { opacity } => {
+                opacities.push(view.opacity);
+                view.opacity *= opacity.clamp(0.0, 1.0);
+            }
+            DisplayCommand::PopOpacity => {
+                view.opacity = opacities.pop().expect("a balanced opacity stack");
+            }
+            DisplayCommand::Transform { transform } => {
+                view.transform = view.transform.then(*transform);
+            }
+            DisplayCommand::PushClip { rect } => {
+                view.push_clip(*rect, scale_factor, width, height);
+            }
+            DisplayCommand::FillRect { rect, color } => {
+                reference::draw_shape(
+                    target,
+                    &view,
+                    scale_factor,
+                    ReferenceShape::fill(*rect, 0.0),
+                    *color,
+                );
+            }
+            DisplayCommand::FillRoundedRect {
+                rect,
+                radius,
+                color,
+            } => {
+                reference::draw_shape(
+                    target,
+                    &view,
+                    scale_factor,
+                    ReferenceShape::fill(*rect, *radius),
+                    *color,
+                );
+            }
+            DisplayCommand::StrokeRect { rect, width, color } => {
+                reference::draw_shape(
+                    target,
+                    &view,
+                    scale_factor,
+                    ReferenceShape::stroke(*rect, 0.0, *width),
+                    *color,
+                );
+            }
+            DisplayCommand::StrokeRoundedRect {
+                rect,
+                radius,
+                width,
+                color,
+            } => {
+                reference::draw_shape(
+                    target,
+                    &view,
+                    scale_factor,
+                    ReferenceShape::stroke(*rect, *radius, *width),
+                    *color,
+                );
+            }
+            DisplayCommand::Shadow {
+                rect,
+                radius,
+                blur,
+                color,
+            } => {
+                reference::draw_shape(
+                    target,
+                    &view,
+                    scale_factor,
+                    ReferenceShape::shadow(*rect, *radius, *blur),
+                    *color,
+                );
+            }
+            DisplayCommand::FillGradient {
+                rect,
+                radius,
+                gradient,
+            } => {
+                reference::draw_gradient(target, &view, scale_factor, *rect, *radius, gradient);
+            }
+            _ => panic!("the reference renderer does not cover this command"),
+        }
+    }
+}
+
+/// Deterministic xorshift so a randomized test is reproducible without a
+/// property-test dependency.
+struct XorShift(u64);
+
+impl XorShift {
+    fn new(seed: u64) -> Self {
+        Self(seed | 1)
+    }
+
+    fn next_u32(&mut self) -> u32 {
+        let mut value = self.0;
+        value ^= value << 13;
+        value ^= value >> 7;
+        value ^= value << 17;
+        self.0 = value;
+        #[allow(clippy::cast_possible_truncation)]
+        {
+            (value >> 32) as u32
+        }
+    }
+
+    fn unit(&mut self) -> f32 {
+        #[allow(clippy::cast_precision_loss)]
+        {
+            (self.next_u32() >> 16) as f32 / 65_535.0
+        }
+    }
+
+    fn range(&mut self, low: f32, high: f32) -> f32 {
+        low + (high - low) * self.unit()
+    }
+
+    fn below(&mut self, limit: u32) -> u32 {
+        self.next_u32() % limit
+    }
+
+    fn byte(&mut self) -> u8 {
+        #[allow(clippy::cast_possible_truncation)]
+        {
+            (self.next_u32() & 0xff) as u8
+        }
+    }
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn matches_the_shader_reference_for_randomized_scenes() {
+    let mut random = XorShift::new(0x5EED_C0DE_D15A_1A7E);
+    let scale_factors = [0.5_f32, 1.0, 1.25, 1.5, 2.0];
+    let (width, height) = (36_u32, 28);
+    for case in 0..1_000 {
+        let scale_factor = scale_factors[random.below(5) as usize];
+        let transform = loop {
+            let xx = random.range(0.5, 2.0) * if random.below(2) == 0 { -1.0 } else { 1.0 };
+            let yy = random.range(0.5, 2.0) * if random.below(2) == 0 { -1.0 } else { 1.0 };
+            let (yx, xy) = (random.range(-0.9, 0.9), random.range(-0.9, 0.9));
+            if (xx * yy - yx * xy).abs() > 0.3 {
+                #[allow(clippy::cast_precision_loss)]
+                let centre_x = (width as f32) * 0.5 / scale_factor + random.range(-6.0, 6.0);
+                #[allow(clippy::cast_precision_loss)]
+                let centre_y = (height as f32) * 0.5 / scale_factor + random.range(-6.0, 6.0);
+                break Affine::new(xx, yx, xy, yy, centre_x, centre_y);
+            }
+        };
+        let clips = random.below(3);
+        let fades = random.below(2) == 0;
+        let mut list = DisplayList::new();
+        let mut paint = PaintContext::new(&mut list);
+        paint.save();
+        for _ in 0..clips {
+            paint.push_clip(rect(
+                random.range(-4.0, 8.0),
+                random.range(-4.0, 8.0),
+                random.range(2.0, 30.0),
+                random.range(2.0, 24.0),
+            ));
+        }
+        paint.with_transform(transform, |context| {
+            if fades {
+                context.push_opacity(random.range(0.25, 1.0));
+            }
+            for _ in 0..=random.below(4) {
+                let shape = rect(
+                    random.range(-14.0, 6.0),
+                    random.range(-12.0, 5.0),
+                    random.range(0.5, 18.0),
+                    random.range(0.5, 18.0),
+                );
+                let radius = random.range(0.0, shape.size.width().min(shape.size.height()) * 0.5);
+                let color = Color::rgba(
+                    random.unit(),
+                    random.unit(),
+                    random.unit(),
+                    if random.below(4) == 0 {
+                        random.unit()
+                    } else {
+                        1.0
+                    },
+                );
+                match random.below(6) {
+                    0 => context.fill_rect(shape, color),
+                    1 => context.fill_rounded_rect(shape, radius, color),
+                    2 => context.stroke_rect(shape, random.range(0.5, 4.0), color),
+                    3 => {
+                        context.stroke_rounded_rect(shape, radius, random.range(0.5, 4.0), color);
+                    }
+                    4 => context.draw_shadow(shape, radius, random.range(0.5, 4.0), color),
+                    _ => {
+                        let stops =
+                            GradientStop::even(&[color, Color::rgba(random.unit(), 1.0, 0.0, 1.0)]);
+                        let gradient = if random.below(2) == 0 {
+                            Gradient::linear(random.range(0.0, 360.0), stops)
+                        } else {
+                            Gradient::radial(stops)
+                                .with_center(random.unit(), random.unit())
+                                .with_radius(random.range(0.2, 1.2))
+                        };
+                        context.fill_gradient(shape, gradient);
+                    }
+                }
+            }
+            if fades {
+                context.pop_opacity();
+            }
+        });
+        for _ in 0..clips {
+            paint.pop_clip();
+        }
+        paint.restore();
+
+        let mut rendered = PixelBuffer::new(width, height).expect("test buffer");
+        let mut reference = PixelBuffer::new(width, height).expect("test buffer");
+        // A random destination, transparent pixels included, exercises every
+        // branch of the blend.
+        for y in 0..height {
+            for x in 0..width {
+                let alpha = if random.below(4) == 0 {
+                    random.byte()
+                } else {
+                    255
+                };
+                let pixel = Pixel::rgba(random.byte(), random.byte(), random.byte(), alpha);
+                *rendered.get_mut(x, y).expect("pixel is in bounds") = pixel;
+                *reference.get_mut(x, y).expect("pixel is in bounds") = pixel;
+            }
+        }
+
+        SoftwareRenderer
+            .render_with_scale_factor(&list, &mut rendered, scale_factor)
+            .expect("valid display list");
+        reference_render(&list, &mut reference, scale_factor);
+
+        for (index, (actual, expected)) in
+            rendered.pixels().iter().zip(reference.pixels()).enumerate()
+        {
+            let (x, y) = (index % width as usize, index / width as usize);
+            for (name, a, e) in [
+                ("red", actual.red, expected.red),
+                ("green", actual.green, expected.green),
+                ("blue", actual.blue, expected.blue),
+                ("alpha", actual.alpha, expected.alpha),
+            ] {
+                if a.abs_diff(e) > 1 {
+                    for line in report(
+                        &rendered,
+                        &reference,
+                        scale_factor,
+                        transform,
+                        list.commands(),
+                    ) {
+                        eprintln!("{line}");
+                    }
+                }
+                assert!(
+                    a.abs_diff(e) <= 1,
+                    "case {case}: {name} at ({x}, {y}) is {actual:?}, the shaders give {expected:?} \
+                     (scale {scale_factor}, clips {clips}, faded {fades}, transform {transform:?})"
+                );
+            }
+        }
+    }
+}
+
+/// Describes a scene the renderer and the shader transcription disagree on,
+/// for `cargo test -- --nocapture`: the commands, then every differing
+/// pixel with both values.
+fn report(
+    rendered: &PixelBuffer,
+    reference: &PixelBuffer,
+    scale_factor: f32,
+    transform: Affine,
+    commands: &[DisplayCommand],
+) -> Vec<String> {
+    let mut lines = vec![format!("scale {scale_factor}, transform {transform:?}")];
+    for command in commands {
+        if !matches!(
+            command,
+            DisplayCommand::Save | DisplayCommand::Restore | DisplayCommand::Transform { .. }
+        ) {
+            lines.push(format!("{command:?}"));
+        }
+    }
+    for y in 0..rendered.height() {
+        for x in 0..rendered.width() {
+            if let (Some(actual), Some(expected)) = (rendered.get(x, y), reference.get(x, y))
+                && (actual.red, actual.green, actual.blue, actual.alpha)
+                    != (expected.red, expected.green, expected.blue, expected.alpha)
+            {
+                lines.push(format!(
+                    "({x}, {y}) rendered {actual:?}, shaders {expected:?}"
+                ));
+            }
+        }
+    }
+    lines
+}
+
+#[test]
+fn blends_a_translucent_fill_in_linear_light() {
+    // Interior pixels are exactly opaque, so the centre of a large rect shows
+    // one blend and nothing of its edges.
+    let source = Color::rgba8(32, 96, 160, 128);
+    let mut list = DisplayList::new();
+    let mut paint = PaintContext::new(&mut list);
+    paint.fill_rect(rect(0.0, 0.0, 8.0, 8.0), Color::WHITE);
+    paint.fill_rect(rect(0.0, 0.0, 8.0, 8.0), source);
+    let pixels = render(&list, 8, 8);
+
+    assert_eq!(
+        pixels.get(3, 3),
+        Some(blended(
+            Pixel::rgba(255, 255, 255, 255),
+            source,
+            128.0 / 255.0
+        ))
+    );
+}
+
+#[test]
+fn fills_the_interior_of_a_shape_with_its_exact_color() {
+    let color = Color::rgba8(32, 96, 160, 255);
+    let mut list = DisplayList::new();
+    PaintContext::new(&mut list).fill_rounded_rect(rect(0.0, 0.0, 12.0, 12.0), 3.0, color);
+    let pixels = render(&list, 12, 12);
+
+    assert_eq!(pixels.get(5, 5), Some(Pixel::rgba(32, 96, 160, 255)));
+    assert_eq!(pixels.get(2, 5), Some(Pixel::rgba(32, 96, 160, 255)));
+}
+
+#[test]
+fn antialiases_edges_but_shades_only_pixels_whose_centre_is_inside() {
+    // A fill from x=1.75 to x=8.25, on rows far from its horizontal edges.
+    let mut list = DisplayList::new();
+    PaintContext::new(&mut list).fill_rect(rect(1.75, 0.0, 6.5, 8.0), Color::BLACK);
+    let pixels = render(&list, 12, 8);
+
+    // A pixel whose centre lies outside the shape is never shaded, even
+    // though the shape covers a quarter of it.
+    assert_eq!(pixels.get(1, 3), Some(Pixel::TRANSPARENT));
+    assert_eq!(pixels.get(8, 3), Some(Pixel::TRANSPARENT));
+    assert_eq!(pixels.get(11, 3), Some(Pixel::TRANSPARENT));
+    // The pixels centred just inside the edges are partially covered.
+    for x in [2, 7] {
+        let edge = pixels.get(x, 3).expect("in bounds");
+        assert!(
+            edge.alpha > 0 && edge.alpha < 255,
+            "pixel ({x}, 3) is partially covered: {edge:?}"
+        );
+        assert_eq!((edge.red, edge.green, edge.blue), (0, 0, 0));
+    }
+    assert_eq!(pixels.get(3, 3), Some(Pixel::rgba(0, 0, 0, 255)));
+    assert_eq!(pixels.get(5, 3), Some(Pixel::rgba(0, 0, 0, 255)));
+}
+
+#[test]
+fn antialiases_rounded_corners() {
+    let mut list = DisplayList::new();
+    PaintContext::new(&mut list).fill_rounded_rect(rect(0.0, 0.0, 16.0, 16.0), 4.0, Color::BLACK);
+    let pixels = render(&list, 16, 16);
+
+    let corner = pixels.get(0, 0).expect("in bounds");
+    assert!(
+        corner.alpha > 0 && corner.alpha < 255,
+        "the corner pixel is partially covered: {corner:?}"
+    );
+    assert_eq!(corner.red, 0, "black stays black at any coverage");
+    assert_eq!(pixels.get(2, 8), Some(Pixel::rgba(0, 0, 0, 255)));
+    assert_eq!(pixels.get(8, 8), Some(Pixel::rgba(0, 0, 0, 255)));
+    assert!(
+        pixels.get(15, 15).expect("in bounds").alpha > 0,
+        "the far corner is inside the shape's quad"
+    );
+}
+
+#[test]
+fn layer_opacity_fades_a_fill_in_linear_light() {
+    let mut list = DisplayList::new();
+    let mut paint = PaintContext::new(&mut list);
+    paint.fill_rect(rect(0.0, 0.0, 8.0, 8.0), Color::WHITE);
+    paint.with_opacity(0.5, |context| {
+        context.fill_rect(rect(0.0, 0.0, 8.0, 8.0), Color::BLACK);
+    });
+    let pixels = render(&list, 8, 8);
+
+    // Half alpha of black over white leaves half the linear light.
+    assert_eq!(pixels.get(3, 3), Some(Pixel::rgba(188, 188, 188, 255)));
+    assert_eq!(encoded(0.5), 188);
+}
+
+#[test]
+fn nested_layer_opacity_multiplies() {
+    let mut list = DisplayList::new();
+    let mut paint = PaintContext::new(&mut list);
+    paint.fill_rect(rect(0.0, 0.0, 8.0, 8.0), Color::WHITE);
+    paint.with_opacity(0.5, |outer| {
+        outer.with_opacity(0.5, |inner| {
+            inner.fill_rect(rect(0.0, 0.0, 8.0, 8.0), Color::BLACK);
+        });
+    });
+    let pixels = render(&list, 8, 8);
+
+    assert_eq!(pixels.get(3, 3), Some(Pixel::rgba(225, 225, 225, 255)));
+}
+
+#[test]
+fn save_and_restore_isolate_the_layer_opacity() {
+    let mut list = DisplayList::new();
+    let mut paint = PaintContext::new(&mut list);
+    paint.fill_rect(rect(0.0, 0.0, 12.0, 6.0), Color::WHITE);
+    paint.save();
+    paint.with_opacity(0.5, |context| {
+        context.fill_rect(rect(0.0, 0.0, 6.0, 6.0), Color::BLACK);
+        // The restore returns to the opacity captured by the save, even
+        // though the opacity scope is still open.
+        context.restore();
+        context.fill_rect(rect(6.0, 0.0, 6.0, 6.0), Color::BLACK);
+    });
+    let pixels = render(&list, 12, 6);
+
+    assert_eq!(pixels.get(2, 2), Some(Pixel::rgba(188, 188, 188, 255)));
+    assert_eq!(pixels.get(8, 2), Some(Pixel::rgba(0, 0, 0, 255)));
+}
+
+#[test]
+fn zero_layer_opacity_paints_nothing() {
+    let mut list = DisplayList::new();
+    let mut paint = PaintContext::new(&mut list);
+    paint.fill_rect(rect(0.0, 0.0, 6.0, 6.0), Color::WHITE);
+    paint.push_opacity(0.0);
+    paint.fill_rect(rect(0.0, 0.0, 6.0, 6.0), Color::BLACK);
+    paint.pop_opacity();
+    let mut white = DisplayList::new();
+    PaintContext::new(&mut white).fill_rect(rect(0.0, 0.0, 6.0, 6.0), Color::WHITE);
+
+    // The fully faded fill leaves every pixel, the partly covered edge
+    // pixels included, exactly as the white fill alone painted them.
+    assert_eq!(render(&list, 6, 6), render(&white, 6, 6));
+}
+
+#[test]
+fn clamps_out_of_range_layer_opacity() {
+    let mut list = DisplayList::new();
+    let mut paint = PaintContext::new(&mut list);
+    paint.push_opacity(2.0);
+    paint.fill_rect(rect(0.0, 0.0, 6.0, 6.0), Color::BLACK);
+    paint.pop_opacity();
+    paint.push_opacity(-1.0);
+    paint.fill_rect(rect(0.0, 0.0, 6.0, 6.0), Color::WHITE);
+    paint.pop_opacity();
+    let pixels = render(&list, 6, 6);
+
+    assert_eq!(pixels.get(2, 2), Some(Pixel::rgba(0, 0, 0, 255)));
+}
+
+#[test]
+fn reports_an_unmatched_opacity_pop() {
+    let mut list = DisplayList::new();
+    PaintContext::new(&mut list).pop_opacity();
+    let mut pixels = PixelBuffer::new(1, 1).expect("small test buffer");
+
+    assert_eq!(
+        SoftwareRenderer.render(&list, &mut pixels),
+        Err(RenderError::UnmatchedOpacityPop)
+    );
+}
+
+#[test]
+fn reports_non_finite_layer_opacity() {
+    let mut list = DisplayList::new();
+    PaintContext::new(&mut list).push_opacity(f32::NAN);
+    let mut pixels = PixelBuffer::new(1, 1).expect("small test buffer");
+
+    assert_eq!(
+        SoftwareRenderer.render(&list, &mut pixels),
+        Err(RenderError::NonFiniteGeometry)
+    );
+}
+
+#[test]
+fn layer_opacity_fades_a_raster_image_in_linear_light() {
+    let image = RasterImage::new(4, 4, [0, 0, 0, 255].repeat(16)).expect("valid RGBA image");
+    let mut list = DisplayList::new();
+    let mut paint = PaintContext::new(&mut list);
+    paint.fill_rect(rect(0.0, 0.0, 8.0, 8.0), Color::WHITE);
+    paint.with_opacity(0.5, |context| {
+        context.draw_image(image, rect(0.0, 0.0, 8.0, 8.0));
+    });
+    let pixels = render(&list, 8, 8);
+
+    assert_eq!(pixels.get(3, 3), Some(Pixel::rgba(188, 188, 188, 255)));
+}
+
+#[test]
+fn layer_opacity_fades_text_like_a_half_alpha_color() {
+    // A composed glyph bitmap rounds its coverage to bytes before the layer
+    // opacity is applied, as on the GPU, so the two differ by at most a
+    // rounding step.
+    let shaper = FontdueTextShaper::ubuntu_light();
+    let opaque = shaper.layout("fade", &TextStyle::new(16.0, Color::BLACK), None);
+    let half = shaper.layout(
+        "fade",
+        &TextStyle::new(16.0, Color::rgba(0.0, 0.0, 0.0, 0.5)),
+        None,
+    );
+    let mut faded_list = DisplayList::new();
+    PaintContext::new(&mut faded_list).with_opacity(0.5, |context| {
+        context.draw_text(opaque, Point::ZERO);
+    });
+    let half_list = {
+        let mut list = DisplayList::new();
+        PaintContext::new(&mut list).draw_text(half, Point::ZERO);
+        list
+    };
+    let faded = render(&faded_list, 64, 24);
+    let expected = render(&half_list, 64, 24);
+
+    assert!(faded.pixels().iter().any(|pixel| pixel.alpha > 0));
+    for (faded, expected) in faded.pixels().iter().zip(expected.pixels()) {
+        assert!(
+            faded.red.abs_diff(expected.red) <= 1
+                && faded.green.abs_diff(expected.green) <= 1
+                && faded.blue.abs_diff(expected.blue) <= 1
+                && faded.alpha.abs_diff(expected.alpha) <= 1,
+            "faded {faded:?} vs half alpha {expected:?}"
+        );
+    }
+}
+
+#[test]
+fn rich_text_paints_each_run_in_its_own_color() {
+    let shaper = FontdueTextShaper::ubuntu_light();
+    let style = TextStyle::new(16.0, Color::BLACK);
+    let text = "hello world";
+    let plain = shaper.layout(text, &style, None);
+    let rich = shaper.layout_rich(
+        text,
+        &style,
+        None,
+        &[TextSpan::colored(0..5, Color::rgb(1.0, 0.0, 0.0))],
+    );
+
+    let plain_list = {
+        let mut list = DisplayList::new();
+        PaintContext::new(&mut list).draw_text(plain, Point::new(0.0, 0.0));
+        list
+    };
+    let rich_list = {
+        let mut list = DisplayList::new();
+        PaintContext::new(&mut list).draw_text(rich, Point::new(0.0, 0.0));
+        list
+    };
+    let plain_pixels = render(&plain_list, 120, 24);
+    let rich_pixels = render(&rich_list, 120, 24);
+
+    let reddish = |buffer: &PixelBuffer| {
+        buffer
+            .pixels()
+            .iter()
+            .filter(|pixel| pixel.alpha > 0 && pixel.red > pixel.green && pixel.red > pixel.blue)
+            .count()
+    };
+    assert_eq!(
+        reddish(&plain_pixels),
+        0,
+        "plain black text has no red pixels"
+    );
+    assert!(reddish(&rich_pixels) > 0, "the red span paints red pixels");
+    assert!(
+        plain_pixels
+            .pixels()
+            .iter()
+            .zip(rich_pixels.pixels())
+            .any(|(plain, rich)| plain != rich),
+        "the span recolors part of the text"
+    );
+}
+
+#[test]
+fn rasterizes_text_under_the_active_transform_and_clip() {
+    let layout =
+        FontdueTextShaper::ubuntu_light().layout("T", &TextStyle::new(20.0, Color::BLACK), None);
+    let mut list = DisplayList::new();
+    let mut paint = PaintContext::new(&mut list);
+    paint.with_clip(rect(5.0, 0.0, 5.0, 24.0), |context| {
+        context.translate(Point::new(4.0, 0.0));
+        context.draw_text(layout, Point::new(1.0, 1.0));
+    });
+    let pixels = render(&list, 24, 24);
+
+    assert!(pixels.pixels().iter().any(|pixel| pixel.alpha > 0));
+    assert!(
+        pixels.pixels().as_chunks::<24>().0.iter().all(|row| {
+            row[..5].iter().all(|pixel| pixel.alpha == 0)
+                && row[10..].iter().all(|pixel| pixel.alpha == 0)
+        }),
+        "no glyph pixel falls outside the clip"
+    );
+}
+
+#[test]
+fn renders_filled_rectangles_with_scoped_clips() {
+    let mut list = DisplayList::new();
+    let mut paint = PaintContext::new(&mut list);
+    paint.fill_rect(rect(0.0, 0.0, 12.0, 12.0), Color::rgba8(255, 0, 0, 255));
+    paint.with_clip(rect(1.0, 1.0, 4.0, 4.0), |context| {
+        context.fill_rect(rect(0.0, 0.0, 12.0, 12.0), Color::rgba8(0, 0, 255, 255));
+    });
+    let pixels = render(&list, 12, 12);
+
+    // The clip keeps pixels 1 to 4 on each axis; every pixel checked is
+    // opaque in both fills, so only the clip decides which one shows.
+    assert_eq!(pixels.get(2, 2), Some(Pixel::rgba(0, 0, 255, 255)));
+    assert_eq!(pixels.get(4, 2), Some(Pixel::rgba(0, 0, 255, 255)));
+    assert_eq!(pixels.get(6, 2), Some(Pixel::rgba(255, 0, 0, 255)));
+    assert_eq!(pixels.get(6, 6), Some(Pixel::rgba(255, 0, 0, 255)));
+}
+
+#[test]
+fn clips_round_out_to_whole_pixels_like_the_gpu_scissor() {
+    // A clip from 2.6 to 5.4 keeps pixels 2 to 5, and the shape's own
+    // antialiasing is unchanged inside it.
+    let mut list = DisplayList::new();
+    PaintContext::new(&mut list).with_clip(rect(2.6, 3.0, 2.8, 2.0), |context| {
+        context.fill_rounded_rect(rect(0.0, 0.0, 8.0, 8.0), 2.0, Color::BLACK);
+    });
+    let pixels = render(&list, 8, 8);
+
+    for (x, y) in [(2, 3), (2, 4), (5, 4)] {
+        assert_eq!(
+            pixels.get(x, y),
+            Some(Pixel::rgba(0, 0, 0, 255)),
+            "pixel ({x}, {y})"
+        );
+    }
+    for (x, y) in [(1, 4), (6, 4), (2, 5)] {
+        assert_eq!(
+            pixels.get(x, y),
+            Some(Pixel::TRANSPARENT),
+            "pixel ({x}, {y})"
+        );
+    }
+}
+
+#[test]
+fn rounded_corners_stay_empty_under_a_covering_clip() {
+    // The clip covers the whole shape; its corners must still stay partly
+    // covered and its interior exactly opaque.
+    let mut list = DisplayList::new();
+    PaintContext::new(&mut list).with_clip(rect(0.0, 0.0, 8.0, 8.0), |context| {
+        context.fill_rounded_rect(rect(0.0, 0.0, 8.0, 8.0), 2.0, Color::BLACK);
+    });
+    let pixels = render(&list, 8, 8);
+
+    for (x, y) in [(0, 0), (7, 7), (7, 0), (0, 7)] {
+        let alpha = pixels.get(x, y).expect("in bounds").alpha;
+        assert!(
+            alpha > 0 && alpha < 255,
+            "corner ({x}, {y}) is partly covered: {alpha}"
+        );
+    }
+    for (x, y) in [(1, 3), (2, 3), (3, 3)] {
+        assert_eq!(
+            pixels.get(x, y),
+            Some(Pixel::rgba(0, 0, 0, 255)),
+            "pixel ({x}, {y})"
+        );
+    }
+}
+
+#[test]
+fn clip_stack_snapshots_revive_popped_clips() {
+    // Saved states share the clip stack instead of copying it, so a
+    // snapshot must bring back even clips popped and replaced after the
+    // save, not merely truncate the current stack.
+    let left = super::scissor::Scissor::exact(0, 0, 2, 1);
+    let right = super::scissor::Scissor::exact(2, 0, 4, 1);
+    let mut stack = super::scissor::ClipStack::default();
+    stack.push(left);
+    let snapshot = stack.clone();
+    stack.pop();
+    stack.push(right);
+
+    assert_eq!(stack.visible(), Some(right));
+    assert_eq!(snapshot.visible(), Some(left));
+    assert_eq!(stack.len(), 1);
+    stack.pop();
+    assert_eq!(stack.visible(), None, "an emptied stack clips nothing");
+}
+
+#[test]
+fn restore_returns_to_the_saved_clip_snapshot() {
+    let mut list = DisplayList::new();
+    let mut paint = PaintContext::new(&mut list);
+    paint.clip_rect(rect(0.0, 0.0, 4.0, 4.0));
+    paint.save();
+    paint.clip_rect(rect(4.0, 0.0, 4.0, 4.0));
+    paint.fill_rect(rect(0.0, 0.0, 8.0, 4.0), Color::BLACK);
+    paint.restore();
+    paint.fill_rect(rect(0.0, 0.0, 8.0, 4.0), Color::WHITE);
+    let pixels = render(&list, 8, 4);
+
+    assert_eq!(pixels.get(1, 1), Some(Pixel::rgba(255, 255, 255, 255)));
+    assert_eq!(pixels.get(2, 2), Some(Pixel::rgba(255, 255, 255, 255)));
+    assert_eq!(pixels.get(5, 2), Some(Pixel::TRANSPARENT));
+}
+
+#[test]
+fn deeply_nested_clip_scopes_render_like_a_single_clip() {
+    fn nest(paint: &mut PaintContext<'_>, depth: usize) {
+        if depth == 0 {
+            paint.fill_rect(rect(1.0, 1.0, 6.0, 6.0), Color::BLACK);
+            return;
+        }
+        paint.with_clip(rect(0.0, 0.0, 8.0, 8.0), |context| nest(context, depth - 1));
+    }
+
+    let mut list = DisplayList::new();
+    nest(&mut PaintContext::new(&mut list), 32);
+    let pixels = render(&list, 8, 8);
+
+    assert_eq!(pixels.get(3, 3), Some(Pixel::rgba(0, 0, 0, 255)));
+    assert_eq!(pixels.get(4, 4), Some(Pixel::rgba(0, 0, 0, 255)));
+    assert_eq!(pixels.get(0, 0), Some(Pixel::TRANSPARENT));
+    assert_eq!(pixels.get(7, 7), Some(Pixel::TRANSPARENT));
+}
+
+#[test]
+fn rotated_fills_shade_only_pixels_whose_centre_is_inside() {
+    let rotation = Affine::translate(10.0, 10.0).then(Affine::rotate(0.5));
+    let shape = rect(-6.0, -4.0, 12.0, 8.0);
+    let mut list = DisplayList::new();
+    PaintContext::new(&mut list).with_transform(rotation, |context| {
+        context.fill_rect(shape, Color::WHITE);
+    });
+    let pixels = render(&list, 20, 20);
+
+    let inverse = rotation.inverse().expect("rotation is invertible");
+    let mut partly_covered = 0;
+    for y in 0..20 {
+        for x in 0..20 {
+            #[allow(clippy::cast_precision_loss)]
+            let local = inverse.transform_point(Point::new(x as f32 + 0.5, y as f32 + 0.5));
+            let alpha = pixels.get(x, y).expect("pixel is in bounds").alpha;
+            if !shape.contains(local) {
+                assert_eq!(alpha, 0, "pixel ({x}, {y}) is outside the shape");
+            } else if local.x.abs() <= 4.0 && local.y.abs() <= 2.0 {
+                assert_eq!(alpha, 255, "pixel ({x}, {y}) is deep inside the shape");
+            } else {
+                // A pixel whose centre is inside the quad is always shaded;
+                // the band next to an edge is still fully covered, and only
+                // the pixels the edge crosses are partly covered.
+                assert!(alpha > 0, "pixel ({x}, {y}) is inside the shape's quad");
+                if alpha < 255 {
+                    partly_covered += 1;
+                }
+            }
+        }
+    }
+    assert!(partly_covered > 20, "the rotated edges are antialiased");
+}
+
+#[test]
+fn rasterizes_rounded_rectangles_and_borders() {
+    let mut list = DisplayList::new();
+    let mut paint = PaintContext::new(&mut list);
+    paint.fill_rounded_rect(rect(0.0, 0.0, 6.0, 6.0), 2.0, Color::WHITE);
+    paint.stroke_rect(rect(1.5, 1.5, 3.0, 3.0), 1.0, Color::BLACK);
+    let pixels = render(&list, 6, 6);
+
+    let corner = pixels.get(0, 0).expect("in bounds");
+    assert!(
+        corner.alpha > 0 && corner.alpha < 255,
+        "the rounded corner is partly covered: {corner:?}"
+    );
+    let border = pixels.get(1, 1).expect("in bounds");
+    assert!(border.red < 128, "the border is mostly black: {border:?}");
+    let core = pixels.get(3, 3).expect("in bounds");
+    assert!(core.red > 200, "the hollow core stays light: {core:?}");
+}
+
+#[test]
+fn rounded_rect_containment_accepts_unrepresentable_half_widths() {
+    // `origin + radius` can land just past `right - radius` after f32
+    // rounding; the clamp must not panic for shapes that are still valid.
+    let shape = rect(0.1, 0.1, 0.01, 0.01);
+    assert!(super::contains_rounded_rect(
+        shape,
+        0.005,
+        Point::new(0.105, 0.105)
+    ));
+}
+
+#[test]
+fn renders_soft_shadows_with_a_falloff() {
+    let mut list = DisplayList::new();
+    PaintContext::new(&mut list).draw_shadow(rect(3.0, 3.0, 4.0, 4.0), 1.0, 3.0, Color::BLACK);
+    let pixels = render(&list, 12, 12);
+
+    assert_eq!(
+        pixels.get(5, 5).expect("pixel inside the shadow").alpha,
+        255
+    );
+    let edge = pixels.get(1, 5).expect("pixel in the falloff");
+    assert!(
+        edge.alpha > 0 && edge.alpha < 255,
+        "falloff pixel: {edge:?}"
+    );
+    assert_eq!(
+        pixels.get(11, 11).expect("pixel outside the shadow"),
+        Pixel::TRANSPARENT
+    );
+    // The falloff fades with the distance to the shape.
+    let near = pixels.get(2, 5).expect("pixel near the shape").alpha;
+    assert!(
+        near > edge.alpha,
+        "closer to the shape is darker: {near} vs {}",
+        edge.alpha
+    );
+}
+
+#[test]
+fn maps_logical_geometry_to_a_high_dpi_target_once() {
+    let mut list = DisplayList::new();
+    PaintContext::new(&mut list).fill_rect(rect(0.0, 0.0, 1.0, 1.0), Color::BLACK);
+    let mut pixels = PixelBuffer::new(2, 2).expect("small test buffer");
+
+    SoftwareRenderer
+        .render_with_scale_factor(&list, &mut pixels, 2.0)
+        .expect("valid display list");
+
+    assert!(
+        pixels
+            .pixels()
+            .iter()
+            .all(|pixel| *pixel == Pixel::rgba(0, 0, 0, 255))
+    );
+}
+
+fn red_blue_gradient(angle: f32) -> Gradient {
+    Gradient::linear(
+        angle,
+        GradientStop::even(&[Color::rgb(1.0, 0.0, 0.0), Color::rgb(0.0, 0.0, 1.0)]),
+    )
+}
+
+fn gradient_pixels(
+    rect: Rect,
+    radius: f32,
+    gradient: Gradient,
+    width: u32,
+    height: u32,
+) -> PixelBuffer {
+    let mut list = DisplayList::new();
+    PaintContext::new(&mut list).fill_rounded_gradient(rect, radius, gradient);
+    let mut pixels = PixelBuffer::new(width, height).expect("small test buffer");
+    SoftwareRenderer
+        .render(&list, &mut pixels)
+        .expect("valid gradient");
+    pixels
+}
+
+#[test]
+fn linear_gradient_spans_the_rect_at_full_resolution() {
+    let pixels = gradient_pixels(
+        rect(0.0, 0.0, 64.0, 16.0),
+        0.0,
+        red_blue_gradient(0.0),
+        64,
+        16,
+    );
+    // The first and last columns partly cover their pixels, so the ends
+    // are read two pixels in, where the ramp is 4 % from each stop.
+    let left = pixels.get(2, 8).expect("in bounds");
+    let right = pixels.get(61, 8).expect("in bounds");
+    let middle = pixels.get(32, 8).expect("in bounds");
+    assert!(left.red > 240 && left.blue < 15, "left is red: {left:?}");
+    assert!(
+        right.blue > 240 && right.red < 15,
+        "right is blue: {right:?}"
+    );
+    assert!(
+        middle.red > 110 && middle.red < 145 && middle.blue > 110 && middle.blue < 145,
+        "middle blends both stops: {middle:?}"
+    );
+}
+
+#[test]
+fn radial_gradient_is_bright_at_the_center_and_dark_at_the_corner() {
+    let gradient =
+        Gradient::radial(GradientStop::even(&[Color::WHITE, Color::BLACK])).with_radius(0.5);
+    let pixels = gradient_pixels(rect(0.0, 0.0, 32.0, 32.0), 0.0, gradient, 32, 32);
+
+    let center = pixels.get(16, 16).expect("in bounds");
+    let corner = pixels.get(0, 0).expect("in bounds");
+    assert!(center.red > 240, "center is bright: {center:?}");
+    assert!(corner.red < 25, "corner is dark: {corner:?}");
+}
+
+#[test]
+fn gradient_alpha_blends_over_the_destination_in_linear_light() {
+    let gradient = Gradient::linear(
+        0.0,
+        vec![
+            GradientStop::new(0.0, Color::rgba(1.0, 0.0, 0.0, 0.0)),
+            GradientStop::new(1.0, Color::rgba(1.0, 0.0, 0.0, 1.0)),
+        ],
+    );
+    let mut list = DisplayList::new();
+    let mut paint = PaintContext::new(&mut list);
+    paint.fill_rect(rect(0.0, 0.0, 8.0, 8.0), Color::WHITE);
+    paint.fill_gradient(rect(0.0, 0.0, 8.0, 8.0), gradient);
+    let pixels = render(&list, 8, 8);
+
+    // Row 4 clears the horizontal edges by two pixels, so its pixels are
+    // fully covered and show the ramp's alpha alone: the red stop turns
+    // opaque from left to right over the white background.
+    for x in 2..=5 {
+        #[allow(clippy::cast_precision_loss)]
+        let alpha = (x as f32 + 0.5) / 8.0;
+        assert_eq!(
+            pixels.get(x, 4),
+            Some(blended(
+                Pixel::rgba(255, 255, 255, 255),
+                Color::rgb(1.0, 0.0, 0.0),
+                alpha
+            )),
+            "pixel ({x}, 4)"
+        );
+    }
+}
+
+#[test]
+fn rounded_gradient_corners_stay_empty() {
+    let pixels = gradient_pixels(
+        rect(0.0, 0.0, 16.0, 16.0),
+        8.0,
+        red_blue_gradient(0.0),
+        16,
+        16,
+    );
+    assert_eq!(pixels.get(0, 0).expect("in bounds").alpha, 0);
+    assert_eq!(pixels.get(8, 8).expect("in bounds").alpha, 255);
+}
+
+#[test]
+fn gradient_respects_transform_and_clip() {
+    let mut list = DisplayList::new();
+    {
+        let mut paint = PaintContext::new(&mut list);
+        paint.translate(Point::new(10.0, 5.0));
+        paint.with_clip(rect(2.0, 0.0, 14.0, 8.0), |context| {
+            context.fill_gradient(rect(0.0, 0.0, 16.0, 8.0), red_blue_gradient(0.0));
+        });
+    }
+    let pixels = render(&list, 32, 16);
+
+    // The clip starts at local x=2, so physical x=12 is the first painted
+    // column; everything left of it stays untouched.
+    assert_eq!(pixels.get(11, 9).expect("in bounds").alpha, 0);
+    let first = pixels.get(12, 9).expect("in bounds");
+    assert!(first.red > 200, "clipped left edge is still red: {first:?}");
+    // The gradient ends at physical x=26: the last columns are blue and the
+    // next pixel over the edge is never shaded.
+    let far = pixels.get(24, 9).expect("in bounds");
+    assert!(
+        far.blue > 200 && far.red < 50,
+        "right edge is blue: {far:?}"
+    );
+    assert_eq!(pixels.get(27, 9).expect("in bounds").alpha, 0);
+}
+
+#[test]
+fn gradient_shades_correctly_at_scale_factor_two() {
+    let list = {
+        let mut list = DisplayList::new();
+        PaintContext::new(&mut list)
+            .fill_gradient(rect(0.0, 0.0, 64.0, 16.0), red_blue_gradient(0.0));
+        list
+    };
+    let mut pixels = PixelBuffer::new(128, 32).expect("small test buffer");
+    SoftwareRenderer
+        .render_with_scale_factor(&list, &mut pixels, 2.0)
+        .expect("valid gradient");
+
+    let left = pixels.get(1, 16).expect("in bounds");
+    let right = pixels.get(126, 16).expect("in bounds");
+    assert!(left.red > 250 && left.blue < 5, "left is red: {left:?}");
+    assert!(
+        right.blue > 250 && right.red < 5,
+        "right is blue: {right:?}"
+    );
+}
+
+#[test]
+fn draws_an_image_exactly_at_its_own_size() {
+    let image = RasterImage::new(
+        2,
+        2,
+        vec![
+            255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 0, 255,
+        ],
+    )
+    .expect("valid RGBA image");
+    let mut list = DisplayList::new();
+    PaintContext::new(&mut list).draw_image(image, rect(2.0, 1.0, 2.0, 2.0));
+    let pixels = render(&list, 5, 5);
+
+    assert_eq!(pixels.get(2, 1), Some(Pixel::rgba(255, 0, 0, 255)));
+    assert_eq!(pixels.get(3, 1), Some(Pixel::rgba(0, 255, 0, 255)));
+    assert_eq!(pixels.get(2, 2), Some(Pixel::rgba(0, 0, 255, 255)));
+    assert_eq!(pixels.get(3, 2), Some(Pixel::rgba(255, 255, 0, 255)));
+    assert_eq!(pixels.get(1, 1), Some(Pixel::TRANSPARENT));
+    assert_eq!(pixels.get(4, 2), Some(Pixel::TRANSPARENT));
+}
+
+#[test]
+fn filters_a_scaled_image_between_texels_in_encoded_space() {
+    let image = RasterImage::new(
+        2,
+        1,
+        vec![
+            255, 0, 0, 255, // red
+            0, 0, 255, 255, // blue
+        ],
+    )
+    .expect("valid RGBA image");
+    let mut list = DisplayList::new();
+    PaintContext::new(&mut list).draw_image(image, rect(0.0, 0.0, 4.0, 1.0));
+    let pixels = render(&list, 4, 1);
+
+    assert_eq!(pixels.get(0, 0), Some(Pixel::rgba(255, 0, 0, 255)));
+    assert_eq!(pixels.get(1, 0), Some(Pixel::rgba(191, 0, 64, 255)));
+    assert_eq!(pixels.get(2, 0), Some(Pixel::rgba(64, 0, 191, 255)));
+    assert_eq!(pixels.get(3, 0), Some(Pixel::rgba(0, 0, 255, 255)));
+}
+
+#[test]
+fn damaged_region_repaints_only_its_own_pixels() {
+    let scene = |blue: bool| {
+        let mut list = DisplayList::new();
+        let mut paint = PaintContext::new(&mut list);
+        paint.fill_rect(rect(0.0, 0.0, 8.0, 8.0), Color::rgba8(255, 0, 0, 255));
+        if blue {
+            paint.fill_rect(rect(4.0, 4.0, 4.0, 4.0), Color::rgba8(0, 0, 255, 255));
+        }
+        list
+    };
+    let mut pixels = render(&scene(true), 8, 8);
+    let before = pixels.clone();
+    let region = rect(4.0, 4.0, 4.0, 4.0);
+    // The blue square disappears; only its old placement is damaged.
+    SoftwareRenderer
+        .render_with_damage(&scene(false), &mut pixels, 1.0, FrameDamage::Region(region))
+        .expect("valid display list");
+    let expected = render(&scene(false), 8, 8);
+
+    for y in 0..8 {
+        for x in 0..8 {
+            let inside = (4..8).contains(&x) && (4..8).contains(&y);
+            let reference = if inside { &expected } else { &before };
+            assert_eq!(pixels.get(x, y), reference.get(x, y), "pixel ({x}, {y})");
+        }
+    }
+}
+
+#[test]
+fn unchanged_damage_leaves_the_target_alone() {
+    let mut list = DisplayList::new();
+    PaintContext::new(&mut list).fill_rect(rect(0.0, 0.0, 4.0, 4.0), Color::rgba8(0, 255, 0, 255));
+    let mut pixels = PixelBuffer::new(4, 4).expect("small test buffer");
+    SoftwareRenderer
+        .render(&list, &mut pixels)
+        .expect("valid display list");
+    let before = pixels.clone();
+    let mut changed = DisplayList::new();
+    PaintContext::new(&mut changed)
+        .fill_rect(rect(0.0, 0.0, 4.0, 4.0), Color::rgba8(255, 255, 255, 255));
+    SoftwareRenderer
+        .render_with_damage(&changed, &mut pixels, 1.0, FrameDamage::Unchanged)
+        .expect("valid display list");
+    assert_eq!(pixels, before);
+}
+
+#[test]
+fn damaged_region_matches_a_full_render_inside_the_region() {
+    let mut list = DisplayList::new();
+    let mut paint = PaintContext::new(&mut list);
+    paint.fill_rect(rect(0.0, 0.0, 8.0, 8.0), Color::rgba8(30, 60, 90, 255));
+    paint.fill_rounded_rect(
+        rect(2.0, 2.0, 4.0, 4.0),
+        1.5,
+        Color::rgba8(200, 100, 50, 128),
+    );
+    let region = rect(1.0, 1.0, 6.0, 6.0);
+    let mut damaged = render(&list, 8, 8);
+    SoftwareRenderer
+        .render_with_damage(&list, &mut damaged, 1.0, FrameDamage::Region(region))
+        .expect("valid display list");
+    let full = render(&list, 8, 8);
+
+    assert_eq!(
+        damaged, full,
+        "a repaint of an unchanged list reproduces the frame"
+    );
+}
+
+#[test]
+fn fractional_damage_edges_leave_no_cleared_pixels_behind() {
+    let mut list = DisplayList::new();
+    PaintContext::new(&mut list).fill_rect(rect(0.0, 0.0, 4.0, 4.0), Color::rgba8(255, 0, 0, 255));
+    let mut pixels = PixelBuffer::new(8, 8).expect("small test buffer");
+    SoftwareRenderer
+        .render_with_scale_factor(&list, &mut pixels, 2.0)
+        .expect("valid display list");
+    // The cleared physical span rounds outward past the logical region; the
+    // repaint clip must cover exactly the cleared pixels.
+    SoftwareRenderer
+        .render_with_damage(
+            &list,
+            &mut pixels,
+            2.0,
+            FrameDamage::Region(rect(0.3, 0.3, 3.0, 3.0)),
+        )
+        .expect("valid display list");
+    let mut full = PixelBuffer::new(8, 8).expect("small test buffer");
+    SoftwareRenderer
+        .render_with_scale_factor(&list, &mut full, 2.0)
+        .expect("valid display list");
+
+    assert_eq!(pixels, full);
+}
+
+#[test]
+fn rejects_a_draw_under_a_singular_transform() {
+    let mut list = DisplayList::new();
+    PaintContext::new(&mut list).with_transform(Affine::scale(0.0, 1.0), |context| {
+        context.fill_rect(rect(0.0, 0.0, 4.0, 4.0), Color::BLACK);
+    });
+    let mut pixels = PixelBuffer::new(4, 4).expect("small test buffer");
+
+    assert_eq!(
+        SoftwareRenderer.render(&list, &mut pixels),
+        Err(RenderError::SingularTransform)
+    );
+}
+
+#[test]
+fn rejects_external_gpu_textures() {
+    let mut list = DisplayList::new();
+    PaintContext::new(&mut list).draw_texture(TextureId::new(1), rect(0.0, 0.0, 1.0, 1.0));
+    let mut pixels = PixelBuffer::new(1, 1).expect("small test buffer");
+
+    assert_eq!(
+        SoftwareRenderer.render(&list, &mut pixels),
+        Err(RenderError::UnsupportedExternalTexture)
+    );
+}
+
+#[test]
+fn transforms_are_isolated_by_save_restore() {
+    let mut list = DisplayList::new();
+    let mut paint = PaintContext::new(&mut list);
+    paint.with_transform(Affine::translate(6.0, 0.0), |context| {
+        context.fill_rect(rect(0.0, 0.0, 6.0, 6.0), Color::BLACK);
+    });
+    paint.fill_rect(rect(0.0, 0.0, 6.0, 6.0), Color::WHITE);
+    let pixels = render(&list, 14, 6);
+
+    assert_eq!(pixels.get(2, 3), Some(Pixel::rgba(255, 255, 255, 255)));
+    // The translated fill covers x=6 to 12 and ends there: the transform
+    // does not leak into the fill that follows, nor the reverse.
+    assert_eq!(pixels.get(8, 3), Some(Pixel::rgba(0, 0, 0, 255)));
+    assert_eq!(pixels.get(13, 3), Some(Pixel::TRANSPARENT));
+}
+
+#[test]
+#[cfg(feature = "cubex")]
+fn renders_a_cubex_scene_through_the_software_fallback() {
+    let mut scene = cubex::Scene::new().with_background(cubex::Color::from_srgb8(10, 20, 30, 255));
+    scene.add(
+        cubex::primitives::cube(1.0),
+        cubex::Transform::IDENTITY,
+        cubex::Material::new(cubex::Color::from_srgb8(230, 120, 40, 255)).with_unlit(true),
+    );
+    let camera = cubex::Camera::new(cubex::Vec3::new(0.0, 0.0, 4.0), cubex::Vec3::ZERO);
+    let mut list = DisplayList::new();
+    PaintContext::new(&mut list).draw_scene(
+        std::sync::Arc::new(scene),
+        camera,
+        rect(0.0, 0.0, 24.0, 24.0),
+    );
+    let pixels = render(&list, 24, 24);
+
+    let center = pixels.get(12, 12).expect("center pixel");
+    assert!(
+        center.red > 100,
+        "the cube should cover the center: {center:?}"
+    );
+    let corner = pixels.get(0, 0).expect("corner pixel");
+    assert_eq!(
+        (corner.red, corner.green, corner.blue),
+        (10, 20, 30),
+        "the scene background fills the destination"
+    );
+}
+
+#[test]
+fn reports_unmatched_restore_as_a_diagnostic() {
+    let mut list = DisplayList::new();
+    PaintContext::new(&mut list).restore();
+    let mut pixels = PixelBuffer::new(1, 1).expect("small test buffer");
+    let mut diagnostics = Vec::new();
+
+    assert_eq!(
+        SoftwareRenderer.render_with_diagnostics(&list, &mut pixels, &mut diagnostics),
+        Err(RenderError::UnmatchedRestore)
+    );
+    assert_eq!(diagnostics[0].severity(), DiagnosticSeverity::Error);
+    assert_eq!(diagnostics[0].component(), "drawen-software");
+}
