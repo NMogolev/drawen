@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use drawen_core::{Color, Insets};
-use drawen_render::{Font, FontStyle, FontWeight};
+use drawen_render::{Easing, Font, FontStyle, FontWeight};
 
 /// How the runtime marks the keyboard-focused control.
 ///
@@ -115,6 +115,16 @@ pub trait Theme {
     fn shadow_strong(&self) -> Color {
         let shadow = self.shadow();
         shadow.with_alpha((shadow.alpha * 1.5).min(1.0))
+    }
+
+    /// Tint of the drop shadow painted for a node styled with DSS `elevation`.
+    ///
+    /// The default is black at 22% opacity. A stylesheet-backed theme reads
+    /// the same `:root { shadow-color: ...; }` value as [`Self::shadow`], so
+    /// one token recolors every shadow; a plain theme keeps its own
+    /// [`Self::shadow`] for hand-painted widget shadows and this value here.
+    fn shadow_color(&self) -> Color {
+        Color::rgba(0.0, 0.0, 0.0, 0.22)
     }
 
     /// A translucent foreground tint for layering over surfaces.
@@ -440,6 +450,13 @@ pub trait Theme {
     /// Slow motion: 2 × [`Self::animation_duration`], for large surfaces.
     fn motion_slow(&self) -> Duration {
         self.animation_duration().mul_f32(2.0)
+    }
+
+    /// Easing curve for hover, press, and focus transitions and for fades.
+    ///
+    /// A node's own DSS `transition` curve takes precedence over this value.
+    fn motion_curve(&self) -> Easing {
+        Easing::MICRO
     }
 }
 
@@ -865,6 +882,7 @@ mod tests {
     use std::time::Duration;
 
     use drawen_core::{Color, Insets};
+    use drawen_render::Easing;
 
     use super::{DarkTheme, LightTheme, SystemAppearance, SystemTheme, Theme};
 
@@ -965,6 +983,10 @@ mod tests {
         assert_eq!(DarkTheme.motion_fast(), Duration::from_millis(70));
         assert_eq!(DarkTheme.motion_normal(), Duration::from_millis(140));
         assert_eq!(DarkTheme.motion_slow(), Duration::from_millis(280));
+        assert_eq!(DarkTheme.motion_curve(), Easing::MICRO);
+        assert_eq!(LightTheme.motion_curve(), DarkTheme.motion_curve());
+        assert_eq!(DarkTheme.shadow_color(), Color::rgba(0.0, 0.0, 0.0, 0.22));
+        assert_ne!(DarkTheme.shadow_color(), DarkTheme.shadow());
         assert_eq!(
             DarkTheme.shadow_subtle().alpha,
             DarkTheme.shadow().alpha * 0.5

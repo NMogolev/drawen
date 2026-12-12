@@ -1,9 +1,22 @@
 use std::time::Duration;
 
 use drawen_core::{Color, Insets};
-use drawen_render::{DEFAULT_DPI, FontFamily, FontSize, FontStyle, FontWeight};
+use drawen_render::{DEFAULT_DPI, Easing, FontFamily, FontSize, FontStyle, FontWeight};
 
 use crate::{Border, FocusStyle};
+
+/// Timing of one node's hover, press, and focus transition.
+///
+/// A node declares it through DSS `transition` to replace the theme-wide
+/// [`crate::Theme::animation_duration`] and [`crate::Theme::motion_curve`].
+/// Like every surface property it applies to the node only and never inherits.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TransitionStyle {
+    /// Transition length in milliseconds.
+    pub duration: f32,
+    /// Curve applied to the linear progress.
+    pub curve: Easing,
+}
 
 /// Global theme tokens resolved from `:root` declarations.
 ///
@@ -148,6 +161,12 @@ pub struct DssStyle {
     pub max_width: Option<f32>,
     /// Upper height bound from `max-height`.
     pub max_height: Option<f32>,
+    /// Hover, press, and focus timing from `transition`.
+    pub transition: Option<TransitionStyle>,
+    /// Layer opacity from `opacity`, in `0.0..=1.0`.
+    pub opacity: Option<f32>,
+    /// Drop-shadow height from `elevation`, in logical pixels.
+    pub elevation: Option<f32>,
     /// Global theme tokens from `:root` declarations, allocated on demand.
     pub tokens: Option<Box<DssTokens>>,
 }
@@ -208,6 +227,15 @@ impl DssStyle {
         if style.max_height.is_some() {
             self.max_height = style.max_height;
         }
+        if style.transition.is_some() {
+            self.transition = style.transition;
+        }
+        if style.opacity.is_some() {
+            self.opacity = style.opacity;
+        }
+        if style.elevation.is_some() {
+            self.elevation = style.elevation;
+        }
         if let Some(tokens) = &style.tokens {
             self.tokens
                 .get_or_insert_with(Box::<DssTokens>::default)
@@ -232,7 +260,8 @@ impl DssStyle {
     ///
     /// `color`, `font-family`, `font-size`, `font-weight`, `font-style`, and
     /// `accent-color` inherit from a parent node. Surface properties such as
-    /// `background`, `border`, `padding`, `gap`, and `border-radius` do not.
+    /// `background`, `border`, `padding`, `gap`, and `border-radius` do not,
+    /// and neither do `transition`, `opacity`, and `elevation`.
     /// Theme tokens are global `:root` values and never inherit.
     pub fn inherit_from(&mut self, parent: &Self) {
         self.foreground = self.foreground.or(parent.foreground);
@@ -266,6 +295,9 @@ impl DssStyle {
             && self.min_height.is_none()
             && self.max_width.is_none()
             && self.max_height.is_none()
+            && self.transition.is_none()
+            && self.opacity.is_none()
+            && self.elevation.is_none()
             && self.tokens.is_none()
     }
 

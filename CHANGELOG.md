@@ -4,6 +4,51 @@ Drawen follows [Semantic Versioning](https://semver.org/). Calendar dates appear
 in the headings because the version itself must stay valid semver; see
 [`docs/RELEASING.md`](docs/RELEASING.md) for the full policy.
 
+## Unreleased
+
+### Motion: easing curves, springs, and styled transitions
+
+- `drawen-render` gains a motion module that is plain data with no clocks,
+  frames, or scheduling, so callers stay in charge of when values move.
+  `Easing` remaps linear progress onto a timing curve: `Linear`, `Smooth`
+  (smoothstep, the default), and `CubicBezier` built with
+  `Easing::cubic_bezier(x1, y1, x2, y2)`, solved with Newton iterations and a
+  bisection fallback, so curves that start or end flat still resolve. The
+  presets are `LINEAR`, `SMOOTH`, the CSS curves `EASE`, `EASE_IN`, `EASE_OUT`,
+  and `EASE_IN_OUT`, and the `MICRO`, `ENTER`, and `EXIT` roles. `Spring`
+  (public `stiffness`, `damping`, and `mass`; presets `SOFT`, `STANDARD`, and
+  `BOUNCY`, plus `Spring::critically_damped`) drives a `SpringMotion` with
+  semi-implicit Euler in substeps of at most 1/240 s. A new target keeps the
+  current velocity, so retargeting mid-flight is continuous. `Progress`
+  advances a bounded value toward its target in fixed steps and reads it back
+  through `eased(curve)`. All four types are re-exported from `drawen::render`.
+- `PaintTransition::with_curve` gives hover, press, and focus transitions a
+  curve. The transition now stores linear progress and eases it when a widget
+  reads `hover()`, `press()`, or `focus()`; the default curve reproduces the
+  smoothstep the runtime applied before, so painted output is unchanged.
+  `Theme::motion_curve()` supplies the default curve (`Easing::MICRO`), and
+  `TransitionStyle { duration, curve }` carries a node's own timing.
+- `Tooltip` and `Toast` fade in for the theme's animation duration along the
+  theme's motion curve instead of a fixed linear ramp. Both clamp an overshooting
+  curve to `0.0..=1.0`.
+- DSS gains three node properties. `transition` sets the length and curve of
+  the node's own hover, press, and focus change, for example
+  `transition: 80ms ease-out` or `transition: 160ms cubic-bezier(0.2, 0, 0, 1)`.
+  `elevation` paints a drop shadow behind the node, blurred by its height,
+  offset below it, and tinted with the `:root` `shadow-color` token, which
+  `Theme::shadow_color()` exposes. `opacity` fades the node and its
+  descendants as one group, multiplying with the opacity of their ancestors.
+  See `docs/DSS.md`.
+
+### Breaking changes
+
+- `drawen-render`: `PaintTransition::hover`, `press`, and `focus` are no
+  longer `const` (`inherent_method_const_removed`), because they now apply the
+  transition's curve to the linear progress they store.
+- `drawen-ui`: `DssStyle` gains the public fields `transition`, `opacity`, and
+  `elevation`. Code that builds a `DssStyle` with a struct literal must add
+  the three fields or use `..Default::default()`.
+
 ## 0.6.0 - 2026-12-10
 
 ### Interactive docking, floating windows, and workspace history

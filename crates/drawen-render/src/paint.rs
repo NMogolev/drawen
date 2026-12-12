@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use drawen_core::{Affine, Color, Point, Rect};
 
-use crate::{DisplayCommand, DisplayList, Gradient, RasterImage, TextLayout, TextureId};
+use crate::{DisplayCommand, DisplayList, Easing, Gradient, RasterImage, TextLayout, TextureId};
 
 /// A recording interface that appends paint operations to a [`DisplayList`].
 pub struct PaintContext<'a> {
@@ -10,17 +10,19 @@ pub struct PaintContext<'a> {
     transition: PaintTransition,
 }
 
-/// Eased interaction progress supplied to a widget during paint.
+/// Interaction progress supplied to a widget during paint.
 ///
 /// The runtime advances these values as the pointer hovers, presses, or focuses
 /// a control, and widgets blend their idle, hover, pressed, and focused colors
-/// with them. Values are already normalized to `0.0..=1.0` and use a smooth
-/// ease-in-out curve, so widgets can mix colors directly.
+/// with them. The stored values are linear progress in `0.0..=1.0`; the
+/// `hover`, `press`, and `focus` accessors ease them with the transition's
+/// curve (the theme's motion curve), so widgets can mix colors directly.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct PaintTransition {
     hover: f32,
     press: f32,
     focus: f32,
+    curve: Easing,
 }
 
 impl PaintTransition {
@@ -29,34 +31,52 @@ impl PaintTransition {
         hover: 0.0,
         press: 0.0,
         focus: 0.0,
+        curve: Easing::SMOOTH,
     };
 
-    /// Creates a transition from eased `hover`, `press`, and `focus` values.
+    /// Creates a transition from linear `hover`, `press`, and `focus` progress.
+    ///
+    /// The values are eased with [`Easing::SMOOTH`] whenever they are read. To
+    /// pass values that are already eased, combine this with [`Self::with_curve`]
+    /// and [`Easing::LINEAR`], which returns them unchanged.
     #[must_use]
     pub const fn new(hover: f32, press: f32, focus: f32) -> Self {
         Self {
             hover,
             press,
             focus,
+            curve: Easing::SMOOTH,
         }
+    }
+
+    /// Returns this transition with its progress eased by `curve`.
+    #[must_use]
+    pub const fn with_curve(self, curve: Easing) -> Self {
+        Self { curve, ..self }
+    }
+
+    /// Returns the curve applied to the linear progress.
+    #[must_use]
+    pub const fn curve(self) -> Easing {
+        self.curve
     }
 
     /// Returns the eased hover progress.
     #[must_use]
-    pub const fn hover(self) -> f32 {
-        self.hover
+    pub fn hover(self) -> f32 {
+        self.curve.at(self.hover)
     }
 
     /// Returns the eased press progress.
     #[must_use]
-    pub const fn press(self) -> f32 {
-        self.press
+    pub fn press(self) -> f32 {
+        self.curve.at(self.press)
     }
 
     /// Returns the eased focus progress.
     #[must_use]
-    pub const fn focus(self) -> f32 {
-        self.focus
+    pub fn focus(self) -> f32 {
+        self.curve.at(self.focus)
     }
 
     /// Blends an idle color through its hovered and pressed variants.
@@ -65,7 +85,7 @@ impl PaintTransition {
     /// hover tint while the press fades in and out.
     #[must_use]
     pub fn control_color(self, idle: Color, hover: Color, pressed: Color) -> Color {
-        idle.mix(hover, self.hover).mix(pressed, self.press)
+        idle.mix(hover, self.hover()).mix(pressed, self.press())
     }
 
     /// Blends `idle` toward `focused` by the focus progress.
@@ -343,7 +363,7 @@ impl<'a> PaintContext<'a> {
 mod tests {
     use drawen_core::{Affine, Color, Point, Rect, Size};
 
-    use crate::{DisplayCommand, DisplayList, PaintContext, PaintTransition, TextureId};
+    use crate::{DisplayCommand, DisplayList, Easing, PaintContext, PaintTransition, TextureId};
 
     fn size(width: f32, height: f32) -> Size {
         Size::new(width, height).expect("valid test size")
@@ -575,7 +595,7 @@ mod tests {
         let idle = Color::rgb(0.0, 0.0, 0.0);
         let hover = Color::rgb(0.5, 0.5, 0.5);
         let pressed = Color::rgb(1.0, 1.0, 1.0);
-        let transition = PaintTransition::new(1.0, 0.5, 0.0);
+        let transition = PaintTransition::new(1.0, 0.5, 0.0).with_curve(Easing::LINEAR);
 
         let color = transition.control_color(idle, hover, pressed);
 
@@ -589,10 +609,31 @@ mod tests {
         let mut paint = PaintContext::new(&mut display_list);
         assert_eq!(paint.transition(), PaintTransition::NONE);
 
-        paint.set_transition(PaintTransition::new(0.25, 0.5, 0.75));
+        paint.set_transition(PaintTransition::new(0.25, 0.5, 0.75).with_curve(Easing::LINEAR));
 
         assert!((paint.transition().hover() - 0.25).abs() < f32::EPSILON);
         assert!((paint.transition().press() - 0.5).abs() < f32::EPSILON);
         assert!((paint.transition().focus() - 0.75).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn transition_eases_linear_progress_with_its_curve() {
+        // The default curve is the smoothstep the runtime applied by hand.
+        let transition = PaintTransition::new(0.25, 0.5, 0.75);
+        assert_eq!(transition.curve(), Easing::SMOOTH);
+        assert!((transition.hover() - 0.156_25).abs() < 1e-6);
+        assert!((transition.press() - 0.5).abs() < f32::EPSILON);
+        assert!((transition.focus() - 0.843_75).abs() < 1e-6);
+
+        let linear = transition.with_curve(Easing::LINEAR);
+        assert_eq!(linear.curve(), Easing::LINEAR);
+        assert!((linear.hover() - 0.25).abs() < f32::EPSILON);
+        assert!((linear.focus() - 0.75).abs() < f32::EPSILON);
+        assert_ne!(linear, transition);
+
+        let eased_out = PaintTransition::new(0.25, 0.25, 0.25).with_curve(Easing::EASE_OUT);
+        assert!((eased_out.hover() - Easing::EASE_OUT.at(0.25)).abs() < f32::EPSILON);
+        // Ease-out starts faster than the smoothstep default.
+        assert!(eased_out.hover() > transition.hover());
     }
 }

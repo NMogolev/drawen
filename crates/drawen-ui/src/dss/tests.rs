@@ -1,9 +1,11 @@
 use std::time::Duration;
 
 use drawen_core::{Color, Insets};
-use drawen_render::{FontFamily, FontSize, FontStyle, FontWeight};
+use drawen_render::{Easing, FontFamily, FontSize, FontStyle, FontWeight};
 
-use crate::{Border, FocusStyle, LightTheme, PseudoClass, StyleSheet, StyleTarget, Theme};
+use crate::{
+    Border, FocusStyle, LightTheme, PseudoClass, StyleSheet, StyleTarget, Theme, TransitionStyle,
+};
 
 use super::DssStyle;
 
@@ -298,6 +300,176 @@ fn parses_animation_duration_units_and_rejects_invalid_values() {
             "value {value} must be rejected"
         );
     }
+}
+
+#[test]
+fn parses_transition_duration_and_curve_in_either_order() {
+    let expected = |duration: f32, curve: Easing| Some(TransitionStyle { duration, curve });
+    for (value, transition) in [
+        ("80ms", expected(80.0, Easing::SMOOTH)),
+        ("0.25s", expected(250.0, Easing::SMOOTH)),
+        ("0", expected(0.0, Easing::SMOOTH)),
+        ("120ms smooth", expected(120.0, Easing::SMOOTH)),
+        ("120ms linear", expected(120.0, Easing::LINEAR)),
+        ("120ms ease", expected(120.0, Easing::EASE)),
+        ("120ms ease-in", expected(120.0, Easing::EASE_IN)),
+        ("ease-out 120ms", expected(120.0, Easing::EASE_OUT)),
+        ("ease-in-out 120ms", expected(120.0, Easing::EASE_IN_OUT)),
+        ("120ms micro", expected(120.0, Easing::MICRO)),
+        ("120ms enter", expected(120.0, Easing::ENTER)),
+        ("120ms exit", expected(120.0, Easing::EXIT)),
+        ("120ms EASE-OUT", expected(120.0, Easing::EASE_OUT)),
+        (
+            "120ms cubic-bezier(0.25, 0.1, 0.25, 1)",
+            expected(120.0, Easing::EASE),
+        ),
+    ] {
+        let style = resolve(
+            &format!("button {{ transition: {value}; }}"),
+            &StyleTarget::new("button"),
+        );
+        assert_eq!(style.transition, transition, "value {value}");
+    }
+
+    // A state rule replaces the resting transition for that state only.
+    let stylesheet = StyleSheet::parse(
+        "button { transition: 200ms linear; } button:hover { transition: 40ms ease-out; }",
+    )
+    .expect("valid DSS");
+    assert_eq!(
+        stylesheet.resolve(&StyleTarget::new("button")).transition,
+        expected(200.0, Easing::LINEAR)
+    );
+    assert_eq!(
+        stylesheet
+            .resolve(&StyleTarget::new("button").with_state(PseudoClass::Hover))
+            .transition,
+        expected(40.0, Easing::EASE_OUT)
+    );
+}
+
+#[test]
+fn rejects_invalid_transition_values() {
+    for (value, message) in [
+        ("100", "transition requires a duration"),
+        ("ease", "transition requires a duration"),
+        ("120ms 200ms", "transition takes a single duration"),
+        ("ease ease-in", "transition takes a single curve"),
+        ("120ms bounce", "invalid transition curve"),
+        ("-120ms", "non-negative"),
+        ("1e39s", "out of range"),
+        ("120ms cubic-bezier(1, 2)", "four numbers"),
+        ("120ms cubic-bezier(1, 2, 3, four)", "invalid number"),
+    ] {
+        let error = StyleSheet::parse(&format!("button {{ transition: {value}; }}"))
+            .expect_err(&format!("`transition: {value}` must be rejected"));
+        assert!(
+            error.message().contains(message),
+            "unexpected error for `transition: {value}`: {}",
+            error.message()
+        );
+    }
+}
+
+#[test]
+fn transition_opacity_and_elevation_never_inherit() {
+    let root = resolve(
+        ":root { transition: 120ms linear; opacity: 0.5; elevation: 4px; }",
+        &StyleTarget::root(),
+    );
+    assert_eq!(
+        root.transition,
+        Some(TransitionStyle {
+            duration: 120.0,
+            curve: Easing::LINEAR,
+        })
+    );
+    assert_eq!(root.opacity, Some(0.5));
+    assert_eq!(root.elevation, Some(4.0));
+
+    let mut child = DssStyle::default();
+    child.inherit_from(&root);
+    assert_eq!(child.transition, None, "transition never inherits");
+    assert_eq!(child.opacity, None, "opacity never inherits");
+    assert_eq!(child.elevation, None, "elevation never inherits");
+}
+
+#[test]
+fn parses_opacity_numbers_and_percentages() {
+    for (value, opacity) in [
+        ("0", 0.0),
+        ("0.25", 0.25),
+        ("50%", 0.5),
+        ("1", 1.0),
+        ("12.5%", 0.125),
+        // Out-of-range values clamp instead of failing, as in CSS.
+        ("1.5", 1.0),
+        ("150%", 1.0),
+        ("-0.5", 0.0),
+    ] {
+        let style = resolve(
+            &format!("button {{ opacity: {value}; }}"),
+            &StyleTarget::new("button"),
+        );
+        assert_eq!(style.opacity, Some(opacity), "value {value}");
+    }
+    for value in ["faded", "1px", "nan", "inf", "1e400"] {
+        assert!(
+            StyleSheet::parse(&format!("button {{ opacity: {value}; }}")).is_err(),
+            "value {value} must be rejected"
+        );
+    }
+}
+
+#[test]
+fn parses_elevation_lengths_and_clamps_them() {
+    for (value, elevation) in [
+        ("0", 0.0),
+        ("0px", 0.0),
+        ("2px", 2.0),
+        ("0.5px", 0.5),
+        ("calc(1px + 3px)", 4.0),
+        ("200px", 64.0),
+        ("1e30px", 64.0),
+    ] {
+        let style = resolve(
+            &format!("button {{ elevation: {value}; }}"),
+            &StyleTarget::new("button"),
+        );
+        assert_eq!(style.elevation, Some(elevation), "value {value}");
+    }
+    for value in [
+        "-2",
+        "-2px",
+        "calc(-2px)",
+        "2",
+        "high",
+        "2em",
+        "nan",
+        "1e39px",
+    ] {
+        assert!(
+            StyleSheet::parse(&format!("button {{ elevation: {value}; }}")).is_err(),
+            "value {value} must be rejected"
+        );
+    }
+}
+
+#[test]
+fn theme_motion_curve_follows_the_fallback_and_shadow_follows_the_token() {
+    let empty = StyleSheet::parse("").expect("empty sheet is valid");
+    let theme = empty.theme(LightTheme);
+    assert_eq!(theme.motion_curve(), LightTheme.motion_curve());
+    assert_eq!(theme.shadow_color(), LightTheme.shadow_color());
+
+    // `transition` styles nodes, not the theme: a root rule never changes
+    // the theme curve, while the shadow token feeds the shadow color.
+    let theme = StyleSheet::parse(":root { transition: 400ms linear; shadow-color: #ff0000; }")
+        .expect("valid DSS")
+        .theme(LightTheme);
+    assert_eq!(theme.motion_curve(), LightTheme.motion_curve());
+    assert_eq!(theme.animation_duration(), LightTheme.animation_duration());
+    assert_eq!(theme.shadow_color(), Color::rgb(1.0, 0.0, 0.0));
 }
 
 #[test]

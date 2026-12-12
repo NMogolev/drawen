@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use drawen_core::{Affine, Color, Constraints, InputEvent, Insets, Point, Rect, Size};
-use drawen_render::{PaintContext, TextLayout, TextStyle};
+use drawen_render::{Easing, PaintContext, Progress, TextLayout, TextStyle};
 use drawen_ui::{
     Accessibility, AccessibilityRole, EventContext, EventStatus, LayoutContext, LayoutResult,
     OverlayOptions, OverlayPlacement, OverlaySide, StyleTarget, UiEnvironment, Widget,
@@ -16,9 +16,10 @@ const NIB_RADIUS: f32 = 4.0;
 /// A hover hint attached to a single anchor child.
 ///
 /// The anchor is laid out normally. When the pointer rests over the anchor for
-/// [`Self::delay`], the tooltip fades in above or below it. The bubble is
-/// painted through the runtime's floating pass, so it is not clipped by
-/// toolbars or covered by later siblings. It is deliberately outside hit
+/// [`Self::delay`], the tooltip fades in above or below it. The fade runs for
+/// the theme's animation duration and follows the theme's motion curve. The
+/// bubble is painted through the runtime's floating pass, so it is not clipped
+/// by toolbars or covered by later siblings. It is deliberately outside hit
 /// testing: moving the pointer onto the bubble dismisses it.
 ///
 /// ```text
@@ -32,9 +33,11 @@ pub struct Tooltip {
     padding: Insets,
     hovered: bool,
     showing: bool,
-    opacity: f32,
+    /// Linear fade progress; the painted alpha reads it through `curve`.
+    fade: Progress,
     delay_remaining: Duration,
     animation: Duration,
+    curve: Easing,
     reduced_motion: bool,
     anchor_size: Size,
     viewport: Option<Rect>,
@@ -55,9 +58,10 @@ impl Tooltip {
             padding: DEFAULT_PADDING,
             hovered: false,
             showing: false,
-            opacity: 0.0,
+            fade: Progress::at(0.0),
             delay_remaining: Duration::ZERO,
             animation: Duration::ZERO,
+            curve: Easing::SMOOTH,
             reduced_motion: false,
             anchor_size: Size::ZERO,
             viewport: None,
@@ -98,7 +102,7 @@ impl Tooltip {
     /// Returns whether the bubble is currently visible.
     #[must_use]
     pub fn is_showing(&self) -> bool {
-        self.showing || self.opacity > TRANSITION_EPSILON
+        self.showing || self.fade.value() > TRANSITION_EPSILON
     }
 
     fn anchor_contains(&self, point: Point) -> bool {
@@ -180,14 +184,14 @@ impl Tooltip {
     }
 
     fn stop(&mut self, context: &mut EventContext<'_>) {
-        if !self.hovered && !self.showing && self.opacity <= TRANSITION_EPSILON {
+        if !self.hovered && !self.showing && self.fade.value() <= TRANSITION_EPSILON {
             return;
         }
         self.hovered = false;
         self.showing = false;
         self.delay_remaining = Duration::ZERO;
         if self.reduced_motion || self.animation.is_zero() {
-            self.opacity = 0.0;
+            self.fade = Progress::at(0.0);
         }
         context.request_redraw();
     }
@@ -222,6 +226,7 @@ impl Widget for Tooltip {
         );
         self.text_layout = Some(text_layout);
         self.animation = theme.animation_duration();
+        self.curve = theme.motion_curve();
         self.reduced_motion = !environment.animations_enabled() || self.animation.is_zero();
         self.radius = style
             .corner_radius
@@ -240,7 +245,7 @@ impl Widget for Tooltip {
 
         if self.reduced_motion && self.hovered {
             self.showing = true;
-            self.opacity = 1.0;
+            self.fade = Progress::at(1.0);
             self.delay_remaining = Duration::ZERO;
         }
         self.viewport = context.viewport();
@@ -264,7 +269,10 @@ impl Widget for Tooltip {
         environment: &UiEnvironment,
         bounds: Rect,
     ) {
-        if self.opacity <= TRANSITION_EPSILON {
+        // The linear fade eased with the theme's curve. A custom curve may
+        // overshoot, and an alpha never leaves the unit interval.
+        let opacity = self.fade.eased(self.curve).clamp(0.0, 1.0);
+        if opacity <= TRANSITION_EPSILON {
             return;
         }
         let Some(text) = self.text_layout.as_ref() else {
@@ -288,7 +296,6 @@ impl Widget for Tooltip {
         );
         let bubble = Rect::new(resolved.origin, bubble_size);
         let theme = environment.theme();
-        let opacity = self.opacity.clamp(0.0, 1.0);
         let shadow = theme.shadow();
         let background = theme.raised_surface();
         let nib_color = background.with_alpha(background.alpha * opacity);
@@ -349,19 +356,22 @@ impl Widget for Tooltip {
                 changed = true;
             }
         }
-        let target = if self.showing { 1.0 } else { 0.0 };
+        let target = f32::from(self.showing);
         let step = if settle || self.reduced_motion || self.animation.is_zero() {
             1.0
         } else {
             (delta.as_secs_f32() / self.animation.as_secs_f32()).clamp(0.0, 1.0)
         };
-        changed |= approach(&mut self.opacity, target, step);
+        // Retargeting the fade is not itself a change: only a value that
+        // moved needs a repaint.
+        let _ = self.fade.set_target(target);
+        changed |= self.fade.advance(step);
         changed
     }
 
     fn is_animating(&self) -> bool {
         !self.delay_remaining.is_zero()
-            || (self.opacity - if self.showing { 1.0 } else { 0.0 }).abs() > TRANSITION_EPSILON
+            || (self.fade.value() - f32::from(self.showing)).abs() > TRANSITION_EPSILON
     }
 
     fn participates_in_hit_test(&self) -> bool {
@@ -374,31 +384,6 @@ impl Widget for Tooltip {
         accessibility.hidden = !self.is_showing();
         accessibility
     }
-}
-
-// Exact comparisons are intentional: values only move between exact targets
-// or by clamped arithmetic, so equality marks a settled fade.
-#[allow(clippy::float_cmp)]
-fn approach(current: &mut f32, target: f32, step: f32) -> bool {
-    if (*current - target).abs() <= TRANSITION_EPSILON {
-        if *current == target {
-            return false;
-        }
-        *current = target;
-        return true;
-    }
-    let next = if step >= 1.0 {
-        target
-    } else if *current < target {
-        (*current + step).min(target)
-    } else {
-        (*current - step).max(target)
-    };
-    if next == *current {
-        return false;
-    }
-    *current = next;
-    true
 }
 
 fn size(width: f32, height: f32) -> Size {
@@ -477,6 +462,48 @@ mod tests {
             command,
             DisplayCommand::FillRoundedRect { color, .. } if *color == LightTheme.raised_surface()
         )));
+    }
+
+    /// Paints the runtime and returns the alpha of the tooltip's hint text.
+    fn painted_hint_alpha(runtime: &mut UiRuntime) -> f32 {
+        let mut display_list = DisplayList::new();
+        runtime
+            .paint(&mut PaintContext::new(&mut display_list))
+            .expect("tooltip paint succeeds");
+        display_list
+            .commands()
+            .iter()
+            .find_map(|command| match command {
+                DisplayCommand::DrawText { layout, .. } if layout.text() == "Hint" => {
+                    Some(layout.color().alpha)
+                }
+                _ => None,
+            })
+            .expect("hint painted")
+    }
+
+    #[test]
+    fn the_fade_eases_with_the_theme_motion_curve() {
+        let mut runtime = UiRuntime::new(
+            Tooltip::new("Hint")
+                .with_delay(Duration::ZERO)
+                .with_placement(OverlayPlacement::bottom()),
+        );
+        let root = runtime.root();
+        let _anchor = runtime
+            .append_child(root, Button::new().with_padding(Insets::all(10.0)))
+            .expect("anchor");
+        runtime
+            .layout(Constraints::loose(size(320.0, 240.0)))
+            .expect("layout succeeds");
+        let _ = runtime.dispatch_event(&pointer(Point::new(5.0, 5.0)));
+
+        // A quarter of the theme's fade. Painting adds the wall-clock time
+        // since the advance, so the eased value is checked with a margin.
+        runtime.advance_animations(LightTheme.animation_duration() / 4);
+        let alpha = painted_hint_alpha(&mut runtime) / LightTheme.foreground().alpha;
+        // Linear progress would read 0.25; smoothstep maps it to 0.15625.
+        assert!((0.15..0.22).contains(&alpha), "hint alpha was {alpha}");
     }
 
     #[test]

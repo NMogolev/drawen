@@ -256,6 +256,9 @@ Standard widget type names include `box`, `text`, `button`, `checkbox`,
 | `success-color`, `warning-color`, `danger-color` | A supported color. | `:root` theme tokens for semantic state colors. |
 | `control-padding` | One to four lengths. | `:root` theme token for the control content inset. |
 | `animation-duration` | A non-negative `ms` or `s` value, or `0`. | `:root` theme token for hover, press, and focus transition length. |
+| `transition` | A non-negative `ms` or `s` duration, or `0`, with an optional curve: `linear`, `smooth`, `ease`, `ease-in`, `ease-out`, `ease-in-out`, `micro`, `enter`, `exit`, or `cubic-bezier(x1, y1, x2, y2)`. | The node's own hover, press, and focus transition. |
+| `elevation` | A non-negative length, clamped to `64px`. | A drop shadow behind the node, in the `:root` `shadow-color`. |
+| `opacity` | A number or a percentage, clamped to `0` through `1`. | The node and its descendants, painted as one group. |
 
 Non-zero lengths require the `px` unit. DSS accepts `0` without a unit. Any
 length also accepts `calc(...)`.
@@ -281,6 +284,35 @@ tightens or clamps the constraints it offers the child, so `width: 320px` never
 asks for geometry the parent cannot grant. `min-*` takes precedence over `max-*`
 and over an explicit `width`/`height` when the parent's range makes them
 conflict. Widgets remain unaware of DSS and simply receive a tighter range.
+
+### Transition, elevation, and opacity
+
+`transition` sets how long a node's own hover, press, and focus change takes
+and which curve it follows. The duration comes in `ms` or `s`, the curve may
+come before or after it, and a duration on its own uses `smooth`. Without a
+`transition`, a node follows `animation-duration` and the theme's motion curve
+(`Theme::motion_curve`, smoothstep for the bundled themes).
+
+```dss
+.card { elevation: 2px; transition: 80ms ease-out; }
+.card:hover { elevation: 8px; }
+.sidebar { opacity: 0.6; }
+```
+
+- `transition` applies per state: `.card:hover { transition: 40ms; }` takes
+  effect on the frame after the pointer arrives, because the runtime advances
+  with the style resolved by the previous frame. A transition already in
+  progress is never restarted: it continues from its current value, and
+  `transition: 0` snaps to the target.
+- `elevation` paints a soft drop shadow tinted with `shadow-color`. It is
+  blurred by the elevation, sits a little below the node, and follows the node's
+  `border-radius`. `elevation: 0` paints nothing.
+- `opacity` fades the node and everything under it as one group, so a child's
+  own `opacity` multiplies with its ancestors'. A node at `opacity: 1` records
+  no group at all.
+
+`transition` covers hover, press, and focus only. `opacity` and `elevation`
+change at once when their rule applies.
 
 Font properties feed Drawen's Qt-style font model: `font-family` becomes an
 ordered family preference list, `font-size` keeps its unit so point sizes can be
@@ -334,7 +366,8 @@ themselves. `focus-style` chooses its shape:
   such as a row cursor or a tinted input border.
 
 The indicator color is `focus-ring-color` (or the accent fallback), and its
-fade-in follows `animation-duration`. The resolved choice cascades: a
+fade-in follows `animation-duration` (or the focused node's `transition`) and
+the theme's motion curve. The resolved choice cascades: a
 `UiRuntime::set_focus_style` override wins over the node's `focus-style`
 declaration, which wins over the widget's own opinion
 (`Widget::focus_style`), which wins over the theme default
@@ -358,9 +391,10 @@ combinator such as `box >` is an error.
 
 ## Out of scope
 
-The parser has no sibling combinators, percentages, media queries, keyframes,
-animations, or full browser-CSS compatibility. Inheritance covers `color`,
-`font-family`, `font-size`, `font-weight`, `font-style`, and `accent-color`;
-surface properties do not inherit. Drawen keeps this deliberately small typed
+The parser has no sibling combinators, percentage lengths, media queries,
+keyframes, animations, or full browser-CSS compatibility. Inheritance covers
+`color`, `font-family`, `font-size`, `font-weight`, `font-style`, and
+`accent-color`; surface properties, `transition`, `elevation`, and `opacity`
+do not inherit. Drawen keeps this deliberately small typed
 subset rather than emulating a browser engine: every declaration is validated
 and converted into typed values before a widget sees it.

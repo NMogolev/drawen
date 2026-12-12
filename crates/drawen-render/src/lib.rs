@@ -12,6 +12,7 @@
 //! or window dependency, so the same contracts work in headless tests.
 
 mod display_list;
+mod easing;
 mod font;
 mod gradient;
 mod image;
@@ -19,6 +20,7 @@ mod paint;
 mod text;
 
 pub use display_list::{DisplayCommand, DisplayList, DisplayListStats, FrameDamage, TextureId};
+pub use easing::{Easing, Progress, Spring, SpringMotion};
 pub use font::{
     DEFAULT_DPI, Font, FontDatabase, FontDescriptor, FontError, FontFace, FontFamily, FontMetrics,
     FontSize, FontStyle, FontWeight, GlyphBitmap, GlyphRasterCacheStats, SubpixelGlyphBitmap,

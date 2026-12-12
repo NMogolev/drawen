@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use drawen_core::{Color, Insets};
-use drawen_render::{DEFAULT_DPI, FontFamily, FontStyle, FontWeight};
+use drawen_render::{DEFAULT_DPI, Easing, FontFamily, FontStyle, FontWeight};
 
 use crate::{
     FocusStyle, Theme,
@@ -97,6 +97,12 @@ impl<T: Theme> Theme for DssTheme<T> {
         self.tokens()
             .and_then(|tokens| tokens.shadow)
             .unwrap_or_else(|| self.fallback.shadow())
+    }
+
+    fn shadow_color(&self) -> Color {
+        self.tokens()
+            .and_then(|tokens| tokens.shadow)
+            .unwrap_or_else(|| self.fallback.shadow_color())
     }
 
     fn scrim(&self) -> Color {
@@ -228,5 +234,9 @@ impl<T: Theme> Theme for DssTheme<T> {
         self.tokens()
             .and_then(|tokens| tokens.animation_duration)
             .unwrap_or_else(|| self.fallback.animation_duration())
+    }
+
+    fn motion_curve(&self) -> Easing {
+        self.fallback.motion_curve()
     }
 }

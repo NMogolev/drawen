@@ -45,7 +45,7 @@ pub use command::{KeyChord, KeyboardCommand};
 pub use drawen_signals::{Binding, Property, PropertyDamage, Signal, Subscription};
 pub use dss::{
     Ancestors, ChildPosition, DssError, DssStyle, DssTheme, DssTokens, PseudoClass, Selector,
-    StyleRule, StyleSheet, StyleTarget,
+    StyleRule, StyleSheet, StyleTarget, TransitionStyle,
 };
 pub use environment::{StyleCacheStats, UiEnvironment};
 pub use event::{EventContext, EventPhase, EventStatus, ResizeEdge, WindowCommand};

@@ -1,7 +1,7 @@
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
 use drawen_core::{Color, Constraints, Insets, Point, Rect, Size};
-use drawen_render::{PaintContext, TextLayout, TextStyle};
+use drawen_render::{Easing, PaintContext, Progress, TextLayout, TextStyle};
 use drawen_ui::{
     Accessibility, AccessibilityRole, DssStyle, LayoutContext, LayoutResult, Signal, StyleTarget,
     UiEnvironment, Widget,
@@ -228,6 +228,7 @@ pub struct ToastHost {
     radius: f32,
     fade_in: Duration,
     fade_out: Duration,
+    curve: Easing,
     reduced_motion: bool,
     shown: Signal<u64>,
 }
@@ -245,6 +246,7 @@ impl ToastHost {
             radius: 0.0,
             fade_in: Duration::from_millis(140),
             fade_out: Duration::from_millis(280),
+            curve: Easing::SMOOTH,
             reduced_motion: false,
             shown: Signal::new(),
         }
@@ -273,14 +275,22 @@ impl ToastHost {
         }
     }
 
+    /// Returns the alpha of a toast: it rises over `fade_in`, holds, and falls
+    /// over `fade_out`, both legs eased with the theme's motion curve.
     fn alpha(&self, entry: &ToastEntry) -> f32 {
         if self.reduced_motion || self.fade_in.is_zero() {
             return 1.0;
         }
-        let fade_in = entry.elapsed.as_secs_f32() / self.fade_in.as_secs_f32();
-        let fade_out =
-            entry.remaining.as_secs_f32() / self.fade_out.as_secs_f32().max(f32::EPSILON);
-        fade_in.min(fade_out).clamp(0.0, 1.0)
+        // Each leg is linear progress through the unit interval.
+        let fade_in = Progress::at(entry.elapsed.as_secs_f32() / self.fade_in.as_secs_f32());
+        let fade_out = Progress::at(
+            entry.remaining.as_secs_f32() / self.fade_out.as_secs_f32().max(f32::EPSILON),
+        );
+        // A custom curve may overshoot; an alpha never leaves the unit interval.
+        fade_in
+            .eased(self.curve)
+            .min(fade_out.eased(self.curve))
+            .clamp(0.0, 1.0)
     }
 }
 
@@ -312,6 +322,7 @@ impl Widget for ToastHost {
         self.radius = style.corner_radius.unwrap_or_else(|| theme.corner_radius());
         self.fade_in = theme.animation_duration();
         self.fade_out = self.fade_in.saturating_mul(2);
+        self.curve = theme.motion_curve();
         self.reduced_motion = !environment.animations_enabled() || self.fade_in.is_zero();
         LayoutResult::new(Size::ZERO)
     }
@@ -500,7 +511,7 @@ mod tests {
 
     use drawen_core::{Constraints, Point, Size};
     use drawen_render::{DisplayCommand, DisplayList, PaintContext};
-    use drawen_ui::UiRuntime;
+    use drawen_ui::{LightTheme, Theme, UiRuntime};
 
     use super::{Toast, ToastCorner, ToastHandle, ToastHost, ToastTone};
 
@@ -558,6 +569,43 @@ mod tests {
             command,
             DisplayCommand::Shadow { blur, .. } if *blur > 0.0
         )));
+    }
+
+    /// Paints the runtime and returns the alpha of the toast reading `text`.
+    fn painted_text_alpha(runtime: &mut UiRuntime, text: &str) -> f32 {
+        runtime.invalidate_paint();
+        let mut display_list = DisplayList::new();
+        runtime
+            .paint(&mut PaintContext::new(&mut display_list))
+            .expect("paint succeeds");
+        display_list
+            .commands()
+            .iter()
+            .find_map(|command| match command {
+                DisplayCommand::DrawText { layout, .. } if layout.text() == text => {
+                    Some(layout.color().alpha)
+                }
+                _ => None,
+            })
+            .expect("toast painted")
+    }
+
+    #[test]
+    fn the_fade_follows_the_theme_motion_curve() {
+        let (mut runtime, handle) = laid_out(ToastHost::new());
+        let _ = handle.show(Toast::new("Fading"));
+
+        // A quarter of the theme's fade-in. Painting adds the wall-clock
+        // time since the advance, so the eased value is checked with a margin.
+        runtime.advance_animations(LightTheme.animation_duration() / 4);
+        let alpha = painted_text_alpha(&mut runtime, "Fading") / LightTheme.foreground().alpha;
+        // Linear progress would read 0.25; smoothstep maps it to 0.15625.
+        assert!((0.15..0.22).contains(&alpha), "toast alpha was {alpha}");
+
+        // The fade-in has ended: the card holds at full alpha until it expires.
+        runtime.advance_animations(Duration::from_millis(150));
+        let held = painted_text_alpha(&mut runtime, "Fading");
+        assert!((held - 1.0).abs() < f32::EPSILON, "held alpha was {held}");
     }
 
     #[test]

@@ -90,8 +90,8 @@ pub use drawen_ui::{
     PlacedGem, Property, PropertyDamage, PropertyRegistration, PseudoClass, ResizeEdge,
     ResolvedOverlay, Row, RuntimeStats, Selector, SemanticNode, SemanticTree, Signal, SlotInfo,
     SlotKey, SlotRef, Slots, Stratagem, StratagemError, StyleRule, StyleSheet, StyleTarget, Styled,
-    Subscription, SurfaceStyle, SystemAppearance, SystemTheme, Theme, UiEnvironment, UiRuntime,
-    UiRuntimeError, Widget, WindowCommand, place_overlay,
+    Subscription, SurfaceStyle, SystemAppearance, SystemTheme, Theme, TransitionStyle,
+    UiEnvironment, UiRuntime, UiRuntimeError, Widget, WindowCommand, place_overlay,
 };
 #[cfg(feature = "audio")]
 pub use drawen_widgets::AudioPaleoSession;
@@ -212,15 +212,20 @@ pub mod tasks {
     };
 }
 
-/// Backend-neutral display-list and text-shaping contracts.
+/// Backend-neutral display-list, text-shaping, and motion contracts.
+///
+/// [`render::Easing`] curves and [`render::Spring`] / [`render::Progress`] drive
+/// application-owned animation values on the UI thread; widgets animate through
+/// `Widget::advance_animation` and `UiRuntime::next_frame_in`.
 pub mod render {
     pub use drawen_render::{
-        DisplayCommand, DisplayList, DisplayListStats, FontError, FontFace, FontdueTextShaper,
-        FrameDamage, GlyphBitmap, GlyphRasterCacheStats, GlyphRun, Gradient, GradientKind,
-        GradientSampler, GradientStop, LineHeight, LineMetrics, PaintContext, PaintTransition,
-        PositionedGlyph, RasterImage, RasterImageError, SubpixelGlyphBitmap, SystemFallbackStats,
-        TextAlign, TextIcon, TextLayout, TextLayoutCacheStats, TextOverflow, TextShaper, TextSpan,
-        TextStyle, TextureId, quantize_subpixel,
+        DisplayCommand, DisplayList, DisplayListStats, Easing, FontError, FontFace,
+        FontdueTextShaper, FrameDamage, GlyphBitmap, GlyphRasterCacheStats, GlyphRun, Gradient,
+        GradientKind, GradientSampler, GradientStop, LineHeight, LineMetrics,
+        PaintContext, PaintTransition, PositionedGlyph, Progress, RasterImage, RasterImageError,
+        Spring, SpringMotion, SubpixelGlyphBitmap, SystemFallbackStats, TextAlign, TextIcon,
+        TextLayout, TextLayoutCacheStats, TextOverflow, TextShaper, TextSpan, TextStyle, TextureId,
+        quantize_subpixel,
     };
 }
 

@@ -1,13 +1,16 @@
 use std::time::Duration;
 
 use drawen_core::{Color, Insets};
-use drawen_render::{FontFamily, FontSize, FontStyle, FontWeight};
+use drawen_render::{Easing, FontFamily, FontSize, FontStyle, FontWeight};
 
 use crate::Border;
 use crate::FocusStyle;
 
 use super::DssError;
-use super::style::{DssStyle, DssTokens};
+use super::style::{DssStyle, DssTokens, TransitionStyle};
+
+/// Largest drop-shadow height DSS `elevation` accepts, in logical pixels.
+const MAX_ELEVATION: f32 = 64.0;
 
 /// Returns the rule's theme-token group, allocating it on first use.
 fn tokens_mut(style: &mut DssStyle) -> &mut DssTokens {
@@ -68,8 +71,12 @@ pub(super) fn set_property(
             tokens_mut(style).control_padding = Some(parse_padding(value, position)?);
         }
         "animation-duration" => {
-            tokens_mut(style).animation_duration = Some(parse_duration(value, position)?);
+            tokens_mut(style).animation_duration =
+                Some(parse_duration_for(value, position, "animation-duration")?);
         }
+        "transition" => style.transition = Some(parse_transition(value, position)?),
+        "opacity" => style.opacity = Some(parse_opacity(value, position)?),
+        "elevation" => style.elevation = Some(parse_elevation(value, position)?),
         _ => {
             return Err(DssError::new(
                 position,
@@ -608,7 +615,7 @@ fn parse_padding(value: &str, position: usize) -> Result<Insets, DssError> {
     }
 }
 
-fn parse_duration(value: &str, position: usize) -> Result<Duration, DssError> {
+fn parse_duration_for(value: &str, position: usize, property: &str) -> Result<Duration, DssError> {
     let value = value.trim();
     let (number, scale) = if let Some(number) = value.strip_suffix("ms") {
         (number, 1.0)
@@ -619,7 +626,7 @@ fn parse_duration(value: &str, position: usize) -> Result<Duration, DssError> {
     } else {
         return Err(DssError::new(
             position,
-            "animation-duration must be a non-negative `ms` or `s` value",
+            format!("{property} must be a non-negative `ms` or `s` value"),
         ));
     };
     let number = number
@@ -845,6 +852,149 @@ pub(super) fn parse_length(value: &str, position: usize) -> Result<f32, DssError
         ));
     }
     Ok(length)
+}
+
+/// Parses `transition: <duration> [curve]`; the curve may also come first.
+fn parse_transition(value: &str, position: usize) -> Result<TransitionStyle, DssError> {
+    let mut duration_ms = None;
+    let mut curve = None;
+    for part in split_top_level_whitespace(value) {
+        let part = part.trim();
+        if is_duration_token(part) {
+            if duration_ms.is_some() {
+                return Err(DssError::new(
+                    position,
+                    "transition takes a single duration",
+                ));
+            }
+            duration_ms = Some(parse_transition_duration(part, position)?);
+        } else if part.parse::<f64>().is_ok() {
+            // A unitless number is a duration that lost its unit, not a curve.
+            return Err(missing_transition_duration(position));
+        } else {
+            if curve.is_some() {
+                return Err(DssError::new(position, "transition takes a single curve"));
+            }
+            curve = Some(parse_easing(part, position)?);
+        }
+    }
+    let Some(duration_ms) = duration_ms else {
+        return Err(missing_transition_duration(position));
+    };
+    Ok(TransitionStyle {
+        duration: duration_ms,
+        curve: curve.unwrap_or(Easing::SMOOTH),
+    })
+}
+
+/// Returns the error for a `transition` value without a duration.
+fn missing_transition_duration(position: usize) -> DssError {
+    DssError::new(position, "transition requires a duration in `ms` or `s`")
+}
+
+/// Returns whether `part` is spelled like a duration rather than a curve.
+fn is_duration_token(part: &str) -> bool {
+    part.ends_with("ms") || part.ends_with('s') || part == "0"
+}
+
+/// Parses a `transition` duration in milliseconds.
+fn parse_transition_duration(part: &str, position: usize) -> Result<f32, DssError> {
+    let (number, scale) = if let Some(number) = part.strip_suffix("ms") {
+        (number, 1.0)
+    } else if let Some(number) = part.strip_suffix('s') {
+        (number, 1000.0)
+    } else {
+        ("0", 1.0)
+    };
+    let milliseconds = parse_unitless_number(number, part, position)? * scale;
+    // `milliseconds` is finite and non-negative here, so the only loss the
+    // narrowing can cause is overflow to infinity for an absurd duration.
+    #[allow(clippy::cast_possible_truncation)]
+    let milliseconds = milliseconds as f32;
+    if milliseconds < 0.0 {
+        return Err(DssError::new(
+            position,
+            "transition duration must be non-negative",
+        ));
+    }
+    if milliseconds.is_infinite() {
+        return Err(DssError::new(
+            position,
+            format!("transition duration `{part}` is out of range"),
+        ));
+    }
+    Ok(milliseconds)
+}
+
+/// Parses a finite decimal number, rejecting anything that is not one.
+fn parse_unitless_number(number: &str, value: &str, position: usize) -> Result<f64, DssError> {
+    let number = number
+        .trim()
+        .parse::<f64>()
+        .map_err(|_| DssError::new(position, format!("invalid number `{value}`")))?;
+    if !number.is_finite() {
+        return Err(DssError::new(position, format!("invalid number `{value}`")));
+    }
+    Ok(number)
+}
+
+/// Parses a named timing curve or a `cubic-bezier()` curve.
+fn parse_easing(value: &str, position: usize) -> Result<Easing, DssError> {
+    let named = [
+        ("linear", Easing::LINEAR),
+        ("smooth", Easing::SMOOTH),
+        ("ease", Easing::EASE),
+        ("ease-in", Easing::EASE_IN),
+        ("ease-out", Easing::EASE_OUT),
+        ("ease-in-out", Easing::EASE_IN_OUT),
+        ("micro", Easing::MICRO),
+        ("enter", Easing::ENTER),
+        ("exit", Easing::EXIT),
+    ];
+    if let Some((_, curve)) = named
+        .iter()
+        .find(|(name, _)| value.trim().eq_ignore_ascii_case(name))
+    {
+        return Ok(*curve);
+    }
+    let Some(arguments) = function_arguments(value, "cubic-bezier") else {
+        return Err(DssError::new(
+            position,
+            format!("invalid transition curve `{value}`"),
+        ));
+    };
+    let points: Result<Vec<f64>, DssError> = arguments
+        .split(',')
+        .map(|point| parse_unitless_number(point, value, position))
+        .collect();
+    let points = points?;
+    let [x1, y1, x2, y2]: [f64; 4] = points
+        .try_into()
+        .map_err(|_| DssError::new(position, "`cubic-bezier()` takes four numbers"))?;
+    // The curve stores `f32`; narrowing the control points only rounds them.
+    #[allow(clippy::cast_possible_truncation)]
+    let curve = Easing::cubic_bezier(x1 as f32, y1 as f32, x2 as f32, y2 as f32);
+    Ok(curve)
+}
+
+/// Parses `opacity: <number or percentage>`, clamped to `0.0..=1.0`.
+fn parse_opacity(value: &str, position: usize) -> Result<f32, DssError> {
+    let value = value.trim();
+    let (number, scale) = if let Some(percent) = value.strip_suffix('%') {
+        (percent, 0.01)
+    } else {
+        (value, 1.0)
+    };
+    let opacity = parse_unitless_number(number, value, position)? * scale;
+    // Narrowing a clamped value only rounds it, never leaves `0.0..=1.0`.
+    #[allow(clippy::cast_possible_truncation)]
+    let opacity = opacity.clamp(0.0, 1.0) as f32;
+    Ok(opacity)
+}
+
+/// Parses `elevation: <length>`, clamped to `0.0..=64.0` logical pixels.
+fn parse_elevation(value: &str, position: usize) -> Result<f32, DssError> {
+    Ok(parse_length(value, position)?.min(MAX_ELEVATION))
 }
 
 /// Recursive-descent evaluator for `calc()` expressions in logical pixels.

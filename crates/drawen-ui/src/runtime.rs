@@ -14,7 +14,8 @@ use drawen_core::{
     InputEvent, Key, Modifiers, NamedKey, Point, PointerButton, PointerId, Rect, Size, WidgetId,
 };
 use drawen_render::{
-    DisplayList, DisplayListStats, FrameDamage, PaintContext, PaintTransition, TextLayoutCacheStats,
+    DisplayList, DisplayListStats, Easing, FrameDamage, PaintContext, PaintTransition,
+    TextLayoutCacheStats,
 };
 use drawen_signals::{Binding, Property, PropertyDamage};
 
@@ -22,7 +23,7 @@ use crate::{
     AccessibilityAction, AccessibilityActions, AccessibilityRole, AccessibilityState,
     DismissPolicy, DssStyle, EventContext, EventPhase, EventStatus, FocusStyle, Gem,
     KeyboardCommand, LayoutResult, OverlayOptions, OverlaySide, PlacedGem, PropertyRegistration,
-    PseudoClass, SemanticTree, SemanticsBuilder, StratagemError, StyleTarget, UiEnvironment,
+    PseudoClass, SemanticTree, SemanticsBuilder, StratagemError, StyleTarget, Theme, UiEnvironment,
     Widget, WindowCommand, event, overlay, stratagem::MAX_EXPANSION_DEPTH,
 };
 use event::{EventEffects, FocusRequest};
@@ -642,8 +643,8 @@ struct OverlayRecord {
 /// Per-node interaction progress in linear `0.0..=1.0` space.
 ///
 /// Values are advanced toward the runtime's hover, press, and focus targets.
-/// [`NodeTransition::eased`] converts them to the smooth curve exposed to
-/// widgets during paint.
+/// [`NodeTransition::eased`] converts them through the node's timing curve
+/// before they reach widgets during paint.
 #[derive(Clone, Copy, Debug, Default)]
 struct NodeTransition {
     hover: f32,
@@ -652,12 +653,9 @@ struct NodeTransition {
 }
 
 impl NodeTransition {
-    fn eased(self) -> PaintTransition {
-        PaintTransition::new(
-            smoothstep(self.hover),
-            smoothstep(self.press),
-            smoothstep(self.focus),
-        )
+    /// Returns the progress eased with `curve`.
+    fn eased(self, curve: Easing) -> PaintTransition {
+        PaintTransition::new(self.hover, self.press, self.focus).with_curve(curve)
     }
 
     fn is_animating(self, targets: (f32, f32, f32)) -> bool {
@@ -667,9 +665,44 @@ impl NodeTransition {
     }
 }
 
-fn smoothstep(value: f32) -> f32 {
-    let value = value.clamp(0.0, 1.0);
-    value * value * (3.0 - 2.0 * value)
+/// Returns the curve of a node's hover, press, and focus transition.
+///
+/// The node's own DSS `transition` curve wins; every other node follows the
+/// theme's [`Theme::motion_curve`].
+fn transition_curve(style: &DssStyle, theme: &dyn Theme) -> Easing {
+    style
+        .transition
+        .map_or_else(|| theme.motion_curve(), |transition| transition.curve)
+}
+
+/// Returns the duration of a node's hover, press, and focus transition.
+///
+/// The node's own DSS `transition` duration wins; every other node follows
+/// the theme's [`Theme::animation_duration`].
+fn transition_duration(style: &DssStyle, theme_duration: Duration) -> Duration {
+    style.transition.map_or_else(
+        || theme_duration,
+        |transition| Duration::from_secs_f32(transition.duration / 1000.0),
+    )
+}
+
+/// Returns the linear progress a transition of `duration` covers in `delta`.
+/// A zero duration completes the transition in a single pass.
+fn transition_step(delta: Duration, duration: Duration) -> f32 {
+    if duration.is_zero() {
+        1.0
+    } else {
+        (delta.as_secs_f32() / duration.as_secs_f32()).clamp(0.0, 1.0)
+    }
+}
+
+/// Returns how far beyond its node a DSS `elevation` shadow can reach.
+///
+/// The shadow is blurred by the elevation and rests lower than the node, so
+/// it reaches below the node by the blur and its offset. Two elevations cover
+/// both with a margin to spare; the standard effect margin covers small ones.
+fn shadow_reach(elevation: f32) -> f32 {
+    EFFECT_DAMAGE_MARGIN.max(elevation * 2.0)
 }
 
 fn offset_rect(rect: Rect, offset: Point) -> Rect {
@@ -1183,10 +1216,15 @@ impl UiRuntime {
         }
         let widget_animating = self.widget_animating_for_frame();
         let modal = self.modal_overlay();
+        let theme_duration = self.environment.theme().animation_duration();
+        let mut timed_transition = false;
         let transition_animating = self.transition_active.iter().any(|id| {
             self.node(*id).is_some_and(|node| {
-                node.transition.is_animating(self.transition_targets(*id))
-                    && self.animation_visible(*id, modal)
+                let animating = node.transition.is_animating(self.transition_targets(*id))
+                    && self.animation_visible(*id, modal);
+                timed_transition |=
+                    animating && !transition_duration(&node.style, theme_duration).is_zero();
+                animating
             })
         });
         if !widget_animating && !transition_animating {
@@ -1197,8 +1235,10 @@ impl UiRuntime {
             // reduced-motion setting used for interaction transitions.
             return Some(ANIMATION_FRAME_INTERVAL);
         }
-        let duration = self.environment.theme().animation_duration();
-        if !self.environment.animations_enabled() || duration.is_zero() {
+        // A zero theme duration snaps every transition that relies on it;
+        // only a node that declares its own DSS `transition` keeps moving.
+        if !self.environment.animations_enabled() || (theme_duration.is_zero() && !timed_transition)
+        {
             // Schedule one frame so the next paint snaps every transition to
             // its target instead of leaving a half-faded control on screen.
             return Some(Duration::ZERO);
@@ -1316,20 +1356,15 @@ impl UiRuntime {
     }
 
     fn advance_animations_with(&mut self, delta: Duration, settle: bool) {
-        let duration = self.environment.theme().animation_duration();
-        let immediate = settle || !self.environment.animations_enabled() || duration.is_zero();
-        let step = if immediate {
-            1.0
-        } else {
-            (delta.as_secs_f32() / duration.as_secs_f32()).clamp(0.0, 1.0)
-        };
+        let theme_duration = self.environment.theme().animation_duration();
         // Visibility is resolved lazily, only for nodes that actually animate,
         // so a large mostly-static tree does not pay an ancestor walk per node.
         // The widget pass ticks a maintained animating set; a shared handle
         // (toast queue, media session) can start an animation without
         // invalidating, so external activity marks discovery pending and the
         // next pass rebuilds the set from the arena before ticking it.
-        let transitions = self.advance_transitions(step, settle);
+        let (transitions, transitions_pending) =
+            self.advance_transitions(delta, theme_duration, settle);
         let (widgets, widgets_animating) = self.advance_widget_animations(delta, settle);
         if transitions.changed || widgets.changed {
             if transitions.full || widgets.full {
@@ -1345,14 +1380,27 @@ impl UiRuntime {
             self.cached_display_list = None;
             self.redraw_requested = true;
         }
-        self.animating = widgets_animating || (step < 1.0 && transitions.changed);
+        self.animating = widgets_animating || (transitions_pending && transitions.changed);
     }
 
+    /// Advances every in-flight interaction transition by `delta`.
+    ///
+    /// A node moves by the share of its own transition duration that `delta`
+    /// covers, or of `theme_duration` when it declares none. The second item
+    /// reports whether any transition still had a way to go, which keeps the
+    /// animation clock awake for the node's next pass.
     #[allow(clippy::float_cmp)]
-    fn advance_transitions(&mut self, step: f32, settle: bool) -> AnimationDamage {
+    fn advance_transitions(
+        &mut self,
+        delta: Duration,
+        theme_duration: Duration,
+        settle: bool,
+    ) -> (AnimationDamage, bool) {
         let mut damage = AnimationDamage::default();
-        if step <= 0.0 || (!self.presented && !settle) {
-            return damage;
+        let mut pending = false;
+        let immediate = settle || !self.environment.animations_enabled();
+        if (delta.is_zero() && !immediate) || (!self.presented && !settle) {
+            return (damage, pending);
         }
         let focused = self.focused;
         let pressed = self.pressed;
@@ -1374,16 +1422,22 @@ impl UiRuntime {
                 self.transition_active.push(id);
                 continue;
             }
-            let (changed, settled) = {
+            let (changed, settled, stepped) = {
                 let node = self.node_mut(id).expect("node is live");
+                let step = if immediate {
+                    1.0
+                } else {
+                    transition_step(delta, transition_duration(&node.style, theme_duration))
+                };
                 let mut changed = approach(&mut node.transition.hover, hover, step);
                 changed |= approach(&mut node.transition.press, press, step);
                 changed |= approach(&mut node.transition.focus, focus, step);
                 let settled = node.transition.hover == hover
                     && node.transition.press == press
                     && node.transition.focus == focus;
-                (changed, settled)
+                (changed, settled, step < 1.0)
             };
+            pending |= stepped;
             if !settled {
                 self.transition_active.push(id);
             }
@@ -1399,7 +1453,7 @@ impl UiRuntime {
                 }
             }
         }
-        damage
+        (damage, pending)
     }
 
     fn advance_widget_animations(
@@ -2962,9 +3016,24 @@ impl UiRuntime {
             Self::inherit_style(self.environment.style_for(&target), &inherited)
         };
         let child_count = self.node(id).map_or(0, |node| node.children.len());
+        let mut moved_shadow = None;
         if let Some(node) = self.node_mut(id) {
+            // A changed DSS `elevation` moves the node's drop shadow, which
+            // reaches past the node's bounds: repaint where the old and the
+            // new shadow were, or pixels of the larger one would stay behind.
+            if node.style.elevation != style.elevation && !node.bounds.is_empty() {
+                let elevation = node
+                    .style
+                    .elevation
+                    .unwrap_or(0.0)
+                    .max(style.elevation.unwrap_or(0.0));
+                moved_shadow = Some(inflate_rect(node.bounds, shadow_reach(elevation)));
+            }
             node.style_target = target;
             node.style = style;
+        }
+        if let Some(rect) = moved_shadow {
+            self.damage_rect(rect);
         }
         // The child list is stable during the style pass, so walk it by index
         // and let each child re-read this node's stored target and style.
@@ -3180,7 +3249,9 @@ impl UiRuntime {
             .widget
             .as_ref()
             .expect("widget is present outside layout call");
-        let opacity = widget.subtree_opacity();
+        // A DSS `opacity` fades the node and its descendants the same way a
+        // widget-reported fade does, so the two multiply into one group.
+        let opacity = widget.subtree_opacity() * node.style.opacity.unwrap_or(1.0);
         let transform = widget.subtree_transform(node.bounds);
         if opacity >= 1.0 && transform == Affine::IDENTITY {
             self.paint_node_content(node, context);
@@ -3214,7 +3285,9 @@ impl UiRuntime {
     }
 
     fn paint_node_content(&self, node: &Node, context: &mut PaintContext<'_>) {
-        context.set_transition(node.transition.eased());
+        let theme = self.environment.theme();
+        context.set_transition(node.transition.eased(transition_curve(&node.style, theme)));
+        Self::paint_elevation(node, context, theme);
         node.widget
             .as_ref()
             .expect("widget is present outside layout call")
@@ -3245,6 +3318,26 @@ impl UiRuntime {
                 self.paint_node(*child, context);
             }
         }
+    }
+
+    /// Paints the drop shadow of a node styled with DSS `elevation`.
+    ///
+    /// The shadow is recorded before the node's own paint so its surface
+    /// covers the shadow's center. It is drawn the way a widget draws its own
+    /// elevation: blurred by the elevation, resting a little below the node,
+    /// and following the node's corner radius. A node without an elevation
+    /// records nothing.
+    fn paint_elevation(node: &Node, context: &mut PaintContext<'_>, theme: &dyn Theme) {
+        let bounds = node.bounds;
+        let elevation = node.style.elevation.unwrap_or(0.0);
+        if elevation <= 0.0 || bounds.is_empty() {
+            return;
+        }
+        let radius = node
+            .style
+            .corner_radius
+            .unwrap_or_else(|| theme.corner_radius());
+        context.draw_shadow(bounds, radius, elevation, theme.shadow_color());
     }
 
     /// Returns the children sorted by explicit paint order, or `None` when
@@ -3324,7 +3417,11 @@ impl UiRuntime {
         if style == FocusStyle::None {
             return;
         }
-        let progress = node.transition.eased().focus();
+        let theme = self.environment.theme();
+        let progress = node
+            .transition
+            .eased(transition_curve(&node.style, theme))
+            .focus();
         if progress <= TRANSITION_EPSILON {
             return;
         }
@@ -3338,7 +3435,6 @@ impl UiRuntime {
         {
             return;
         }
-        let theme = self.environment.theme();
         let radius = node
             .style
             .corner_radius
@@ -4418,13 +4514,13 @@ mod tests {
         Color, Constraints, InputEvent, Key, Modifiers, NamedKey, Point, PointerButton,
         PointerButtons, PointerEvent, PointerId, Rect, Size, WidgetId,
     };
-    use drawen_render::{DisplayCommand, DisplayList, FrameDamage, PaintContext};
+    use drawen_render::{DisplayCommand, DisplayList, Easing, FrameDamage, PaintContext};
 
     use crate::{
         ChildLayout, DismissPolicy, EventContext, EventPhase, EventStatus, FocusStyle,
         LayoutContext, LayoutResult, LightTheme, Property, PropertyRegistration, PseudoClass, Row,
-        Signal, StyleTarget, Styled, Theme, UiEnvironment, UiRuntime, UiRuntimeError, Widget,
-        event,
+        Signal, StyleTarget, Styled, Theme, TransitionStyle, UiEnvironment, UiRuntime,
+        UiRuntimeError, Widget, event,
     };
 
     type EventRecord = (&'static str, EventPhase, Point);
@@ -4504,8 +4600,17 @@ mod tests {
         paints: Rc<Cell<usize>>,
     }
 
+    /// Every `(hover, press, focus)` transition a recorder widget was painted with.
+    type ObservedTransitions = Rc<RefCell<Vec<(f32, f32, f32)>>>;
+
     struct TransitionRecorder {
-        observed: Rc<RefCell<Vec<(f32, f32, f32)>>>,
+        observed: ObservedTransitions,
+    }
+
+    /// A `card`-typed widget that fills its bounds and records the transition
+    /// it was painted with.
+    struct Card {
+        observed: ObservedTransitions,
     }
 
     struct TimelineRecorder {
@@ -4706,6 +4811,45 @@ mod tests {
 
         fn accepts_focus(&self) -> bool {
             true
+        }
+    }
+
+    impl Widget for Card {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+
+        fn layout(
+            &mut self,
+            context: &mut LayoutContext<'_>,
+            constraints: Constraints,
+        ) -> LayoutResult {
+            let mut children = Vec::with_capacity(context.child_count());
+            for index in 0..context.child_count() {
+                let (child, _) = context
+                    .layout_child(index, Constraints::loose(constraints.max()))
+                    .expect("valid child");
+                children.push(ChildLayout::new(child, Point::ZERO));
+            }
+            LayoutResult::with_children(constraints.constrain(size(20.0, 20.0)), children)
+        }
+
+        fn style_target(&self) -> StyleTarget {
+            StyleTarget::new("card")
+        }
+
+        fn paint(&self, context: &mut PaintContext<'_>, _: &UiEnvironment, bounds: Rect) {
+            let transition = context.transition();
+            self.observed.borrow_mut().push((
+                transition.hover(),
+                transition.press(),
+                transition.focus(),
+            ));
+            context.fill_rect(bounds, Color::BLACK);
         }
     }
 
@@ -7805,6 +7949,272 @@ mod tests {
 
         let (hover, _, _) = observed.borrow().last().copied().expect("painted once");
         assert!((hover - 1.0).abs() < f32::EPSILON);
+    }
+
+    /// Builds a runtime whose root is a `card` styled by `source`, lays it out
+    /// at a fixed size, and paints it once into the returned display list so
+    /// the node's style is resolved before it animates.
+    fn card_runtime(source: &str) -> (UiRuntime, ObservedTransitions, DisplayList) {
+        let observed = Rc::new(RefCell::new(Vec::new()));
+        let environment = UiEnvironment::from_dss(LightTheme, source).expect("valid DSS");
+        let mut runtime = UiRuntime::with_environment(
+            Card {
+                observed: Rc::clone(&observed),
+            },
+            environment,
+        );
+        runtime
+            .layout(Constraints::tight(size(20.0, 20.0)).expect("valid constraints"))
+            .expect("layout succeeds");
+        let mut display_list = DisplayList::new();
+        runtime
+            .paint(&mut PaintContext::new(&mut display_list))
+            .expect("paint succeeds");
+        (runtime, observed, display_list)
+    }
+
+    fn last_hover(observed: &ObservedTransitions) -> f32 {
+        observed.borrow().last().copied().expect("painted").0
+    }
+
+    #[test]
+    fn transition_property_sets_its_own_duration_and_curve() {
+        let (mut runtime, observed, _) = card_runtime("card { transition: 80ms ease-out; }");
+        assert_eq!(
+            runtime
+                .computed_style(runtime.root())
+                .expect("live")
+                .transition,
+            Some(TransitionStyle {
+                duration: 80.0,
+                curve: Easing::EASE_OUT,
+            })
+        );
+        let _ = runtime.dispatch_event(&pointer_move(Point::new(5.0, 5.0)));
+        assert_eq!(
+            runtime.next_frame_in(),
+            Some(super::ANIMATION_FRAME_INTERVAL)
+        );
+
+        // Half of the node's own 80ms. The paint that records the value adds
+        // only the wall-clock time since the advance, so allow a little more.
+        runtime.advance_animations(Duration::from_millis(40));
+        repaint(&mut runtime);
+        let hover = last_hover(&observed);
+        assert!(
+            hover >= Easing::EASE_OUT.at(0.5) - 1e-3 && hover <= Easing::EASE_OUT.at(0.6) + 1e-3,
+            "hover was {hover}"
+        );
+        assert!(
+            hover > Easing::SMOOTH.at(0.5) + 0.1,
+            "ease-out runs ahead of the theme's smooth curve"
+        );
+
+        // 80ms in total completes what the theme's 140ms default would not.
+        runtime.advance_animations(Duration::from_millis(40));
+        repaint(&mut runtime);
+        assert!((last_hover(&observed) - 1.0).abs() < f32::EPSILON);
+        assert!(runtime.next_frame_in().is_none());
+    }
+
+    #[test]
+    fn own_transition_duration_keeps_scheduling_frames() {
+        let (mut runtime, observed, _) =
+            card_runtime(":root { animation-duration: 0ms; } card { transition: 80ms linear; }");
+        let _ = runtime.dispatch_event(&pointer_move(Point::new(5.0, 5.0)));
+        assert_eq!(
+            runtime.next_frame_in(),
+            Some(super::ANIMATION_FRAME_INTERVAL)
+        );
+
+        runtime.advance_animations(Duration::from_millis(40));
+        repaint(&mut runtime);
+        assert!(
+            (last_hover(&observed) - 0.5).abs() < 0.05,
+            "hover was {}",
+            last_hover(&observed)
+        );
+        assert_eq!(
+            runtime.next_frame_in(),
+            Some(super::ANIMATION_FRAME_INTERVAL)
+        );
+
+        runtime.advance_animations(Duration::from_millis(40));
+        repaint(&mut runtime);
+        assert!((last_hover(&observed) - 1.0).abs() < f32::EPSILON);
+        assert!(runtime.next_frame_in().is_none());
+    }
+
+    #[test]
+    fn transition_rules_resolve_again_for_each_state() {
+        let (mut runtime, observed, _) = card_runtime(
+            "card { transition: 200ms linear; } card:hover { transition: 40ms linear; }",
+        );
+        let _ = runtime.dispatch_event(&pointer_move(Point::new(5.0, 5.0)));
+        repaint(&mut runtime);
+        assert_eq!(
+            runtime
+                .computed_style(runtime.root())
+                .expect("live")
+                .transition,
+            Some(TransitionStyle {
+                duration: 40.0,
+                curve: Easing::LINEAR,
+            })
+        );
+
+        // 20ms is half of the hovered rule and a tenth of the resting one.
+        runtime.advance_animations(Duration::from_millis(20));
+        repaint(&mut runtime);
+        assert!(
+            (last_hover(&observed) - 0.5).abs() < 0.05,
+            "hover was {}",
+            last_hover(&observed)
+        );
+    }
+
+    #[test]
+    fn opacity_wraps_a_node_and_its_children_in_one_group() {
+        let environment =
+            UiEnvironment::from_dss(LightTheme, ".faded { opacity: 50%; }").expect("valid DSS");
+        let observed = Rc::new(RefCell::new(Vec::new()));
+        let mut runtime = UiRuntime::with_environment(
+            Styled::new(Card {
+                observed: Rc::clone(&observed),
+            })
+            .with_class("faded"),
+            environment,
+        );
+        let child = runtime
+            .append_child(
+                runtime.root(),
+                Card {
+                    observed: Rc::clone(&observed),
+                },
+            )
+            .expect("root exists");
+        runtime
+            .layout(Constraints::tight(size(20.0, 20.0)).expect("valid constraints"))
+            .expect("layout succeeds");
+        let mut display_list = DisplayList::new();
+        runtime
+            .paint(&mut PaintContext::new(&mut display_list))
+            .expect("paint succeeds");
+
+        assert_eq!(
+            runtime
+                .computed_style(runtime.root())
+                .expect("live")
+                .opacity,
+            Some(0.5)
+        );
+        assert_eq!(
+            runtime.computed_style(child).expect("live").opacity,
+            None,
+            "opacity never inherits"
+        );
+
+        let commands = display_list.commands();
+        let group = commands
+            .iter()
+            .position(
+                |command| matches!(command, DisplayCommand::PushOpacity { opacity } if (*opacity - 0.5).abs() < f32::EPSILON),
+            )
+            .expect("an opacity group");
+        let close = commands
+            .iter()
+            .position(|command| matches!(command, DisplayCommand::PopOpacity))
+            .expect("the group closes");
+        let fills: Vec<usize> = commands
+            .iter()
+            .enumerate()
+            .filter(|(_, command)| matches!(command, DisplayCommand::FillRect { .. }))
+            .map(|(index, _)| index)
+            .collect();
+        assert_eq!(fills.len(), 2, "the node and its child both painted");
+        assert!(
+            fills.iter().all(|&index| group < index && index < close),
+            "one group wraps the whole subtree"
+        );
+    }
+
+    #[test]
+    fn elevation_paints_a_shadow_before_the_node() {
+        let (_, _, display_list) = card_runtime("card { elevation: 4px; border-radius: 6px; }");
+        let commands = display_list.commands();
+        let Some(DisplayCommand::Shadow {
+            rect,
+            radius,
+            blur,
+            color,
+        }) = commands.first()
+        else {
+            panic!("the shadow is recorded before the node");
+        };
+        assert_eq!(*blur, 4.0);
+        assert_eq!(*radius, 6.0);
+        assert_eq!(*color, LightTheme.shadow_color());
+        // The DSS shadow sits exactly where a widget's own elevation goes.
+        let mut expected = DisplayList::new();
+        PaintContext::new(&mut expected).draw_shadow(
+            Rect::new(Point::new(0.0, 0.0), size(20.0, 20.0)),
+            6.0,
+            4.0,
+            LightTheme.shadow_color(),
+        );
+        let Some(DisplayCommand::Shadow { rect: expected, .. }) = expected.commands().first()
+        else {
+            unreachable!("a positive elevation records a shadow");
+        };
+        assert_eq!(*rect, *expected);
+        assert!(matches!(
+            commands.get(1),
+            Some(DisplayCommand::FillRect { .. })
+        ));
+
+        let (_, _, flat) = card_runtime("card { elevation: 0; }");
+        assert!(
+            !flat
+                .commands()
+                .iter()
+                .any(|command| matches!(command, DisplayCommand::Shadow { .. })),
+            "zero elevation records no shadow"
+        );
+
+        let (_, _, clamped) = card_runtime("card { elevation: 200px; }");
+        let Some(DisplayCommand::Shadow { blur, .. }) = clamped.commands().first() else {
+            panic!("a clamped shadow is still painted");
+        };
+        assert_eq!(*blur, 64.0, "elevation is clamped at 64");
+    }
+
+    #[test]
+    fn elevation_change_repaints_the_enlarged_shadow_area() {
+        let (mut runtime, _, _) =
+            card_runtime("card { elevation: 2px; } card:hover { elevation: 20px; }");
+        let _ = runtime.dispatch_event(&pointer_move(Point::new(5.0, 5.0)));
+        let mut display_list = DisplayList::new();
+        runtime
+            .paint(&mut PaintContext::new(&mut display_list))
+            .expect("paint succeeds");
+        let Some(DisplayCommand::Shadow { blur, .. }) = display_list.commands().first() else {
+            panic!("hovering paints the raised shadow");
+        };
+        assert_eq!(*blur, 20.0, "hovering raises the elevation");
+
+        // The card ends at y = 20 while its shadow reaches further down and
+        // sideways; the root bounds alone would stop at the card.
+        let reach = super::shadow_reach(20.0);
+        let damage = runtime
+            .stats()
+            .last_damage()
+            .expect("hovering reports damage");
+        assert!(
+            damage.origin.y + damage.size.height() >= 20.0 + reach - f32::EPSILON,
+            "damage was {damage:?}"
+        );
+        assert!(damage.origin.y <= 20.0 - reach + f32::EPSILON);
+        assert!(damage.origin.x <= -reach + f32::EPSILON);
     }
 
     #[test]
