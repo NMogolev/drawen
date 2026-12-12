@@ -2,7 +2,7 @@ use drawen_core::{Color, Constraints, Insets, Point, Rect, Size};
 use drawen_render::PaintContext;
 use drawen_ui::{
     Accessibility, AccessibilityRole, AccessibilityState, ChildLayout, DssStyle, LayoutContext,
-    LayoutResult, StyleTarget, SurfaceStyle, UiEnvironment, Widget,
+    LayoutResult, StyleTarget, SurfaceStyle, UiEnvironment, Widget, tint_surface,
 };
 
 const DEFAULT_PADDING: Insets = Insets::all(20.0);
@@ -163,12 +163,13 @@ impl Widget for Dialog {
             .or(style.corner_radius)
             .unwrap_or_else(|| theme.corner_radius());
         let shadow = self.shadow_color.unwrap_or_else(|| theme.shadow());
-        context.draw_shadow(bounds, radius, self.elevation, shadow);
+        context.draw_elevation(bounds, radius, self.elevation, shadow);
         let background = self
             .style
             .background
             .or(style.background)
             .unwrap_or_else(|| theme.raised_surface());
+        let background = tint_surface(background, theme.elevation_tint(self.elevation));
         context.fill_rounded_rect(bounds, radius, background);
         if let Some(border) = self.style.border.or(style.border) {
             context.stroke_rounded_rect(bounds, radius, border.width, border.color);

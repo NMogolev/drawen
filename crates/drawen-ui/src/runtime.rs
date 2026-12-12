@@ -698,11 +698,10 @@ fn transition_step(delta: Duration, duration: Duration) -> f32 {
 
 /// Returns how far beyond its node a DSS `elevation` shadow can reach.
 ///
-/// The shadow is blurred by the elevation and rests lower than the node, so
-/// it reaches below the node by the blur and its offset. Two elevations cover
-/// both with a margin to spare; the standard effect margin covers small ones.
+/// The three-layer shadow's widest halo fades beyond the node by its blur,
+/// offset, and spread; the standard effect margin covers small elevations.
 fn shadow_reach(elevation: f32) -> f32 {
-    EFFECT_DAMAGE_MARGIN.max(elevation * 2.0)
+    EFFECT_DAMAGE_MARGIN.max(drawen_render::elevation_reach(elevation))
 }
 
 fn offset_rect(rect: Rect, offset: Point) -> Rect {
@@ -3323,9 +3322,9 @@ impl UiRuntime {
     /// Paints the drop shadow of a node styled with DSS `elevation`.
     ///
     /// The shadow is recorded before the node's own paint so its surface
-    /// covers the shadow's center. It is drawn the way a widget draws its own
-    /// elevation: blurred by the elevation, resting a little below the node,
-    /// and following the node's corner radius. A node without an elevation
+    /// covers the shadow's center. It is the three-layer elevation shadow
+    /// (ambient halo, penumbra, umbra core) from the render crate's table,
+    /// following the node's corner radius. A node without an elevation
     /// records nothing.
     fn paint_elevation(node: &Node, context: &mut PaintContext<'_>, theme: &dyn Theme) {
         let bounds = node.bounds;
@@ -3337,7 +3336,7 @@ impl UiRuntime {
             .style
             .corner_radius
             .unwrap_or_else(|| theme.corner_radius());
-        context.draw_shadow(bounds, radius, elevation, theme.shadow_color());
+        context.draw_elevation(bounds, radius, elevation, theme.shadow_color());
     }
 
     /// Returns the children sorted by explicit paint order, or `None` when
@@ -8142,33 +8141,42 @@ mod tests {
     fn elevation_paints_a_shadow_before_the_node() {
         let (_, _, display_list) = card_runtime("card { elevation: 4px; border-radius: 6px; }");
         let commands = display_list.commands();
-        let Some(DisplayCommand::Shadow {
-            rect,
-            radius,
-            blur,
-            color,
-        }) = commands.first()
-        else {
-            panic!("the shadow is recorded before the node");
-        };
-        assert_eq!(*blur, 4.0);
-        assert_eq!(*radius, 6.0);
-        assert_eq!(*color, LightTheme.shadow_color());
-        // The DSS shadow sits exactly where a widget's own elevation goes.
+        // The DSS shadow is the same three-layer elevation shadow a widget
+        // draws for its own surface.
         let mut expected = DisplayList::new();
-        PaintContext::new(&mut expected).draw_shadow(
+        PaintContext::new(&mut expected).draw_elevation(
             Rect::new(Point::new(0.0, 0.0), size(20.0, 20.0)),
             6.0,
             4.0,
             LightTheme.shadow_color(),
         );
-        let Some(DisplayCommand::Shadow { rect: expected, .. }) = expected.commands().first()
-        else {
-            unreachable!("a positive elevation records a shadow");
-        };
-        assert_eq!(*rect, *expected);
+        assert_eq!(expected.commands().len(), 3);
+        for (index, expected) in expected.commands().iter().enumerate() {
+            let DisplayCommand::Shadow {
+                rect,
+                radius,
+                blur,
+                color,
+            } = expected
+            else {
+                unreachable!("every layer is an analytic shadow");
+            };
+            let Some(DisplayCommand::Shadow {
+                rect: painted_rect,
+                radius: painted_radius,
+                blur: painted_blur,
+                color: painted_color,
+            }) = commands.get(index)
+            else {
+                panic!("layer {index} is recorded before the node");
+            };
+            assert_eq!(painted_rect, rect);
+            assert_eq!(painted_radius, radius);
+            assert_eq!(painted_blur, blur);
+            assert_eq!(painted_color, color);
+        }
         assert!(matches!(
-            commands.get(1),
+            commands.get(3),
             Some(DisplayCommand::FillRect { .. })
         ));
 
@@ -8185,7 +8193,12 @@ mod tests {
         let Some(DisplayCommand::Shadow { blur, .. }) = clamped.commands().first() else {
             panic!("a clamped shadow is still painted");
         };
-        assert_eq!(*blur, 64.0, "elevation is clamped at 64");
+        // Elevation is clamped at 64; above the tallest knot the ambient
+        // halo's 26 px falloff scales with the height.
+        assert!(
+            (*blur - 26.0 * 64.0 / 24.0).abs() < 1e-3,
+            "elevation is clamped at 64, blur was {blur}"
+        );
     }
 
     #[test]
@@ -8200,7 +8213,11 @@ mod tests {
         let Some(DisplayCommand::Shadow { blur, .. }) = display_list.commands().first() else {
             panic!("hovering paints the raised shadow");
         };
-        assert_eq!(*blur, 20.0, "hovering raises the elevation");
+        // The ambient halo at 20 px: halfway between the 16 and 24 knots.
+        assert!(
+            (*blur - 22.0).abs() <= f32::EPSILON,
+            "hovering raises the elevation, blur was {blur}"
+        );
 
         // The card ends at y = 20 while its shadow reaches further down and
         // sideways; the root bounds alone would stop at the card.

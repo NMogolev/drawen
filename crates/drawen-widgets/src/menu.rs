@@ -376,7 +376,7 @@ impl Widget for Menu {
             return;
         }
         let surface = Rect::new(bounds.origin, self.size);
-        context.draw_shadow(surface, self.radius, 6.0, self.shadow_color);
+        context.draw_elevation(surface, self.radius, 6.0, self.shadow_color);
         context.fill_rounded_rect(surface, self.radius, self.surface_color);
         context.stroke_rounded_rect(surface, self.radius, 1.0, self.border_color);
 

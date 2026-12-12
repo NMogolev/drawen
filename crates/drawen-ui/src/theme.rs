@@ -127,6 +127,18 @@ pub trait Theme {
         Color::rgba(0.0, 0.0, 0.0, 0.22)
     }
 
+    /// Surface tint layered over a raised surface at `elevation`.
+    ///
+    /// Dark palettes brighten elevated surfaces slightly so depth reads
+    /// even where a shadow falls on nothing; light palettes keep the surface
+    /// untinted. The returned color is an overlay: composite it over the
+    /// surface background with [`tint_surface`]. The default is transparent,
+    /// so themes that do not opt in paint byte-identical surfaces.
+    fn elevation_tint(&self, elevation: f32) -> Color {
+        let _ = elevation;
+        Color::TRANSPARENT
+    }
+
     /// A translucent foreground tint for layering over surfaces.
     ///
     /// This is the building block for interaction states: mixing
@@ -460,6 +472,30 @@ pub trait Theme {
     }
 }
 
+/// Composites an elevation overlay over a surface background.
+///
+/// Source-over in sRGB: the tint's alpha decides how much of the surface
+/// shows through, and the result keeps the surface's own alpha coverage, so
+/// a translucent surface does not become opaque when tinted. A transparent
+/// tint (the light-theme default) returns the background unchanged.
+#[must_use]
+pub fn tint_surface(background: Color, tint: Color) -> Color {
+    if tint.alpha <= 0.0 || background.alpha <= 0.0 {
+        return background;
+    }
+    if tint.alpha >= 1.0 {
+        return tint.with_alpha(background.alpha);
+    }
+    let keep = background.alpha * (1.0 - tint.alpha);
+    let total = tint.alpha + keep;
+    Color::rgba(
+        (tint.red * tint.alpha + background.red * keep) / total,
+        (tint.green * tint.alpha + background.green * keep) / total,
+        (tint.blue * tint.alpha + background.blue * keep) / total,
+        background.alpha,
+    )
+}
+
 /// Built-in dark color theme.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct DarkTheme;
@@ -509,6 +545,41 @@ impl Theme for DarkTheme {
         // A blue-tinted shadow reads as depth on the dark palette instead of
         // the flat black hole a pure black tint produces.
         Color::rgba8(4, 8, 20, 128)
+    }
+
+    fn elevation_tint(&self, elevation: f32) -> Color {
+        // The dark elevation overlay: the higher the surface, the more
+        // foreground tint it carries, topping out at 16% above 24 px.
+        const KNOTS: [(f32, f32); 10] = [
+            (0.0, 0.0),
+            (1.0, 0.05),
+            (2.0, 0.07),
+            (3.0, 0.08),
+            (4.0, 0.09),
+            (6.0, 0.11),
+            (8.0, 0.12),
+            (12.0, 0.14),
+            (16.0, 0.15),
+            (24.0, 0.16),
+        ];
+        if !elevation.is_finite() || elevation <= 0.0 {
+            return Color::TRANSPARENT;
+        }
+        let height = elevation.min(24.0);
+        let upper = KNOTS
+            .iter()
+            .position(|&(knot, _)| knot >= height)
+            .unwrap_or(KNOTS.len() - 1);
+        let lower = upper.saturating_sub(1);
+        let (lo_height, lo_alpha) = KNOTS[lower];
+        let (hi_height, hi_alpha) = KNOTS[upper];
+        let span = hi_height - lo_height;
+        let t = if span > 0.0 {
+            (height - lo_height) / span
+        } else {
+            0.0
+        };
+        self.overlay(lo_alpha + (hi_alpha - lo_alpha) * t)
     }
 
     fn selection(&self) -> Color {
@@ -754,6 +825,13 @@ impl Theme for SystemTheme {
         match self.appearance {
             SystemAppearance::Light => LightTheme.shadow(),
             SystemAppearance::Dark => DarkTheme.shadow(),
+        }
+    }
+
+    fn elevation_tint(&self, elevation: f32) -> Color {
+        match self.appearance {
+            SystemAppearance::Light => LightTheme.elevation_tint(elevation),
+            SystemAppearance::Dark => DarkTheme.elevation_tint(elevation),
         }
     }
 

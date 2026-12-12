@@ -395,7 +395,7 @@ impl Widget for ToastHost {
         for index in ordered {
             let (origin, card_size, tone, alpha, layout) = cards[index].clone();
             let card = Rect::new(Point::new(origin.x, y), card_size);
-            context.draw_shadow(
+            context.draw_elevation(
                 card,
                 self.radius,
                 6.0,

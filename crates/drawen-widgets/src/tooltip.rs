@@ -300,7 +300,7 @@ impl Widget for Tooltip {
         let background = theme.raised_surface();
         let nib_color = background.with_alpha(background.alpha * opacity);
         self.paint_nib(context, anchor, bubble, resolved.side, nib_color);
-        context.draw_shadow(
+        context.draw_elevation(
             bubble,
             self.radius,
             4.0,

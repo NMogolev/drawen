@@ -13,6 +13,7 @@
 
 mod display_list;
 mod easing;
+mod elevation;
 mod font;
 mod gradient;
 mod image;
@@ -22,6 +23,7 @@ mod text_bitmap;
 
 pub use display_list::{DisplayCommand, DisplayList, DisplayListStats, FrameDamage, TextureId};
 pub use easing::{Easing, Progress, Spring, SpringMotion};
+pub use elevation::{ShadowLayer, elevation_layers, elevation_reach};
 pub use font::{
     DEFAULT_DPI, Font, FontDatabase, FontDescriptor, FontError, FontFace, FontFamily, FontMetrics,
     FontSize, FontStyle, FontWeight, GlyphBitmap, GlyphRasterCacheStats, SubpixelGlyphBitmap,

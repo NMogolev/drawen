@@ -1511,7 +1511,7 @@ impl Widget for DockArea {
         let theme = environment.theme();
         if let Some(menu) = &self.menu {
             let menu_bounds = offset_rect(menu.bounds, bounds.origin);
-            context.draw_shadow(menu_bounds, 6.0, 8.0, theme.shadow());
+            context.draw_elevation(menu_bounds, 6.0, 8.0, theme.shadow());
             context.fill_rounded_rect(menu_bounds, 6.0, theme.raised_surface());
             context.stroke_rounded_rect(menu_bounds, 6.0, 1.0, theme.border());
             let font = environment.font_for(&DssStyle::default());

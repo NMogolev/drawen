@@ -2,7 +2,7 @@ use drawen_core::{Color, Constraints, Insets, Point, Rect, Size};
 use drawen_render::PaintContext;
 use drawen_ui::{
     ChildLayout, DssStyle, LayoutContext, LayoutResult, StyleTarget, SurfaceStyle, UiEnvironment,
-    Widget,
+    Widget, tint_surface,
 };
 
 const DEFAULT_ELEVATION: f32 = 6.0;
@@ -181,13 +181,16 @@ impl Widget for Card {
             .unwrap_or_else(|| theme.corner_radius());
         let elevation = self.style.elevation;
         let shadow = self.style.shadow_color.unwrap_or_else(|| theme.shadow());
-        context.draw_shadow(bounds, radius, elevation, shadow);
+        context.draw_elevation(bounds, radius, elevation, shadow);
         let background = self
             .style
             .surface
             .background
             .or(style.background)
             .unwrap_or_else(|| theme.raised_surface());
+        // Dark palettes tint raised surfaces with elevation so depth reads
+        // even where the shadow falls on nothing; light palettes stay flat.
+        let background = tint_surface(background, theme.elevation_tint(elevation));
         context.fill_rounded_rect(bounds, radius, background);
         if let Some(border) = self.style.surface.border.or(style.border) {
             context.stroke_rounded_rect(bounds, radius, border.width, border.color);
@@ -206,7 +209,7 @@ fn size(width: f32, height: f32) -> Size {
 #[cfg(test)]
 mod tests {
     use drawen_render::{DisplayCommand, DisplayList};
-    use drawen_ui::UiRuntime;
+    use drawen_ui::{DarkTheme, LightTheme, Theme, UiRuntime};
 
     use super::*;
 
@@ -222,11 +225,52 @@ mod tests {
             .expect("card paint succeeds");
 
         let commands = display_list.commands();
-        assert_eq!(commands.len(), 2);
-        assert!(matches!(commands[0], DisplayCommand::Shadow { .. }));
+        assert_eq!(commands.len(), 4, "three shadow layers, then the surface");
+        assert!(
+            commands[..3]
+                .iter()
+                .all(|command| matches!(command, DisplayCommand::Shadow { .. }))
+        );
         assert!(matches!(
             commands.last(),
             Some(DisplayCommand::FillRoundedRect { .. })
         ));
+    }
+
+    #[test]
+    fn elevation_tints_the_surface_only_where_the_theme_opts_in() {
+        fn paint_background(theme: impl Theme + 'static, elevation: f32) -> Color {
+            let mut runtime = UiRuntime::with_environment(
+                Card::new().with_elevation(elevation),
+                UiEnvironment::new(theme),
+            );
+            runtime
+                .layout(Constraints::tight(size(80.0, 40.0)).expect("valid constraints"))
+                .expect("card layout succeeds");
+            let mut display_list = DisplayList::new();
+            runtime
+                .paint(&mut PaintContext::new(&mut display_list))
+                .expect("card paint succeeds");
+            let Some(DisplayCommand::FillRoundedRect { color, .. }) =
+                display_list.commands().last()
+            else {
+                panic!("the card surface is painted");
+            };
+            *color
+        }
+
+        // The dark palette brightens the raised surface with elevation.
+        let dark = paint_background(DarkTheme, 4.0);
+        let expected = tint_surface(DarkTheme.raised_surface(), DarkTheme.elevation_tint(4.0));
+        assert_eq!(dark, expected);
+        assert_ne!(dark, DarkTheme.raised_surface());
+
+        // The light palette keeps the surface untinted at every height.
+        for elevation in [0.0, 4.0, 24.0] {
+            assert_eq!(
+                paint_background(LightTheme, elevation),
+                LightTheme.raised_surface()
+            );
+        }
     }
 }

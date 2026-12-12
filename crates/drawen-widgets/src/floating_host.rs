@@ -808,7 +808,7 @@ impl Widget for FloatingHost {
         ordered.sort_by_key(|window| window.z);
         for window in ordered {
             let area = offset_rect(window.bounds, bounds.origin);
-            context.draw_shadow(area, 8.0, 10.0, theme.shadow());
+            context.draw_elevation(area, 8.0, 10.0, theme.shadow());
             context.fill_rounded_rect(area, 8.0, theme.raised_surface());
             if !self.items.contains(&window.item) {
                 let tint = theme.dock_missing();

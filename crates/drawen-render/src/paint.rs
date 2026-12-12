@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use drawen_core::{Affine, Color, Point, Rect};
+use drawen_core::{Affine, Color, Point, Rect, Size};
 
 use crate::{DisplayCommand, DisplayList, Easing, Gradient, RasterImage, TextLayout, TextureId};
 
@@ -189,6 +189,46 @@ impl<'a> PaintContext<'a> {
             blur: elevation,
             color,
         });
+    }
+
+    /// Records the three-layer elevation shadow of a raised surface.
+    ///
+    /// `elevation` is the surface's visual height in logical pixels. The
+    /// shadow is made of an ambient halo, a penumbra, and an umbra core
+    /// ([`crate::elevation_layers`]), each a cheap analytic shadow command
+    /// whose alpha scales `color`. Layers are recorded back to front, before
+    /// the surface that casts them. A zero, negative, or non-finite elevation
+    /// and a transparent tint record nothing; a layer whose rect collapses
+    /// under a negative spread is skipped.
+    pub fn draw_elevation(&mut self, rect: Rect, radius: f32, elevation: f32, color: Color) {
+        if !elevation.is_finite() || elevation <= 0.0 || color.alpha <= 0.0 {
+            return;
+        }
+        for layer in crate::elevation_layers(elevation) {
+            if layer.blur <= 0.0 || layer.alpha <= 0.0 {
+                continue;
+            }
+            let width = rect.size.width() + 2.0 * layer.spread;
+            let height = rect.size.height() + 2.0 * layer.spread;
+            let Ok(size) = Size::new(width, height) else {
+                continue;
+            };
+            if size.width() <= 0.0 || size.height() <= 0.0 {
+                continue;
+            }
+            self.display_list.push(DisplayCommand::Shadow {
+                rect: Rect::new(
+                    Point::new(
+                        rect.origin.x - layer.spread,
+                        rect.origin.y - layer.spread + layer.offset_y,
+                    ),
+                    size,
+                ),
+                radius: (radius + layer.spread).max(0.0),
+                blur: layer.blur,
+                color: color.with_alpha(color.alpha * layer.alpha),
+            });
+        }
     }
 
     /// Records a rectangular border centered on the rectangle's edge.
@@ -466,6 +506,73 @@ mod tests {
         paint.draw_shadow(rect, 3.0, f32::NAN, Color::BLACK);
 
         assert!(display_list.is_empty());
+    }
+
+    #[test]
+    fn records_elevation_as_three_layers_back_to_front() {
+        let rect = Rect::new(Point::new(2.0, 4.0), size(40.0, 20.0));
+        let tint = Color::rgba(0.0, 0.0, 0.0, 0.4);
+        let mut display_list = DisplayList::new();
+
+        PaintContext::new(&mut display_list).draw_elevation(rect, 6.0, 4.0, tint);
+
+        let commands = display_list.commands();
+        assert_eq!(commands.len(), 3);
+        let layers: Vec<_> = commands
+            .iter()
+            .map(|command| {
+                let DisplayCommand::Shadow {
+                    rect,
+                    radius,
+                    blur,
+                    color,
+                } = command
+                else {
+                    panic!("every layer is an analytic shadow");
+                };
+                (rect, radius, blur, color)
+            })
+            .collect();
+        // Ambient halo: no offset, no spread, the widest falloff, faintest.
+        let (ambient, radius, blur, color) = layers[0];
+        assert_eq!(*ambient, rect);
+        assert!((*radius - 6.0).abs() < f32::EPSILON);
+        assert!((*blur - 6.0).abs() < f32::EPSILON);
+        assert!((color.alpha - 0.4 * 0.3).abs() < f32::EPSILON);
+        // Penumbra: still flush with the surface.
+        assert_eq!(*layers[1].0, rect);
+        assert!((*layers[1].2 - 4.0).abs() < f32::EPSILON);
+        assert!((layers[1].3.alpha - 0.4 * 0.35).abs() < f32::EPSILON);
+        // Umbra: inset by 2, shifted down by 2, radius follows the inset.
+        let (umbra, radius, blur, color) = layers[2];
+        assert!((umbra.origin.x - 4.0).abs() < f32::EPSILON);
+        assert!((umbra.origin.y - 8.0).abs() < f32::EPSILON);
+        assert!((umbra.size.width() - 36.0).abs() < f32::EPSILON);
+        assert!((umbra.size.height() - 16.0).abs() < f32::EPSILON);
+        assert!((*radius - 4.0).abs() < f32::EPSILON);
+        assert!((*blur - 4.0).abs() < f32::EPSILON);
+        assert!((color.alpha - 0.4 * 0.5).abs() < f32::EPSILON);
+        assert_eq!(display_list.stats().shadows, 3);
+    }
+
+    #[test]
+    fn elevation_skips_resting_heights_and_collapsed_layers() {
+        let rect = Rect::new(Point::ZERO, size(10.0, 6.0));
+        let mut display_list = DisplayList::new();
+        {
+            let mut paint = PaintContext::new(&mut display_list);
+            paint.draw_elevation(rect, 3.0, 0.0, Color::BLACK);
+            paint.draw_elevation(rect, 3.0, -2.0, Color::BLACK);
+            paint.draw_elevation(rect, 3.0, f32::NAN, Color::BLACK);
+            paint.draw_elevation(rect, 3.0, 4.0, Color::TRANSPARENT);
+        }
+        assert!(display_list.is_empty());
+
+        // A 2x2 surface at 24 px: the umbra's -7 spread collapses its rect,
+        // so only the penumbra and ambient layers survive.
+        let tiny = Rect::new(Point::ZERO, size(2.0, 2.0));
+        PaintContext::new(&mut display_list).draw_elevation(tiny, 1.0, 24.0, Color::BLACK);
+        assert_eq!(display_list.commands().len(), 2);
     }
 
     #[test]

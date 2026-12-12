@@ -105,6 +105,10 @@ impl<T: Theme> Theme for DssTheme<T> {
             .unwrap_or_else(|| self.fallback.shadow_color())
     }
 
+    fn elevation_tint(&self, elevation: f32) -> Color {
+        self.fallback.elevation_tint(elevation)
+    }
+
     fn scrim(&self) -> Color {
         self.tokens()
             .and_then(|tokens| tokens.scrim)

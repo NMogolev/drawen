@@ -91,7 +91,7 @@ pub use drawen_ui::{
     ResolvedOverlay, Row, RuntimeStats, Selector, SemanticNode, SemanticTree, Signal, SlotInfo,
     SlotKey, SlotRef, Slots, Stratagem, StratagemError, StyleRule, StyleSheet, StyleTarget, Styled,
     Subscription, SurfaceStyle, SystemAppearance, SystemTheme, Theme, TransitionStyle,
-    UiEnvironment, UiRuntime, UiRuntimeError, Widget, WindowCommand, place_overlay,
+    UiEnvironment, UiRuntime, UiRuntimeError, Widget, WindowCommand, place_overlay, tint_surface,
 };
 #[cfg(feature = "audio")]
 pub use drawen_widgets::AudioPaleoSession;
@@ -223,9 +223,9 @@ pub mod render {
         FontdueTextShaper, FrameDamage, GlyphBitmap, GlyphRasterCacheStats, GlyphRun, Gradient,
         GradientKind, GradientSampler, GradientSpace, GradientStop, LineHeight, LineMetrics,
         PaintContext, PaintTransition, PositionedGlyph, Progress, RasterImage, RasterImageError,
-        Spring, SpringMotion, SubpixelGlyphBitmap, SystemFallbackStats, TextAlign, TextIcon,
-        TextLayout, TextLayoutCacheStats, TextOverflow, TextShaper, TextSpan, TextStyle, TextureId,
-        quantize_subpixel,
+        ShadowLayer, Spring, SpringMotion, SubpixelGlyphBitmap, SystemFallbackStats, TextAlign,
+        TextIcon, TextLayout, TextLayoutCacheStats, TextOverflow, TextShaper, TextSpan, TextStyle,
+        TextureId, elevation_layers, elevation_reach, quantize_subpixel,
     };
 }
 

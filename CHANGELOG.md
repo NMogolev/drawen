@@ -158,6 +158,34 @@ in the headings because the version itself must stay valid semver; see
   directly. Repaints stay inside the clipped viewport
   (`local_animation_damage`), and a settled view schedules no frames.
 
+### Depth: the elevation shadow table and surface tint
+
+- `drawen-render` gains an elevation shadow table (`elevation_layers`,
+  `elevation_reach`, `ShadowLayer`) and `PaintContext::draw_elevation`. A
+  raised surface now casts one shadow made of three analytic layers — a
+  broad ambient halo, a penumbra, and a tight umbra core that rests below
+  the surface — the way physical light produces an umbra, penumbra, and
+  ambient occlusion. The geometry is plain data: knots at the familiar
+  material heights (1, 2, 3, 4, 6, 8, 12, 16, 24 px) interpolated linearly,
+  scaled above the tallest knot so a 64 px DSS elevation still reads taller
+  than 24 px. Every layer is the same cheap analytic `Shadow` command every
+  backend already renders, so no backend change is needed; only the command
+  count grows. `draw_shadow` stays for single-layer contact shadows (slider
+  and switch thumbs, the focus halo).
+- `Theme` gains `elevation_tint(elevation)`, a surface overlay that grows
+  with height. `DarkTheme` brightens raised surfaces from 5% foreground tint
+  at 1 px to 16% at 24 px so depth reads even where a shadow falls on
+  nothing; `LightTheme` and the trait default stay transparent, so light
+  palettes paint byte-identical surfaces. `tint_surface(background, tint)`
+  composites the overlay in sRGB while keeping the surface's own alpha
+  coverage. `SystemTheme` and `DssTheme` forward to the fallback theme.
+- `Card` and `Dialog` paint the three-layer shadow and tint their raised
+  surface; `Tooltip`, `Menu`, `Toast`, `CommandPalette`, `FloatingHost`,
+  `DockArea`'s overflow menu, and the `Video` badge switch to the layered
+  shadow. DSS `elevation` uses the same table, and its damage reach now
+  follows the widest layer (`elevation_reach`) instead of a flat
+  `2 × elevation`, so a raised hover repaints exactly the shadow it casts.
+
 ### Fixed
 
 - The software renderer no longer lets one shape draw answer for another's

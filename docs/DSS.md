@@ -304,9 +304,12 @@ come before or after it, and a duration on its own uses `smooth`. Without a
   with the style resolved by the previous frame. A transition already in
   progress is never restarted: it continues from its current value, and
   `transition: 0` snaps to the target.
-- `elevation` paints a soft drop shadow tinted with `shadow-color`. It is
-  blurred by the elevation, sits a little below the node, and follows the node's
-  `border-radius`. `elevation: 0` paints nothing.
+- `elevation` paints the three-layer elevation shadow tinted with
+  `shadow-color`: a broad ambient halo, a penumbra, and a tight umbra core
+  that rests a little below the node, all following the node's
+  `border-radius`. The layer geometry comes from the render crate's
+  elevation table (`drawen::render::elevation_layers`), interpolated between
+  knots and scaled above 24 px; `elevation: 0` paints nothing.
 - `opacity` fades the node and everything under it as one group, so a child's
   own `opacity` multiplies with its ancestors'. A node at `opacity: 1` records
   no group at all.
@@ -346,6 +349,13 @@ overriding `gap`, `font-size`, `border-radius`, or `animation-duration` in
 `Theme::overlay(alpha)` returns a translucent foreground tint for interaction
 states: mixing it into a surface brightens dark palettes and darkens light ones,
 so one formula serves both appearances.
+
+`Theme::elevation_tint(elevation)` is the matching depth cue for surfaces:
+`DarkTheme` returns a foreground overlay that grows with height (5% at 1 px
+to 16% at 24 px), while `LightTheme` and the trait default stay transparent.
+Composite it over a surface background with `tint_surface(background, tint)`;
+`Card` and `Dialog` do this for their raised surfaces, so depth reads even
+where a shadow falls on nothing.
 
 ### Focus indicators
 
