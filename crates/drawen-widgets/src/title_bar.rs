@@ -5,7 +5,7 @@ use std::{
 };
 
 use drawen_core::{
-    Affine, Color, Constraints, InputEvent, Insets, Point, PointerButton, Rect, Size,
+    Affine, Color, Constraints, CornerRadii, InputEvent, Insets, Point, PointerButton, Rect, Size,
 };
 use drawen_render::{PaintContext, TextStyle};
 use drawen_ui::{
@@ -556,20 +556,21 @@ impl Widget for TitleBar {
         let radius = self
             .style
             .corner_radius
+            .map(CornerRadii::all)
             .or(style.corner_radius)
-            .unwrap_or(0.0);
+            .unwrap_or(CornerRadii::ZERO);
         let background = self
             .style
             .background
             .or(style.background)
             .unwrap_or_else(|| theme.title_bar_background());
-        if radius > 0.0 {
+        if radius.max() > 0.0 {
             context.fill_rounded_rect(bounds, radius, background);
         } else {
             context.fill_rect(bounds, background);
         }
         if let Some(border) = self.style.border.or(style.border) {
-            if radius > 0.0 {
+            if radius.max() > 0.0 {
                 context.stroke_rounded_rect(bounds, radius, border.width, border.color);
             } else {
                 context.stroke_rect(bounds, border.width, border.color);

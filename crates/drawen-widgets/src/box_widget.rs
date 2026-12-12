@@ -1,4 +1,4 @@
-use drawen_core::{Color, Constraints, Point, Rect, Size};
+use drawen_core::{Color, Constraints, CornerRadii, Point, Rect, Size};
 use drawen_render::PaintContext;
 use drawen_ui::{
     ChildLayout, DssStyle, LayoutContext, LayoutResult, StyleTarget, SurfaceStyle, UiEnvironment,
@@ -135,17 +135,18 @@ impl Widget for Box {
         let radius = self
             .style
             .corner_radius
+            .map(CornerRadii::all)
             .or(style.corner_radius)
-            .unwrap_or(0.0);
+            .unwrap_or(CornerRadii::ZERO);
         if let Some(background) = self.style.background.or(style.background) {
-            if radius == 0.0 {
+            if radius == CornerRadii::ZERO {
                 context.fill_rect(bounds, background);
             } else {
                 context.fill_rounded_rect(bounds, radius, background);
             }
         }
         if let Some(border) = self.style.border.or(style.border) {
-            if radius == 0.0 {
+            if radius == CornerRadii::ZERO {
                 context.stroke_rect(bounds, border.width, border.color);
             } else {
                 context.stroke_rounded_rect(bounds, radius, border.width, border.color);

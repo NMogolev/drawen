@@ -190,7 +190,7 @@ in the headings because the version itself must stay valid semver; see
 
 - `drawen-core` gains `CornerRadii` (four independent radii in CSS order —
   top-left, top-right, bottom-right, bottom-left — with `all`, `clamped`,
-  `expanded`, `floored`, and `quadrant` helpers) and `ShapeCorners`, which
+  `expanded`, `scaled`, `floored`, and `quadrant` helpers) and `ShapeCorners`, which
   pairs the radii with a squircle exponent. `ShapeCorners::uniform(r)` is the
   familiar circular corner; `with_squircle(n)` reshapes every arc onto the
   Lp ball of exponent `n` (clamped to `2.0..=8.0`), the superellipse family
@@ -216,6 +216,27 @@ in the headings because the version itself must stay valid semver; see
   radii and exponents below 2 are rejected as `NonFiniteGeometry` before
   any pixel is touched.
 
+### Shape: per-corner `border-radius` in DSS
+
+- DSS `border-radius` accepts the CSS shorthand of one to four lengths:
+  `8px` rounds every corner, `8px 2px` pairs the diagonals, `8px 2px 4px`
+  copies the horizontal pair, and `8px 0 0 8px` rounds each corner on its
+  own. Each part is a full length, so `calc()` with inner spaces works.
+  `DssStyle::corner_radius` is now `Option<CornerRadii>` and
+  `corner_radius_or(fallback)` returns `CornerRadii`, so the shorthand flows
+  through every styled widget: surfaces, borders, elevation shadows, and
+  the keyboard focus ring all follow the node's own four corners. Uniform
+  values keep the previous circular fast path, so existing sheets paint
+  byte-identical output.
+- Widgets adopt the per-corner radii where their geometry allows it: slider
+  and range-slider thumbs scale all four corners with the hover/press grow
+  while their circular placement math follows the largest corner, menu and
+  command-palette row highlights scale the surface corners proportionally,
+  and the tooltip nib clamps away from the largest corner. A per-corner
+  `:root` radius collapses to its largest corner for the scalar
+  `Theme::corner_radius` token; widgets that consume DSS directly keep all
+  four. See `docs/DSS.md`.
+
 ### Fixed
 
 - The software renderer no longer lets one shape draw answer for another's
@@ -231,6 +252,10 @@ in the headings because the version itself must stay valid semver; see
 
 ### Breaking changes
 
+- `drawen-ui`: `DssStyle::corner_radius` is now `Option<CornerRadii>` instead
+  of `Option<f32>`, and `DssStyle::corner_radius_or` returns `CornerRadii`.
+  Code that reads a uniform radius uses `.top_left` (or `.max()`); code that
+  passes the result to a `PaintContext` helper compiles unchanged.
 - `drawen-render`: the `FillRoundedRect`, `StrokeRoundedRect`, `Shadow`, and
   `FillGradient` display commands replace their `radius: f32` field with
   `corners: ShapeCorners`. Code that pattern-matches these commands reads

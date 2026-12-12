@@ -1,6 +1,6 @@
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
-use drawen_core::{Color, Constraints, Insets, Point, Rect, Size};
+use drawen_core::{Color, Constraints, CornerRadii, Insets, Point, Rect, Size};
 use drawen_render::{Easing, PaintContext, Progress, TextLayout, TextStyle};
 use drawen_ui::{
     Accessibility, AccessibilityRole, DssStyle, LayoutContext, LayoutResult, Signal, StyleTarget,
@@ -225,7 +225,7 @@ pub struct ToastHost {
     margin: f32,
     viewport: Option<Rect>,
     padding: Insets,
-    radius: f32,
+    radius: CornerRadii,
     fade_in: Duration,
     fade_out: Duration,
     curve: Easing,
@@ -243,7 +243,7 @@ impl ToastHost {
             margin: DEFAULT_MARGIN,
             viewport: None,
             padding: CARD_PADDING,
-            radius: 0.0,
+            radius: CornerRadii::ZERO,
             fade_in: Duration::from_millis(140),
             fade_out: Duration::from_millis(280),
             curve: Easing::SMOOTH,
@@ -319,7 +319,7 @@ impl Widget for ToastHost {
         let theme = environment.theme();
         self.viewport = context.viewport();
         self.padding = style.padding.unwrap_or(CARD_PADDING);
-        self.radius = style.corner_radius.unwrap_or_else(|| theme.corner_radius());
+        self.radius = style.corner_radius_or(theme.corner_radius());
         self.fade_in = theme.animation_duration();
         self.fade_out = self.fade_in.saturating_mul(2);
         self.curve = theme.motion_curve();

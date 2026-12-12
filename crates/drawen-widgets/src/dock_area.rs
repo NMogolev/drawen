@@ -7,8 +7,8 @@ use std::{
 };
 
 use drawen_core::{
-    Constraints, CursorIcon, InputEvent, Key, Modifiers, NamedKey, Point, PointerButton, PointerId,
-    Rect, Size, WheelDelta,
+    Constraints, CornerRadii, CursorIcon, InputEvent, Key, Modifiers, NamedKey, Point,
+    PointerButton, PointerId, Rect, Size, WheelDelta,
 };
 use drawen_render::{Font, PaintContext, RasterImage};
 use drawen_ui::{
@@ -1463,15 +1463,15 @@ impl Widget for DockArea {
         style: &DssStyle,
     ) {
         let theme = environment.theme();
-        let radius = style.corner_radius.unwrap_or(0.0);
+        let radius = style.corner_radius_or(0.0);
         let background = style.background_or(theme.surface());
-        if radius == 0.0 {
+        if radius == CornerRadii::ZERO {
             context.fill_rect(bounds, background);
         } else {
             context.fill_rounded_rect(bounds, radius, background);
         }
         if let Some(border) = style.border {
-            if radius == 0.0 {
+            if radius == CornerRadii::ZERO {
                 context.stroke_rect(bounds, border.width, border.color);
             } else {
                 context.stroke_rounded_rect(bounds, radius, border.width, border.color);

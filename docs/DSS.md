@@ -244,7 +244,7 @@ Standard widget type names include `box`, `text`, `button`, `checkbox`,
 | `font-size` | A non-negative `px` or `pt` length. | Text shaped during layout; inherits to descendants. |
 | `font-weight` | `normal`, `bold`, or an integer from 100 through 900. | Text shaped during layout; inherits to descendants. |
 | `font-style` | `normal`, `italic`, or `oblique`. | Text shaped during layout; inherits to descendants. |
-| `border-radius` | A non-negative length. | Rounded surfaces. |
+| `border-radius` | One to four non-negative lengths. | Rounded surfaces, per corner. |
 | `focus-style` | `ring`, `border`, `bar`, `underline`, or `none`. | The keyboard focus indicator for the node; on `:root` it also sets the theme-wide default. |
 | `width`, `height` | A non-negative length. | The node's own size, clamped to what the parent offers. |
 | `min-width`, `min-height`, `max-width`, `max-height` | A non-negative length. | Bounds on the node's size; minimums win over maximums. |
@@ -262,6 +262,14 @@ Standard widget type names include `box`, `text`, `button`, `checkbox`,
 
 Non-zero lengths require the `px` unit. DSS accepts `0` without a unit. Any
 length also accepts `calc(...)`.
+
+`border-radius` follows the CSS shorthand: one value rounds every corner, two
+pair the diagonals (top-left/bottom-right, then top-right/bottom-left), three
+set top-left, the horizontal pair, and bottom-right, and four set each corner
+in clockwise order from the top-left. The node's elevation shadow and keyboard
+focus ring follow the same per-corner radii. A per-corner `:root` radius
+collapses to its largest corner for the scalar `Theme::corner_radius` token;
+widgets that consume DSS directly keep all four.
 
 Colors accept the CSS Color Level 4 palette, so `rebeccapurple`, `tomato`, or
 `steelblue` work alongside hex and functional forms. `rgb()` and `hsl()` take

@@ -1,6 +1,6 @@
 use drawen_core::{
-    Color, Constraints, FocusChanged, InputEvent, Insets, Key, Modifiers, NamedKey, Point,
-    PointerButton, Rect, Size, TextPreedit, WheelDelta,
+    Color, Constraints, CornerRadii, FocusChanged, InputEvent, Insets, Key, Modifiers, NamedKey,
+    Point, PointerButton, Rect, Size, TextPreedit, WheelDelta,
 };
 use drawen_render::{PaintContext, TextLayout, TextStyle};
 use drawen_ui::{
@@ -128,7 +128,7 @@ pub struct CommandPalette {
     accent_color: Color,
     selection_color: Color,
     shadow_color: Color,
-    radius: f32,
+    radius: CornerRadii,
     row_height: f32,
 }
 
@@ -172,7 +172,7 @@ impl CommandPalette {
             accent_color: Color::BLACK,
             selection_color: Color::TRANSPARENT,
             shadow_color: Color::TRANSPARENT,
-            radius: 0.0,
+            radius: CornerRadii::ZERO,
             row_height: DEFAULT_ROW_HEIGHT,
         }
     }
@@ -631,7 +631,7 @@ impl CommandPalette {
                 ),
             );
             if self.active == Some(index) {
-                context.fill_rounded_rect(row_rect, self.radius * 0.6, self.hover_color);
+                context.fill_rounded_rect(row_rect, self.radius.scaled(0.6), self.hover_color);
             }
             if let Some(text) = &self.label_layouts[command] {
                 let text_height = text.size().height();
@@ -693,7 +693,7 @@ impl Widget for CommandPalette {
         self.selection_color = theme.selection();
         self.shadow_color = theme.shadow();
         self.row_height = theme.row_height();
-        self.radius = style.corner_radius.unwrap_or_else(|| theme.corner_radius());
+        self.radius = style.corner_radius_or(theme.corner_radius());
 
         let text_style = TextStyle::new_with_font(font.clone(), self.text_color);
         let (query, _) = self.display();

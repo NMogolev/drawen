@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use drawen_core::{Affine, Color, Constraints, InputEvent, Insets, Point, Rect, Size};
+use drawen_core::{Affine, Color, Constraints, CornerRadii, InputEvent, Insets, Point, Rect, Size};
 use drawen_render::{Easing, PaintContext, Progress, TextLayout, TextStyle};
 use drawen_ui::{
     Accessibility, AccessibilityRole, EventContext, EventStatus, LayoutContext, LayoutResult,
@@ -44,7 +44,7 @@ pub struct Tooltip {
     bubble_size: Size,
     text_layout: Option<TextLayout>,
     text_color: Color,
-    radius: f32,
+    radius: CornerRadii,
 }
 
 impl Tooltip {
@@ -68,7 +68,7 @@ impl Tooltip {
             bubble_size: Size::ZERO,
             text_layout: None,
             text_color: Color::BLACK,
-            radius: 0.0,
+            radius: CornerRadii::ZERO,
         }
     }
 
@@ -122,7 +122,9 @@ impl Tooltip {
         side: OverlaySide,
         color: Color,
     ) {
-        let inset = NIB_RADIUS + self.radius;
+        // The nib clamps away from every rounded corner, so it follows the
+        // largest one.
+        let inset = NIB_RADIUS + self.radius.max();
         let center = match side {
             OverlaySide::Bottom => Point::new(
                 (anchor.origin.x + anchor.size.width() / 2.0)
@@ -228,9 +230,7 @@ impl Widget for Tooltip {
         self.animation = theme.animation_duration();
         self.curve = theme.motion_curve();
         self.reduced_motion = !environment.animations_enabled() || self.animation.is_zero();
-        self.radius = style
-            .corner_radius
-            .unwrap_or_else(|| theme.corner_radius() * 0.75);
+        self.radius = style.corner_radius_or(theme.corner_radius() * 0.75);
 
         let mut children = Vec::new();
         if context.child_count() > 0 {

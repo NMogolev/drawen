@@ -687,7 +687,7 @@ mod tests {
         let bounds = Rect::new(Point::ZERO, size(40.0, 20.0));
         let environment = UiEnvironment::default();
         let style = DssStyle {
-            corner_radius: Some(6.0),
+            corner_radius: Some(drawen_core::CornerRadii::all(6.0)),
             ..DssStyle::default()
         };
         let mut list = DisplayList::new();

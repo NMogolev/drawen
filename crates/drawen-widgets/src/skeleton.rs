@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use drawen_core::{Color, Constraints, Point, Rect, Size};
+use drawen_core::{Color, Constraints, CornerRadii, Point, Rect, Size};
 use drawen_render::PaintContext;
 use drawen_ui::{
     Accessibility, AccessibilityRole, DssStyle, LayoutContext, LayoutResult, StyleTarget,
@@ -196,9 +196,10 @@ impl Widget for Skeleton {
         let theme = environment.theme();
         let radius = self
             .corner_radius
+            .map(CornerRadii::all)
             .or(style.corner_radius)
-            .unwrap_or_else(|| theme.corner_radius())
-            .min(bounds.size.height() / 2.0);
+            .unwrap_or_else(|| CornerRadii::all(theme.corner_radius()))
+            .clamped(bounds.size.height() / 2.0);
         let base = self
             .color
             .or(style.background)

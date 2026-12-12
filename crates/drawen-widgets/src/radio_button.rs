@@ -205,9 +205,8 @@ where
         let selected = self.is_selected();
         let transition = context.transition();
         let radius = style
-            .corner_radius
-            .unwrap_or(CONTROL_SIZE / 2.0)
-            .min(CONTROL_SIZE / 2.0);
+            .corner_radius_or(CONTROL_SIZE / 2.0)
+            .clamped(CONTROL_SIZE / 2.0);
         context.fill_rounded_rect(
             indicator,
             radius,

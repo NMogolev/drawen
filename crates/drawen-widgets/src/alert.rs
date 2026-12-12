@@ -1,4 +1,4 @@
-use drawen_core::{Color, Constraints, Insets, Point, Rect, Size};
+use drawen_core::{Color, Constraints, CornerRadii, Insets, Point, Rect, Size};
 use drawen_render::{PaintContext, TextLayout, TextStyle};
 use drawen_ui::{
     Accessibility, AccessibilityRole, Border, DssStyle, FontWeight, LayoutContext, LayoutResult,
@@ -236,8 +236,9 @@ impl Widget for Alert {
         let tone = self.tone.color(theme);
         let radius = self
             .corner_radius
+            .map(CornerRadii::all)
             .or(style.corner_radius)
-            .unwrap_or_else(|| theme.corner_radius());
+            .unwrap_or_else(|| CornerRadii::all(theme.corner_radius()));
         let background = style
             .background
             .unwrap_or_else(|| blend(theme.raised_surface(), tone, 0.12));

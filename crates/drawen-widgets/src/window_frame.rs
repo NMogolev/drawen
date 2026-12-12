@@ -1,4 +1,4 @@
-use drawen_core::{Color, Constraints, InputEvent, Point, PointerButton, Rect, Size};
+use drawen_core::{Color, Constraints, CornerRadii, InputEvent, Point, PointerButton, Rect, Size};
 use drawen_render::PaintContext;
 use drawen_ui::{
     Border, ChildLayout, DssStyle, EventContext, EventPhase, EventStatus, LayoutContext,
@@ -169,18 +169,22 @@ impl Widget for WindowFrame {
         bounds: Rect,
         style: &DssStyle,
     ) {
-        let radius = self.corner_radius.or(style.corner_radius).unwrap_or(0.0);
+        let radius = self
+            .corner_radius
+            .map(CornerRadii::all)
+            .or(style.corner_radius)
+            .unwrap_or(CornerRadii::ZERO);
         let background = self
             .background
             .or(style.background)
             .unwrap_or_else(|| environment.theme().surface());
-        if radius > 0.0 {
+        if radius.max() > 0.0 {
             context.fill_rounded_rect(bounds, radius, background);
         } else {
             context.fill_rect(bounds, background);
         }
         if let Some(border) = self.border.or(style.border) {
-            if radius > 0.0 {
+            if radius.max() > 0.0 {
                 context.stroke_rounded_rect(bounds, radius, border.width, border.color);
             } else {
                 context.stroke_rect(bounds, border.width, border.color);

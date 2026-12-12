@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use drawen_core::{Color, Insets};
+use drawen_core::{Color, CornerRadii, Insets};
 use drawen_render::{DEFAULT_DPI, Easing, FontFamily, FontStyle, FontWeight};
 
 use crate::{
@@ -229,9 +229,12 @@ impl<T: Theme> Theme for DssTheme<T> {
     }
 
     fn corner_radius(&self) -> f32 {
+        // The theme token is scalar; a per-corner `:root` radius collapses to
+        // its largest corner. Widgets that consume DSS directly still read
+        // all four radii through `DssStyle::corner_radius_or`.
         self.root
             .corner_radius
-            .unwrap_or_else(|| self.fallback.corner_radius())
+            .map_or_else(|| self.fallback.corner_radius(), CornerRadii::max)
     }
 
     fn animation_duration(&self) -> Duration {

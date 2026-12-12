@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use drawen_core::{Color, Insets};
+use drawen_core::{Color, CornerRadii, Insets};
 use drawen_render::{Easing, FontFamily, FontSize, FontStyle, FontWeight};
 
 use crate::Border;
@@ -34,7 +34,7 @@ pub(super) fn set_property(
         "font-size" => style.font_size = Some(parse_font_size(value, position)?),
         "font-weight" => style.font_weight = Some(parse_font_weight(value, position)?),
         "font-style" => style.font_style = Some(parse_font_style(value, position)?),
-        "border-radius" => style.corner_radius = Some(parse_length(value, position)?),
+        "border-radius" => style.corner_radius = Some(parse_corner_radii(value, position)?),
         "focus-style" => style.focus_style = Some(parse_focus_style(value, position)?),
         "width" => style.width = Some(parse_length(value, position)?),
         "height" => style.height = Some(parse_length(value, position)?),
@@ -611,6 +611,42 @@ fn parse_padding(value: &str, position: usize) -> Result<Insets, DssError> {
         _ => Err(DssError::new(
             position,
             "padding requires between one and four lengths",
+        )),
+    }
+}
+
+/// Parses the CSS `border-radius` shorthand: one to four lengths in
+/// top-left, top-right, bottom-right, bottom-left order, with the missing
+/// corners copied from their diagonal or horizontal opposite.
+fn parse_corner_radii(value: &str, position: usize) -> Result<CornerRadii, DssError> {
+    let values: Result<Vec<f32>, DssError> = split_top_level_whitespace(value)
+        .into_iter()
+        .map(|part| parse_length(part, position))
+        .collect();
+    let values = values?;
+    match values.as_slice() {
+        [all] => Ok(CornerRadii::all(*all)),
+        [main_diagonal, cross_diagonal] => Ok(CornerRadii::new(
+            *main_diagonal,
+            *cross_diagonal,
+            *main_diagonal,
+            *cross_diagonal,
+        )),
+        [top_left, horizontal, bottom_right] => Ok(CornerRadii::new(
+            *top_left,
+            *horizontal,
+            *bottom_right,
+            *horizontal,
+        )),
+        [top_left, top_right, bottom_right, bottom_left] => Ok(CornerRadii::new(
+            *top_left,
+            *top_right,
+            *bottom_right,
+            *bottom_left,
+        )),
+        _ => Err(DssError::new(
+            position,
+            "border-radius requires between one and four lengths",
         )),
     }
 }

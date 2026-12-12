@@ -1,4 +1,4 @@
-use drawen_core::{Color, Constraints, Insets, Point, Rect, Size};
+use drawen_core::{Color, Constraints, CornerRadii, Insets, Point, Rect, Size};
 use drawen_render::PaintContext;
 use drawen_ui::{
     ChildLayout, DssStyle, LayoutContext, LayoutResult, StyleTarget, UiEnvironment, Widget,
@@ -157,9 +157,10 @@ impl Widget for Badge {
             .unwrap_or(tone_background);
         let radius = self
             .corner_radius
+            .map(CornerRadii::all)
             .or(style.corner_radius)
-            .unwrap_or(bounds.size.height() / 2.0)
-            .min(bounds.size.height() / 2.0);
+            .unwrap_or(CornerRadii::all(bounds.size.height() / 2.0))
+            .clamped(bounds.size.height() / 2.0);
         context.fill_rounded_rect(bounds, radius, background);
         if let Some(border) = style.border {
             context.stroke_rounded_rect(bounds, radius, border.width, border.color);

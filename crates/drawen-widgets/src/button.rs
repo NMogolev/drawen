@@ -1,7 +1,8 @@
 use std::time::Duration;
 
 use drawen_core::{
-    Affine, Color, Constraints, InputEvent, Insets, Key, NamedKey, Point, PointerButton, Rect, Size,
+    Affine, Color, Constraints, CornerRadii, InputEvent, Insets, Key, NamedKey, Point,
+    PointerButton, Rect, Size,
 };
 use drawen_render::PaintContext;
 use drawen_ui::{
@@ -318,8 +319,9 @@ impl Widget for Button {
             .style
             .surface
             .corner_radius
+            .map(CornerRadii::all)
             .or(style.corner_radius)
-            .unwrap_or_else(|| theme.corner_radius());
+            .unwrap_or_else(|| CornerRadii::all(theme.corner_radius()));
         context.fill_rounded_rect(bounds, radius, background);
         if let Some(border) = self.style.surface.border.or(style.border) {
             context.stroke_rounded_rect(bounds, radius, border.width, border.color);

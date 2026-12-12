@@ -1,7 +1,8 @@
 //! Integration tests for per-node DSS styles on standard widgets.
 
 use drawen_core::{
-    Color, Constraints, InputEvent, Modifiers, Point, PointerButtons, PointerEvent, PointerId, Size,
+    Color, Constraints, CornerRadii, InputEvent, Modifiers, Point, PointerButtons, PointerEvent,
+    PointerId, Size,
 };
 use drawen_render::{
     DisplayCommand, DisplayList, FontDatabase, FontDescriptor, FontFace, FontStyle, FontWeight,
@@ -48,6 +49,27 @@ fn pointer_down(position: Point) -> InputEvent {
         buttons: PointerButtons::PRIMARY,
         modifiers: Modifiers::NONE,
     })
+}
+
+#[test]
+fn per_corner_border_radius_reaches_the_painted_surface() {
+    let mut runtime = UiRuntime::with_environment(
+        BoxWidget::new(),
+        environment("box { background: #102030; border-radius: 8px 0 0 8px; }"),
+    );
+    runtime
+        .layout(Constraints::tight(Size::new(20.0, 20.0).expect("valid size")).expect("valid"))
+        .expect("layout succeeds");
+    let mut list = DisplayList::new();
+    runtime
+        .paint(&mut PaintContext::new(&mut list))
+        .expect("paint succeeds");
+
+    let Some(DisplayCommand::FillRoundedRect { corners, .. }) = list.commands().first() else {
+        panic!("expected a rounded fill, got {:?}", list.commands());
+    };
+    assert_eq!(corners.radii, CornerRadii::new(8.0, 0.0, 0.0, 8.0));
+    assert!(!corners.is_uniform_circle());
 }
 
 #[test]
@@ -109,7 +131,7 @@ fn id_and_class_rules_apply_through_styled() {
         .computed_style(styled)
         .expect("styled button is live");
     assert_eq!(style.background, Some(Color::rgba8(0, 255, 0, 255)));
-    assert_eq!(style.corner_radius, Some(7.0));
+    assert_eq!(style.corner_radius, Some(CornerRadii::all(7.0)));
     assert_eq!(style.foreground, Some(Color::rgba8(0, 0, 255, 255)));
     assert_eq!(
         *runtime.computed_style(plain).expect("plain button is live"),
@@ -156,7 +178,7 @@ fn descendant_and_child_selectors_follow_the_retained_tree() {
             .computed_style(card)
             .expect("card is live")
             .corner_radius,
-        Some(4.0)
+        Some(CornerRadii::all(4.0))
     );
     assert_eq!(
         runtime
@@ -301,7 +323,7 @@ fn hover_and_focus_states_participate_in_the_cascade() {
             .computed_style(button)
             .expect("button is live")
             .corner_radius,
-        Some(5.0)
+        Some(CornerRadii::all(5.0))
     );
 }
 

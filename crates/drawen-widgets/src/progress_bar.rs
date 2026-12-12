@@ -117,9 +117,8 @@ impl Widget for ProgressBar {
     ) {
         let theme = environment.theme();
         let radius = style
-            .corner_radius
-            .unwrap_or(bounds.size.height() / 2.0)
-            .min(bounds.size.height() / 2.0);
+            .corner_radius_or(bounds.size.height() / 2.0)
+            .clamped(bounds.size.height() / 2.0);
         context.fill_rounded_rect(
             bounds,
             radius,
@@ -135,7 +134,7 @@ impl Widget for ProgressBar {
             let filled = Rect::new(bounds.origin, size(filled_width, bounds.size.height()));
             context.fill_rounded_rect(
                 filled,
-                radius.min(filled_width / 2.0),
+                radius.clamped(filled_width / 2.0),
                 style.accent.unwrap_or_else(|| theme.accent()),
             );
         }

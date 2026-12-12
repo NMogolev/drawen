@@ -257,9 +257,8 @@ impl Widget for Checkbox {
             Border::new(1.0, color)
         });
         let radius = style
-            .corner_radius
-            .unwrap_or_else(|| theme.corner_radius())
-            .min(CONTROL_SIZE / 2.0);
+            .corner_radius_or(theme.corner_radius())
+            .clamped(CONTROL_SIZE / 2.0);
         let enabled = self.is_enabled();
         let (background, border_color) = if enabled {
             (background, border.color)

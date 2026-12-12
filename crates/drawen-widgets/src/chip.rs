@@ -218,9 +218,8 @@ impl Widget for Chip {
             }
         });
         let radius = style
-            .corner_radius
-            .unwrap_or(bounds.size.height() / 2.0)
-            .min(bounds.size.height() / 2.0);
+            .corner_radius_or(bounds.size.height() / 2.0)
+            .clamped(bounds.size.height() / 2.0);
         context.fill_rounded_rect(bounds, radius, background);
         let border_color = style.border.map_or_else(
             || {

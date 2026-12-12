@@ -163,17 +163,17 @@ impl Widget for StatusBar {
         bounds: Rect,
         style: &DssStyle,
     ) {
-        let radius = style.corner_radius.unwrap_or(0.0);
+        let radius = style.corner_radius_or(0.0);
         let background = style
             .background
             .unwrap_or_else(|| environment.theme().surface());
-        if radius > 0.0 {
+        if radius.max() > 0.0 {
             context.fill_rounded_rect(bounds, radius, background);
         } else {
             context.fill_rect(bounds, background);
         }
         if let Some(border) = style.border {
-            if radius > 0.0 {
+            if radius.max() > 0.0 {
                 context.stroke_rounded_rect(bounds, radius, border.width, border.color);
             } else {
                 context.stroke_rect(bounds, border.width, border.color);

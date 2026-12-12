@@ -231,10 +231,7 @@ impl Widget for Switch {
         let theme = environment.theme();
         let progress = self.knob_progress.clamp(0.0, 1.0);
         let height = bounds.size.height().max(1.0);
-        let radius = style
-            .corner_radius
-            .unwrap_or(height / 2.0)
-            .min(height / 2.0);
+        let radius = style.corner_radius_or(height / 2.0).clamped(height / 2.0);
         let checked_color = self
             .on_color
             .or(style.accent)

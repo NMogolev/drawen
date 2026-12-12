@@ -10,8 +10,9 @@ use std::{
 };
 
 use drawen_core::{
-    Affine, Clipboard, Color, Constraints, Diagnostic, DiagnosticReporter, FocusChanged,
-    InputEvent, Key, Modifiers, NamedKey, Point, PointerButton, PointerId, Rect, Size, WidgetId,
+    Affine, Clipboard, Color, Constraints, CornerRadii, Diagnostic, DiagnosticReporter,
+    FocusChanged, InputEvent, Key, Modifiers, NamedKey, Point, PointerButton, PointerId, Rect,
+    Size, WidgetId,
 };
 use drawen_render::{
     DisplayList, DisplayListStats, Easing, FrameDamage, PaintContext, PaintTransition,
@@ -3332,11 +3333,8 @@ impl UiRuntime {
         if elevation <= 0.0 || bounds.is_empty() {
             return;
         }
-        let radius = node
-            .style
-            .corner_radius
-            .unwrap_or_else(|| theme.corner_radius());
-        context.draw_elevation(bounds, radius, elevation, theme.shadow_color());
+        let corners = node.style.corner_radius_or(theme.corner_radius());
+        context.draw_elevation(bounds, corners, elevation, theme.shadow_color());
     }
 
     /// Returns the children sorted by explicit paint order, or `None` when
@@ -3434,14 +3432,11 @@ impl UiRuntime {
         {
             return;
         }
-        let radius = node
-            .style
-            .corner_radius
-            .unwrap_or_else(|| theme.corner_radius());
+        let corners = node.style.corner_radius_or(theme.corner_radius());
         let color = theme.focus_ring();
         let halo = theme.shadow_subtle();
         let paint_indicator = |context: &mut PaintContext<'_>| {
-            Self::paint_focus_shape(context, style, bounds, radius, progress, color, halo);
+            Self::paint_focus_shape(context, style, bounds, corners, progress, color, halo);
         };
         if let Some(region) = clip {
             context.with_clip(region, paint_indicator);
@@ -3455,7 +3450,7 @@ impl UiRuntime {
         context: &mut PaintContext<'_>,
         style: FocusStyle,
         bounds: Rect,
-        radius: f32,
+        corners: CornerRadii,
         progress: f32,
         color: Color,
         halo: Color,
@@ -3472,9 +3467,14 @@ impl UiRuntime {
                     )
                     .expect("focus ring inflation stays finite"),
                 );
-                Self::paint_focus_halo(context, ring, radius + gap, halo, progress);
+                Self::paint_focus_halo(context, ring, corners.expanded(gap), halo, progress);
                 let width = FOCUS_RING_WIDTH * (0.5 + progress * 0.5);
-                context.stroke_rounded_rect(ring, radius + gap, width, color.with_alpha(alpha));
+                context.stroke_rounded_rect(
+                    ring,
+                    corners.expanded(gap),
+                    width,
+                    color.with_alpha(alpha),
+                );
             }
             FocusStyle::Border => {
                 // The stroke is inset by half its width so it hugs the bounds
@@ -3492,7 +3492,7 @@ impl UiRuntime {
                 );
                 context.stroke_rounded_rect(
                     border,
-                    (radius - inset).max(0.0),
+                    corners.expanded(-inset).floored(0.0),
                     width,
                     color.with_alpha(alpha),
                 );
@@ -3534,7 +3534,7 @@ impl UiRuntime {
     fn paint_focus_halo(
         context: &mut PaintContext<'_>,
         ring: Rect,
-        radius: f32,
+        corners: CornerRadii,
         color: Color,
         progress: f32,
     ) {
@@ -3573,7 +3573,7 @@ impl UiRuntime {
         ];
         for region in bands {
             context.with_clip(region, |context| {
-                context.draw_shadow(ring, radius, ELEVATION, color);
+                context.draw_shadow(ring, corners, ELEVATION, color);
             });
         }
     }
@@ -4510,8 +4510,8 @@ mod tests {
     };
 
     use drawen_core::{
-        Color, Constraints, InputEvent, Key, Modifiers, NamedKey, Point, PointerButton,
-        PointerButtons, PointerEvent, PointerId, Rect, Size, WidgetId,
+        Color, Constraints, CornerRadii, InputEvent, Key, Modifiers, NamedKey, Point,
+        PointerButton, PointerButtons, PointerEvent, PointerId, Rect, Size, WidgetId,
     };
     use drawen_render::{DisplayCommand, DisplayList, Easing, FrameDamage, PaintContext};
 
@@ -8205,6 +8205,28 @@ mod tests {
             (*blur - 26.0 * 64.0 / 24.0).abs() < 1e-3,
             "elevation is clamped at 64, blur was {blur}"
         );
+    }
+
+    #[test]
+    fn elevation_follows_per_corner_border_radius() {
+        let (_, _, display_list) =
+            card_runtime("card { elevation: 4px; border-radius: 8px 0 0 8px; }");
+        let corners = CornerRadii::new(8.0, 0.0, 0.0, 8.0);
+        let mut expected = DisplayList::new();
+        PaintContext::new(&mut expected).draw_elevation(
+            Rect::new(Point::new(0.0, 0.0), size(20.0, 20.0)),
+            corners,
+            4.0,
+            LightTheme.shadow_color(),
+        );
+        assert_eq!(expected.commands().len(), 3);
+        for (index, expected) in expected.commands().iter().enumerate() {
+            assert_eq!(
+                display_list.commands().get(index),
+                Some(expected),
+                "layer {index} follows the node's own corners"
+            );
+        }
     }
 
     #[test]

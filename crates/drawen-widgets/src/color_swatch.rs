@@ -1,6 +1,6 @@
 //! A small color preview surface with a checkerboard behind alpha.
 
-use drawen_core::{Color, Constraints, Rect, Size};
+use drawen_core::{Color, Constraints, CornerRadii, Rect, Size};
 use drawen_render::PaintContext;
 use drawen_ui::{
     Accessibility, AccessibilityRole, DssStyle, LayoutContext, LayoutResult, Property,
@@ -103,9 +103,9 @@ impl Widget for ColorSwatch {
     ) {
         let radius = style
             .corner_radius
-            .or(self.corner_radius)
-            .unwrap_or(2.0)
-            .min(bounds.size.width().min(bounds.size.height()) / 2.0);
+            .or(self.corner_radius.map(CornerRadii::all))
+            .unwrap_or(CornerRadii::all(2.0))
+            .clamped(bounds.size.width().min(bounds.size.height()) / 2.0);
         let border = style
             .border
             .map_or(environment.theme().border(), |border| border.color);
@@ -130,7 +130,7 @@ pub(crate) fn paint_color_swatch(
     context: &mut PaintContext<'_>,
     rect: Rect,
     color: Color,
-    radius: f32,
+    radius: CornerRadii,
     border: Color,
 ) {
     if rect.size.width() <= 0.0 || rect.size.height() <= 0.0 {

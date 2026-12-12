@@ -3,8 +3,8 @@
 use std::{cell::RefCell, rc::Rc};
 
 use drawen_core::{
-    Color, Constraints, FocusChanged, InputEvent, Insets, Key, Modifiers, NamedKey, Point,
-    PointerButton, Rect, Size, TextPreedit, WheelDelta,
+    Color, Constraints, CornerRadii, FocusChanged, InputEvent, Insets, Key, Modifiers, NamedKey,
+    Point, PointerButton, Rect, Size, TextPreedit, WheelDelta,
 };
 use drawen_render::{PaintContext, TextLayout, TextStyle};
 use drawen_ui::{
@@ -90,7 +90,7 @@ pub struct Autocomplete {
     border: Color,
     text_color: Color,
     selection_color: Color,
-    radius: f32,
+    radius: CornerRadii,
     shared: Rc<RefCell<PopupState>>,
     query_changed: Signal<String>,
     selected: Signal<usize>,
@@ -127,7 +127,7 @@ impl Autocomplete {
             border: Color::TRANSPARENT,
             text_color: Color::BLACK,
             selection_color: Color::BLACK,
-            radius: 0.0,
+            radius: CornerRadii::ZERO,
             shared: Rc::new(RefCell::new(PopupState::default())),
             query_changed: Signal::new(),
             selected: Signal::new(),
@@ -521,7 +521,7 @@ impl Widget for Autocomplete {
             .map_or_else(|| theme.border(), |border| border.color);
         self.text_color = style.foreground_or(theme.foreground());
         self.selection_color = theme.accent().with_alpha(0.35);
-        self.radius = style.corner_radius.unwrap_or_else(|| theme.corner_radius());
+        self.radius = style.corner_radius_or(theme.corner_radius());
 
         // Consume a popup click recorded during the previous event pass.
         let click = self.shared.borrow_mut().click.take();

@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use drawen_core::{Color, Insets};
+use drawen_core::{Color, CornerRadii, Insets};
 use drawen_render::{DEFAULT_DPI, Easing, FontFamily, FontSize, FontStyle, FontWeight};
 
 use crate::{Border, FocusStyle};
@@ -144,8 +144,8 @@ pub struct DssStyle {
     pub font_weight: Option<FontWeight>,
     /// Text slant from `font-style`.
     pub font_style: Option<FontStyle>,
-    /// Surface corner radius from `border-radius`.
-    pub corner_radius: Option<f32>,
+    /// Per-corner surface radii from `border-radius`, in CSS shorthand order.
+    pub corner_radius: Option<CornerRadii>,
     /// Keyboard focus indicator from `focus-style`. On `:root` it also feeds
     /// [`crate::DssTheme::focus_style`] as the global default.
     pub focus_style: Option<FocusStyle>,
@@ -361,9 +361,10 @@ impl DssStyle {
         self.font_style.unwrap_or(fallback)
     }
 
-    /// Returns `border-radius`, or `fallback` when DSS did not supply it.
+    /// Returns `border-radius`, or uniform `fallback` radii when DSS did not
+    /// supply them.
     #[must_use]
-    pub fn corner_radius_or(&self, fallback: f32) -> f32 {
-        self.corner_radius.unwrap_or(fallback)
+    pub fn corner_radius_or(&self, fallback: f32) -> CornerRadii {
+        self.corner_radius.unwrap_or(CornerRadii::all(fallback))
     }
 }

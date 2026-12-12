@@ -1,4 +1,4 @@
-use drawen_core::{Color, Constraints, Insets, Point, Rect, Size};
+use drawen_core::{Color, Constraints, CornerRadii, Insets, Point, Rect, Size};
 use drawen_render::PaintContext;
 use drawen_ui::{
     Accessibility, AccessibilityRole, AccessibilityState, ChildLayout, DssStyle, LayoutContext,
@@ -160,8 +160,9 @@ impl Widget for Dialog {
         let radius = self
             .style
             .corner_radius
+            .map(CornerRadii::all)
             .or(style.corner_radius)
-            .unwrap_or_else(|| theme.corner_radius());
+            .unwrap_or_else(|| CornerRadii::all(theme.corner_radius()));
         let shadow = self.shadow_color.unwrap_or_else(|| theme.shadow());
         context.draw_elevation(bounds, radius, self.elevation, shadow);
         let background = self

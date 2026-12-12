@@ -3,8 +3,8 @@
 use std::sync::Arc;
 
 use drawen_core::{
-    Color, Constraints, FocusChanged, InputEvent, Key, KeyEvent, Modifiers, NamedKey, Point,
-    PointerButton, PointerId, Rect, Size,
+    Color, Constraints, CornerRadii, FocusChanged, InputEvent, Key, KeyEvent, Modifiers, NamedKey,
+    Point, PointerButton, PointerId, Rect, Size,
 };
 use drawen_render::{PaintContext, RasterImage, TextLayout, TextStyle};
 use drawen_ui::{
@@ -514,7 +514,13 @@ impl Widget for ColorPicker {
             ),
             size(PREVIEW_SIDE, PREVIEW_SIDE),
         );
-        paint_color_swatch(context, preview, self.committed, 2.0, border);
+        paint_color_swatch(
+            context,
+            preview,
+            self.committed,
+            CornerRadii::all(2.0),
+            border,
+        );
         let text_origin = Point::new(
             hex.origin.x + PREVIEW_SIDE + GAP,
             hex.origin.y + (HEX_HEIGHT - self.hex_layout.size().height()) / 2.0,
@@ -552,7 +558,7 @@ impl Widget for ColorPicker {
         for (index, cell) in self.palette_cells.iter().enumerate() {
             let cell = moved(*cell);
             let color = self.palette[index];
-            paint_color_swatch(context, cell, color, 2.0, border);
+            paint_color_swatch(context, cell, color, CornerRadii::all(2.0), border);
             if color == self.committed {
                 context.stroke_rounded_rect(cell, 2.0, 2.0, accent);
             }

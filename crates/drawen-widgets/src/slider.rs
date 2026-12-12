@@ -190,12 +190,12 @@ impl Widget for Slider {
                 track.size.height(),
             ),
         );
-        let base_radius = style
-            .corner_radius
-            .unwrap_or(THUMB_RADIUS)
-            .min(THUMB_RADIUS);
-        let thumb_radius =
-            base_radius * (1.0 + transition.hover() * 0.06 + transition.press() * 0.1);
+        let base_corners = style.corner_radius_or(THUMB_RADIUS).clamped(THUMB_RADIUS);
+        let thumb_scale = 1.0 + transition.hover() * 0.06 + transition.press() * 0.1;
+        // The thumb's placement math is circular, so its geometry follows the
+        // largest corner while the painted corners keep their proportions.
+        let thumb_radius = base_corners.max() * thumb_scale;
+        let thumb_corners = base_corners.scaled(thumb_scale);
         let thumb = Rect::new(
             Point::new(
                 thumb_center - thumb_radius,
@@ -204,9 +204,8 @@ impl Widget for Slider {
             size(thumb_radius * 2.0, thumb_radius * 2.0),
         );
         let track_radius = style
-            .corner_radius
-            .unwrap_or(TRACK_HEIGHT / 2.0)
-            .min(track.size.height() / 2.0);
+            .corner_radius_or(TRACK_HEIGHT / 2.0)
+            .clamped(track.size.height() / 2.0);
         context.fill_rounded_rect(
             track,
             track_radius,
@@ -226,11 +225,11 @@ impl Widget for Slider {
         }
         let thumb_color =
             transition.control_color(accent, accent.lighten(0.06), accent.darken(0.06));
-        context.draw_shadow(thumb, thumb_radius, 3.0, theme.shadow());
-        context.fill_rounded_rect(thumb, thumb_radius, thumb_color);
+        context.draw_shadow(thumb, thumb_corners, 3.0, theme.shadow());
+        context.fill_rounded_rect(thumb, thumb_corners, thumb_color);
         context.stroke_rounded_rect(
             thumb,
-            thumb_radius,
+            thumb_corners,
             1.0,
             theme.accent_foreground().with_alpha(0.35),
         );

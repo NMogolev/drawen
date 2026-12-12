@@ -1,6 +1,6 @@
 use drawen_core::{
-    Color, Constraints, InputEvent, Insets, Key, NamedKey, Point, PointerButton, PointerId, Rect,
-    Size,
+    Color, Constraints, CornerRadii, InputEvent, Insets, Key, NamedKey, Point, PointerButton,
+    PointerId, Rect, Size,
 };
 use drawen_render::{PaintContext, TextLayout, TextStyle};
 use drawen_ui::{
@@ -66,7 +66,7 @@ pub struct SplitButton {
     pressed_color: Color,
     border_color: Color,
     text_color: Color,
-    radius: f32,
+    radius: CornerRadii,
 }
 
 impl SplitButton {
@@ -92,7 +92,7 @@ impl SplitButton {
             pressed_color: Color::WHITE,
             border_color: Color::TRANSPARENT,
             text_color: Color::BLACK,
-            radius: 0.0,
+            radius: CornerRadii::ZERO,
         }
     }
 
@@ -202,7 +202,7 @@ impl Widget for SplitButton {
         self.border_color = style
             .border
             .map_or_else(|| theme.border(), |border| border.color);
-        self.radius = style.corner_radius.unwrap_or_else(|| theme.corner_radius());
+        self.radius = style.corner_radius_or(theme.corner_radius());
 
         let label_layout = environment.text_shaper().layout(
             &self.label,
@@ -273,7 +273,8 @@ impl Widget for SplitButton {
             Rect::new(
                 arrow_rect.origin,
                 size(
-                    (arrow_rect.size.width() / 2.0).min(self.radius),
+                    (arrow_rect.size.width() / 2.0)
+                        .min(self.radius.top_left.max(self.radius.bottom_left)),
                     arrow_rect.size.height(),
                 ),
             ),

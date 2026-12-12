@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use drawen_core::{Color, Insets};
+use drawen_core::{Color, CornerRadii, Insets};
 use drawen_render::{Easing, FontFamily, FontSize, FontStyle, FontWeight};
 
 use crate::{
@@ -51,6 +51,52 @@ fn source_order_breaks_specificity_ties() {
         &target,
     );
     assert_eq!(style.background, Some(Color::rgba8(34, 34, 34, 255)));
+}
+
+#[test]
+fn border_radius_accepts_the_css_shorthand() {
+    let target = StyleTarget::new("box");
+    let uniform = resolve("box { border-radius: 6px; }", &target);
+    assert_eq!(uniform.corner_radius, Some(CornerRadii::all(6.0)));
+
+    // Two values pair the diagonals; three copy the horizontal pair.
+    let two = resolve("box { border-radius: 8px 2px; }", &target);
+    assert_eq!(
+        two.corner_radius,
+        Some(CornerRadii::new(8.0, 2.0, 8.0, 2.0))
+    );
+    let three = resolve("box { border-radius: 8px 2px 4px; }", &target);
+    assert_eq!(
+        three.corner_radius,
+        Some(CornerRadii::new(8.0, 2.0, 4.0, 2.0))
+    );
+    let four = resolve("box { border-radius: 8px 0 0 8px; }", &target);
+    assert_eq!(
+        four.corner_radius,
+        Some(CornerRadii::new(8.0, 0.0, 0.0, 8.0))
+    );
+
+    // Each part is a full length, so `calc()` with inner spaces survives.
+    let calc = resolve("box { border-radius: calc(2px * 3) 0; }", &target);
+    assert_eq!(
+        calc.corner_radius,
+        Some(CornerRadii::new(6.0, 0.0, 6.0, 0.0))
+    );
+}
+
+#[test]
+fn root_per_corner_radius_collapses_to_the_largest_theme_corner() {
+    let stylesheet =
+        StyleSheet::parse(":root { border-radius: 2px 10px 4px 6px; }").expect("valid DSS");
+    let theme = stylesheet.theme(LightTheme);
+    assert!((theme.corner_radius() - 10.0).abs() < f32::EPSILON);
+}
+
+#[test]
+fn border_radius_rejects_five_lengths_and_negative_values() {
+    assert!(StyleSheet::parse("box { border-radius: 1px 2px 3px 4px 5px; }").is_err());
+    assert!(StyleSheet::parse("box { border-radius: -2px; }").is_err());
+    assert!(StyleSheet::parse("box { border-radius: 4px -1px; }").is_err());
 }
 
 #[test]
@@ -899,7 +945,7 @@ fn expands_custom_properties_and_fallbacks() {
     assert_eq!(style.padding, Some(Insets::new(6.0, 12.0, 6.0, 12.0)));
     assert_eq!(style.background, Some(Color::rgba8(34, 68, 102, 255)));
     assert_eq!(style.foreground, Some(Color::rgba8(0xab, 0xcd, 0xef, 255)));
-    assert_eq!(style.corner_radius, Some(3.0));
+    assert_eq!(style.corner_radius, Some(CornerRadii::all(3.0)));
     assert_eq!(style.spacing, Some(6.0));
     assert_eq!(
         style.border,

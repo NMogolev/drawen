@@ -477,6 +477,19 @@ impl CornerRadii {
         )
     }
 
+    /// Returns these radii multiplied by `factor` on every corner, the
+    /// proportional counterpart of [`Self::expanded`] for scaling a shape
+    /// without changing its corner character.
+    #[must_use]
+    pub const fn scaled(self, factor: f32) -> Self {
+        Self::new(
+            self.top_left * factor,
+            self.top_right * factor,
+            self.bottom_right * factor,
+            self.bottom_left * factor,
+        )
+    }
+
     /// Returns these radii with every corner raised to at least `limit`.
     #[must_use]
     pub const fn floored(self, limit: f32) -> Self {
@@ -619,6 +632,8 @@ mod tests {
         assert_eq!(radii.max(), 4.0);
         assert_eq!(radii.clamped(2.5), CornerRadii::new(1.0, 2.0, 2.5, 2.5));
         assert_eq!(radii.expanded(1.0), CornerRadii::new(2.0, 3.0, 4.0, 5.0));
+        assert_eq!(radii.scaled(2.0), CornerRadii::new(2.0, 4.0, 6.0, 8.0));
+        assert_eq!(radii.floored(2.5), CornerRadii::new(2.5, 2.5, 3.0, 4.0));
         assert!(!radii.is_uniform());
         assert!(CornerRadii::all(6.0).is_uniform());
     }
