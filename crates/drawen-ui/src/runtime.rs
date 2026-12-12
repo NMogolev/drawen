@@ -5507,12 +5507,13 @@ mod tests {
                 }
                 DisplayCommand::StrokeRoundedRect {
                     rect,
-                    radius,
+                    corners,
                     width,
                     color,
                 } => {
                     assert!(stroke.is_none(), "expected exactly one focus ring stroke");
-                    stroke = Some((*rect, *radius, *width, *color));
+                    assert!(corners.is_uniform_circle());
+                    stroke = Some((*rect, corners.radii.top_left, *width, *color));
                 }
                 _ => {}
             }
@@ -5559,7 +5560,7 @@ mod tests {
         let [
             DisplayCommand::StrokeRoundedRect {
                 rect,
-                radius,
+                corners,
                 width,
                 color,
             },
@@ -5568,7 +5569,10 @@ mod tests {
             panic!("expected exactly one focus border stroke");
         };
         assert_eq!(*rect, Rect::new(Point::new(0.75, 0.75), size(8.5, 8.5)));
-        assert!((*radius - (LightTheme.corner_radius() - 0.75)).abs() < f32::EPSILON);
+        assert!(corners.is_uniform_circle());
+        assert!(
+            (corners.radii.top_left - (LightTheme.corner_radius() - 0.75)).abs() < f32::EPSILON
+        );
         assert!((*width - 1.5).abs() < f32::EPSILON);
         assert_eq!(*color, LightTheme.focus_ring());
     }
@@ -5583,7 +5587,7 @@ mod tests {
         let [
             DisplayCommand::FillRoundedRect {
                 rect,
-                radius,
+                corners,
                 color,
             },
         ] = list.commands()
@@ -5591,7 +5595,8 @@ mod tests {
             panic!("expected exactly one focus bar fill");
         };
         assert_eq!(*rect, Rect::new(Point::new(2.0, 2.0), size(3.0, 6.0)));
-        assert!((*radius - 1.5).abs() < f32::EPSILON);
+        assert!(corners.is_uniform_circle());
+        assert!((corners.radii.top_left - 1.5).abs() < f32::EPSILON);
         assert_eq!(*color, LightTheme.focus_ring());
     }
 
@@ -5605,7 +5610,7 @@ mod tests {
         let [
             DisplayCommand::FillRoundedRect {
                 rect,
-                radius,
+                corners,
                 color,
             },
         ] = list.commands()
@@ -5613,7 +5618,8 @@ mod tests {
             panic!("expected exactly one focus underline fill");
         };
         assert_eq!(*rect, Rect::new(Point::new(4.0, 7.0), size(2.0, 2.0)));
-        assert!((*radius - 1.0).abs() < f32::EPSILON);
+        assert!(corners.is_uniform_circle());
+        assert!((corners.radii.top_left - 1.0).abs() < f32::EPSILON);
         assert_eq!(*color, LightTheme.focus_ring());
     }
 
@@ -8154,7 +8160,7 @@ mod tests {
         for (index, expected) in expected.commands().iter().enumerate() {
             let DisplayCommand::Shadow {
                 rect,
-                radius,
+                corners,
                 blur,
                 color,
             } = expected
@@ -8163,7 +8169,7 @@ mod tests {
             };
             let Some(DisplayCommand::Shadow {
                 rect: painted_rect,
-                radius: painted_radius,
+                corners: painted_corners,
                 blur: painted_blur,
                 color: painted_color,
             }) = commands.get(index)
@@ -8171,7 +8177,7 @@ mod tests {
                 panic!("layer {index} is recorded before the node");
             };
             assert_eq!(painted_rect, rect);
-            assert_eq!(painted_radius, radius);
+            assert_eq!(painted_corners, corners);
             assert_eq!(painted_blur, blur);
             assert_eq!(painted_color, color);
         }

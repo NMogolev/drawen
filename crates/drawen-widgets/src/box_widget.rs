@@ -193,17 +193,20 @@ mod tests {
             display_list.commands(),
             [
                 DisplayCommand::FillRoundedRect {
-                    radius: 6.0,
+                    corners,
                     color,
                     ..
                 },
                 DisplayCommand::StrokeRoundedRect {
-                    radius: 6.0,
+                    corners: stroke_corners,
                     width: 2.0,
                     color: border_color,
                     ..
                 }
-            ] if *color == background && *border_color == border.color
+            ] if corners.radii == drawen_core::CornerRadii::all(6.0)
+                && stroke_corners.radii == drawen_core::CornerRadii::all(6.0)
+                && *color == background
+                && *border_color == border.color
         ));
     }
 }

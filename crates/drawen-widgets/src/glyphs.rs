@@ -118,7 +118,9 @@ mod tests {
             .commands()
             .iter()
             .filter_map(|command| match command {
-                DisplayCommand::FillRoundedRect { rect, radius, .. } => Some((*rect, *radius)),
+                DisplayCommand::FillRoundedRect { rect, corners, .. } => {
+                    Some((*rect, corners.radii.top_left))
+                }
                 _ => None,
             })
             .collect();

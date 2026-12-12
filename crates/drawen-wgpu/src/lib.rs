@@ -14,7 +14,7 @@ use std::{
 };
 
 use bytemuck::{Pod, Zeroable};
-use drawen_core::{Affine, Color, Point, Rect};
+use drawen_core::{Affine, Color, Point, Rect, ShapeCorners};
 use drawen_render::{
     DisplayCommand, DisplayList, FrameDamage, Gradient, GradientKind, RasterImage, TextLayout,
     TextureId, quantize_subpixel,
@@ -73,20 +73,24 @@ struct VertexInput {
     @location(0) position: vec2<f32>,
     @location(1) local_position: vec2<f32>,
     @location(2) size: vec2<f32>,
-    @location(3) radius: f32,
-    @location(4) stroke_width: f32,
-    @location(5) color: vec4<f32>,
-    @location(6) blur: f32,
+    // Corner radii in screen order: top-left, top-right, bottom-right,
+    // bottom-left.
+    @location(3) radii: vec4<f32>,
+    @location(4) squircle: f32,
+    @location(5) stroke_width: f32,
+    @location(6) color: vec4<f32>,
+    @location(7) blur: f32,
 };
 
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
     @location(0) local_position: vec2<f32>,
     @location(1) size: vec2<f32>,
-    @location(2) radius: f32,
-    @location(3) stroke_width: f32,
-    @location(4) color: vec4<f32>,
-    @location(5) blur: f32,
+    @location(2) radii: vec4<f32>,
+    @location(3) squircle: f32,
+    @location(4) stroke_width: f32,
+    @location(5) color: vec4<f32>,
+    @location(6) blur: f32,
 };
 
 @vertex
@@ -95,17 +99,38 @@ fn vertex(input: VertexInput) -> VertexOutput {
     output.position = vec4(input.position, 0.0, 1.0);
     output.local_position = input.local_position;
     output.size = input.size;
-    output.radius = input.radius;
+    output.radii = input.radii;
+    output.squircle = input.squircle;
     output.stroke_width = input.stroke_width;
     output.color = input.color;
     output.blur = input.blur;
     return output;
 }
 
-fn rounded_box_distance(point: vec2<f32>, half_size: vec2<f32>, radius: f32) -> f32 {
+fn rounded_box_distance(
+    point: vec2<f32>,
+    half_size: vec2<f32>,
+    radii: vec4<f32>,
+    squircle: f32,
+) -> f32 {
+    // Each quadrant rounds with its own radius; on the axes the field is
+    // radius-independent, so the pieces join continuously.
+    let radius = select(
+        select(radii.x, radii.y, point.x > 0.0),
+        select(radii.w, radii.z, point.x > 0.0),
+        point.y > 0.0,
+    );
     let corner = max(half_size - vec2(radius), vec2(0.0));
     let offset = abs(point) - corner;
-    return length(max(offset, vec2(0.0))) + min(max(offset.x, offset.y), 0.0) - radius;
+    let legs = max(offset, vec2(0.0));
+    var outside = length(legs);
+    if (squircle > 2.0 && legs.x > 0.0 && legs.y > 0.0) {
+        // An Lp norm with exponent above 2 flattens the arc toward a
+        // squircle; it never grows faster than the Euclidean length, so the
+        // derivative-based antialiasing width stays valid.
+        outside = pow(pow(legs.x, squircle) + pow(legs.y, squircle), 1.0 / squircle);
+    }
+    return outside + min(max(offset.x, offset.y), 0.0) - radius;
 }
 
 fn srgb_to_linear(color: vec3<f32>) -> vec3<f32> {
@@ -121,7 +146,8 @@ fn fragment(input: VertexOutput) -> @location(0) vec4<f32> {
     let distance = rounded_box_distance(
         input.local_position - input.size * 0.5,
         input.size * 0.5,
-        input.radius,
+        input.radii,
+        input.squircle,
     );
     // Signed-distance derivatives express the edge width in screen pixels,
     // so rounded corners stay smooth at every scale factor.
@@ -298,22 +324,26 @@ struct VertexInput {
     @location(0) position: vec2<f32>,
     @location(1) local_position: vec2<f32>,
     @location(2) size: vec2<f32>,
-    @location(3) radius: f32,
+    // Corner radii in screen order: top-left, top-right, bottom-right,
+    // bottom-left.
+    @location(3) radii: vec4<f32>,
+    @location(4) squircle: f32,
     // dx, dy, half_extent, kind (0 = linear, 1 = radial).
-    @location(4) axis: vec4<f32>,
+    @location(5) axis: vec4<f32>,
     // cx, cy, radius_px, unused.
-    @location(5) radial: vec4<f32>,
-    @location(6) opacity: f32,
+    @location(6) radial: vec4<f32>,
+    @location(7) opacity: f32,
 };
 
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
     @location(0) local_position: vec2<f32>,
     @location(1) size: vec2<f32>,
-    @location(2) radius: f32,
-    @location(3) axis: vec4<f32>,
-    @location(4) radial: vec4<f32>,
-    @location(5) opacity: f32,
+    @location(2) radii: vec4<f32>,
+    @location(3) squircle: f32,
+    @location(4) axis: vec4<f32>,
+    @location(5) radial: vec4<f32>,
+    @location(6) opacity: f32,
 };
 
 @vertex
@@ -322,17 +352,38 @@ fn vertex(input: VertexInput) -> VertexOutput {
     output.position = vec4(input.position, 0.0, 1.0);
     output.local_position = input.local_position;
     output.size = input.size;
-    output.radius = input.radius;
+    output.radii = input.radii;
+    output.squircle = input.squircle;
     output.axis = input.axis;
     output.radial = input.radial;
     output.opacity = input.opacity;
     return output;
 }
 
-fn rounded_box_distance(point: vec2<f32>, half_size: vec2<f32>, radius: f32) -> f32 {
+fn rounded_box_distance(
+    point: vec2<f32>,
+    half_size: vec2<f32>,
+    radii: vec4<f32>,
+    squircle: f32,
+) -> f32 {
+    // Each quadrant rounds with its own radius; on the axes the field is
+    // radius-independent, so the pieces join continuously.
+    let radius = select(
+        select(radii.x, radii.y, point.x > 0.0),
+        select(radii.w, radii.z, point.x > 0.0),
+        point.y > 0.0,
+    );
     let corner = max(half_size - vec2(radius), vec2(0.0));
     let offset = abs(point) - corner;
-    return length(max(offset, vec2(0.0))) + min(max(offset.x, offset.y), 0.0) - radius;
+    let legs = max(offset, vec2(0.0));
+    var outside = length(legs);
+    if (squircle > 2.0 && legs.x > 0.0 && legs.y > 0.0) {
+        // An Lp norm with exponent above 2 flattens the arc toward a
+        // squircle; it never grows faster than the Euclidean length, so the
+        // derivative-based antialiasing width stays valid.
+        outside = pow(pow(legs.x, squircle) + pow(legs.y, squircle), 1.0 / squircle);
+    }
+    return outside + min(max(offset.x, offset.y), 0.0) - radius;
 }
 
 fn srgb_to_linear(color: vec3<f32>) -> vec3<f32> {
@@ -364,7 +415,8 @@ fn fragment(input: VertexOutput) -> @location(0) vec4<f32> {
     let distance = rounded_box_distance(
         input.local_position - input.size * 0.5,
         input.size * 0.5,
-        input.radius,
+        input.radii,
+        input.squircle,
     );
     let antialias_width = max(fwidth(distance), 0.001);
     let coverage = 1.0 - smoothstep(-antialias_width, antialias_width, distance);
@@ -2125,7 +2177,11 @@ struct ShapeVertex {
     position: [f32; 2],
     local_position: [f32; 2],
     size: [f32; 2],
-    radius: f32,
+    /// Corner radii in screen order: top-left, top-right, bottom-right,
+    /// bottom-left.
+    radii: [f32; 4],
+    /// The Lp exponent of the corner curve; 2 is a circular arc.
+    squircle: f32,
     stroke_width: f32,
     color: [f32; 4],
     blur: f32,
@@ -2137,7 +2193,11 @@ struct GradientVertex {
     position: [f32; 2],
     local_position: [f32; 2],
     size: [f32; 2],
-    radius: f32,
+    /// Corner radii in screen order: top-left, top-right, bottom-right,
+    /// bottom-left.
+    radii: [f32; 4],
+    /// The Lp exponent of the corner curve; 2 is a circular arc.
+    squircle: f32,
     /// dx, dy, `half_extent`, kind (0 = linear, 1 = radial).
     axis: [f32; 4],
     /// cx, cy, `radius_px`, unused.
@@ -3492,40 +3552,40 @@ impl PreparedFrame {
                     });
                 }
                 DisplayCommand::FillRect { rect, color } => {
-                    self.add_shape(*rect, 0.0, 0.0, 0.0, *color)?;
+                    self.add_shape(*rect, ShapeCorners::uniform(0.0), 0.0, 0.0, *color)?;
                 }
                 DisplayCommand::FillRoundedRect {
                     rect,
-                    radius,
+                    corners,
                     color,
                 } => {
-                    self.add_shape(*rect, *radius, 0.0, 0.0, *color)?;
+                    self.add_shape(*rect, *corners, 0.0, 0.0, *color)?;
                 }
                 DisplayCommand::Shadow {
                     rect,
-                    radius,
+                    corners,
                     blur,
                     color,
                 } => {
-                    self.add_shape(*rect, *radius, 0.0, *blur, *color)?;
+                    self.add_shape(*rect, *corners, 0.0, *blur, *color)?;
                 }
                 DisplayCommand::FillGradient {
                     rect,
-                    radius,
+                    corners,
                     gradient,
                 } => {
-                    self.add_gradient(*rect, *radius, gradient)?;
+                    self.add_gradient(*rect, *corners, gradient)?;
                 }
                 DisplayCommand::StrokeRect { rect, width, color } => {
-                    self.add_shape(*rect, 0.0, *width, 0.0, *color)?;
+                    self.add_shape(*rect, ShapeCorners::uniform(0.0), *width, 0.0, *color)?;
                 }
                 DisplayCommand::StrokeRoundedRect {
                     rect,
-                    radius,
+                    corners,
                     width,
                     color,
                 } => {
-                    self.add_shape(*rect, *radius, *width, 0.0, *color)?;
+                    self.add_shape(*rect, *corners, *width, 0.0, *color)?;
                 }
                 DisplayCommand::DrawText { layout, origin } => {
                     self.add_text(layout, *origin, text_bitmaps)?;
@@ -3584,13 +3644,13 @@ impl PreparedFrame {
     fn add_shape(
         &mut self,
         rect: Rect,
-        radius: f32,
+        corners: ShapeCorners,
         stroke_width: f32,
         blur: f32,
         color: Color,
     ) -> Result<(), GpuRendererError> {
         validate_rect(rect)?;
-        validate_radius(radius)?;
+        validate_corners(corners)?;
         validate_stroke_width(stroke_width)?;
         validate_blur(blur)?;
         validate_color(color)?;
@@ -3603,8 +3663,10 @@ impl PreparedFrame {
         {
             return Ok(());
         }
-        let (rect, radius) = if stroke_width > 0.0 {
+        let (rect, radii) = if stroke_width > 0.0 {
             let half = stroke_width * 0.5;
+            let limit =
+                (rect.size.width() + stroke_width).min(rect.size.height() + stroke_width) * 0.5;
             (
                 Rect::new(
                     Point::new(rect.origin.x - half, rect.origin.y - half),
@@ -3614,14 +3676,14 @@ impl PreparedFrame {
                     )
                     .expect("validated finite stroke expansion"),
                 ),
-                (radius + half).min(
-                    (rect.size.width() + stroke_width).min(rect.size.height() + stroke_width) * 0.5,
-                ),
+                corners.radii.expanded(half).clamped(limit),
             )
         } else {
             (
                 rect,
-                radius.min(rect.size.width().min(rect.size.height()) * 0.5),
+                corners
+                    .radii
+                    .clamped(rect.size.width().min(rect.size.height()) * 0.5),
             )
         };
         let start = u32::try_from(self.shape_vertices.len()).unwrap_or(u32::MAX);
@@ -3629,6 +3691,12 @@ impl PreparedFrame {
             return Err(GpuRendererError::NonFiniteGeometry);
         }
         let size = [rect.size.width(), rect.size.height()];
+        let radii = [
+            radii.top_left,
+            radii.top_right,
+            radii.bottom_right,
+            radii.bottom_left,
+        ];
         // The quad grows by `blur` on every side, while `local_position` stays
         // relative to the original shape so the fragment shader evaluates the
         // same rounded box and only the falloff changes.
@@ -3653,7 +3721,8 @@ impl PreparedFrame {
                 position: self.ndc(point),
                 local_position: [local.x, local.y],
                 size,
-                radius,
+                radii,
+                squircle: corners.squircle,
                 stroke_width,
                 color: [color.red, color.green, color.blue, alpha],
                 blur,
@@ -3826,17 +3895,23 @@ impl PreparedFrame {
     fn add_gradient(
         &mut self,
         rect: Rect,
-        radius: f32,
+        corners: ShapeCorners,
         gradient: &Arc<Gradient>,
     ) -> Result<(), GpuRendererError> {
         validate_rect(rect)?;
-        validate_radius(radius)?;
+        validate_corners(corners)?;
         if rect.size.width() == 0.0 || rect.size.height() == 0.0 {
             return Ok(());
         }
         let width = rect.size.width();
         let height = rect.size.height();
-        let radius = radius.min(width.min(height) * 0.5);
+        let radii = corners.radii.clamped(width.min(height) * 0.5);
+        let radii = [
+            radii.top_left,
+            radii.top_right,
+            radii.bottom_right,
+            radii.bottom_left,
+        ];
         // Hoist the geometry math into vertex attributes so the fragment only
         // projects or measures a distance, matching `Gradient::sampler`.
         let (axis, radial) = match gradient.kind() {
@@ -3877,7 +3952,8 @@ impl PreparedFrame {
                 position: self.ndc(point),
                 local_position,
                 size,
-                radius,
+                radii,
+                squircle: corners.squircle,
                 axis,
                 radial,
                 opacity: self.state.opacity,
@@ -4173,7 +4249,8 @@ fn clear_quad_vertices(scissor: Scissor, width: u32, height: u32) -> [ShapeVerte
         position: [0.0; 2],
         local_position: [0.0; 2],
         size,
-        radius: 0.0,
+        radii: [0.0; 4],
+        squircle: 2.0,
         stroke_width: 0.0,
         color: [0.0; 4],
         blur: 0.0,
@@ -4213,10 +4290,11 @@ fn create_shape_pipeline(
                     0 => Float32x2,
                     1 => Float32x2,
                     2 => Float32x2,
-                    3 => Float32,
+                    3 => Float32x4,
                     4 => Float32,
-                    5 => Float32x4,
-                    6 => Float32,
+                    5 => Float32,
+                    6 => Float32x4,
+                    7 => Float32,
                 ],
             })],
         },
@@ -4495,10 +4573,11 @@ fn create_gradient_pipeline(
                     0 => Float32x2,
                     1 => Float32x2,
                     2 => Float32x2,
-                    3 => Float32,
-                    4 => Float32x4,
+                    3 => Float32x4,
+                    4 => Float32,
                     5 => Float32x4,
-                    6 => Float32
+                    6 => Float32x4,
+                    7 => Float32
                 ],
             })],
         },
@@ -4705,8 +4784,17 @@ fn validate_rect(rect: Rect) -> Result<(), GpuRendererError> {
     }
 }
 
-fn validate_radius(radius: f32) -> Result<(), GpuRendererError> {
-    (radius.is_finite() && radius >= 0.0)
+fn validate_corners(corners: ShapeCorners) -> Result<(), GpuRendererError> {
+    let radii = corners.radii;
+    let radii_valid = [
+        radii.top_left,
+        radii.top_right,
+        radii.bottom_right,
+        radii.bottom_left,
+    ]
+    .iter()
+    .all(|radius| radius.is_finite() && *radius >= 0.0);
+    (radii_valid && corners.squircle.is_finite() && corners.squircle >= 2.0)
         .then_some(())
         .ok_or(GpuRendererError::NonFiniteGeometry)
 }
@@ -5525,7 +5613,8 @@ mod tests {
         assert_eq!((prepared.ramp.width(), prepared.ramp.height()), (256, 1));
         let vertex = prepared.vertices[0];
         assert_eq!(vertex.size, [100.0, 100.0]);
-        assert!((vertex.radius - 8.0).abs() < f32::EPSILON);
+        assert_eq!(vertex.radii, [8.0, 8.0, 8.0, 8.0]);
+        assert_eq!(vertex.squircle, 2.0);
         // A vertical ramp on a square rect: dy=1, half extent 50, kind linear.
         assert!(vertex.axis[0].abs() < 1.0e-5, "{:?}", vertex.axis);
         assert!((vertex.axis[1] - 1.0).abs() < 1.0e-5, "{:?}", vertex.axis);

@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use drawen_core::{Affine, Color, Point, Rect, Size};
+use drawen_core::{Affine, Color, Point, Rect, ShapeCorners, Size};
 
 use crate::{DisplayCommand, DisplayList, Easing, Gradient, RasterImage, TextLayout, TextureId};
 
@@ -135,11 +135,20 @@ impl<'a> PaintContext<'a> {
             .push(DisplayCommand::FillRect { rect, color });
     }
 
-    /// Records a filled rectangle with circular corners.
-    pub fn fill_rounded_rect(&mut self, rect: Rect, radius: f32, color: Color) {
+    /// Records a filled rectangle with rounded corners.
+    ///
+    /// `corners` accepts a plain radius (uniform circular corners), a
+    /// [`CornerRadii`](drawen_core::CornerRadii), or a
+    /// [`ShapeCorners`](drawen_core::ShapeCorners) with a squircle exponent.
+    pub fn fill_rounded_rect(
+        &mut self,
+        rect: Rect,
+        corners: impl Into<ShapeCorners>,
+        color: Color,
+    ) {
         self.display_list.push(DisplayCommand::FillRoundedRect {
             rect,
-            radius,
+            corners: corners.into(),
             color,
         });
     }
@@ -151,24 +160,25 @@ impl<'a> PaintContext<'a> {
     pub fn fill_gradient(&mut self, rect: Rect, gradient: impl Into<Arc<Gradient>>) {
         self.display_list.push(DisplayCommand::FillGradient {
             rect,
-            radius: 0.0,
+            corners: ShapeCorners::uniform(0.0),
             gradient: gradient.into(),
         });
     }
 
-    /// Records a gradient-filled rectangle with circular corners.
+    /// Records a gradient-filled rectangle with rounded corners.
     ///
     /// Accepts either an owned [`Gradient`] or an [`Arc<Gradient>`]; pass a
     /// shared gradient when the same background is repainted every frame.
+    /// `corners` accepts a plain radius or a [`ShapeCorners`].
     pub fn fill_rounded_gradient(
         &mut self,
         rect: Rect,
-        radius: f32,
+        corners: impl Into<ShapeCorners>,
         gradient: impl Into<Arc<Gradient>>,
     ) {
         self.display_list.push(DisplayCommand::FillGradient {
             rect,
-            radius,
+            corners: corners.into(),
             gradient: gradient.into(),
         });
     }
@@ -177,15 +187,22 @@ impl<'a> PaintContext<'a> {
     ///
     /// `elevation` is the shadow's visual height in logical pixels. It drives
     /// both the downward offset and the width of the soft falloff. Widgets draw
-    /// the shadow before the surface it belongs to.
-    pub fn draw_shadow(&mut self, rect: Rect, radius: f32, elevation: f32, color: Color) {
+    /// the shadow before the surface it belongs to. `corners` accepts a plain
+    /// radius or a [`ShapeCorners`].
+    pub fn draw_shadow(
+        &mut self,
+        rect: Rect,
+        corners: impl Into<ShapeCorners>,
+        elevation: f32,
+        color: Color,
+    ) {
         if !elevation.is_finite() || elevation <= 0.0 || color.alpha <= 0.0 {
             return;
         }
         let offset = elevation * 0.35;
         self.display_list.push(DisplayCommand::Shadow {
             rect: Rect::new(Point::new(rect.origin.x, rect.origin.y + offset), rect.size),
-            radius,
+            corners: corners.into(),
             blur: elevation,
             color,
         });
@@ -199,11 +216,19 @@ impl<'a> PaintContext<'a> {
     /// whose alpha scales `color`. Layers are recorded back to front, before
     /// the surface that casts them. A zero, negative, or non-finite elevation
     /// and a transparent tint record nothing; a layer whose rect collapses
-    /// under a negative spread is skipped.
-    pub fn draw_elevation(&mut self, rect: Rect, radius: f32, elevation: f32, color: Color) {
+    /// under a negative spread is skipped. `corners` accepts a plain radius
+    /// or a [`ShapeCorners`]; each layer's spread adjusts every corner.
+    pub fn draw_elevation(
+        &mut self,
+        rect: Rect,
+        corners: impl Into<ShapeCorners>,
+        elevation: f32,
+        color: Color,
+    ) {
         if !elevation.is_finite() || elevation <= 0.0 || color.alpha <= 0.0 {
             return;
         }
+        let corners = corners.into();
         for layer in crate::elevation_layers(elevation) {
             if layer.blur <= 0.0 || layer.alpha <= 0.0 {
                 continue;
@@ -224,7 +249,10 @@ impl<'a> PaintContext<'a> {
                     ),
                     size,
                 ),
-                radius: (radius + layer.spread).max(0.0),
+                corners: ShapeCorners {
+                    radii: corners.radii.expanded(layer.spread).floored(0.0),
+                    squircle: corners.squircle,
+                },
                 blur: layer.blur,
                 color: color.with_alpha(color.alpha * layer.alpha),
             });
@@ -238,10 +266,18 @@ impl<'a> PaintContext<'a> {
     }
 
     /// Records a rounded rectangular border centered on the shape's edge.
-    pub fn stroke_rounded_rect(&mut self, rect: Rect, radius: f32, width: f32, color: Color) {
+    ///
+    /// `corners` accepts a plain radius or a [`ShapeCorners`].
+    pub fn stroke_rounded_rect(
+        &mut self,
+        rect: Rect,
+        corners: impl Into<ShapeCorners>,
+        width: f32,
+        color: Color,
+    ) {
         self.display_list.push(DisplayCommand::StrokeRoundedRect {
             rect,
-            radius,
+            corners: corners.into(),
             width,
             color,
         });
@@ -401,7 +437,7 @@ impl<'a> PaintContext<'a> {
 
 #[cfg(test)]
 mod tests {
-    use drawen_core::{Affine, Color, Point, Rect, Size};
+    use drawen_core::{Affine, Color, Point, Rect, ShapeCorners, Size};
 
     use crate::{DisplayCommand, DisplayList, Easing, PaintContext, PaintTransition, TextureId};
 
@@ -449,12 +485,12 @@ mod tests {
         let [
             DisplayCommand::FillGradient {
                 rect: first,
-                radius: first_radius,
+                corners: first_corners,
                 gradient: first_gradient,
             },
             DisplayCommand::FillGradient {
                 rect: second,
-                radius: second_radius,
+                corners: second_corners,
                 gradient: second_gradient,
             },
         ] = display_list.commands()
@@ -463,8 +499,8 @@ mod tests {
         };
         assert_eq!(*first, rect);
         assert_eq!(*second, rect);
-        assert!(first_radius.abs() < f32::EPSILON);
-        assert!((*second_radius - 4.0).abs() < f32::EPSILON);
+        assert_eq!(*first_corners, ShapeCorners::uniform(0.0));
+        assert_eq!(*second_corners, ShapeCorners::uniform(4.0));
         assert!(std::sync::Arc::ptr_eq(first_gradient, &gradient));
         assert!(std::sync::Arc::ptr_eq(second_gradient, &gradient));
         assert_eq!(display_list.stats().gradients, 2);
@@ -481,7 +517,7 @@ mod tests {
         let [
             DisplayCommand::Shadow {
                 rect: shadow,
-                radius,
+                corners,
                 blur,
                 color,
             },
@@ -489,7 +525,7 @@ mod tests {
         else {
             panic!("expected one shadow command");
         };
-        assert!((*radius - 3.0).abs() < f32::EPSILON);
+        assert_eq!(*corners, ShapeCorners::uniform(3.0));
         assert!((*blur - 4.0).abs() < f32::EPSILON);
         assert_eq!(*color, Color::BLACK);
         assert!((shadow.origin.y - rect.origin.y - 1.4).abs() < 0.001);
@@ -523,20 +559,20 @@ mod tests {
             .map(|command| {
                 let DisplayCommand::Shadow {
                     rect,
-                    radius,
+                    corners,
                     blur,
                     color,
                 } = command
                 else {
                     panic!("every layer is an analytic shadow");
                 };
-                (rect, radius, blur, color)
+                (rect, corners, blur, color)
             })
             .collect();
         // Ambient halo: no offset, no spread, the widest falloff, faintest.
-        let (ambient, radius, blur, color) = layers[0];
+        let (ambient, corners, blur, color) = layers[0];
         assert_eq!(*ambient, rect);
-        assert!((*radius - 6.0).abs() < f32::EPSILON);
+        assert_eq!(*corners, ShapeCorners::uniform(6.0));
         assert!((*blur - 6.0).abs() < f32::EPSILON);
         assert!((color.alpha - 0.4 * 0.3).abs() < f32::EPSILON);
         // Penumbra: still flush with the surface.
@@ -544,15 +580,43 @@ mod tests {
         assert!((*layers[1].2 - 4.0).abs() < f32::EPSILON);
         assert!((layers[1].3.alpha - 0.4 * 0.35).abs() < f32::EPSILON);
         // Umbra: inset by 2, shifted down by 2, radius follows the inset.
-        let (umbra, radius, blur, color) = layers[2];
+        let (umbra, corners, blur, color) = layers[2];
         assert!((umbra.origin.x - 4.0).abs() < f32::EPSILON);
         assert!((umbra.origin.y - 8.0).abs() < f32::EPSILON);
         assert!((umbra.size.width() - 36.0).abs() < f32::EPSILON);
         assert!((umbra.size.height() - 16.0).abs() < f32::EPSILON);
-        assert!((*radius - 4.0).abs() < f32::EPSILON);
+        assert_eq!(*corners, ShapeCorners::uniform(4.0));
         assert!((*blur - 4.0).abs() < f32::EPSILON);
         assert!((color.alpha - 0.4 * 0.5).abs() < f32::EPSILON);
         assert_eq!(display_list.stats().shadows, 3);
+    }
+
+    #[test]
+    fn elevation_spreads_every_corner_and_keeps_the_curve() {
+        use drawen_core::{CornerRadii, ShapeCorners};
+
+        let rect = Rect::new(Point::ZERO, size(40.0, 20.0));
+        let corners = ShapeCorners::new(CornerRadii::new(8.0, 6.0, 4.0, 2.0)).with_squircle(4.0);
+        let mut display_list = DisplayList::new();
+        PaintContext::new(&mut display_list).draw_elevation(rect, corners, 4.0, Color::BLACK);
+
+        let layers: Vec<_> = display_list
+            .commands()
+            .iter()
+            .map(|command| {
+                let DisplayCommand::Shadow { corners, .. } = command else {
+                    panic!("every layer is an analytic shadow");
+                };
+                *corners
+            })
+            .collect();
+        // Ambient and penumbra carry no spread at 4 px; the umbra insets by 2.
+        assert_eq!(layers[0].radii, CornerRadii::new(8.0, 6.0, 4.0, 2.0));
+        assert_eq!(layers[1].radii, CornerRadii::new(8.0, 6.0, 4.0, 2.0));
+        assert_eq!(layers[2].radii, CornerRadii::new(6.0, 4.0, 2.0, 0.0));
+        for layer in layers {
+            assert_eq!(layer.squircle, 4.0, "the corner curve survives the spread");
+        }
     }
 
     #[test]

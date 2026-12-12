@@ -697,10 +697,10 @@ mod tests {
             bounds,
             &style,
         );
-        let DisplayCommand::FillGradient { radius, .. } = &list.commands()[0] else {
+        let DisplayCommand::FillGradient { corners, .. } = &list.commands()[0] else {
             panic!("expected a gradient command");
         };
-        assert!((*radius - 6.0).abs() < f32::EPSILON);
+        assert!((corners.radii.top_left - 6.0).abs() < f32::EPSILON);
     }
 
     #[test]

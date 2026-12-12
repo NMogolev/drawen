@@ -16,7 +16,7 @@ pub use clipboard::{Clipboard, MemoryClipboard, NoopClipboard};
 pub use color::{Color, Oklab, linear_to_srgb, srgb_to_linear};
 pub use constraints::{ConstraintError, Constraints};
 pub use diagnostic::{Diagnostic, DiagnosticReporter, DiagnosticSeverity, PanicOnDiagnostic};
-pub use geometry::{Affine, Insets, Point, Rect, Size, SizeError};
+pub use geometry::{Affine, CornerRadii, Insets, Point, Rect, ShapeCorners, Size, SizeError};
 pub use id::WidgetId;
 pub use input::{
     CursorIcon, FocusChanged, InputEvent, Key, KeyCode, KeyEvent, Modifiers, NamedKey,

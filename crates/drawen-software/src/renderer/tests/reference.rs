@@ -5,7 +5,7 @@
 //! renderer's fast paths are checked against the plain arithmetic of the
 //! shaders rather than against another of the renderer's own paths.
 
-use drawen_core::{Affine, Color, Point, Rect, Size};
+use drawen_core::{Affine, Color, CornerRadii, Point, Rect, ShapeCorners, Size};
 use drawen_render::{Gradient, GradientKind};
 
 use crate::{Pixel, PixelBuffer};
@@ -110,38 +110,39 @@ impl View {
 }
 
 /// A shape as the GPU executors record it: the rectangle a stroke expands to,
-/// its radius, the stroke width (`0.0` for a fill), and the shadow blur.
+/// its corner geometry, the stroke width (`0.0` for a fill), and the shadow
+/// blur.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct ReferenceShape {
     pub(super) rect: Rect,
-    pub(super) radius: f32,
+    pub(super) corners: ShapeCorners,
     pub(super) stroke: f32,
     pub(super) blur: f32,
 }
 
 impl ReferenceShape {
-    pub(super) fn fill(rect: Rect, radius: f32) -> Self {
+    pub(super) fn fill(rect: Rect, corners: impl Into<ShapeCorners>) -> Self {
         Self {
             rect,
-            radius,
+            corners: corners.into(),
             stroke: 0.0,
             blur: 0.0,
         }
     }
 
-    pub(super) fn stroke(rect: Rect, radius: f32, width: f32) -> Self {
+    pub(super) fn stroke(rect: Rect, corners: impl Into<ShapeCorners>, width: f32) -> Self {
         Self {
             rect,
-            radius,
+            corners: corners.into(),
             stroke: width,
             blur: 0.0,
         }
     }
 
-    pub(super) fn shadow(rect: Rect, radius: f32, blur: f32) -> Self {
+    pub(super) fn shadow(rect: Rect, corners: impl Into<ShapeCorners>, blur: f32) -> Self {
         Self {
             rect,
-            radius,
+            corners: corners.into(),
             stroke: 0.0,
             blur,
         }
@@ -159,7 +160,7 @@ pub(super) fn draw_shape(
     if shape.rect.size.width() == 0.0 || shape.rect.size.height() == 0.0 {
         return;
     }
-    let (rect, radius) = recorded_box(shape.rect, shape.radius, shape.stroke);
+    let (rect, radii) = recorded_box(shape.rect, shape.corners.radii, shape.stroke);
     let quad = outset(rect, shape.blur);
     let inverse = view
         .transform
@@ -169,7 +170,8 @@ pub(super) fn draw_shape(
         rounded_box_distance(
             inverse.transform_point(centre(x, y, scale_factor)),
             rect,
-            radius,
+            radii,
+            shape.corners.squircle,
         )
     };
     let source = linear_color(color);
@@ -197,7 +199,7 @@ pub(super) fn draw_gradient(
     view: &View,
     scale_factor: f32,
     rect: Rect,
-    radius: f32,
+    corners: ShapeCorners,
     gradient: &Gradient,
 ) {
     let width = rect.size.width();
@@ -205,8 +207,9 @@ pub(super) fn draw_gradient(
     if width == 0.0 || height == 0.0 {
         return;
     }
-    let shape = ReferenceShape::fill(rect, radius.min(width.min(height) * 0.5));
-    let (rect, radius) = recorded_box(rect, shape.radius, 0.0);
+    let limit = width.min(height) * 0.5;
+    let (rect, radii) = recorded_box(rect, corners.radii.clamped(limit), 0.0);
+    let shape = ReferenceShape::fill(rect, corners);
     let inverse = view
         .transform
         .inverse()
@@ -215,7 +218,8 @@ pub(super) fn draw_gradient(
         rounded_box_distance(
             inverse.transform_point(centre(x, y, scale_factor)),
             rect,
-            radius,
+            radii,
+            corners.squircle,
         )
     };
     let ramp = gradient.ramp(256);
@@ -315,15 +319,18 @@ fn coverage(
 }
 
 /// The rounded box a shape's distance is measured from.
-fn recorded_box(rect: Rect, radius: f32, stroke: f32) -> (Rect, f32) {
+fn recorded_box(rect: Rect, radii: CornerRadii, stroke: f32) -> (Rect, CornerRadii) {
     if stroke > 0.0 {
         let expanded = outset(rect, stroke * 0.5);
         let longest = expanded.size.width().min(expanded.size.height());
-        (expanded, (radius + stroke * 0.5).min(longest * 0.5))
+        (
+            expanded,
+            radii.expanded(stroke * 0.5).clamped(longest * 0.5),
+        )
     } else {
         (
             rect,
-            radius.min(rect.size.width().min(rect.size.height()) * 0.5),
+            radii.clamped(rect.size.width().min(rect.size.height()) * 0.5),
         )
     }
 }
@@ -339,14 +346,22 @@ fn outset(rect: Rect, amount: f32) -> Rect {
     )
 }
 
-fn rounded_box_distance(local: Point, rect: Rect, radius: f32) -> f32 {
+fn rounded_box_distance(local: Point, rect: Rect, radii: CornerRadii, squircle: f32) -> f32 {
     let half_x = rect.size.width() * 0.5;
     let half_y = rect.size.height() * 0.5;
     let x = local.x - rect.origin.x - half_x;
     let y = local.y - rect.origin.y - half_y;
+    let radius = radii.quadrant(x > 0.0, y > 0.0);
     let offset_x = x.abs() - (half_x - radius).max(0.0);
     let offset_y = y.abs() - (half_y - radius).max(0.0);
-    offset_x.max(0.0).hypot(offset_y.max(0.0)) + offset_x.max(offset_y).min(0.0) - radius
+    let legs_x = offset_x.max(0.0);
+    let legs_y = offset_y.max(0.0);
+    let outside = if squircle > 2.0 && legs_x > 0.0 && legs_y > 0.0 {
+        (legs_x.powf(squircle) + legs_y.powf(squircle)).powf(squircle.recip())
+    } else {
+        legs_x.hypot(legs_y)
+    };
+    outside + offset_x.max(offset_y).min(0.0) - radius
 }
 
 fn centre(x: u32, y: u32, scale_factor: f32) -> Point {

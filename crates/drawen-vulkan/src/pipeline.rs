@@ -356,21 +356,26 @@ fn create_shape_pipeline(
         ),
         attribute(
             3,
-            vk::Format::R32_SFLOAT,
-            core::mem::offset_of!(ShapeVertex, radius),
+            vk::Format::R32G32B32A32_SFLOAT,
+            core::mem::offset_of!(ShapeVertex, radii),
         ),
         attribute(
             4,
             vk::Format::R32_SFLOAT,
-            core::mem::offset_of!(ShapeVertex, stroke_width),
+            core::mem::offset_of!(ShapeVertex, squircle),
         ),
         attribute(
             5,
+            vk::Format::R32_SFLOAT,
+            core::mem::offset_of!(ShapeVertex, stroke_width),
+        ),
+        attribute(
+            6,
             vk::Format::R32G32B32A32_SFLOAT,
             core::mem::offset_of!(ShapeVertex, color),
         ),
         attribute(
-            6,
+            7,
             vk::Format::R32_SFLOAT,
             core::mem::offset_of!(ShapeVertex, blur),
         ),
@@ -429,7 +434,7 @@ fn create_quad_pipeline(
     )
 }
 
-/// Builds the gradient pipeline: its own seven-attribute vertex input, sharing
+/// Builds the gradient pipeline: its own eight-attribute vertex input, sharing
 /// the textured-quad descriptor set layout and premultiplied blending.
 fn create_gradient_pipeline(
     device: &ash::Device,
@@ -460,21 +465,26 @@ fn create_gradient_pipeline(
         ),
         attribute(
             3,
-            vk::Format::R32_SFLOAT,
-            core::mem::offset_of!(GradientVertex, radius),
+            vk::Format::R32G32B32A32_SFLOAT,
+            core::mem::offset_of!(GradientVertex, radii),
         ),
         attribute(
             4,
-            vk::Format::R32G32B32A32_SFLOAT,
-            core::mem::offset_of!(GradientVertex, axis),
+            vk::Format::R32_SFLOAT,
+            core::mem::offset_of!(GradientVertex, squircle),
         ),
         attribute(
             5,
             vk::Format::R32G32B32A32_SFLOAT,
-            core::mem::offset_of!(GradientVertex, radial),
+            core::mem::offset_of!(GradientVertex, axis),
         ),
         attribute(
             6,
+            vk::Format::R32G32B32A32_SFLOAT,
+            core::mem::offset_of!(GradientVertex, radial),
+        ),
+        attribute(
+            7,
             vk::Format::R32_SFLOAT,
             core::mem::offset_of!(GradientVertex, opacity),
         ),

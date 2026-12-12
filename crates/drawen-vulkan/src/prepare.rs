@@ -10,7 +10,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::ops::Range;
 use std::sync::Arc;
 
-use drawen_core::{Affine, Color, Point, Rect};
+use drawen_core::{Affine, Color, Point, Rect, ShapeCorners};
 use drawen_render::{
     DisplayCommand, DisplayList, Gradient, GradientKind, RasterImage, TextLayout, TextureId,
     compose_text_bitmap,
@@ -26,7 +26,11 @@ pub(crate) struct ShapeVertex {
     pub position: [f32; 2],
     pub local_position: [f32; 2],
     pub size: [f32; 2],
-    pub radius: f32,
+    /// Corner radii in screen order: top-left, top-right, bottom-right,
+    /// bottom-left.
+    pub radii: [f32; 4],
+    /// The Lp exponent of the corner curve; 2 is a circular arc.
+    pub squircle: f32,
     pub stroke_width: f32,
     pub color: [f32; 4],
     pub blur: f32,
@@ -59,7 +63,11 @@ pub(crate) struct GradientVertex {
     pub position: [f32; 2],
     pub local_position: [f32; 2],
     pub size: [f32; 2],
-    pub radius: f32,
+    /// Corner radii in screen order: top-left, top-right, bottom-right,
+    /// bottom-left.
+    pub radii: [f32; 4],
+    /// The Lp exponent of the corner curve; 2 is a circular arc.
+    pub squircle: f32,
     /// dx, dy, `half_extent`, kind (0 = linear, 1 = radial).
     pub axis: [f32; 4],
     /// cx, cy, `radius_px`, unused.
@@ -384,40 +392,40 @@ impl PreparedFrame {
                     });
                 }
                 DisplayCommand::FillRect { rect, color } => {
-                    self.add_shape(*rect, 0.0, 0.0, 0.0, *color)?;
+                    self.add_shape(*rect, ShapeCorners::uniform(0.0), 0.0, 0.0, *color)?;
                 }
                 DisplayCommand::FillRoundedRect {
                     rect,
-                    radius,
+                    corners,
                     color,
                 } => {
-                    self.add_shape(*rect, *radius, 0.0, 0.0, *color)?;
+                    self.add_shape(*rect, *corners, 0.0, 0.0, *color)?;
                 }
                 DisplayCommand::Shadow {
                     rect,
-                    radius,
+                    corners,
                     blur,
                     color,
                 } => {
-                    self.add_shape(*rect, *radius, 0.0, *blur, *color)?;
+                    self.add_shape(*rect, *corners, 0.0, *blur, *color)?;
                 }
                 DisplayCommand::FillGradient {
                     rect,
-                    radius,
+                    corners,
                     gradient,
                 } => {
-                    self.add_gradient(*rect, *radius, gradient)?;
+                    self.add_gradient(*rect, *corners, gradient)?;
                 }
                 DisplayCommand::StrokeRect { rect, width, color } => {
-                    self.add_shape(*rect, 0.0, *width, 0.0, *color)?;
+                    self.add_shape(*rect, ShapeCorners::uniform(0.0), *width, 0.0, *color)?;
                 }
                 DisplayCommand::StrokeRoundedRect {
                     rect,
-                    radius,
+                    corners,
                     width,
                     color,
                 } => {
-                    self.add_shape(*rect, *radius, *width, 0.0, *color)?;
+                    self.add_shape(*rect, *corners, *width, 0.0, *color)?;
                 }
                 DisplayCommand::DrawText { layout, origin } => {
                     self.add_text(layout, *origin, text_bitmaps)?;
@@ -452,13 +460,13 @@ impl PreparedFrame {
     fn add_shape(
         &mut self,
         rect: Rect,
-        radius: f32,
+        corners: ShapeCorners,
         stroke_width: f32,
         blur: f32,
         color: Color,
     ) -> Result<()> {
         validate_rect(rect)?;
-        validate_radius(radius)?;
+        validate_corners(corners)?;
         validate_stroke_width(stroke_width)?;
         validate_blur(blur)?;
         validate_color(color)?;
@@ -471,8 +479,10 @@ impl PreparedFrame {
         {
             return Ok(());
         }
-        let (rect, radius) = if stroke_width > 0.0 {
+        let (rect, radii) = if stroke_width > 0.0 {
             let half = stroke_width * 0.5;
+            let limit =
+                (rect.size.width() + stroke_width).min(rect.size.height() + stroke_width) * 0.5;
             (
                 Rect::new(
                     Point::new(rect.origin.x - half, rect.origin.y - half),
@@ -482,19 +492,25 @@ impl PreparedFrame {
                     )
                     .expect("validated finite stroke expansion"),
                 ),
-                (radius + half).min(
-                    (rect.size.width() + stroke_width).min(rect.size.height() + stroke_width) * 0.5,
-                ),
+                corners.radii.expanded(half).clamped(limit),
             )
         } else {
             (
                 rect,
-                radius.min(rect.size.width().min(rect.size.height()) * 0.5),
+                corners
+                    .radii
+                    .clamped(rect.size.width().min(rect.size.height()) * 0.5),
             )
         };
         let start =
             u32::try_from(self.shape_vertices.len()).map_err(|_| Error::NonFiniteGeometry)?;
         let size = [rect.size.width(), rect.size.height()];
+        let radii = [
+            radii.top_left,
+            radii.top_right,
+            radii.bottom_right,
+            radii.bottom_left,
+        ];
         // The quad grows by `blur` on every side, while `local_position` stays
         // relative to the original shape so the fragment shader evaluates the
         // same rounded box and only the falloff changes.
@@ -519,7 +535,8 @@ impl PreparedFrame {
                 position: self.ndc(point),
                 local_position: [local.x, local.y],
                 size,
-                radius,
+                radii,
+                squircle: corners.squircle,
                 stroke_width,
                 color: [color.red, color.green, color.blue, alpha],
                 blur,
@@ -691,15 +708,26 @@ impl PreparedFrame {
     /// Records a gradient fill: one quad whose fragment shader computes the
     /// gradient coordinate and samples the cached stop-list ramp, matching the
     /// wgpu executor.
-    fn add_gradient(&mut self, rect: Rect, radius: f32, gradient: &Arc<Gradient>) -> Result<()> {
+    fn add_gradient(
+        &mut self,
+        rect: Rect,
+        corners: ShapeCorners,
+        gradient: &Arc<Gradient>,
+    ) -> Result<()> {
         validate_rect(rect)?;
-        validate_radius(radius)?;
+        validate_corners(corners)?;
         if rect.size.width() == 0.0 || rect.size.height() == 0.0 {
             return Ok(());
         }
         let width = rect.size.width();
         let height = rect.size.height();
-        let radius = radius.min(width.min(height) * 0.5);
+        let radii = corners.radii.clamped(width.min(height) * 0.5);
+        let radii = [
+            radii.top_left,
+            radii.top_right,
+            radii.bottom_right,
+            radii.bottom_left,
+        ];
         // Hoist the geometry math into vertex attributes so the fragment only
         // projects or measures a distance, matching `Gradient::sampler`.
         let (axis, radial) = match gradient.kind() {
@@ -726,7 +754,8 @@ impl PreparedFrame {
             position: [0.0; 2],
             local_position: [0.0; 2],
             size,
-            radius,
+            radii,
+            squircle: corners.squircle,
             axis,
             radial,
             opacity: self.state.opacity,
@@ -820,7 +849,8 @@ impl PreparedFrame {
                 position: ndc(x, y),
                 local_position: local,
                 size,
-                radius: 0.0,
+                radii: [0.0; 4],
+                squircle: 2.0,
                 stroke_width: 0.0,
                 color: [0.0; 4],
                 blur: 0.0,
@@ -964,8 +994,17 @@ fn validate_rect(rect: Rect) -> Result<()> {
     }
 }
 
-fn validate_radius(radius: f32) -> Result<()> {
-    (radius.is_finite() && radius >= 0.0)
+fn validate_corners(corners: ShapeCorners) -> Result<()> {
+    let radii = corners.radii;
+    let radii_valid = [
+        radii.top_left,
+        radii.top_right,
+        radii.bottom_right,
+        radii.bottom_left,
+    ]
+    .iter()
+    .all(|radius| radius.is_finite() && *radius >= 0.0);
+    (radii_valid && corners.squircle.is_finite() && corners.squircle >= 2.0)
         .then_some(())
         .ok_or(Error::NonFiniteGeometry)
 }
@@ -1069,7 +1108,8 @@ mod tests {
         assert_eq!((prepared.ramp.width(), prepared.ramp.height()), (256, 1));
         let vertex = prepared.vertices[0];
         assert_eq!(vertex.size, [100.0, 100.0]);
-        assert!((vertex.radius - 8.0).abs() < f32::EPSILON);
+        assert_eq!(vertex.radii, [8.0, 8.0, 8.0, 8.0]);
+        assert_eq!(vertex.squircle, 2.0);
         assert!(vertex.axis[0].abs() < 1.0e-5, "{:?}", vertex.axis);
         assert!((vertex.axis[1] - 1.0).abs() < 1.0e-5, "{:?}", vertex.axis);
         assert!((vertex.axis[2] - 50.0).abs() < 1.0e-4, "{:?}", vertex.axis);

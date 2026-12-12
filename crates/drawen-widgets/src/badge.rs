@@ -195,8 +195,8 @@ mod tests {
 
         assert!(matches!(
             display_list.commands(),
-            [DisplayCommand::FillRoundedRect { radius, .. }]
-                if (radius - 10.0).abs() <= f32::EPSILON
+            [DisplayCommand::FillRoundedRect { corners, .. }]
+                if (corners.radii.top_left - 10.0).abs() <= f32::EPSILON
         ));
     }
 }

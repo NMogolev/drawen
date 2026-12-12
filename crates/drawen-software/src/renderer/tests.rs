@@ -7,7 +7,9 @@
 
 mod reference;
 
-use drawen_core::{Affine, Color, DiagnosticSeverity, Point, Rect, Size};
+use drawen_core::{
+    Affine, Color, CornerRadii, DiagnosticSeverity, Point, Rect, ShapeCorners, Size,
+};
 use drawen_render::{
     DisplayCommand, DisplayList, FontdueTextShaper, FrameDamage, Gradient, GradientStop,
     PaintContext, RasterImage, TextSpan, TextStyle, TextureId,
@@ -90,14 +92,14 @@ fn reference_render(list: &DisplayList, target: &mut PixelBuffer, scale_factor: 
             }
             DisplayCommand::FillRoundedRect {
                 rect,
-                radius,
+                corners,
                 color,
             } => {
                 reference::draw_shape(
                     target,
                     &view,
                     scale_factor,
-                    ReferenceShape::fill(*rect, *radius),
+                    ReferenceShape::fill(*rect, *corners),
                     *color,
                 );
             }
@@ -112,7 +114,7 @@ fn reference_render(list: &DisplayList, target: &mut PixelBuffer, scale_factor: 
             }
             DisplayCommand::StrokeRoundedRect {
                 rect,
-                radius,
+                corners,
                 width,
                 color,
             } => {
@@ -120,13 +122,13 @@ fn reference_render(list: &DisplayList, target: &mut PixelBuffer, scale_factor: 
                     target,
                     &view,
                     scale_factor,
-                    ReferenceShape::stroke(*rect, *radius, *width),
+                    ReferenceShape::stroke(*rect, *corners, *width),
                     *color,
                 );
             }
             DisplayCommand::Shadow {
                 rect,
-                radius,
+                corners,
                 blur,
                 color,
             } => {
@@ -134,16 +136,16 @@ fn reference_render(list: &DisplayList, target: &mut PixelBuffer, scale_factor: 
                     target,
                     &view,
                     scale_factor,
-                    ReferenceShape::shadow(*rect, *radius, *blur),
+                    ReferenceShape::shadow(*rect, *corners, *blur),
                     *color,
                 );
             }
             DisplayCommand::FillGradient {
                 rect,
-                radius,
+                corners,
                 gradient,
             } => {
-                reference::draw_gradient(target, &view, scale_factor, *rect, *radius, gradient);
+                reference::draw_gradient(target, &view, scale_factor, *rect, *corners, gradient);
             }
             _ => panic!("the reference renderer does not cover this command"),
         }
@@ -300,7 +302,26 @@ fn matches_the_shader_reference_for_randomized_scenes() {
                     random.range(0.5, 18.0),
                     random.range(0.5, 18.0),
                 );
-                let radius = random.range(0.0, shape.size.width().min(shape.size.height()) * 0.5);
+                let half_min = shape.size.width().min(shape.size.height()) * 0.5;
+                // A third of the shapes keep the uniform circular fast path;
+                // the rest exercise per-corner radii and, half the time, a
+                // squircle exponent above the circular default.
+                let corners = if random.below(3) == 0 {
+                    ShapeCorners::uniform(random.range(0.0, half_min))
+                } else {
+                    let radii = CornerRadii::new(
+                        random.range(0.0, half_min),
+                        random.range(0.0, half_min),
+                        random.range(0.0, half_min),
+                        random.range(0.0, half_min),
+                    );
+                    let corners = ShapeCorners::new(radii);
+                    if random.below(2) == 0 {
+                        corners.with_squircle(random.range(2.0, 8.0))
+                    } else {
+                        corners
+                    }
+                };
                 let color = Color::rgba(
                     random.unit(),
                     random.unit(),
@@ -313,12 +334,12 @@ fn matches_the_shader_reference_for_randomized_scenes() {
                 );
                 match random.below(6) {
                     0 => context.fill_rect(shape, color),
-                    1 => context.fill_rounded_rect(shape, radius, color),
+                    1 => context.fill_rounded_rect(shape, corners, color),
                     2 => context.stroke_rect(shape, random.range(0.5, 4.0), color),
                     3 => {
-                        context.stroke_rounded_rect(shape, radius, random.range(0.5, 4.0), color);
+                        context.stroke_rounded_rect(shape, corners, random.range(0.5, 4.0), color);
                     }
-                    4 => context.draw_shadow(shape, radius, random.range(0.5, 4.0), color),
+                    4 => context.draw_shadow(shape, corners, random.range(0.5, 4.0), color),
                     _ => {
                         let stops =
                             GradientStop::even(&[color, Color::rgba(random.unit(), 1.0, 0.0, 1.0)]);
@@ -329,7 +350,7 @@ fn matches_the_shader_reference_for_randomized_scenes() {
                                 .with_center(random.unit(), random.unit())
                                 .with_radius(random.range(0.2, 1.2))
                         };
-                        context.fill_gradient(shape, gradient);
+                        context.fill_rounded_gradient(shape, corners, gradient);
                     }
                 }
             }
@@ -504,6 +525,62 @@ fn antialiases_rounded_corners() {
         pixels.get(15, 15).expect("in bounds").alpha > 0,
         "the far corner is inside the shape's quad"
     );
+}
+
+#[test]
+fn per_corner_radii_round_each_corner_independently() {
+    // Top-left square, the other three corners rounded at half the side.
+    let corners = ShapeCorners::new(CornerRadii::new(0.0, 8.0, 8.0, 8.0));
+    let mut list = DisplayList::new();
+    PaintContext::new(&mut list).fill_rounded_rect(
+        rect(0.0, 0.0, 16.0, 16.0),
+        corners,
+        Color::BLACK,
+    );
+    let pixels = render(&list, 16, 16);
+
+    // The square corner keeps its pixel; the rounded far corner loses it.
+    assert_eq!(pixels.get(0, 0), Some(Pixel::rgba(0, 0, 0, 255)));
+    assert_eq!(pixels.get(15, 15), Some(Pixel::TRANSPARENT));
+    assert_eq!(pixels.get(8, 8), Some(Pixel::rgba(0, 0, 0, 255)));
+
+    // A uniform radius would cut the top-left corner too.
+    let mut uniform = DisplayList::new();
+    PaintContext::new(&mut uniform).fill_rounded_rect(
+        rect(0.0, 0.0, 16.0, 16.0),
+        8.0,
+        Color::BLACK,
+    );
+    let uniform = render(&uniform, 16, 16);
+    assert!(
+        uniform.get(0, 0).expect("in bounds").alpha < 255,
+        "the uniform corner is rounded away"
+    );
+}
+
+#[test]
+fn a_squircle_bulges_past_the_circular_arc() {
+    // A square whose radius is half its side is a circle at exponent 2; a
+    // higher Lp exponent swells the corner along the diagonal. On the diagonal
+    // pixel (4, 4) the circle has already faded out while the squircle is solid.
+    let shape = rect(0.0, 0.0, 40.0, 40.0);
+    let mut circle = DisplayList::new();
+    PaintContext::new(&mut circle).fill_rounded_rect(shape, 20.0, Color::BLACK);
+    let circle = render(&circle, 40, 40);
+
+    let mut squircle = DisplayList::new();
+    PaintContext::new(&mut squircle).fill_rounded_rect(
+        shape,
+        ShapeCorners::uniform(20.0).with_squircle(4.0),
+        Color::BLACK,
+    );
+    let squircle = render(&squircle, 40, 40);
+
+    assert_eq!(circle.get(4, 4), Some(Pixel::TRANSPARENT));
+    assert_eq!(squircle.get(4, 4), Some(Pixel::rgba(0, 0, 0, 255)));
+    // Both still agree at the centre and on the straight edges.
+    assert_eq!(circle.get(20, 20), Some(Pixel::rgba(0, 0, 0, 255)));
+    assert_eq!(squircle.get(20, 20), Some(Pixel::rgba(0, 0, 0, 255)));
 }
 
 #[test]

@@ -12,7 +12,7 @@
 //! shared by the pixels that use them. Every color is blended in linear
 //! light, as an sRGB GPU target blends it.
 
-use drawen_core::{Affine, Color, Point, Rect, Size};
+use drawen_core::{Affine, Color, CornerRadii, Point, Rect, ShapeCorners, Size};
 use drawen_render::{Gradient, GradientKind, RasterImage};
 
 use crate::linear::{LinearColor, SOLID_TABLE_MINIMUM, SolidBlend, Tables, blend_solid, tables};
@@ -20,7 +20,7 @@ use crate::{Pixel, PixelBuffer};
 
 use super::{
     RenderError, RenderState, RowLine, Sample, SoftwareRenderer, component, convex_row_span,
-    expand, physical_bounds, validate_blur, validate_radius, validate_rect, validate_stroke_width,
+    expand, physical_bounds, validate_blur, validate_corners, validate_rect, validate_stroke_width,
     visible_row,
 };
 
@@ -97,7 +97,7 @@ impl SoftwareRenderer {
         scratch: &mut Scratch,
     ) -> Result<(), RenderError> {
         validate_rect(shape.rect)?;
-        validate_radius(shape.radius)?;
+        validate_corners(shape.corners)?;
         validate_stroke_width(shape.stroke_width)?;
         validate_blur(shape.blur)?;
         if shape.rect.size.width() == 0.0 || shape.rect.size.height() == 0.0 {
@@ -160,12 +160,12 @@ impl SoftwareRenderer {
         state: &RenderState,
         scale_factor: f32,
         rect: Rect,
-        radius: f32,
+        corners: ShapeCorners,
         gradient: &Gradient,
         scratch: &mut Scratch,
     ) -> Result<(), RenderError> {
         validate_rect(rect)?;
-        validate_radius(radius)?;
+        validate_corners(corners)?;
         if rect.size.width() == 0.0 || rect.size.height() == 0.0 {
             return Ok(());
         }
@@ -173,7 +173,7 @@ impl SoftwareRenderer {
             .transform
             .inverse()
             .ok_or(RenderError::SingularTransform)?;
-        let field = DistanceField::new(Shape::fill(rect, radius), inverse, scale_factor);
+        let field = DistanceField::new(Shape::fill(rect, corners), inverse, scale_factor);
         let paint = GradientPaint::new(gradient, rect, state.opacity);
         paint_shape(
             target,
@@ -259,9 +259,18 @@ fn paint_shape(
 /// A shape in the local coordinates its signed distance is measured in.
 struct DistanceField {
     centre: Point,
+    /// Half extents of the shape, for the per-corner distance path.
+    half: Point,
     /// How far each half extent exceeds the corner radius.
     inner: Point,
     radius: f32,
+    /// Per-corner radii, clamped and stroke-expanded, for the general path.
+    radii: CornerRadii,
+    /// The Lp exponent of the corner curve; 2 is a circular arc.
+    squircle: f32,
+    /// Whether the uniform circular fast path applies: equal radii and a
+    /// circular arc render byte-identically to a plain radius.
+    uniform: bool,
     /// Positive for a stroke; a zero-width stroke covers its rectangle.
     stroke: f32,
     blur: f32,
@@ -280,21 +289,23 @@ impl DistanceField {
     fn new(shape: Shape, inverse: Affine, scale_factor: f32) -> Self {
         let stroke = shape.stroke_width.unwrap_or(0.0);
         let is_stroke = stroke > 0.0;
-        let (rect, radius) = if is_stroke {
-            let expanded = expand(shape.rect, stroke * 0.5);
-            (
-                expanded,
-                (shape.radius + stroke * 0.5)
-                    .min(expanded.size.width().min(expanded.size.height()) * 0.5),
-            )
+        let rect = if is_stroke {
+            expand(shape.rect, stroke * 0.5)
         } else {
-            (
-                shape.rect,
-                shape
-                    .radius
-                    .min(shape.rect.size.width().min(shape.rect.size.height()) * 0.5),
-            )
+            shape.rect
         };
+        let limit = rect.size.width().min(rect.size.height()) * 0.5;
+        let radii = if is_stroke {
+            shape.corners.radii.expanded(stroke * 0.5).clamped(limit)
+        } else {
+            shape.corners.radii.clamped(limit)
+        };
+        let squircle = shape.corners.squircle;
+        // The circular fast path is byte-identical to a plain radius, so it
+        // engages only on an exact exponent of 2, never within a tolerance.
+        #[allow(clippy::float_cmp)]
+        let uniform = radii.is_uniform() && squircle == 2.0;
+        let radius = radii.top_left;
         let half = Point::new(rect.size.width() * 0.5, rect.size.height() * 0.5);
         let quad = if shape.blur > 0.0 {
             expand(rect, shape.blur)
@@ -304,29 +315,47 @@ impl DistanceField {
         // Across one pixel the distance changes by at most the length of the
         // inverse transform's column along that axis, because a distance is
         // 1-Lipschitz. That bounds the edge width, so pixels further than it
-        // from the edge are exactly opaque.
+        // from the edge are exactly opaque. The per-corner field is
+        // continuous and piecewise 1-Lipschitz, and an Lp norm with exponent
+        // at least 2 never grows faster than the Euclidean one, so the same
+        // bound holds for squircles.
         let reach = (inverse.xx.hypot(inverse.xy) + inverse.yx.hypot(inverse.yy)) / scale_factor;
         let interior = if is_stroke {
             None
-        } else if shape.blur > 0.0 {
-            Some((rect, radius))
-        } else if rect.size.width() > 2.0 * reach && rect.size.height() > 2.0 * reach {
-            let shrunk = Rect::new(
-                Point::new(rect.origin.x + reach, rect.origin.y + reach),
-                Size::new(
-                    rect.size.width() - 2.0 * reach,
-                    rect.size.height() - 2.0 * reach,
-                )
-                .expect("a rectangle larger than twice the edge stays valid"),
-            );
-            Some((shrunk, (radius - reach).max(0.0)))
+        } else if uniform {
+            if shape.blur > 0.0 {
+                Some((rect, radius))
+            } else if rect.size.width() > 2.0 * reach && rect.size.height() > 2.0 * reach {
+                let shrunk = Rect::new(
+                    Point::new(rect.origin.x + reach, rect.origin.y + reach),
+                    Size::new(
+                        rect.size.width() - 2.0 * reach,
+                        rect.size.height() - 2.0 * reach,
+                    )
+                    .expect("a rectangle larger than twice the edge stays valid"),
+                );
+                Some((shrunk, (radius - reach).max(0.0)))
+            } else {
+                None
+            }
         } else {
-            None
+            // Per-corner and squircle shapes keep a conservative plain-rect
+            // interior: inset past the widest corner, every pixel inside is
+            // further than the edge width from any boundary. The Lp corner
+            // bulges outward from its circular arc, so the circular inset
+            // stays inside the painted shape.
+            let inset = radii.max() + if shape.blur > 0.0 { 0.0 } else { reach };
+            let shrunk = rect.inset(drawen_core::Insets::all(inset));
+            (!shrunk.is_empty()).then_some((shrunk, 0.0))
         };
         Self {
             centre: Point::new(rect.origin.x + half.x, rect.origin.y + half.y),
+            half,
             inner: Point::new((half.x - radius).max(0.0), (half.y - radius).max(0.0)),
             radius,
+            radii,
+            squircle,
+            uniform,
             stroke,
             blur: shape.blur,
             quad,
@@ -338,19 +367,34 @@ impl DistanceField {
     /// The signed distance to the rounded box, in local pixels.
     #[inline]
     fn distance(&self, local: Point) -> f32 {
-        let x = (local.x - self.centre.x).abs() - self.inner.x;
-        let y = (local.y - self.centre.y).abs() - self.inner.y;
+        if self.uniform {
+            let x = (local.x - self.centre.x).abs() - self.inner.x;
+            let y = (local.y - self.centre.y).abs() - self.inner.y;
+            let outside_x = x.max(0.0);
+            let outside_y = y.max(0.0);
+            // Only a corner lies beyond both inner edges, and the hypotenuse is
+            // longer than either leg everywhere else: straight edges, which are
+            // most of every shape, take the sum.
+            let outside = if outside_x > 0.0 && outside_y > 0.0 {
+                outside_x.hypot(outside_y)
+            } else {
+                outside_x + outside_y
+            };
+            return outside + x.max(y).min(0.0) - self.radius;
+        }
+        let px = local.x - self.centre.x;
+        let py = local.y - self.centre.y;
+        let radius = self.radii.quadrant(px > 0.0, py > 0.0);
+        let x = px.abs() - (self.half.x - radius).max(0.0);
+        let y = py.abs() - (self.half.y - radius).max(0.0);
         let outside_x = x.max(0.0);
         let outside_y = y.max(0.0);
-        // Only a corner lies beyond both inner edges, and the hypotenuse is
-        // longer than either leg everywhere else: straight edges, which are
-        // most of every shape, take the sum.
         let outside = if outside_x > 0.0 && outside_y > 0.0 {
-            outside_x.hypot(outside_y)
+            lp_length(outside_x, outside_y, self.squircle)
         } else {
             outside_x + outside_y
         };
-        outside + x.max(y).min(0.0) - self.radius
+        outside + x.max(y).min(0.0) - radius
     }
 
     /// The local coordinates of the pixel centres of row `y`, from column
@@ -542,6 +586,23 @@ impl DistanceField {
     }
 }
 
+/// The Lp norm of a corner's legs: the Euclidean hypotenuse at exponent 2,
+/// a flatter squircle arc above it. An Lp norm with exponent at least 2 is
+/// 1-Lipschitz in the Euclidean metric, so the edge-width bound still holds.
+///
+/// The exponent is compared exactly against 2: `powf` and `hypot` differ in the
+/// last ulp, so the circular default must take the `hypot` branch verbatim to
+/// stay byte-identical to a plain radius.
+#[inline]
+#[allow(clippy::float_cmp)]
+fn lp_length(x: f32, y: f32, exponent: f32) -> f32 {
+    if exponent == 2.0 {
+        x.hypot(y)
+    } else {
+        (x.powf(exponent) + y.powf(exponent)).powf(exponent.recip())
+    }
+}
+
 /// `smoothstep(-width, width, distance)` for a distance scaled by `1 / width`,
 /// so the division by the width runs once per 2×2 block of pixels.
 #[inline]
@@ -560,34 +621,34 @@ fn smooth(t: f32) -> f32 {
 #[derive(Clone, Copy)]
 pub(super) struct Shape {
     pub(super) rect: Rect,
-    pub(super) radius: f32,
+    pub(super) corners: ShapeCorners,
     pub(super) stroke_width: Option<f32>,
     pub(super) blur: f32,
 }
 
 impl Shape {
-    pub(super) const fn fill(rect: Rect, radius: f32) -> Self {
+    pub(super) fn fill(rect: Rect, corners: impl Into<ShapeCorners>) -> Self {
         Self {
             rect,
-            radius,
+            corners: corners.into(),
             stroke_width: None,
             blur: 0.0,
         }
     }
 
-    pub(super) const fn stroke(rect: Rect, radius: f32, width: f32) -> Self {
+    pub(super) fn stroke(rect: Rect, corners: impl Into<ShapeCorners>, width: f32) -> Self {
         Self {
             rect,
-            radius,
+            corners: corners.into(),
             stroke_width: Some(width),
             blur: 0.0,
         }
     }
 
-    pub(super) const fn shadow(rect: Rect, radius: f32, blur: f32) -> Self {
+    pub(super) fn shadow(rect: Rect, corners: impl Into<ShapeCorners>, blur: f32) -> Self {
         Self {
             rect,
-            radius,
+            corners: corners.into(),
             stroke_width: None,
             blur,
         }

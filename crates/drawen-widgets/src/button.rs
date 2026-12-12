@@ -911,7 +911,7 @@ mod tests {
         list.commands()
             .iter()
             .find_map(|command| match command {
-                DisplayCommand::FillRoundedRect { radius, .. } => Some(*radius),
+                DisplayCommand::FillRoundedRect { corners, .. } => Some(corners.radii.top_left),
                 _ => None,
             })
             .expect("button should record a rounded fill command")

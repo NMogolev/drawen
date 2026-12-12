@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use drawen_core::{Affine, Color, Point, Rect};
+use drawen_core::{Affine, Color, Point, Rect, ShapeCorners};
 
 use crate::{Gradient, RasterImage, TextLayout};
 
@@ -383,12 +383,13 @@ pub enum DisplayCommand {
         /// Unpremultiplied sRGBA source color.
         color: Color,
     },
-    /// Paints a filled rectangle with circular corners.
+    /// Paints a filled rectangle with rounded corners.
     FillRoundedRect {
         /// Bounds of the rectangle in logical pixels.
         rect: Rect,
-        /// Radius of every corner in logical pixels.
-        radius: f32,
+        /// Corner radii and curve; a plain radius converts into uniform
+        /// circular corners.
+        corners: ShapeCorners,
         /// Unpremultiplied sRGBA source color.
         color: Color,
     },
@@ -405,8 +406,9 @@ pub enum DisplayCommand {
     StrokeRoundedRect {
         /// Bounds of the rounded rectangle's centerline in logical pixels.
         rect: Rect,
-        /// Radius of every corner on the centerline, in logical pixels.
-        radius: f32,
+        /// Corner radii and curve on the centerline; a plain radius converts
+        /// into uniform circular corners.
+        corners: ShapeCorners,
         /// Border width in logical pixels.
         width: f32,
         /// Unpremultiplied sRGBA source color.
@@ -421,14 +423,15 @@ pub enum DisplayCommand {
     Shadow {
         /// Bounds of the solid part of the shadow in logical pixels.
         rect: Rect,
-        /// Radius of every corner in logical pixels.
-        radius: f32,
+        /// Corner radii and curve; a plain radius converts into uniform
+        /// circular corners.
+        corners: ShapeCorners,
         /// Width of the soft falloff outside `rect`, in logical pixels.
         blur: f32,
         /// Unpremultiplied sRGBA shadow color.
         color: Color,
     },
-    /// Paints a filled rectangle with a gradient, optionally with circular
+    /// Paints a filled rectangle with a gradient, optionally with rounded
     /// corners.
     ///
     /// The gradient is shared with the caller so repainting an unchanged
@@ -439,8 +442,9 @@ pub enum DisplayCommand {
     FillGradient {
         /// Bounds of the rectangle in logical pixels.
         rect: Rect,
-        /// Radius of every corner in logical pixels.
-        radius: f32,
+        /// Corner radii and curve; a plain radius converts into uniform
+        /// circular corners.
+        corners: ShapeCorners,
         /// Gradient geometry and stops, shared with the caller.
         gradient: Arc<Gradient>,
     },

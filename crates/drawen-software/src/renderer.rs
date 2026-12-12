@@ -180,7 +180,7 @@ impl SoftwareRenderer {
                 }
                 DisplayCommand::FillRoundedRect {
                     rect,
-                    radius,
+                    corners,
                     color,
                 } => {
                     Self::fill_shape(
@@ -188,13 +188,13 @@ impl SoftwareRenderer {
                         &state,
                         scale_factor,
                         *color,
-                        Shape::fill(*rect, *radius),
+                        Shape::fill(*rect, *corners),
                         &mut scratch,
                     )?;
                 }
                 DisplayCommand::FillGradient {
                     rect,
-                    radius,
+                    corners,
                     gradient,
                 } => {
                     Self::fill_gradient(
@@ -202,14 +202,14 @@ impl SoftwareRenderer {
                         &state,
                         scale_factor,
                         *rect,
-                        *radius,
+                        *corners,
                         gradient,
                         &mut scratch,
                     )?;
                 }
                 DisplayCommand::Shadow {
                     rect,
-                    radius,
+                    corners,
                     blur,
                     color,
                 } => {
@@ -218,7 +218,7 @@ impl SoftwareRenderer {
                         &state,
                         scale_factor,
                         *color,
-                        Shape::shadow(*rect, *radius, *blur),
+                        Shape::shadow(*rect, *corners, *blur),
                         &mut scratch,
                     )?;
                 }
@@ -234,7 +234,7 @@ impl SoftwareRenderer {
                 }
                 DisplayCommand::StrokeRoundedRect {
                     rect,
-                    radius,
+                    corners,
                     width,
                     color,
                 } => {
@@ -243,7 +243,7 @@ impl SoftwareRenderer {
                         &state,
                         scale_factor,
                         *color,
-                        Shape::stroke(*rect, *radius, *width),
+                        Shape::stroke(*rect, *corners, *width),
                         &mut scratch,
                     )?;
                 }
@@ -414,8 +414,17 @@ fn validate_rect(rect: Rect) -> Result<(), RenderError> {
     }
 }
 
-fn validate_radius(radius: f32) -> Result<(), RenderError> {
-    if radius.is_finite() && radius >= 0.0 {
+fn validate_corners(corners: drawen_core::ShapeCorners) -> Result<(), RenderError> {
+    let radii = corners.radii;
+    let radii_valid = [
+        radii.top_left,
+        radii.top_right,
+        radii.bottom_right,
+        radii.bottom_left,
+    ]
+    .iter()
+    .all(|radius| radius.is_finite() && *radius >= 0.0);
+    if radii_valid && corners.squircle.is_finite() && corners.squircle >= 2.0 {
         Ok(())
     } else {
         Err(RenderError::NonFiniteGeometry)

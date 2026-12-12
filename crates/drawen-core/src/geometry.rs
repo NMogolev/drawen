@@ -372,12 +372,272 @@ impl Rect {
     }
 }
 
+/// The four corner radii of a rounded rectangle, in logical pixels.
+///
+/// Corners are named in screen order with y growing downward. A radius of
+/// zero leaves its corner square; renderers clamp each radius to half the
+/// shorter side so opposing arcs never overlap.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CornerRadii {
+    /// Radius of the top-left corner.
+    pub top_left: f32,
+    /// Radius of the top-right corner.
+    pub top_right: f32,
+    /// Radius of the bottom-right corner.
+    pub bottom_right: f32,
+    /// Radius of the bottom-left corner.
+    pub bottom_left: f32,
+}
+
+impl CornerRadii {
+    /// Every corner square.
+    pub const ZERO: Self = Self::all(0.0);
+
+    /// Creates equal radii on every corner.
+    #[must_use]
+    pub const fn all(radius: f32) -> Self {
+        Self::new(radius, radius, radius, radius)
+    }
+
+    /// Creates radii from the four corners in screen order.
+    #[must_use]
+    pub const fn new(top_left: f32, top_right: f32, bottom_right: f32, bottom_left: f32) -> Self {
+        Self {
+            top_left,
+            top_right,
+            bottom_right,
+            bottom_left,
+        }
+    }
+
+    /// Returns whether every corner carries the same radius.
+    ///
+    /// Uniformity is exact equality by definition: the renderers' byte-identical
+    /// circular fast path may only engage when the four radii truly match, so a
+    /// tolerance band here would silently change default output.
+    #[must_use]
+    #[allow(clippy::float_cmp)]
+    pub const fn is_uniform(self) -> bool {
+        self.top_left == self.top_right
+            && self.top_right == self.bottom_right
+            && self.bottom_right == self.bottom_left
+    }
+
+    /// Returns the largest of the four radii.
+    #[must_use]
+    pub const fn max(self) -> f32 {
+        let top = if self.top_left > self.top_right {
+            self.top_left
+        } else {
+            self.top_right
+        };
+        let bottom = if self.bottom_left > self.bottom_right {
+            self.bottom_left
+        } else {
+            self.bottom_right
+        };
+        if top > bottom { top } else { bottom }
+    }
+
+    /// Returns these radii with every corner capped at `limit`.
+    #[must_use]
+    pub const fn clamped(self, limit: f32) -> Self {
+        Self::new(
+            if self.top_left < limit {
+                self.top_left
+            } else {
+                limit
+            },
+            if self.top_right < limit {
+                self.top_right
+            } else {
+                limit
+            },
+            if self.bottom_right < limit {
+                self.bottom_right
+            } else {
+                limit
+            },
+            if self.bottom_left < limit {
+                self.bottom_left
+            } else {
+                limit
+            },
+        )
+    }
+
+    /// Returns these radii grown by `amount` on every corner.
+    #[must_use]
+    pub const fn expanded(self, amount: f32) -> Self {
+        Self::new(
+            self.top_left + amount,
+            self.top_right + amount,
+            self.bottom_right + amount,
+            self.bottom_left + amount,
+        )
+    }
+
+    /// Returns these radii with every corner raised to at least `limit`.
+    #[must_use]
+    pub const fn floored(self, limit: f32) -> Self {
+        Self::new(
+            if self.top_left > limit {
+                self.top_left
+            } else {
+                limit
+            },
+            if self.top_right > limit {
+                self.top_right
+            } else {
+                limit
+            },
+            if self.bottom_right > limit {
+                self.bottom_right
+            } else {
+                limit
+            },
+            if self.bottom_left > limit {
+                self.bottom_left
+            } else {
+                limit
+            },
+        )
+    }
+
+    /// Returns the radius of the quadrant `point` lies in, measured from the
+    /// shape's centre with y growing downward. Points on an axis belong to
+    /// the negative side; the distance field is continuous there either way.
+    #[must_use]
+    pub const fn quadrant(self, x_positive: bool, y_positive: bool) -> f32 {
+        if y_positive {
+            if x_positive {
+                self.bottom_right
+            } else {
+                self.bottom_left
+            }
+        } else if x_positive {
+            self.top_right
+        } else {
+            self.top_left
+        }
+    }
+}
+
+/// The corner geometry of a painted shape: four radii and a corner exponent.
+///
+/// The exponent is the `n` of the Lp norm that rounds each corner: `2` is a
+/// circular arc (the default, rendered exactly like a plain radius), larger
+/// values flatten the arc toward a squircle, the continuous corner familiar
+/// from app icons. [`Self::with_squircle`] keeps it in `2.0..=8.0`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ShapeCorners {
+    /// The four corner radii.
+    pub radii: CornerRadii,
+    /// The Lp exponent of the corner curve; `2.0` is a circular arc.
+    pub squircle: f32,
+}
+
+impl ShapeCorners {
+    /// A circular corner of `radius` on every side.
+    #[must_use]
+    pub const fn uniform(radius: f32) -> Self {
+        Self {
+            radii: CornerRadii::all(radius),
+            squircle: 2.0,
+        }
+    }
+
+    /// Circular corners with the given radii.
+    #[must_use]
+    pub const fn new(radii: CornerRadii) -> Self {
+        Self {
+            radii,
+            squircle: 2.0,
+        }
+    }
+
+    /// Returns these corners with the Lp exponent `exponent`.
+    ///
+    /// Non-finite values and values below 2 fall back to a circular arc;
+    /// values above 8 clamp to 8, where the corner is already nearly square.
+    #[must_use]
+    pub const fn with_squircle(mut self, exponent: f32) -> Self {
+        self.squircle = if exponent.is_finite() && exponent > 2.0 {
+            if exponent < 8.0 { exponent } else { 8.0 }
+        } else {
+            2.0
+        };
+        self
+    }
+
+    /// Returns whether these corners render exactly like a plain uniform
+    /// radius: equal radii and a circular arc.
+    ///
+    /// The exponent is compared exactly against the circular default `2.0`;
+    /// any other value takes the general Lp path, so equality here is the
+    /// boundary between byte-identical and reshaped output, not a measurement.
+    #[must_use]
+    #[allow(clippy::float_cmp)]
+    pub const fn is_uniform_circle(self) -> bool {
+        self.radii.is_uniform() && self.squircle == 2.0
+    }
+}
+
+impl Default for ShapeCorners {
+    fn default() -> Self {
+        Self::uniform(0.0)
+    }
+}
+
+impl From<f32> for ShapeCorners {
+    fn from(radius: f32) -> Self {
+        Self::uniform(radius)
+    }
+}
+
+impl From<CornerRadii> for ShapeCorners {
+    fn from(radii: CornerRadii) -> Self {
+        Self::new(radii)
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Affine, Insets, Point, Rect, Size, SizeError};
+    use super::{Affine, CornerRadii, Insets, Point, Rect, ShapeCorners, Size, SizeError};
 
     fn size(width: f32, height: f32) -> Size {
         Size::new(width, height).expect("valid test size")
+    }
+
+    #[test]
+    fn corner_radii_select_the_quadrant_and_cap_uniformly() {
+        let radii = CornerRadii::new(1.0, 2.0, 3.0, 4.0);
+        assert_eq!(radii.quadrant(false, false), 1.0);
+        assert_eq!(radii.quadrant(true, false), 2.0);
+        assert_eq!(radii.quadrant(true, true), 3.0);
+        assert_eq!(radii.quadrant(false, true), 4.0);
+        assert_eq!(radii.max(), 4.0);
+        assert_eq!(radii.clamped(2.5), CornerRadii::new(1.0, 2.0, 2.5, 2.5));
+        assert_eq!(radii.expanded(1.0), CornerRadii::new(2.0, 3.0, 4.0, 5.0));
+        assert!(!radii.is_uniform());
+        assert!(CornerRadii::all(6.0).is_uniform());
+    }
+
+    #[test]
+    fn squircle_exponent_normalizes_to_a_sane_range() {
+        let corners = ShapeCorners::uniform(8.0);
+        assert!(corners.is_uniform_circle());
+        assert_eq!(corners.with_squircle(4.0).squircle, 4.0);
+        assert_eq!(corners.with_squircle(1.0).squircle, 2.0);
+        assert_eq!(corners.with_squircle(f32::NAN).squircle, 2.0);
+        assert_eq!(corners.with_squircle(f32::INFINITY).squircle, 2.0);
+        assert_eq!(corners.with_squircle(40.0).squircle, 8.0);
+        assert!(!corners.with_squircle(4.0).is_uniform_circle());
+        assert_eq!(ShapeCorners::from(6.0), ShapeCorners::uniform(6.0));
+        assert_eq!(
+            ShapeCorners::from(CornerRadii::new(1.0, 2.0, 3.0, 4.0)),
+            ShapeCorners::new(CornerRadii::new(1.0, 2.0, 3.0, 4.0))
+        );
     }
 
     #[test]

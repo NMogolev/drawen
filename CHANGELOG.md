@@ -186,6 +186,36 @@ in the headings because the version itself must stay valid semver; see
   follows the widest layer (`elevation_reach`) instead of a flat
   `2 × elevation`, so a raised hover repaints exactly the shadow it casts.
 
+### Shape: per-corner radii and squircle corners
+
+- `drawen-core` gains `CornerRadii` (four independent radii in CSS order —
+  top-left, top-right, bottom-right, bottom-left — with `all`, `clamped`,
+  `expanded`, `floored`, and `quadrant` helpers) and `ShapeCorners`, which
+  pairs the radii with a squircle exponent. `ShapeCorners::uniform(r)` is the
+  familiar circular corner; `with_squircle(n)` reshapes every arc onto the
+  Lp ball of exponent `n` (clamped to `2.0..=8.0`), the superellipse family
+  that reads as a continuous-curvature "squircle" at `n = 4` and approaches
+  the plain rectangle as `n` grows. Both types are re-exported from the
+  facade.
+- The rounded display commands — `FillRoundedRect`, `StrokeRoundedRect`,
+  `Shadow`, and `FillGradient` — carry `corners: ShapeCorners` instead of a
+  single `radius`, and the `PaintContext` helpers accept
+  `impl Into<ShapeCorners>`, so every existing call site that passes an
+  `f32` compiles and paints unchanged. `draw_elevation` spreads the three
+  shadow layers over the surface's own corners.
+- All three backends render the general path. The wgpu and Vulkan shape and
+  gradient shaders select the corner radius by quadrant and evaluate the Lp
+  norm only when the exponent exceeds 2 and both legs are positive; the
+  software renderer mirrors the same field, keeps its 1-Lipschitz interior
+  spans (an Lp norm with exponent ≥ 2 is 1-Lipschitz in the Euclidean
+  metric), and falls back to a conservative plain-rect interior inset by the
+  largest radius. Uniform circular corners take the previous code path
+  verbatim in every backend, so default output stays byte-identical; the
+  randomized software↔shader-reference parity test now mixes per-corner
+  radii and squircle exponents into its 1 000 scenes. Non-finite or negative
+  radii and exponents below 2 are rejected as `NonFiniteGeometry` before
+  any pixel is touched.
+
 ### Fixed
 
 - The software renderer no longer lets one shape draw answer for another's
@@ -201,6 +231,12 @@ in the headings because the version itself must stay valid semver; see
 
 ### Breaking changes
 
+- `drawen-render`: the `FillRoundedRect`, `StrokeRoundedRect`, `Shadow`, and
+  `FillGradient` display commands replace their `radius: f32` field with
+  `corners: ShapeCorners`. Code that pattern-matches these commands reads
+  `corners.radii.top_left` for the former uniform radius; code that only
+  calls the `PaintContext` helpers is unaffected because they accept
+  `impl Into<ShapeCorners>`.
 - `drawen-render`: `PaintTransition::hover`, `press`, and `focus` are no
   longer `const` (`inherent_method_const_removed`), because they now apply the
   transition's curve to the linear progress they store.

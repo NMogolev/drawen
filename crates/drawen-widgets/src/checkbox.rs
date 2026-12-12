@@ -484,7 +484,7 @@ mod tests {
             .filter(|command| {
                 matches!(
                     command,
-                    drawen_render::DisplayCommand::FillRoundedRect { radius, .. } if *radius > 0.0
+                    drawen_render::DisplayCommand::FillRoundedRect { corners, .. } if corners.radii.top_left > 0.0
                 )
             })
             .count();

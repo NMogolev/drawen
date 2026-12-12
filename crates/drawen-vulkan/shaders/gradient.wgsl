@@ -13,22 +13,26 @@ struct VertexInput {
     @location(0) position: vec2<f32>,
     @location(1) local_position: vec2<f32>,
     @location(2) size: vec2<f32>,
-    @location(3) radius: f32,
+    // Corner radii in screen order: top-left, top-right, bottom-right,
+    // bottom-left.
+    @location(3) radii: vec4<f32>,
+    @location(4) squircle: f32,
     // dx, dy, half_extent, kind (0 = linear, 1 = radial).
-    @location(4) axis: vec4<f32>,
+    @location(5) axis: vec4<f32>,
     // cx, cy, radius_px, unused.
-    @location(5) radial: vec4<f32>,
-    @location(6) opacity: f32,
+    @location(6) radial: vec4<f32>,
+    @location(7) opacity: f32,
 };
 
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
     @location(0) local_position: vec2<f32>,
     @location(1) size: vec2<f32>,
-    @location(2) radius: f32,
-    @location(3) axis: vec4<f32>,
-    @location(4) radial: vec4<f32>,
-    @location(5) opacity: f32,
+    @location(2) radii: vec4<f32>,
+    @location(3) squircle: f32,
+    @location(4) axis: vec4<f32>,
+    @location(5) radial: vec4<f32>,
+    @location(6) opacity: f32,
 };
 
 @vertex
@@ -37,17 +41,38 @@ fn vertex(input: VertexInput) -> VertexOutput {
     output.position = vec4(input.position, 0.0, 1.0);
     output.local_position = input.local_position;
     output.size = input.size;
-    output.radius = input.radius;
+    output.radii = input.radii;
+    output.squircle = input.squircle;
     output.axis = input.axis;
     output.radial = input.radial;
     output.opacity = input.opacity;
     return output;
 }
 
-fn rounded_box_distance(point: vec2<f32>, half_size: vec2<f32>, radius: f32) -> f32 {
+fn rounded_box_distance(
+    point: vec2<f32>,
+    half_size: vec2<f32>,
+    radii: vec4<f32>,
+    squircle: f32,
+) -> f32 {
+    // Each quadrant rounds with its own radius; on the axes the field is
+    // radius-independent, so the pieces join continuously.
+    let radius = select(
+        select(radii.x, radii.y, point.x > 0.0),
+        select(radii.w, radii.z, point.x > 0.0),
+        point.y > 0.0,
+    );
     let corner = max(half_size - vec2(radius), vec2(0.0));
     let offset = abs(point) - corner;
-    return length(max(offset, vec2(0.0))) + min(max(offset.x, offset.y), 0.0) - radius;
+    let legs = max(offset, vec2(0.0));
+    var outside = length(legs);
+    if (squircle > 2.0 && legs.x > 0.0 && legs.y > 0.0) {
+        // An Lp norm with exponent above 2 flattens the arc toward a
+        // squircle; it never grows faster than the Euclidean length, so the
+        // derivative-based antialiasing width stays valid.
+        outside = pow(pow(legs.x, squircle) + pow(legs.y, squircle), 1.0 / squircle);
+    }
+    return outside + min(max(offset.x, offset.y), 0.0) - radius;
 }
 
 fn srgb_to_linear(color: vec3<f32>) -> vec3<f32> {
@@ -79,7 +104,8 @@ fn fragment(input: VertexOutput) -> @location(0) vec4<f32> {
     let distance = rounded_box_distance(
         input.local_position - input.size * 0.5,
         input.size * 0.5,
-        input.radius,
+        input.radii,
+        input.squircle,
     );
     let antialias_width = max(fwidth(distance), 0.001);
     let coverage = 1.0 - smoothstep(-antialias_width, antialias_width, distance);
