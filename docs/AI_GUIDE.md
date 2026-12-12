@@ -1129,6 +1129,28 @@ minimize/occlude/close policy. Background playback after the last window closes
 requires `MediaDirector::with_background_playback(true)`; it is deliberately not
 the default.
 
+### "Respect the OS reduced-motion preference."
+
+```rust
+fn motion_preference_changed(&mut self, reduced_motion: bool) -> WindowAction {
+    self.runtime
+        .environment_mut()
+        .set_animations_enabled(!reduced_motion);
+    self.runtime.settle_animations();
+    WindowAction::RequestRedraw
+}
+```
+
+The winit adapter queries the OS preference once after the window is created
+and again whenever the window regains focus, delivering changes through
+`WindowApplication::motion_preference_changed` (Windows "animation effects",
+macOS "reduce motion"; other platforms report `false`). Forward it to
+`UiEnvironment::set_animations_enabled` and settle in-flight transitions so
+they snap to their targets. Decorative loops (`Spinner`, `Skeleton`, button
+and overlay transitions) then freeze and schedule no frames; media clocks and
+toast lifetimes are unaffected. Applications can also set the switch manually
+for an in-app "reduce motion" toggle.
+
 ### "Why is my window frozen or my audio stopped?"
 
 Common causes:

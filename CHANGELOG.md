@@ -105,6 +105,33 @@ in the headings because the version itself must stay valid semver; see
   placeholder or manual `advance_phase` control; the manual phase API is
   unchanged.
 
+### Motion contract: the OS reduced-motion preference
+
+- `WindowApplication` gains `motion_preference_changed(reduced_motion)`, a
+  default no-op callback beside `presentation_changed`. The winit adapter
+  queries the OS preference once after the window is created — before the
+  first layout, so applications can disable animations from the very first
+  frame — and re-queries it whenever the window regains focus, delivering
+  only observed changes. There is no polling and no timer: focus regain is
+  the event-driven moment to notice a preference toggled while the window
+  was sidelined.
+- Windows reads the persisted "animation effects" accessibility setting
+  (Settings > Accessibility > Visual effects) from the `UserPreferencesMask`
+  binary under `Control Panel\Desktop`: byte 4, bit `0x02`, the same layout
+  Wine's win32u uses for `SPI_GETCLIENTAREAANIMATION`. The read goes through
+  the safe `windows-registry` wrapper, keeping the adapter free of unsafe
+  FFI; the crate is now a non-optional Windows dependency shared with the
+  notification registrar. A missing or short value keeps animations on
+  rather than guessing. macOS queries
+  `NSWorkspace.accessibilityDisplayShouldReduceMotion` through `objc2-app-kit`
+  on the main thread. Other platforms report `false`, leaving the preference
+  to the application.
+- The canonical examples forward the preference to
+  `UiEnvironment::set_animations_enabled(!reduced_motion)` and call
+  `UiRuntime::settle_animations()`, so in-flight transitions snap to their
+  targets and decorative loops stop scheduling frames. `docs/AI_GUIDE.md`
+  gains a "Respect the OS reduced-motion preference" recipe.
+
 ### Breaking changes
 
 - `drawen-render`: `PaintTransition::hover`, `press`, and `focus` are no

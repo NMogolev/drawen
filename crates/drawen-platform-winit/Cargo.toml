@@ -19,7 +19,7 @@ gpu = ["dep:drawen-wgpu"]
 gpu-vulkan = ["dep:drawen-vulkan"]
 # OS-level system notifications through `attach_notifier`, backed by
 # notify-rust (WinRT toasts, NSUserNotificationCenter, XDG D-Bus).
-notifications = ["dep:notify-rust", "dep:windows-registry"]
+notifications = ["dep:notify-rust"]
 
 [dependencies]
 accesskit = "0.24"
@@ -34,6 +34,11 @@ notify-rust = { version = "4.19", optional = true }
 winit = { version = "0.30.13", features = ["rwh_06"] }
 
 [target.'cfg(windows)'.dependencies]
-# Safe registry writes for the per-user AppUserModelID registration that
-# attributes WinRT toasts to the application (the unpackaged-app mechanism).
-windows-registry = { version = "0.6", optional = true }
+# Safe registry access: the per-user AppUserModelID registration that
+# attributes WinRT toasts to the application (the unpackaged-app mechanism),
+# and the UserPreferencesMask read behind the OS reduced-motion preference.
+windows-registry = "0.6"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# NSWorkspace accessibility query behind the OS reduced-motion preference.
+objc2-app-kit = { version = "0.3", features = ["NSWorkspace", "NSAccessibility"] }

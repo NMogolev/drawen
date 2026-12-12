@@ -181,6 +181,14 @@ impl WindowApplication for CounterApp {
         WindowAction::None
     }
 
+    fn motion_preference_changed(&mut self, reduced_motion: bool) -> WindowAction {
+        self.runtime
+            .environment_mut()
+            .set_animations_enabled(!reduced_motion);
+        self.runtime.settle_animations();
+        WindowAction::RequestRedraw
+    }
+
     fn frame_damage(&self) -> FrameDamage {
         self.runtime.frame_damage()
     }

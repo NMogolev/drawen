@@ -353,6 +353,24 @@ pub trait WindowApplication {
         WindowAction::None
     }
 
+    /// Handles the OS reduced-motion preference.
+    ///
+    /// The adapter delivers the current preference once after the window is
+    /// created and again whenever it observes a change; it re-queries the OS
+    /// when the window regains focus, so a preference toggled while the window
+    /// was sidelined arrives with the next focus. `reduced_motion` is `true`
+    /// when the user asked the OS to minimize animation (Windows "animation
+    /// effects", macOS "reduce motion").
+    ///
+    /// Applications that use a `UiRuntime` normally forward the preference to
+    /// `UiEnvironment::set_animations_enabled(!reduced_motion)` and call
+    /// `UiRuntime::settle_animations()` so in-flight transitions snap to their
+    /// targets, then return [`WindowAction::RequestRedraw`]. The default
+    /// ignores the preference.
+    fn motion_preference_changed(&mut self, _reduced_motion: bool) -> WindowAction {
+        WindowAction::None
+    }
+
     /// Returns the frame interval cap while the window is visible but unfocused.
     ///
     /// Adapters apply this as a lower bound on [`Self::next_frame_in`] so a

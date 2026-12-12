@@ -49,6 +49,8 @@ mod notifier;
 #[cfg(feature = "notifications")]
 pub use notifier::NativeNotifier;
 
+mod motion;
+
 /// Which GPU executor renders the window's display lists.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum GpuBackend {
@@ -332,6 +334,8 @@ struct Adapter {
     animation_deadline: Option<Instant>,
     last_tick: Instant,
     ime_cursor_area: Option<Rect>,
+    /// The last delivered OS reduced-motion preference.
+    reduced_motion: bool,
 }
 
 /// The normalized presentation state of the native window.
@@ -392,6 +396,7 @@ impl Adapter {
             animation_deadline: None,
             last_tick: Instant::now(),
             ime_cursor_area: None,
+            reduced_motion: motion::reduced_motion(),
         }
     }
 
@@ -551,6 +556,23 @@ impl Adapter {
         if observed.visible != previous.visible {
             self.dispatch(event_loop, WindowEvent::Visible(observed.visible));
         }
+        if observed.focused && !previous.focused {
+            // The user may have toggled the OS animation preference while the
+            // window was sidelined; focus regain is the event-driven moment to
+            // re-read it without polling.
+            self.sync_motion_preference(event_loop);
+        }
+    }
+
+    fn sync_motion_preference(&mut self, event_loop: &ActiveEventLoop) {
+        let observed = motion::reduced_motion();
+        if observed == self.reduced_motion {
+            return;
+        }
+        self.reduced_motion = observed;
+        let action = self.application.motion_preference_changed(observed);
+        self.apply_action(event_loop, action);
+        self.schedule_animation(event_loop);
     }
 
     fn create_surface(
@@ -883,6 +905,12 @@ impl ApplicationHandler<UserEvent> for Adapter {
             event_loop.exit();
             return;
         }
+        // Deliver the OS reduced-motion preference before the first layout so
+        // the application can disable animations from the very first frame.
+        let action = self
+            .application
+            .motion_preference_changed(self.reduced_motion);
+        self.apply_action(event_loop, action);
         if let Some(size) = self.logical_size {
             self.dispatch(event_loop, WindowEvent::Resized(size));
         }

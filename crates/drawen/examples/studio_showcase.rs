@@ -89,8 +89,8 @@ fn render_snapshot(app: &mut StudioApp, name: &str) {
     app.runtime
         .paint(&mut PaintContext::new(&mut display_list))
         .expect("studio paints");
-    let mut pixels = PixelBuffer::new(WINDOW_WIDTH_PX, WINDOW_HEIGHT_PX)
-        .expect("snapshot buffer is valid");
+    let mut pixels =
+        PixelBuffer::new(WINDOW_WIDTH_PX, WINDOW_HEIGHT_PX).expect("snapshot buffer is valid");
     SoftwareRenderer
         .render(&display_list, &mut pixels)
         .expect("studio renders");
