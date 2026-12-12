@@ -132,6 +132,19 @@ in the headings because the version itself must stay valid semver; see
   targets and decorative loops stop scheduling frames. `docs/AI_GUIDE.md`
   gains a "Respect the OS reduced-motion preference" recipe.
 
+### Fixed
+
+- The software renderer no longer lets one shape draw answer for another's
+  distance stamps. The scratch buffer that shares 2×2-block edge widths
+  between an even row and the odd row below is reused by every shape of a
+  pass, and two shapes can draw the same row: a stamp now carries the draw's
+  epoch beside its row, so a column an earlier shape measured outside the
+  current shape's quad is re-measured instead of trusted. Overlapping shapes
+  under a group opacity could shade an edge pixel with the wrong coverage —
+  up to six bytes off on a transparent destination. The failing scene is
+  pinned as a regression test beside the randomized parity test, which now
+  passes all 1 000 cases again.
+
 ### Breaking changes
 
 - `drawen-render`: `PaintTransition::hover`, `press`, and `focus` are no

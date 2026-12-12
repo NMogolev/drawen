@@ -15,15 +15,13 @@
 use drawen_core::{Affine, Color, Point, Rect, Size};
 use drawen_render::{Gradient, GradientKind, RasterImage};
 
-use crate::linear::{
-    LinearColor, SOLID_TABLE_MINIMUM, SolidBlend, Tables, blend_solid, tables,
-};
+use crate::linear::{LinearColor, SOLID_TABLE_MINIMUM, SolidBlend, Tables, blend_solid, tables};
 use crate::{Pixel, PixelBuffer};
 
 use super::{
     RenderError, RenderState, RowLine, Sample, SoftwareRenderer, component, convex_row_span,
-    expand, physical_bounds, validate_blur, validate_radius,
-    validate_rect, validate_stroke_width, visible_row,
+    expand, physical_bounds, validate_blur, validate_radius, validate_rect, validate_stroke_width,
+    visible_row,
 };
 
 /// The narrowest edge the shaders smooth across.
@@ -40,9 +38,13 @@ const RAMP_LAST_INDEX: usize = RAMP_SAMPLES as usize - 1;
 #[derive(Default)]
 pub(super) struct Scratch {
     /// The distance of each column of the last even row drawn, kept for the
-    /// odd row below it. An entry belongs to another row until the row is
-    /// drawn over it, so the buffer is never cleared.
+    /// odd row below it. An entry belongs to another draw or another row until
+    /// it is stamped over, so the buffer is never cleared.
     above: Vec<Stamped>,
+    /// Identifies the draw that stamped a distance. The buffer is shared by
+    /// every shape of the pass, and two shapes can draw the same row: a stamp
+    /// of an earlier shape must not answer for a later one.
+    epoch: u32,
 }
 
 impl Scratch {
@@ -53,18 +55,27 @@ impl Scratch {
             self.above.resize(columns, Stamped::NONE);
         }
     }
+
+    /// Starts a new draw and returns its epoch. Stamps of earlier draws no
+    /// longer match, without clearing the buffer.
+    fn begin_draw(&mut self) -> u32 {
+        self.epoch = self.epoch.wrapping_add(1);
+        self.epoch
+    }
 }
 
-/// A distance on a known row.
+/// A distance on a known row of a known draw.
 #[derive(Clone, Copy)]
 struct Stamped {
+    epoch: u32,
     row: u32,
     distance: f32,
 }
 
 impl Stamped {
-    /// A column no row has measured.
+    /// A column no draw has measured.
     const NONE: Self = Self {
+        epoch: 0,
         row: u32::MAX,
         distance: 0.0,
     };
@@ -210,7 +221,8 @@ fn paint_shape(
     // One column past the bounds: a block starts on an even column and spans
     // the odd column after it.
     scratch.reserve_above(end_x - origin_x + 1);
-    let Scratch { above } = scratch;
+    let epoch = scratch.begin_draw();
+    let Scratch { above, .. } = scratch;
     for y in start_y..end_y {
         let Some((row, first, last)) = visible_row(target, state, y, start_x, end_x) else {
             continue;
@@ -218,12 +230,29 @@ fn paint_shape(
         let line = field.row(first, y, scale_factor);
         let Some((opaque_start, opaque_end)) = field.opaque_span(y, first, last, scale_factor)
         else {
-            field.walk_band(row, y, &line, first, last, origin_x, above, shade);
+            field.walk_band(row, y, &line, first, last, origin_x, above, epoch, shade);
             continue;
         };
-        field.walk_band(row, y, &line, first, opaque_start, origin_x, above, shade);
-        interior(y, &line, opaque_start, &mut row[opaque_start as usize..opaque_end as usize]);
-        field.walk_band(row, y, &line, opaque_end, last, origin_x, above, shade);
+        field.walk_band(
+            row,
+            y,
+            &line,
+            first,
+            opaque_start,
+            origin_x,
+            above,
+            epoch,
+            shade,
+        );
+        interior(
+            y,
+            &line,
+            opaque_start,
+            &mut row[opaque_start as usize..opaque_end as usize],
+        );
+        field.walk_band(
+            row, y, &line, opaque_end, last, origin_x, above, epoch, shade,
+        );
     }
 }
 
@@ -331,17 +360,25 @@ impl DistanceField {
     }
 
     /// The distance at the centre of the pixel in `column` on the row above
-    /// `y`: read from `above` when that row measured it, and measured again at
-    /// `centre`, that pixel's centre, when it did not.
+    /// `y`: read from `above` when this draw measured it there, and measured
+    /// again at `centre`, that pixel's centre, when it did not.
     ///
     /// The centre is passed in rather than found on the row's line, because
     /// the column may lie before the line starts: a clipped edge re-measures
     /// the pixel one column left of its first visible one.
     #[allow(clippy::cast_possible_truncation)]
     #[inline]
-    fn remembered(&self, above: &[Stamped], column: u32, y: u32, origin_x: u32, centre: Point) -> f32 {
+    fn remembered(
+        &self,
+        above: &[Stamped],
+        epoch: u32,
+        column: u32,
+        y: u32,
+        origin_x: u32,
+        centre: Point,
+    ) -> f32 {
         let remembered = above[(column - origin_x) as usize];
-        if remembered.row == y - 1 {
+        if remembered.epoch == epoch && remembered.row == y - 1 {
             remembered.distance
         } else {
             self.distance(centre)
@@ -373,6 +410,7 @@ impl DistanceField {
         y: u32,
         origin_x: u32,
         above: &[Stamped],
+        epoch: u32,
     ) -> (f32, f32) {
         let (base, right, below) = if x & 1 == 0 {
             if blocks_here {
@@ -384,8 +422,8 @@ impl DistanceField {
             } else {
                 let above_local = line.above(local);
                 (
-                    self.remembered(above, x, y, origin_x, above_local),
-                    self.remembered(above, x + 1, y, origin_x, line.right(above_local)),
+                    self.remembered(above, epoch, x, y, origin_x, above_local),
+                    self.remembered(above, epoch, x + 1, y, origin_x, line.right(above_local)),
                     distance,
                 )
             }
@@ -398,8 +436,15 @@ impl DistanceField {
             )
         } else {
             (
-                self.remembered(above, x - 1, y, origin_x, line.above(line.left(local))),
-                self.remembered(above, x, y, origin_x, line.above(local)),
+                self.remembered(
+                    above,
+                    epoch,
+                    x - 1,
+                    y,
+                    origin_x,
+                    line.above(line.left(local)),
+                ),
+                self.remembered(above, epoch, x, y, origin_x, line.above(local)),
                 self.distance(line.left(local)),
             )
         };
@@ -413,8 +458,8 @@ impl DistanceField {
     /// A hard edge takes its width from the distances at three corners of the
     /// 2×2 pixel block the pixel belongs to. The corners on this row are
     /// measured once per pair of pixels; those on the row above are read from
-    /// `above`, which holds the distances of the last even row drawn in the
-    /// columns from `origin_x` on.
+    /// `above`, which holds the distances this draw stamped on the last even
+    /// row drawn in the columns from `origin_x` on.
     #[allow(clippy::too_many_arguments)]
     fn walk_band(
         &self,
@@ -425,6 +470,7 @@ impl DistanceField {
         end_x: u32,
         origin_x: u32,
         above: &mut [Stamped],
+        epoch: u32,
         shade: &mut impl FnMut(&mut Pixel, Sample, f32),
     ) {
         // A block starts on an even row and column.
@@ -443,7 +489,11 @@ impl DistanceField {
             }
             let distance = self.distance(local);
             if keep {
-                above[(x - origin_x) as usize] = Stamped { row: y, distance };
+                above[(x - origin_x) as usize] = Stamped {
+                    epoch,
+                    row: y,
+                    distance,
+                };
             }
             let coverage = if blur > 0.0 {
                 // Shadows stay solid inside the shape and fade over `blur`
@@ -451,14 +501,33 @@ impl DistanceField {
                 1.0 - smooth(distance * blur_scale)
             } else {
                 let (width, scale) = if x & 1 == 0 {
-                    let measured =
-                        self.edge_width(x, local, distance, line, blocks_here, y, origin_x, above);
+                    let measured = self.edge_width(
+                        x,
+                        local,
+                        distance,
+                        line,
+                        blocks_here,
+                        y,
+                        origin_x,
+                        above,
+                        epoch,
+                    );
                     block = Some(measured);
                     measured
                 } else if let Some(measured) = block.take() {
                     measured
                 } else {
-                    self.edge_width(x, local, distance, line, blocks_here, y, origin_x, above)
+                    self.edge_width(
+                        x,
+                        local,
+                        distance,
+                        line,
+                        blocks_here,
+                        y,
+                        origin_x,
+                        above,
+                        epoch,
+                    )
                 };
                 // A fill keeps what lies inside its outer edge; a stroke also
                 // keeps only what lies outside its inner edge.
@@ -468,11 +537,7 @@ impl DistanceField {
                 }
                 coverage
             };
-            shade(
-                &mut row[x as usize],
-                Sample { x, y, local },
-                coverage,
-            );
+            shade(&mut row[x as usize], Sample { x, y, local }, coverage);
         }
     }
 }
@@ -576,7 +641,12 @@ impl GradientPaint {
             },
         };
         let ramp = gradient.ramp(RAMP_SAMPLES);
-        let opaque = ramp.pixels().chunks_exact(4).all(|rgba| rgba[3] == 255);
+        let opaque = ramp
+            .pixels()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|rgba| rgba[3] == 255);
         Self {
             ramp,
             coordinates,
@@ -594,10 +664,7 @@ impl GradientPaint {
         let x = local.x - self.origin.x;
         let y = local.y - self.origin.y;
         match self.coordinates {
-            Coordinates::Linear {
-                axis,
-                half_extent,
-            } => {
+            Coordinates::Linear { axis, half_extent } => {
                 if half_extent <= 0.000_001 {
                     return 0.0;
                 }
@@ -709,18 +776,17 @@ mod tests {
     #[allow(clippy::cast_precision_loss)]
     fn straight_edges_match_the_length_formula() {
         for radius in [0.0, 12.0] {
-            let field =
-                DistanceField::new(Shape::fill(rect(100.0, 50.0), radius), Affine::IDENTITY, 1.0);
+            let field = DistanceField::new(
+                Shape::fill(rect(100.0, 50.0), radius),
+                Affine::IDENTITY,
+                1.0,
+            );
             for step_x in -60..=60 {
                 for step_y in -40..=40 {
-                    let local = Point::new(
-                        50.0 + step_x as f32 * 0.75,
-                        25.0 + step_y as f32 * 0.6,
-                    );
+                    let local = Point::new(50.0 + step_x as f32 * 0.75, 25.0 + step_y as f32 * 0.6);
                     let x = (local.x - field.centre.x).abs() - field.inner.x;
                     let y = (local.y - field.centre.y).abs() - field.inner.y;
-                    let expected =
-                        x.max(0.0).hypot(y.max(0.0)) + x.max(y).min(0.0) - field.radius;
+                    let expected = x.max(0.0).hypot(y.max(0.0)) + x.max(y).min(0.0) - field.radius;
                     assert_eq!(field.distance(local), expected, "at {local:?}");
                 }
             }

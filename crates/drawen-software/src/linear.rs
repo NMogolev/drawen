@@ -114,7 +114,12 @@ impl Tables {
     /// comparing the value with the upper boundary of that byte tells whether
     /// it has risen, which gives the same result as a search of the whole
     /// boundary table in a fixed handful of steps.
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_precision_loss,
+        clippy::neg_cmp_op_on_partial_ord
+    )]
     #[inline]
     pub(crate) fn encode(&self, linear: f32) -> u8 {
         // One comparison sorts out zero, the negatives, and NaN alike.
@@ -122,7 +127,8 @@ impl Tables {
             return 0;
         }
         // Scaling by a power of two is exact, so the truncation is the exact
-        // interval of the value.
+        // interval of the value. COARSE_STEPS is a small power of two, exact
+        // in f32.
         let index = (linear.min(1.0) * COARSE_STEPS as f32) as usize;
         let byte = self.coarse[index];
         byte + u8::from(byte < 255 && linear >= self.encode[usize::from(byte)])
@@ -239,7 +245,11 @@ impl LinearColor {
             red,
             green,
             blue,
-            encoded: [tables().encode(red), tables().encode(green), tables().encode(blue)],
+            encoded: [
+                tables().encode(red),
+                tables().encode(green),
+                tables().encode(blue),
+            ],
         }
     }
 
@@ -280,8 +290,8 @@ impl SolidBlend {
         let mut blend_tables = [[0; 256]; 3];
         for byte in 0..=255u8 {
             for channel in 0..3 {
-                blend_tables[channel][usize::from(byte)] = tables
-                    .encode(premultiplied[channel] + tables.decode_byte(byte) * keep);
+                blend_tables[channel][usize::from(byte)] =
+                    tables.encode(premultiplied[channel] + tables.decode_byte(byte) * keep);
             }
         }
         Self {
@@ -335,6 +345,7 @@ mod tests {
     /// The byte a full search of the boundary table returns: the number of
     /// boundaries the value has reached. The last boundary is infinite, so
     /// an infinite value reaches every one of them.
+    #[allow(clippy::cast_possible_truncation)]
     fn encode_by_search(linear: f32) -> u8 {
         // No boundary is at or below zero, so negatives and NaN find none;
         // positive infinity reaches all 256, of which a byte counts 255.
@@ -368,7 +379,7 @@ mod tests {
             values.push(f32::from_bits(boundary.to_bits() + 1));
             let next = boundaries[value + 1];
             if next.is_finite() {
-                values.push((boundary + next) * 0.5);
+                values.push(boundary.midpoint(next));
             }
         }
         // Every edge of the coarse intervals, where the lookups switch entries.

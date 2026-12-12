@@ -194,6 +194,68 @@ impl XorShift {
     }
 }
 
+/// Two shapes share one scratch buffer, and a stamp of the first must not
+/// answer for the second: the stroke's odd row reads a column the fills
+/// stamped on the same row, outside the stroke's quad. This is case 4 of the
+/// randomized parity test, pinned so the cross-draw leak cannot return.
+#[test]
+// The scene is a verbatim dump of the failing case; separators would break
+// the correspondence with the report it was taken from.
+#[allow(clippy::unreadable_literal)]
+fn shapes_do_not_share_distance_stamps() {
+    let transform = Affine::new(
+        0.73536277, 0.26223385, 0.70084226, 1.2722362, 15.539665, 15.484001,
+    );
+    let mut list = DisplayList::new();
+    let mut paint = PaintContext::new(&mut list);
+    paint.save();
+    paint.with_transform(transform, |context| {
+        context.push_opacity(0.90678644);
+        context.fill_rect(
+            rect(-9.959717, -11.625681, 8.351835, 17.946058),
+            Color::rgba(0.87356377, 0.93000686, 0.1763943, 1.0),
+        );
+        context.fill_rect(
+            rect(-1.502861, -2.4534369, 5.039559, 17.70226),
+            Color::rgba(0.69401085, 0.2463569, 0.8946212, 1.0),
+        );
+        context.stroke_rounded_rect(
+            rect(-7.6159306, -8.24773, 8.047418, 16.951096),
+            0.07625614,
+            2.6241932,
+            Color::rgba(0.6391089, 0.50583655, 0.41832608, 1.0),
+        );
+        context.pop_opacity();
+    });
+    paint.restore();
+
+    let (width, height) = (36_u32, 28);
+    // A transparent destination shows the coverage error directly: the
+    // blended bytes scale with the coverage the stale stamp distorted.
+    let mut rendered = PixelBuffer::new(width, height).expect("test buffer");
+    let mut reference = PixelBuffer::new(width, height).expect("test buffer");
+    SoftwareRenderer
+        .render(&list, &mut rendered)
+        .expect("valid display list");
+    reference_render(&list, &mut reference, 1.0);
+    for (index, (actual, expected)) in rendered.pixels().iter().zip(reference.pixels()).enumerate()
+    {
+        #[allow(clippy::cast_possible_truncation)]
+        let (x, y) = (index as u32 % width, index as u32 / width);
+        for (name, a, e) in [
+            ("red", actual.red, expected.red),
+            ("green", actual.green, expected.green),
+            ("blue", actual.blue, expected.blue),
+            ("alpha", actual.alpha, expected.alpha),
+        ] {
+            assert!(
+                a.abs_diff(e) <= 1,
+                "{name} at ({x}, {y}) is {actual:?}, the shaders give {expected:?}"
+            );
+        }
+    }
+}
+
 #[test]
 #[allow(clippy::too_many_lines)]
 fn matches_the_shader_reference_for_randomized_scenes() {
