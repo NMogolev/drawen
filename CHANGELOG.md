@@ -87,6 +87,24 @@ in the headings because the version itself must stay valid semver; see
   glyph edges: applications that compare their own golden images against the
   software renderer need new references.
 
+### Motion contract: self-animating indicators
+
+- `Spinner` and `Skeleton` advance their own phase through
+  `Widget::advance_animation`, so an indeterminate spinner spins and a
+  skeleton shimmers without the application driving a clock. Both report
+  `local_animation_damage`, keeping repaints inside their bounds plus the
+  effect margin, and freeze while hidden or offscreen like every purely
+  visual animation. The spinner turns once per second; the skeleton band
+  sweeps in 1.6 s. A determinate spinner (`progress` is `Some`) never
+  animates.
+- Both indicators honor the reduced-motion switch: with
+  `UiEnvironment::set_animations_enabled(false)` the phase freezes at its
+  current value and `UiRuntime::next_frame_in` returns `None`, so a static
+  ring or block costs no frames. The new `with_animated(false)` builder (and
+  `set_animated`) opts out of self-animation entirely for a subdued static
+  placeholder or manual `advance_phase` control; the manual phase API is
+  unchanged.
+
 ### Breaking changes
 
 - `drawen-render`: `PaintTransition::hover`, `press`, and `focus` are no

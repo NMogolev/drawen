@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use drawen_core::{Color, Constraints, Point, Rect, Size};
 use drawen_render::PaintContext;
 use drawen_ui::{
@@ -7,12 +9,16 @@ use drawen_ui::{
 
 const DEFAULT_WIDTH: f32 = 160.0;
 const DEFAULT_HEIGHT: f32 = 16.0;
+const SWEEP_SECONDS: f32 = 1.6;
 
 /// A placeholder surface used while content is loading.
 ///
 /// The skeleton paints a rounded block with a lighter band that sweeps across
-/// it. Applications animate the band by advancing [`Self::phase`] and
-/// requesting a redraw, or leave it static for a subdued placeholder.
+/// it. The band advances its own phase through [`Widget::advance_animation`],
+/// so it shimmers while presented and freezes while hidden, offscreen, or when
+/// animations are disabled (the reduced-motion preference).
+/// [`Self::with_animated`] opts out for a subdued static placeholder;
+/// [`Self::advance_phase`] then drives the band manually.
 pub struct Skeleton {
     width: f32,
     height: f32,
@@ -20,6 +26,8 @@ pub struct Skeleton {
     color: Option<Color>,
     highlight: Option<Color>,
     phase: f32,
+    animated: bool,
+    motion_enabled: bool,
 }
 
 impl Skeleton {
@@ -33,6 +41,8 @@ impl Skeleton {
             color: None,
             highlight: None,
             phase: 0.0,
+            animated: true,
+            motion_enabled: true,
         }
     }
 
@@ -83,6 +93,22 @@ impl Skeleton {
         self
     }
 
+    /// Returns this skeleton with self-animation enabled or disabled.
+    ///
+    /// The default is `true`: the highlight band sweeps across the surface
+    /// every frame. With `false` the placeholder stays static until the
+    /// application drives [`Self::advance_phase`] itself.
+    #[must_use]
+    pub const fn with_animated(mut self, animated: bool) -> Self {
+        self.animated = animated;
+        self
+    }
+
+    /// Enables or disables self-animation; see [`Self::with_animated`].
+    pub const fn set_animated(&mut self, animated: bool) {
+        self.animated = animated;
+    }
+
     /// Sets the normalized animation phase, wrapping it into `0.0..1.0`.
     ///
     /// # Panics
@@ -94,6 +120,10 @@ impl Skeleton {
     }
 
     /// Advances the animation phase by `delta`, wrapping it into `0.0..1.0`.
+    ///
+    /// An animated skeleton advances its phase itself every frame; pair manual
+    /// advancement with [`Self::with_animated`] set to `false` to keep full
+    /// control.
     ///
     /// # Panics
     ///
@@ -119,8 +149,33 @@ impl Widget for Skeleton {
         self
     }
 
-    fn layout(&mut self, _: &mut LayoutContext<'_>, constraints: Constraints) -> LayoutResult {
+    fn layout(
+        &mut self,
+        context: &mut LayoutContext<'_>,
+        constraints: Constraints,
+    ) -> LayoutResult {
+        self.motion_enabled = context.environment().animations_enabled();
         LayoutResult::new(constraints.constrain(size(self.width, self.height)))
+    }
+
+    fn advance_animation(&mut self, delta: Duration, settle: bool) -> bool {
+        if settle || !self.animated || !self.motion_enabled {
+            return false;
+        }
+        let seconds = delta.as_secs_f32();
+        if !seconds.is_finite() || seconds <= 0.0 {
+            return false;
+        }
+        self.phase = (self.phase + seconds / SWEEP_SECONDS).rem_euclid(1.0);
+        true
+    }
+
+    fn is_animating(&self) -> bool {
+        self.animated && self.motion_enabled
+    }
+
+    fn local_animation_damage(&self) -> bool {
+        true
     }
 
     fn style_target(&self) -> StyleTarget {
@@ -244,5 +299,49 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(bands.len(), 2);
         assert!(bands[1].origin.x > bands[0].origin.x);
+    }
+
+    #[test]
+    fn skeleton_sweeps_itself_and_wraps_the_phase() {
+        let mut skeleton = Skeleton::new();
+        assert!(skeleton.is_animating());
+        assert!(skeleton.advance_animation(Duration::from_millis(800), false));
+        assert!((skeleton.phase() - 0.5).abs() < 1e-3);
+        assert!(skeleton.advance_animation(Duration::from_millis(1200), false));
+        assert!(
+            (skeleton.phase() - 0.25).abs() < 1e-3,
+            "the phase wraps around the sweep"
+        );
+        assert!(!skeleton.advance_animation(Duration::from_millis(800), true));
+    }
+
+    #[test]
+    fn static_and_reduced_motion_skeletons_schedule_no_frames() {
+        let mut runtime = UiRuntime::new(Skeleton::new().with_animated(false));
+        runtime
+            .layout(Constraints::tight(size(160.0, 16.0)).expect("valid constraints"))
+            .expect("skeleton layout succeeds");
+        assert_eq!(runtime.next_frame_in(), None);
+
+        let mut runtime = UiRuntime::new(Skeleton::new());
+        runtime.environment_mut().set_animations_enabled(false);
+        runtime
+            .layout(Constraints::tight(size(160.0, 16.0)).expect("valid constraints"))
+            .expect("skeleton layout succeeds");
+        assert_eq!(runtime.next_frame_in(), None);
+        runtime.advance_animations(Duration::from_millis(800));
+        let skeleton = runtime
+            .widget_as::<Skeleton>(runtime.root())
+            .expect("root is a skeleton");
+        assert!(skeleton.phase().abs() <= f32::EPSILON);
+    }
+
+    #[test]
+    fn animated_skeleton_schedules_frames() {
+        let mut runtime = UiRuntime::new(Skeleton::new());
+        runtime
+            .layout(Constraints::tight(size(160.0, 16.0)).expect("valid constraints"))
+            .expect("skeleton layout succeeds");
+        assert!(runtime.next_frame_in().is_some());
     }
 }

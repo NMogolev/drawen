@@ -1,4 +1,4 @@
-use std::f32::consts::TAU;
+use std::{f32::consts::TAU, time::Duration};
 
 use drawen_core::{Affine, Color, Constraints, Point, Rect, Size};
 use drawen_render::PaintContext;
@@ -10,6 +10,7 @@ use drawen_ui::{
 const DEFAULT_DIAMETER: f32 = 24.0;
 const DEFAULT_SEGMENTS: usize = 8;
 const MIN_SEGMENTS: usize = 2;
+const TURN_SECONDS: f32 = 1.0;
 
 /// A circular activity indicator for determinate or indeterminate progress.
 ///
@@ -17,6 +18,12 @@ const MIN_SEGMENTS: usize = 2;
 /// highlights the completed portion of the ring and leaves a faint track;
 /// indeterminate progress fades segments around the ring using [`Self::phase`]
 /// as a normalized rotation.
+///
+/// An indeterminate spinner advances its own phase through
+/// [`Widget::advance_animation`], so it spins while presented and freezes
+/// while hidden, offscreen, or when animations are disabled (the reduced-motion
+/// preference). [`Self::with_animated`] opts out for a static ring;
+/// [`Self::advance_phase`] then drives the phase manually.
 ///
 /// The progress is a clamped [`Property`]: bind application state to it with
 /// `runtime.bind(&spinner.progress(), &state.fraction)`, where `None` means
@@ -29,6 +36,8 @@ pub struct Spinner {
     phase: f32,
     color: Option<Color>,
     track_color: Option<Color>,
+    animated: bool,
+    motion_enabled: bool,
 }
 
 impl Spinner {
@@ -50,6 +59,8 @@ impl Spinner {
             phase: 0.0,
             color: None,
             track_color: None,
+            animated: true,
+            motion_enabled: true,
         }
     }
 
@@ -123,6 +134,22 @@ impl Spinner {
         self
     }
 
+    /// Returns this spinner with self-animation enabled or disabled.
+    ///
+    /// The default is `true`: an indeterminate spinner advances its own phase
+    /// every frame. With `false` the ring stays static until the application
+    /// drives [`Self::advance_phase`] itself.
+    #[must_use]
+    pub const fn with_animated(mut self, animated: bool) -> Self {
+        self.animated = animated;
+        self
+    }
+
+    /// Enables or disables self-animation; see [`Self::with_animated`].
+    pub const fn set_animated(&mut self, animated: bool) {
+        self.animated = animated;
+    }
+
     /// Makes the spinner determinate, or indeterminate when `progress` is `None`.
     ///
     /// Emits `progress().changed()` when the normalized value differs. When the
@@ -150,6 +177,10 @@ impl Spinner {
     }
 
     /// Advances the animation phase by `delta`, wrapping it into `0.0..1.0`.
+    ///
+    /// An animated indeterminate spinner advances its phase itself every
+    /// frame; pair manual advancement with [`Self::with_animated`] set to
+    /// `false` to keep full control.
     ///
     /// # Panics
     ///
@@ -179,8 +210,33 @@ impl Widget for Spinner {
         properties.paint(&self.progress);
     }
 
-    fn layout(&mut self, _: &mut LayoutContext<'_>, constraints: Constraints) -> LayoutResult {
+    fn layout(
+        &mut self,
+        context: &mut LayoutContext<'_>,
+        constraints: Constraints,
+    ) -> LayoutResult {
+        self.motion_enabled = context.environment().animations_enabled();
         LayoutResult::new(constraints.constrain(size(self.diameter, self.diameter)))
+    }
+
+    fn advance_animation(&mut self, delta: Duration, settle: bool) -> bool {
+        if settle || !self.animated || !self.motion_enabled || self.progress.get().is_some() {
+            return false;
+        }
+        let seconds = delta.as_secs_f32();
+        if !seconds.is_finite() || seconds <= 0.0 {
+            return false;
+        }
+        self.phase = (self.phase + seconds / TURN_SECONDS).rem_euclid(1.0);
+        true
+    }
+
+    fn is_animating(&self) -> bool {
+        self.animated && self.motion_enabled && self.progress.get().is_none()
+    }
+
+    fn local_animation_damage(&self) -> bool {
+        true
     }
 
     fn style_target(&self) -> StyleTarget {
@@ -440,5 +496,58 @@ mod tests {
         // An equal write is silent.
         progress.set(Some(0.5));
         assert_eq!(changes.borrow().len(), 1);
+    }
+
+    #[test]
+    fn indeterminate_spinner_advances_itself() {
+        let mut spinner = Spinner::new();
+        assert!(spinner.is_animating());
+        assert!(spinner.advance_animation(Duration::from_millis(250), false));
+        assert!((spinner.phase() - 0.25).abs() < 1e-3);
+        assert!(spinner.advance_animation(Duration::from_millis(1000), false));
+        assert!(spinner.phase() < 0.3, "the phase wraps around the turn");
+        assert!(!spinner.advance_animation(Duration::from_millis(250), true));
+    }
+
+    #[test]
+    fn determinate_and_static_spinners_do_not_animate() {
+        let mut determinate = Spinner::with_progress(0.5);
+        assert!(!determinate.is_animating());
+        assert!(!determinate.advance_animation(Duration::from_millis(250), false));
+
+        let mut static_ring = Spinner::new().with_animated(false);
+        assert!(!static_ring.is_animating());
+        assert!(!static_ring.advance_animation(Duration::from_millis(250), false));
+    }
+
+    #[test]
+    fn indeterminate_spin_schedules_frames_until_determinate() {
+        let spinner = Spinner::new();
+        let progress = spinner.progress();
+        let mut runtime = UiRuntime::new(spinner);
+        runtime
+            .layout(Constraints::tight(size(24.0, 24.0)).expect("valid constraints"))
+            .expect("spinner layout succeeds");
+        assert!(runtime.next_frame_in().is_some());
+
+        progress.set(Some(0.5));
+        assert_eq!(runtime.next_frame_in(), None);
+        progress.set(None);
+        assert!(runtime.next_frame_in().is_some());
+    }
+
+    #[test]
+    fn reduced_motion_freezes_the_spin_and_schedules_no_frames() {
+        let mut runtime = UiRuntime::new(Spinner::new());
+        runtime.environment_mut().set_animations_enabled(false);
+        runtime
+            .layout(Constraints::tight(size(24.0, 24.0)).expect("valid constraints"))
+            .expect("spinner layout succeeds");
+        assert_eq!(runtime.next_frame_in(), None);
+        runtime.advance_animations(Duration::from_millis(250));
+        let spinner = runtime
+            .widget_as::<Spinner>(runtime.root())
+            .expect("root is a spinner");
+        assert!(spinner.phase().abs() <= f32::EPSILON);
     }
 }
