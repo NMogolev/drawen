@@ -1,8 +1,17 @@
+use std::time::Duration;
+
 use drawen_core::{Constraints, InputEvent, Point, Size, WheelDelta};
 use drawen_ui::{
     ChildLayout, EventContext, EventPhase, EventStatus, LayoutContext, LayoutResult, Property,
     PropertyRegistration, StyleTarget, Widget,
 };
+
+/// Time constant of the exponential approach to the wheel target: the offset
+/// covers about 63% of the remaining distance per 120 ms.
+const SCROLL_TAU: Duration = Duration::from_millis(120);
+/// Remaining distance below which the offset snaps to the target, so the
+/// glide settles exactly instead of asymptotically.
+const SCROLL_SNAP: f32 = 0.5;
 
 /// Scroll direction supported by [`ScrollView`].
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -21,11 +30,24 @@ pub enum ScrollAxis {
 /// child's position, so use `bind_layout`. The stored value is kept non-negative;
 /// the upper bound depends on the measured content and viewport and is applied on
 /// the next layout. Read the scalar with `view.offset().get()`.
+///
+/// Wheel scrolling is direct by default. [`Self::with_smooth_scrolling`] opts
+/// into a glide: the wheel retargets an exponential approach (time constant
+/// 120 ms, snapping within half a pixel) that writes the offset property each
+/// frame, so bindings and `changed` subscriptions follow the motion. A
+/// programmatic [`Self::set_offset`] or a bound write jumps immediately and
+/// retargets the glide; reduced motion
+/// (`UiEnvironment::set_animations_enabled(false)`) scrolls directly. A settled
+/// view schedules no frames.
 pub struct ScrollView {
     axis: ScrollAxis,
     offset: Property<f32>,
     viewport: f32,
     content: f32,
+    smooth: bool,
+    target: f32,
+    last_written: f32,
+    reduced_motion: bool,
 }
 
 impl ScrollView {
@@ -37,6 +59,10 @@ impl ScrollView {
             offset: Property::normalized(0.0, normalize_offset),
             viewport: 0.0,
             content: 0.0,
+            smooth: false,
+            target: 0.0,
+            last_written: 0.0,
+            reduced_motion: false,
         }
     }
 
@@ -50,6 +76,34 @@ impl ScrollView {
     #[must_use]
     pub fn horizontal() -> Self {
         Self::new(ScrollAxis::Horizontal)
+    }
+
+    /// Returns this view with smooth wheel scrolling enabled or disabled.
+    ///
+    /// Disabled by default: the wheel writes the offset directly. Enabled, the
+    /// wheel retargets an exponential glide that writes the offset property
+    /// each frame until it settles.
+    #[must_use]
+    pub const fn with_smooth_scrolling(mut self, enabled: bool) -> Self {
+        self.smooth = enabled;
+        self
+    }
+
+    /// Enables or disables smooth wheel scrolling.
+    ///
+    /// Disabling mid-glide snaps the offset to the wheel target; enabling
+    /// starts from the current offset.
+    pub fn set_smooth_scrolling(&mut self, enabled: bool) {
+        if self.smooth == enabled {
+            return;
+        }
+        if !enabled {
+            let target = self.target;
+            self.set_offset(target);
+        }
+        self.smooth = enabled;
+        self.target = self.offset.get();
+        self.last_written = self.target;
     }
 
     /// Returns the scroll offset property shared with this view.
@@ -66,10 +120,13 @@ impl ScrollView {
     /// Sets the scroll offset, clamping it to the known content bounds.
     ///
     /// Emits `offset().changed()` when the clamped offset differs. The upper bound
-    /// is re-applied on the next layout once content is measured.
+    /// is re-applied on the next layout once content is measured. A programmatic
+    /// set jumps immediately, cancelling any smooth glide in flight.
     pub fn set_offset(&mut self, offset: f32) {
         let clamped = offset.clamp(0.0, self.max_offset());
         self.offset.set(clamped);
+        self.target = clamped;
+        self.last_written = self.offset.get();
     }
 
     fn max_offset(&self) -> f32 {
@@ -104,11 +161,16 @@ impl Widget for ScrollView {
         StyleTarget::new("scroll-view")
     }
 
+    // Exact comparisons are intentional: the mirror only ever holds a value
+    // this widget wrote, so inequality marks an external write, and an equal
+    // clamp needs no property write.
+    #[allow(clippy::float_cmp)]
     fn layout(
         &mut self,
         context: &mut LayoutContext<'_>,
         constraints: Constraints,
     ) -> LayoutResult {
+        self.reduced_motion = !context.environment().animations_enabled();
         let max = constraints.max();
         let viewport = constraints.constrain(size(
             if max.width().is_finite() {
@@ -133,7 +195,18 @@ impl Widget for ScrollView {
                 .layout_child(0, child_constraints)
                 .expect("runtime child index is valid");
             self.content = axis_length(layout.size(), self.axis);
-            self.set_offset(self.offset.get());
+            // A write the view did not make (a binding copy, an external set)
+            // retargets the glide to the written value instead of fighting it.
+            let current = self.offset.get();
+            if current != self.last_written {
+                self.target = current;
+            }
+            let clamped = current.clamp(0.0, self.max_offset());
+            if clamped != current {
+                self.offset.set(clamped);
+            }
+            self.last_written = self.offset.get();
+            self.target = self.target.clamp(0.0, self.max_offset());
             let offset = self.offset.get();
             let origin = match self.axis {
                 ScrollAxis::Horizontal => Point::new(-offset, 0.0),
@@ -143,6 +216,8 @@ impl Widget for ScrollView {
         } else {
             self.content = 0.0;
             self.offset.set(0.0);
+            self.target = 0.0;
+            self.last_written = 0.0;
         }
         LayoutResult::with_children(viewport, children)
     }
@@ -159,6 +234,18 @@ impl Widget for ScrollView {
             WheelDelta::Lines(delta) => axis_coordinate(delta, self.axis) * 40.0,
         };
         let old = self.offset.get();
+        if self.smooth && !self.reduced_motion {
+            // Retarget the glide from its own target, so successive wheel
+            // ticks accumulate instead of restarting from the current offset.
+            let target = (self.target - delta).clamp(0.0, self.max_offset());
+            if (target - old).abs() <= f32::EPSILON && (self.target - old).abs() <= f32::EPSILON {
+                return EventStatus::Ignored;
+            }
+            self.target = target;
+            context.request_redraw();
+            context.stop_propagation();
+            return EventStatus::Handled;
+        }
         self.set_offset(old - delta);
         if (self.offset.get() - old).abs() <= f32::EPSILON {
             return EventStatus::Ignored;
@@ -172,6 +259,52 @@ impl Widget for ScrollView {
 
     fn clips_children(&self) -> bool {
         true
+    }
+
+    fn local_animation_damage(&self) -> bool {
+        // The offset only moves the child inside the clipped viewport.
+        true
+    }
+
+    // Exact comparisons are intentional: the mirror only ever holds a value
+    // this widget wrote, so inequality marks an external write, and equality
+    // with the target marks a settled glide.
+    #[allow(clippy::float_cmp)]
+    fn advance_animation(&mut self, delta: Duration, settle: bool) -> bool {
+        if !self.smooth {
+            return false;
+        }
+        let current = self.offset.get();
+        if current != self.last_written {
+            // An external write jumps: adopt it as the target and stop.
+            self.target = current;
+            self.last_written = current;
+            return false;
+        }
+        let next = if settle || self.reduced_motion {
+            self.target
+        } else {
+            let fraction = 1.0 - (-delta.as_secs_f32() / SCROLL_TAU.as_secs_f32()).exp();
+            let moved = current + (self.target - current) * fraction;
+            if (self.target - moved).abs() < SCROLL_SNAP {
+                self.target
+            } else {
+                moved
+            }
+        };
+        let next = next.clamp(0.0, self.max_offset());
+        if next == current {
+            return false;
+        }
+        // The offset is a watched layout property: the write invalidates
+        // layout, so the child repositions before the next paint.
+        self.offset.set(next);
+        self.last_written = self.offset.get();
+        true
+    }
+
+    fn is_animating(&self) -> bool {
+        self.smooth && (self.offset.get() - self.target).abs() > f32::EPSILON
     }
 }
 
@@ -198,6 +331,7 @@ mod tests {
     use std::{
         cell::{Cell, RefCell},
         rc::Rc,
+        time::Duration,
     };
 
     use drawen_core::{Modifiers, Rect, WheelEvent};
@@ -294,6 +428,121 @@ mod tests {
         assert_eq!(runtime.dispatch_event(&wheel), EventStatus::Handled);
         assert!((offset.get() - 20.0).abs() <= f32::EPSILON);
         assert_eq!(changes.borrow().len(), 1);
+    }
+
+    #[test]
+    fn smooth_wheel_glides_toward_the_target() {
+        let view = ScrollView::vertical().with_smooth_scrolling(true);
+        let offset = view.offset();
+        let mut runtime = UiRuntime::new(view);
+        let root = runtime.root();
+        let child = runtime
+            .append_child(root, SizedBox::new(Some(100.0), Some(100.0)))
+            .expect("child appends");
+        let viewport = Constraints::tight(size(100.0, 20.0)).expect("viewport is finite");
+        runtime.layout(viewport).expect("layout succeeds");
+
+        assert_eq!(runtime.dispatch_event(&wheel(-20.0)), EventStatus::Handled);
+        // The wheel retargets the glide; the offset has not moved yet.
+        assert!(offset.get().abs() <= f32::EPSILON);
+        assert!(runtime.next_frame_in().is_some());
+
+        runtime.advance_animations(Duration::from_millis(16));
+        runtime
+            .paint(&mut PaintContext::new(&mut DisplayList::new()))
+            .expect("midway paint succeeds");
+        let first = offset.get();
+        assert!(first > 0.0 && first < 20.0, "the glide is in flight");
+
+        for _ in 0..60 {
+            runtime.advance_animations(Duration::from_millis(16));
+        }
+        runtime
+            .paint(&mut PaintContext::new(&mut DisplayList::new()))
+            .expect("settled paint succeeds");
+        assert!((offset.get() - 20.0).abs() <= f32::EPSILON);
+        assert_eq!(
+            runtime.bounds(child),
+            Some(Rect::new(Point::new(0.0, -20.0), size(100.0, 100.0)))
+        );
+        assert!(
+            runtime.next_frame_in().is_none(),
+            "a settled glide schedules no frames"
+        );
+    }
+
+    #[test]
+    fn external_offset_write_snaps_the_glide() {
+        let view = ScrollView::vertical().with_smooth_scrolling(true);
+        let offset = view.offset();
+        let mut runtime = UiRuntime::new(view);
+        runtime
+            .append_child(runtime.root(), SizedBox::new(Some(100.0), Some(100.0)))
+            .expect("child appends");
+        runtime
+            .layout(Constraints::tight(size(100.0, 20.0)).expect("viewport is finite"))
+            .expect("layout succeeds");
+        assert_eq!(runtime.dispatch_event(&wheel(-20.0)), EventStatus::Handled);
+        runtime.advance_animations(Duration::from_millis(16));
+        assert!(offset.get() > 0.0 && offset.get() < 20.0);
+
+        // A bound or external write jumps; the glide adopts it instead of
+        // pulling the offset back toward the wheel target.
+        offset.set(50.0);
+        runtime.advance_animations(Duration::from_millis(16));
+        assert!((offset.get() - 50.0).abs() <= f32::EPSILON);
+        assert!(runtime.next_frame_in().is_none());
+    }
+
+    #[test]
+    fn set_offset_jumps_and_retargets_the_glide() {
+        let view = ScrollView::vertical().with_smooth_scrolling(true);
+        let offset = view.offset();
+        let mut runtime = UiRuntime::new(view);
+        let root = runtime.root();
+        runtime
+            .append_child(root, SizedBox::new(Some(100.0), Some(100.0)))
+            .expect("child appends");
+        runtime
+            .layout(Constraints::tight(size(100.0, 20.0)).expect("viewport is finite"))
+            .expect("layout succeeds");
+        assert_eq!(runtime.dispatch_event(&wheel(-20.0)), EventStatus::Handled);
+        runtime.advance_animations(Duration::from_millis(16));
+
+        runtime
+            .widget_mut_as::<ScrollView>(root)
+            .expect("root is a scroll view")
+            .set_offset(40.0);
+        assert!((offset.get() - 40.0).abs() <= f32::EPSILON);
+        runtime.advance_animations(Duration::from_millis(16));
+        assert!((offset.get() - 40.0).abs() <= f32::EPSILON);
+        assert!(runtime.next_frame_in().is_none());
+    }
+
+    #[test]
+    fn reduced_motion_scrolls_directly_even_when_smooth() {
+        let view = ScrollView::vertical().with_smooth_scrolling(true);
+        let offset = view.offset();
+        let mut runtime = UiRuntime::new(view);
+        runtime.environment_mut().set_animations_enabled(false);
+        runtime
+            .append_child(runtime.root(), SizedBox::new(Some(100.0), Some(100.0)))
+            .expect("child appends");
+        runtime
+            .layout(Constraints::tight(size(100.0, 20.0)).expect("viewport is finite"))
+            .expect("layout succeeds");
+
+        assert_eq!(runtime.dispatch_event(&wheel(-20.0)), EventStatus::Handled);
+        assert!((offset.get() - 20.0).abs() <= f32::EPSILON);
+        assert!(runtime.next_frame_in().is_none());
+    }
+
+    fn wheel(delta_y: f32) -> InputEvent {
+        InputEvent::Wheel(WheelEvent {
+            position: Point::new(5.0, 5.0),
+            delta: WheelDelta::Pixels(Point::new(0.0, delta_y)),
+            modifiers: Modifiers::NONE,
+        })
     }
 
     #[test]

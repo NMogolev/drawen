@@ -1,12 +1,14 @@
+use std::{cell::OnceCell, rc::Rc, time::Duration};
+
 use drawen_core::{
     Constraints, InputEvent, Key, NamedKey, Point, PointerButton, PointerId, Rect, Size,
 };
-use drawen_render::{PaintContext, TextLayout, TextStyle};
+use drawen_render::{Easing, PaintContext, Progress, TextLayout, TextStyle};
 use drawen_ui::{
     Accessibility, AccessibilityAction, AccessibilityActions, AccessibilityRole,
     AccessibilityState, Border, ChildLayout, DssStyle, EventContext, EventPhase, EventStatus,
-    LayoutContext, LayoutResult, Property, PropertyRegistration, PseudoClass, Signal, StyleTarget,
-    UiEnvironment, Widget,
+    LayoutContext, LayoutResult, Property, PropertyDamage, PropertyRegistration, PseudoClass,
+    Signal, StyleTarget, UiEnvironment, Widget,
 };
 
 const MIN_HEADER_HEIGHT: f32 = 30.0;
@@ -19,6 +21,13 @@ const TRAILING_PADDING: f32 = 12.0;
 /// The expander keeps its body child retained while collapsed but excludes it
 /// from layout, painting, hit testing, and focus traversal. Pointer clicks and
 /// Space or Enter atomically toggle the section and emit [`Self::toggled`].
+///
+/// The section's height animates between the header alone and the header plus
+/// the body over the theme's `animation_duration`, eased by its
+/// `motion_curve`; the body keeps its natural size and the section clips it
+/// while the height travels. With reduced motion
+/// (`UiEnvironment::set_animations_enabled(false)`) or a zero theme duration
+/// the height snaps, and a settled expander schedules no frames.
 ///
 /// The expansion state is a [`Property`]: bind application state to it with
 /// `runtime.bind_layout(&expander.expanded(), &state.open)`, because expanding
@@ -33,6 +42,13 @@ pub struct Expander {
     header_height: f32,
     size: Size,
     title_layout: Option<TextLayout>,
+    progress: Progress,
+    body_height: f32,
+    animation: Duration,
+    curve: Easing,
+    reduced_motion: bool,
+    laid_out: bool,
+    damage: OnceCell<Rc<PropertyDamage>>,
 }
 
 impl Expander {
@@ -48,13 +64,21 @@ impl Expander {
             header_height: MIN_HEADER_HEIGHT,
             size: Size::ZERO,
             title_layout: None,
+            progress: Progress::at(0.0),
+            body_height: 0.0,
+            animation: Duration::ZERO,
+            curve: Easing::SMOOTH,
+            reduced_motion: false,
+            laid_out: false,
+            damage: OnceCell::new(),
         }
     }
 
     /// Returns this expander with an initial expansion state.
     #[must_use]
-    pub fn with_expanded(self, expanded: bool) -> Self {
+    pub fn with_expanded(mut self, expanded: bool) -> Self {
         self.expanded.set(expanded);
+        self.progress = Progress::at(f32::from(expanded));
         self
     }
 
@@ -135,6 +159,7 @@ impl Widget for Expander {
 
     fn register_properties(&self, properties: &PropertyRegistration<'_>) {
         properties.layout(&self.expanded);
+        let _ = self.damage.set(properties.damage());
     }
 
     fn layout(
@@ -145,6 +170,16 @@ impl Widget for Expander {
         let style = context.style();
         let environment = context.environment();
         let theme = environment.theme();
+        self.animation = theme.animation_duration();
+        self.curve = theme.motion_curve();
+        self.reduced_motion = !environment.animations_enabled() || self.animation.is_zero();
+        let target = f32::from(self.expanded.get());
+        if !self.laid_out || self.reduced_motion {
+            // The first layout presents the configured state, never an
+            // animation from it; reduced motion snaps every later layout too.
+            self.progress = Progress::at(target);
+            self.laid_out = true;
+        }
         let font = environment.font_for(&style);
         let font_size = font.pixel_size(environment.logical_dpi());
         let text_style = TextStyle::new_with_font(font, style.foreground_or(theme.foreground()));
@@ -175,7 +210,11 @@ impl Widget for Expander {
             } else {
                 f32::INFINITY
             };
-            let body_constraints = if self.expanded.get() {
+            // The body keeps its natural size while any of it is on screen;
+            // the section's animated height clips it. Only a fully collapsed
+            // section measures the body at zero.
+            let on_screen = self.expanded.get() || self.progress.value() > 0.0;
+            let body_constraints = if on_screen {
                 Constraints::loose(size(width, remaining))
             } else {
                 Constraints::tight(Size::ZERO).expect("zero constraints are valid")
@@ -183,13 +222,14 @@ impl Widget for Expander {
             let (id, layout) = context
                 .layout_child(0, body_constraints)
                 .expect("runtime child index is valid");
-            if self.expanded.get() {
-                body_height = layout.size().height();
+            if on_screen {
+                self.body_height = layout.size().height();
+                body_height = self.body_height * self.progress.eased(self.curve).clamp(0.0, 1.0);
             }
             children.push(ChildLayout::with_visibility(
                 id,
                 Point::new(0.0, self.header_height),
-                self.expanded.get(),
+                on_screen,
             ));
         }
 
@@ -270,7 +310,9 @@ impl Widget for Expander {
             );
         }
 
-        if self.expanded.get() && bounds.size.height() > self.header_height {
+        if (self.expanded.get() || self.progress.value() > 0.0)
+            && bounds.size.height() > self.header_height
+        {
             let divider = theme
                 .muted_foreground()
                 .with_alpha(theme.muted_foreground().alpha * 0.25);
@@ -338,6 +380,33 @@ impl Widget for Expander {
         }
     }
 
+    fn clips_children(&self) -> bool {
+        true
+    }
+
+    fn advance_animation(&mut self, delta: Duration, settle: bool) -> bool {
+        let target = f32::from(self.expanded.get());
+        let step = if settle || self.reduced_motion || self.animation.is_zero() {
+            1.0
+        } else {
+            (delta.as_secs_f32() / self.animation.as_secs_f32()).clamp(0.0, 1.0)
+        };
+        // Retargeting is not itself a change: only a value that moved needs
+        // a new layout, because the section's height follows the progress.
+        let _ = self.progress.set_target(target);
+        if self.progress.advance(step) {
+            if let Some(damage) = self.damage.get() {
+                damage.mark_layout();
+            }
+            return true;
+        }
+        false
+    }
+
+    fn is_animating(&self) -> bool {
+        (self.progress.value() - f32::from(self.expanded.get())).abs() > f32::EPSILON
+    }
+
     fn accepts_focus(&self) -> bool {
         true
     }
@@ -373,7 +442,7 @@ fn size(width: f32, height: f32) -> Size {
 
 #[cfg(test)]
 mod tests {
-    use std::{cell::RefCell, rc::Rc};
+    use std::{cell::RefCell, rc::Rc, time::Duration};
 
     use drawen_core::{Modifiers, PointerButtons, PointerEvent, PointerId, Size};
     use drawen_render::DisplayList;
@@ -403,6 +472,7 @@ mod tests {
 
         let _ = runtime.dispatch_event(&pointer(true, Point::new(10.0, 5.0)));
         let _ = runtime.dispatch_event(&pointer(false, Point::new(10.0, 5.0)));
+        runtime.settle_animations();
         let expanded = runtime
             .layout(constraints)
             .expect("expanded expander layout succeeds")
@@ -438,6 +508,7 @@ mod tests {
         // Expanding changes geometry; paint drains the layout damage and re-measures.
         open.set(true);
         assert!(expanded.get());
+        runtime.settle_animations();
         runtime
             .paint(&mut PaintContext::new(&mut DisplayList::new()))
             .expect("expanded expander paint succeeds");
@@ -475,6 +546,123 @@ mod tests {
         expanded.set(true);
         assert_eq!(*property_changes.borrow(), vec![true]);
         assert!(user_changes.borrow().is_empty());
+    }
+
+    #[test]
+    fn expansion_animates_the_body_height() {
+        let section = Expander::new("Advanced");
+        let mut runtime = UiRuntime::new(section);
+        let root = runtime.root();
+        runtime
+            .append_child(root, SizedBox::new(Some(60.0), Some(20.0)))
+            .expect("expander root exists");
+        let constraints = Constraints::loose(Size::new(120.0, 200.0).expect("valid constraints"));
+        let collapsed = runtime
+            .layout(constraints)
+            .expect("collapsed expander layout succeeds")
+            .size()
+            .height();
+
+        let _ = runtime.dispatch_event(&pointer(true, Point::new(10.0, 5.0)));
+        let _ = runtime.dispatch_event(&pointer(false, Point::new(10.0, 5.0)));
+        // Half of the theme's 140 ms transition: the body is partway revealed.
+        // Paint drains the animation's layout damage and re-measures.
+        runtime.advance_animations(Duration::from_millis(70));
+        runtime
+            .paint(&mut PaintContext::new(&mut DisplayList::new()))
+            .expect("midway expander paint succeeds");
+        let midway = runtime
+            .bounds(root)
+            .expect("root is laid out")
+            .size
+            .height();
+        assert!(midway > collapsed, "the height grows during the animation");
+        assert!(midway < collapsed + 20.0, "the height has not settled yet");
+
+        // A frame at least as long as the remaining transition settles it.
+        runtime.advance_animations(Duration::from_millis(140));
+        runtime
+            .paint(&mut PaintContext::new(&mut DisplayList::new()))
+            .expect("settled expander paint succeeds");
+        let expanded = runtime
+            .bounds(root)
+            .expect("root is laid out")
+            .size
+            .height();
+        assert!((expanded - collapsed - 20.0).abs() <= f32::EPSILON);
+        assert!(
+            runtime.next_frame_in().is_none(),
+            "a settled expander schedules no frames"
+        );
+    }
+
+    #[test]
+    fn collapse_animates_back_to_the_header() {
+        let section = Expander::new("Advanced").with_expanded(true);
+        let mut runtime = UiRuntime::new(section);
+        let root = runtime.root();
+        runtime
+            .append_child(root, SizedBox::new(Some(60.0), Some(20.0)))
+            .expect("expander root exists");
+        let constraints = Constraints::loose(Size::new(120.0, 200.0).expect("valid constraints"));
+        let expanded = runtime
+            .layout(constraints)
+            .expect("expanded expander layout succeeds")
+            .size()
+            .height();
+
+        let _ = runtime.dispatch_event(&pointer(true, Point::new(10.0, 5.0)));
+        let _ = runtime.dispatch_event(&pointer(false, Point::new(10.0, 5.0)));
+        runtime.advance_animations(Duration::from_millis(70));
+        runtime
+            .paint(&mut PaintContext::new(&mut DisplayList::new()))
+            .expect("midway expander paint succeeds");
+        let midway = runtime
+            .bounds(root)
+            .expect("root is laid out")
+            .size
+            .height();
+        assert!(midway < expanded && midway > expanded - 20.0);
+
+        runtime.settle_animations();
+        runtime
+            .paint(&mut PaintContext::new(&mut DisplayList::new()))
+            .expect("collapsed expander paint succeeds");
+        let collapsed = runtime
+            .bounds(root)
+            .expect("root is laid out")
+            .size
+            .height();
+        assert!((expanded - collapsed - 20.0).abs() <= f32::EPSILON);
+        assert!(runtime.next_frame_in().is_none());
+    }
+
+    #[test]
+    fn reduced_motion_snaps_the_expansion() {
+        let section = Expander::new("Advanced");
+        let mut runtime = UiRuntime::new(section);
+        runtime.environment_mut().set_animations_enabled(false);
+        runtime
+            .append_child(runtime.root(), SizedBox::new(Some(60.0), Some(20.0)))
+            .expect("expander root exists");
+        let constraints = Constraints::loose(Size::new(120.0, 200.0).expect("valid constraints"));
+        let collapsed = runtime
+            .layout(constraints)
+            .expect("collapsed expander layout succeeds")
+            .size()
+            .height();
+
+        let _ = runtime.dispatch_event(&pointer(true, Point::new(10.0, 5.0)));
+        let _ = runtime.dispatch_event(&pointer(false, Point::new(10.0, 5.0)));
+        let expanded = runtime
+            .layout(constraints)
+            .expect("expanded expander layout succeeds")
+            .size()
+            .height();
+        assert!((expanded - collapsed - 20.0).abs() <= f32::EPSILON);
+        // The press feedback transition settles with everything else.
+        runtime.settle_animations();
+        assert!(runtime.next_frame_in().is_none());
     }
 
     fn pointer(down: bool, position: Point) -> InputEvent {

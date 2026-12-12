@@ -994,6 +994,13 @@ so a stale source index cannot select a nonexistent tab. The direct setters
 (`set_selected`) still panic on an invalid index, exactly as `Slider::set_value`
 asserts finiteness while its normalizer stays lenient for binding copies.
 
+The expander's height animates between the header alone and the header plus
+the body over the theme's `animation_duration`, eased by its `motion_curve`;
+the body keeps its natural size and the section clips it while the height
+travels. Reduced motion or a zero theme duration snaps the height. The binding
+drives the target state — the glide is internal animation state, not a second
+property, and a settled expander schedules no frames.
+
 ### Binding spinners, radio groups, zoom, and split ratios
 
 `Spinner::progress()` is a clamped `Property<Option<f32>>`: `None` means
@@ -1114,6 +1121,14 @@ let view = runtime.append_child(runtime.root(), view)?;
 let _binding = runtime.bind_layout(&offset, &scroll);
 scroll.set(500.0); // clamped to content - viewport on the next layout
 ```
+
+Wheel scrolling is direct by default.
+`ScrollView::vertical().with_smooth_scrolling(true)` opts into an exponential
+glide (120 ms time constant, snapping within half a pixel) that writes the same
+offset property each frame, so bindings and `changed` subscriptions follow the
+motion. A programmatic `set_offset` or a bound write jumps immediately and
+retargets the glide; reduced motion scrolls directly, and a settled view
+schedules no frames.
 
 `VirtualList::offset()` and `VirtualTable::offset()` are the same
 `Property<f32>` bound with `bind_layout`. The data-driven list keeps its

@@ -132,6 +132,32 @@ in the headings because the version itself must stay valid semver; see
   targets and decorative loops stop scheduling frames. `docs/AI_GUIDE.md`
   gains a "Respect the OS reduced-motion preference" recipe.
 
+### Motion contract: animated expansion and smooth scrolling
+
+- `Expander` animates its height between the header alone and the header plus
+  the body over the theme's `animation_duration`, eased by its `motion_curve`.
+  The body keeps its natural size and the section clips it while the height
+  travels, so the content never reflows mid-glide; each animation tick marks
+  layout damage, because the growing section pushes its siblings. The first
+  layout presents the configured state without animating from it, reduced
+  motion or a zero theme duration snaps every change, and a settled expander
+  schedules no frames. `expanded()` and `toggled()` keep their semantics: the
+  property and the user signal report the target state immediately, the glide
+  is internal animation state.
+- `ScrollView` gains opt-in smooth wheel scrolling through
+  `with_smooth_scrolling(true)` (and `set_smooth_scrolling`, which snaps an
+  in-flight glide when disabled). The default stays byte-identical: the wheel
+  writes the offset directly. Enabled, the wheel retargets an exponential
+  approach — 120 ms time constant, snapping to the target within half a pixel
+  — that writes the same `offset` property each frame, so bindings and
+  `changed` subscriptions follow the motion. Successive wheel ticks
+  accumulate against the glide's target rather than restarting from the
+  current offset. A programmatic `set_offset` or a bound write jumps
+  immediately and retargets the glide; the view detects writes it did not
+  make through a mirror of its last written value. Reduced motion scrolls
+  directly. Repaints stay inside the clipped viewport
+  (`local_animation_damage`), and a settled view schedules no frames.
+
 ### Fixed
 
 - The software renderer no longer lets one shape draw answer for another's

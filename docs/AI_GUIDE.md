@@ -1147,9 +1147,10 @@ and again whenever the window regains focus, delivering changes through
 macOS "reduce motion"; other platforms report `false`). Forward it to
 `UiEnvironment::set_animations_enabled` and settle in-flight transitions so
 they snap to their targets. Decorative loops (`Spinner`, `Skeleton`, button
-and overlay transitions) then freeze and schedule no frames; media clocks and
-toast lifetimes are unaffected. Applications can also set the switch manually
-for an in-app "reduce motion" toggle.
+and overlay transitions, the expander's height glide, smooth scrolling) then
+freeze and schedule no frames; media clocks and toast lifetimes are
+unaffected. Applications can also set the switch manually for an in-app
+"reduce motion" toggle.
 
 ### "Why is my window frozen or my audio stopped?"
 
