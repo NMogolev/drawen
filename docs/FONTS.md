@@ -44,7 +44,9 @@ resource with a `FontDescriptor` (family, weight, style). Faces expose:
 - `family()`, `weight()`, `style()`, and `descriptor()`;
 - `has_glyph(char)` for per-character coverage;
 - `rasterize(glyph_id, size)` for an 8-bit coverage bitmap;
-- `metrics(size)` for ascent, descent, leading, and line height.
+- `metrics(size)` for ascent, descent, leading, and line height;
+- `cap_height(size)` for the OS/2 uppercase cap height (or `None` when the
+  face carries no cap height).
 
 ## The font database
 
@@ -254,6 +256,15 @@ exactly which font produced the output.
 - `with_letter_spacing(px)` — an extra gap after every grapheme cluster,
   included in measurement and wrapping. Negative values tighten; marks never
   split from their base.
+- `with_tracking(Tracking::{Tight, Normal, Wide})` — size-relative letter
+  spacing: −2%, 0%, or +5% of the shaped font size, added to any explicit
+  `with_letter_spacing`. The token keeps its proportions at every size and DPI.
+- `with_cap_height_centering(bool)` — raises the baseline by
+  `(ascent − cap_height) / 2` so uppercase labels center on their ink instead
+  of the font's accent space. The line box height is unchanged.
+- `with_grid_snap(bool)` — rounds every positive line box to the nearest
+  multiple of 4 logical pixels (the 4-point grid), for a uniform vertical
+  rhythm. A zero height stays zero.
 - `with_overflow(TextOverflow::{Wrap, Clip, Ellipsis})` — `Wrap` is the
   historical multi-line behavior; `Clip` and `Ellipsis` keep one line per
   paragraph and drop or ellipsize the tail at the wrap width. Clipping is
@@ -263,7 +274,8 @@ exactly which font produced the output.
   clears the limit.
 
 The measurement contract is explicit: the defaults (`Left`, `Normal`, zero
-spacing, `Wrap`, no limit) reproduce the historical geometry byte-for-byte —
+spacing and `Tracking::Normal`, no centering or snap, `Wrap`, no limit)
+reproduce the historical geometry byte-for-byte —
 `TextLayout::size()` is the ink width and the natural line height. With a wrap
 width, non-`Left` alignment or non-`Wrap` overflow makes `size().width()` equal
 the wrap width (the alignment or clip box); an explicit line height changes
@@ -275,6 +287,38 @@ Ellipsis layouts keep the full original text for copy and caret mapping; the
 ellipsis cluster collapses onto the cut point, and clusters cover only the
 visible prefix. Justify widens whitespace gaps in visual order and never
 stretches a paragraph's last line or a truncated line.
+
+#### Tracking, cap-height centering, and the 4-point grid
+
+Three opt-in refinements tune how labels sit without touching the default
+measurement:
+
+- **Tracking** is the em-relative letter-spacing table. `Tracking::Tight`,
+  `Normal`, and `Wide` resolve to −2%, 0%, and +5% of the *shaped* font size
+  (after DPI and point conversion), mirroring the theme's
+  `letter_spacing_tight/normal/wide` tokens but scaling with the label's own
+  size rather than the theme's base size. The resolved gap adds to any explicit
+  `with_letter_spacing`, participates in wrapping and measurement, and joins
+  the layout cache key.
+- **Cap-height centering** raises the baseline by `(ascent − cap_height) / 2`.
+  The cap height is the OS/2 `sCapHeight` of the primary face, read through
+  `FontFace::cap_height(size)`; it is the height of a flat uppercase letter,
+  without the accent space the ascent reserves. Centering on it makes
+  uppercase-only labels (buttons, chips, badges) sit optically centered in a
+  fixed line box instead of leaving that accent space above the caps. The line
+  box height is unchanged — only the baseline moves — and both natural and
+  explicit line heights are centered. A face without an OS/2 cap height
+  (before version 2) keeps the historical baseline, so the option degrades
+  gracefully.
+- **The 4-point grid** rounds every resolved line box to the nearest multiple
+  of 4 logical pixels, ties away from zero, never below 4 for a positive
+  height; a zero height stays zero. It applies to natural and explicit line
+  heights alike, keeping multi-line text on a uniform vertical rhythm. Pair it
+  with cap-height centering for grid-aligned labels.
+
+All three are disabled by default and are baked into glyph positions and line
+metrics during shaping, so they add no per-glyph storage and never serve stale
+geometry from the layout cache.
 
 HarfRust performs complex OpenType shaping: kerning, ligatures, contextual
 substitutions, mark positioning, and script-specific behavior. The shaper

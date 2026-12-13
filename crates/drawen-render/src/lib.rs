@@ -34,6 +34,6 @@ pub use image::{RasterImage, RasterImageError};
 pub use paint::{PaintContext, PaintTransition};
 pub use text::{
     FontdueTextShaper, GlyphRun, LineHeight, LineMetrics, PositionedGlyph, TextAlign, TextIcon,
-    TextLayout, TextLayoutCacheStats, TextOverflow, TextShaper, TextSpan, TextStyle,
+    TextLayout, TextLayoutCacheStats, TextOverflow, TextShaper, TextSpan, TextStyle, Tracking,
 };
 pub use text_bitmap::{TextBitmapError, compose_text_bitmap};

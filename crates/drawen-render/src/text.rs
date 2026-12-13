@@ -113,6 +113,45 @@ impl Hash for LineHeight {
     }
 }
 
+/// Size-relative letter spacing tokens.
+///
+/// Tracking is the em-relative counterpart of
+/// [`TextStyle::with_letter_spacing`]: a token stores a fraction of the font
+/// size, so the same style keeps its proportions at every size and DPI. The
+/// three tokens mirror the theme's letter-spacing table — tight −2%, normal
+/// 0%, wide +5% — and the resolved gap adds to any explicit letter spacing.
+/// Like the rest of the typography, tracking is baked into glyph positions
+/// during shaping and joins the layout cache key.
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub enum Tracking {
+    /// −2% of the font size, for dense labels.
+    Tight,
+    /// No extra gap between clusters.
+    #[default]
+    Normal,
+    /// +5% of the font size, for caps and badges.
+    Wide,
+}
+
+impl Tracking {
+    /// Returns the fraction of the font size added after every grapheme
+    /// cluster.
+    #[must_use]
+    pub const fn fraction(self) -> f32 {
+        match self {
+            Self::Tight => -0.02,
+            Self::Normal => 0.0,
+            Self::Wide => 0.05,
+        }
+    }
+
+    /// Resolves the token against a shaped font size in logical pixels.
+    #[must_use]
+    pub fn offset(self, font_size: f32) -> f32 {
+        self.fraction() * font_size
+    }
+}
+
 /// How text behaves when it does not fit the wrap width.
 ///
 /// [`Self::Wrap`] is the historical multi-line behavior. [`Self::Clip`] and
@@ -141,15 +180,17 @@ pub enum TextOverflow {
 /// Styling information used by a text shaper.
 ///
 /// A text style combines a [`Font`] request with a paint color and typography
-/// (alignment, line height, letter spacing, overflow). The shaper resolves the
-/// font request through its [`FontDatabase`], so family fallback, weight, and
-/// style selection are identical during measurement and painting.
+/// (alignment, line height, letter spacing, tracking, optical centering,
+/// overflow). The shaper resolves the font request through its
+/// [`FontDatabase`], so family fallback, weight, and style selection are
+/// identical during measurement and painting.
 ///
 /// Typography defaults reproduce the historical measurement contract exactly:
-/// left-aligned, font-natural line height, zero letter spacing, wrapping.
-/// Non-default values are baked into glyph positions and line metrics during
-/// shaping — they add no per-glyph storage — and participate in the layout
-/// cache key, so restyling never serves a stale geometry.
+/// left-aligned, font-natural line height, zero letter spacing and tracking,
+/// no optical centering or grid snap, wrapping. Non-default values are baked
+/// into glyph positions and line metrics during shaping — they add no
+/// per-glyph storage — and participate in the layout cache key, so restyling
+/// never serves a stale geometry.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextStyle {
     font: Font,
@@ -157,6 +198,9 @@ pub struct TextStyle {
     align: TextAlign,
     line_height: LineHeight,
     letter_spacing: f32,
+    tracking: Tracking,
+    cap_height_centering: bool,
+    grid_snap: bool,
     overflow: TextOverflow,
     max_lines: Option<NonZeroUsize>,
 }
@@ -175,6 +219,9 @@ impl TextStyle {
             align: TextAlign::default(),
             line_height: LineHeight::default(),
             letter_spacing: 0.0,
+            tracking: Tracking::default(),
+            cap_height_centering: false,
+            grid_snap: false,
             overflow: TextOverflow::default(),
             max_lines: None,
         }
@@ -189,6 +236,9 @@ impl TextStyle {
             align: TextAlign::default(),
             line_height: LineHeight::default(),
             letter_spacing: 0.0,
+            tracking: Tracking::default(),
+            cap_height_centering: false,
+            grid_snap: false,
             overflow: TextOverflow::default(),
             max_lines: None,
         }
@@ -228,6 +278,24 @@ impl TextStyle {
     #[must_use]
     pub const fn letter_spacing(&self) -> f32 {
         self.letter_spacing
+    }
+
+    /// Returns the size-relative letter spacing token.
+    #[must_use]
+    pub const fn tracking(&self) -> Tracking {
+        self.tracking
+    }
+
+    /// Returns whether the baseline is raised to center uppercase ink.
+    #[must_use]
+    pub const fn cap_height_centering(&self) -> bool {
+        self.cap_height_centering
+    }
+
+    /// Returns whether line boxes snap to the 4-point grid.
+    #[must_use]
+    pub const fn grid_snap(&self) -> bool {
+        self.grid_snap
     }
 
     /// Returns the overflow behavior at the wrap width.
@@ -287,6 +355,46 @@ impl TextStyle {
     #[must_use]
     pub fn with_letter_spacing(mut self, spacing: f32) -> Self {
         self.letter_spacing = if spacing.is_finite() { spacing } else { 0.0 };
+        self
+    }
+
+    /// Returns this style with a size-relative letter spacing token.
+    ///
+    /// The token resolves to a fraction of the shaped font size and adds to
+    /// any explicit [`Self::with_letter_spacing`]. [`Tracking::Normal`] adds
+    /// nothing, so the default measurement is unchanged.
+    #[must_use]
+    pub const fn with_tracking(mut self, tracking: Tracking) -> Self {
+        self.tracking = tracking;
+        self
+    }
+
+    /// Returns this style with optical cap-height centering enabled or not.
+    ///
+    /// When enabled, the baseline is raised by `(ascent − cap_height) / 2` so
+    /// uppercase labels sit centered on their ink rather than leaving the
+    /// font's full accent space above the caps. The cap height comes from the
+    /// primary face's OS/2 table; a face without one keeps the historical
+    /// baseline. The line box height is unchanged — only the baseline moves —
+    /// and both natural and explicit line heights are centered. Disabled by
+    /// default, so the historical baseline is byte-identical.
+    #[must_use]
+    pub const fn with_cap_height_centering(mut self, enabled: bool) -> Self {
+        self.cap_height_centering = enabled;
+        self
+    }
+
+    /// Returns this style with 4-point grid snapping enabled or not.
+    ///
+    /// When enabled, every resolved line box height rounds to the nearest
+    /// multiple of 4 logical pixels (ties away from zero), never below 4 for a
+    /// positive height; a zero height stays zero. This keeps multi-line text
+    /// on a uniform vertical rhythm and pairs with cap-height centering for
+    /// grid-aligned labels. Disabled by default, so line heights are
+    /// byte-identical.
+    #[must_use]
+    pub const fn with_grid_snap(mut self, enabled: bool) -> Self {
+        self.grid_snap = enabled;
         self
     }
 
@@ -1002,6 +1110,9 @@ struct TextLayoutKey {
     align: TextAlign,
     line_height: LineHeight,
     letter_spacing: u32,
+    tracking: Tracking,
+    cap_height_centering: bool,
+    grid_snap: bool,
     overflow: TextOverflow,
     max_lines: Option<NonZeroUsize>,
 }
@@ -1016,6 +1127,9 @@ impl TextLayoutKey {
             && self.align == query.style.align()
             && self.line_height == query.style.line_height()
             && self.letter_spacing == query.letter_spacing
+            && self.tracking == query.style.tracking()
+            && self.cap_height_centering == query.style.cap_height_centering()
+            && self.grid_snap == query.style.grid_snap()
             && self.overflow == query.style.overflow()
             && self.max_lines == query.style.max_lines
     }
@@ -1054,6 +1168,9 @@ fn hash_layout_request<H: Hasher>(query: &TextLayoutQuery<'_>, state: &mut H) {
     query.style.align().hash(state);
     query.style.line_height().hash(state);
     query.letter_spacing.hash(state);
+    query.style.tracking().hash(state);
+    query.style.cap_height_centering().hash(state);
+    query.style.grid_snap().hash(state);
     query.style.overflow().hash(state);
     query.style.max_lines().hash(state);
 }
@@ -1573,6 +1690,9 @@ impl FontdueTextShaper {
             align: style.align(),
             line_height: style.line_height(),
             letter_spacing: query.letter_spacing,
+            tracking: style.tracking(),
+            cap_height_centering: style.cap_height_centering(),
+            grid_snap: style.grid_snap(),
             overflow: style.overflow(),
             max_lines: style.max_lines,
         };
@@ -1706,6 +1826,14 @@ impl FontdueTextShaper {
             });
         let natural_height = (ascent + descent + leading).max(1.0);
         let line_height = style.line_height.resolve(font_size, natural_height);
+        // The 4-point grid rounds every positive line box to the nearest
+        // multiple of four logical pixels (ties away from zero), keeping a
+        // uniform vertical rhythm. A zero height stays zero.
+        let line_height = if style.grid_snap && line_height > 0.0 {
+            ((line_height / 4.0).round() * 4.0).max(4.0)
+        } else {
+            line_height
+        };
         // An explicit line box centers the baseline with half-leading (the CSS
         // model); the natural path keeps the historical baseline exactly.
         let baseline_in_line = if style.line_height.is_explicit() {
@@ -1713,7 +1841,18 @@ impl FontdueTextShaper {
         } else {
             ascent
         };
-        let spacing = style.letter_spacing;
+        // Cap-height centering raises the baseline by (ascent − cap) / 2 so
+        // uppercase ink, not the font's accent space, governs the optical
+        // center. A face without an OS/2 cap height falls back to the ascent,
+        // which leaves the historical baseline untouched.
+        let cap_shift = if style.cap_height_centering {
+            let cap = faces[0].cap_height(font_size).unwrap_or(ascent);
+            ((ascent - cap) / 2.0).max(0.0)
+        } else {
+            0.0
+        };
+        let baseline_in_line = baseline_in_line - cap_shift;
+        let spacing = style.letter_spacing + style.tracking.offset(font_size);
         let wrapping = style.overflow == TextOverflow::Wrap || style.max_lines.is_some();
         let max_lines = style.max_lines.map_or(usize::MAX, NonZeroUsize::get);
 
@@ -2707,7 +2846,7 @@ mod tests {
     use super::{
         FontdueTextShaper, GlyphRun, LineHeight, TEXT_LAYOUT_CACHE_BYTE_BUDGET,
         TEXT_LAYOUT_CACHE_CAPACITY, TextAlign, TextIcon, TextLayout, TextOverflow, TextSpan,
-        TextStyle,
+        TextStyle, Tracking,
     };
     use crate::font::{Font, FontDescriptor, FontFace, FontStyle, FontWeight};
     use crate::image::RasterImage;
@@ -3484,6 +3623,203 @@ mod tests {
             Some(40.0),
         );
         assert!(wrapped_spaced.lines().len() > wrapped_plain.lines().len());
+    }
+
+    #[test]
+    fn tracking_tokens_scale_with_font_size() {
+        let shaper = FontdueTextShaper::ubuntu_light();
+        let plain16 = shaper.layout("aaaa", &TextStyle::new(16.0, Color::BLACK), None);
+        let wide16 = shaper.layout(
+            "aaaa",
+            &TextStyle::new(16.0, Color::BLACK).with_tracking(Tracking::Wide),
+            None,
+        );
+        // +5% of 16 = 0.8 per cluster, four clusters gain four gaps.
+        assert!(
+            (wide16.size().width() - plain16.size().width() - 4.0 * 0.8).abs() < 0.01,
+            "wide tracking adds half a pixel per cluster at 16px"
+        );
+        let tight16 = shaper.layout(
+            "aaaa",
+            &TextStyle::new(16.0, Color::BLACK).with_tracking(Tracking::Tight),
+            None,
+        );
+        assert!(
+            (plain16.size().width() - tight16.size().width() - 4.0 * 0.32).abs() < 0.01,
+            "tight tracking removes 2% per cluster"
+        );
+        // The token is em-relative: doubling the size doubles the gap.
+        let plain32 = shaper.layout("aaaa", &TextStyle::new(32.0, Color::BLACK), None);
+        let wide32 = shaper.layout(
+            "aaaa",
+            &TextStyle::new(32.0, Color::BLACK).with_tracking(Tracking::Wide),
+            None,
+        );
+        assert!(
+            (wide32.size().width() - plain32.size().width() - 4.0 * 1.6).abs() < 0.01,
+            "the same token widens proportionally at 32px"
+        );
+    }
+
+    #[test]
+    fn tracking_adds_to_explicit_letter_spacing() {
+        let shaper = FontdueTextShaper::ubuntu_light();
+        let plain = shaper.layout("aaaa", &TextStyle::new(16.0, Color::BLACK), None);
+        let combined = shaper.layout(
+            "aaaa",
+            &TextStyle::new(16.0, Color::BLACK)
+                .with_letter_spacing(1.0)
+                .with_tracking(Tracking::Wide),
+            None,
+        );
+        // 1.0 absolute + 0.8 token = 1.8 per cluster.
+        assert!(
+            (combined.size().width() - plain.size().width() - 4.0 * 1.8).abs() < 0.01,
+            "the token composes additively with explicit spacing"
+        );
+    }
+
+    #[test]
+    fn tracking_normal_and_disabled_options_are_byte_identical() {
+        let shaper = FontdueTextShaper::ubuntu_light();
+        let plain = TextStyle::new(16.0, Color::BLACK);
+        let explicit = plain
+            .clone()
+            .with_tracking(Tracking::Normal)
+            .with_cap_height_centering(false)
+            .with_grid_snap(false);
+        assert_eq!(
+            shaper.layout("alpha beta gamma", &plain, Some(60.0)),
+            shaper.layout("alpha beta gamma", &explicit, Some(60.0))
+        );
+    }
+
+    #[test]
+    fn tracking_joins_the_layout_cache_key() {
+        let shaper = FontdueTextShaper::ubuntu_light();
+        let text = "cache me";
+        let normal = shaper.layout(text, &TextStyle::new(16.0, Color::BLACK), None);
+        let wide = shaper.layout(
+            text,
+            &TextStyle::new(16.0, Color::BLACK).with_tracking(Tracking::Wide),
+            None,
+        );
+        assert!(wide.size().width() > normal.size().width());
+        assert_ne!(normal.identity(), wide.identity());
+        // Returning to the normal token serves the original geometry, not the
+        // wide entry: the token is part of the key.
+        let again = shaper.layout(text, &TextStyle::new(16.0, Color::BLACK), None);
+        assert_eq!(normal.identity(), again.identity());
+        assert!((normal.size().width() - again.size().width()).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn cap_height_centering_raises_the_baseline_within_a_fixed_box() {
+        let shaper = FontdueTextShaper::ubuntu_light();
+        let style = TextStyle::new(16.0, Color::BLACK);
+        let ascent = shaper.layout("H", &style, None).lines()[0].ascent();
+        let cap = FontFace::ubuntu_light()
+            .cap_height(16.0)
+            .expect("the bundled face carries an OS/2 cap height");
+        let shift = ((ascent - cap) / 2.0).max(0.0);
+        assert!(
+            shift > 0.0,
+            "the ascent reserves accent space above the caps"
+        );
+
+        let plain = shaper.layout("H", &style.clone().with_line_height(40.0), None);
+        let centered = shaper.layout(
+            "H",
+            &style
+                .clone()
+                .with_line_height(40.0)
+                .with_cap_height_centering(true),
+            None,
+        );
+        assert!(
+            (plain.lines()[0].baseline() - centered.lines()[0].baseline() - shift).abs() < 0.01,
+            "the baseline rises by (ascent - cap) / 2"
+        );
+        // The box is unchanged; only the baseline moves.
+        assert!((centered.lines()[0].height() - 40.0).abs() < f32::EPSILON);
+        assert!((centered.size().height() - plain.size().height()).abs() < f32::EPSILON);
+        assert!((centered.size().width() - plain.size().width()).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn cap_height_centering_also_shifts_the_natural_baseline() {
+        let shaper = FontdueTextShaper::ubuntu_light();
+        let style = TextStyle::new(16.0, Color::BLACK);
+        let ascent = shaper.layout("H", &style, None).lines()[0].ascent();
+        let cap = FontFace::ubuntu_light()
+            .cap_height(16.0)
+            .expect("cap height");
+        let plain = shaper.layout("H", &style, None);
+        let centered = shaper.layout("H", &style.clone().with_cap_height_centering(true), None);
+        let shift = ((ascent - cap) / 2.0).max(0.0);
+        assert!(
+            (plain.lines()[0].baseline() - centered.lines()[0].baseline() - shift).abs() < 0.01
+        );
+        // The natural line height is unchanged.
+        assert!((centered.lines()[0].height() - plain.lines()[0].height()).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn grid_snap_rounds_line_boxes_to_the_four_pixel_grid() {
+        let shaper = FontdueTextShaper::ubuntu_light();
+        let snap = |height: f32| -> f32 {
+            shaper
+                .layout(
+                    "a",
+                    &TextStyle::new(16.0, Color::BLACK)
+                        .with_line_height(height)
+                        .with_grid_snap(true),
+                    None,
+                )
+                .lines()[0]
+                .height()
+        };
+        assert!(
+            (snap(30.0) - 32.0).abs() < f32::EPSILON,
+            "ties round away from zero"
+        );
+        assert!((snap(33.0) - 32.0).abs() < f32::EPSILON);
+        assert!((snap(35.0) - 36.0).abs() < f32::EPSILON);
+        assert!(
+            (snap(1.0) - 4.0).abs() < f32::EPSILON,
+            "positive never below four"
+        );
+        assert!((snap(0.0) - 0.0).abs() < f32::EPSILON, "zero stays zero");
+    }
+
+    #[test]
+    fn grid_snap_rounds_the_natural_line_height() {
+        let shaper = FontdueTextShaper::ubuntu_light();
+        let style = TextStyle::new(16.0, Color::BLACK);
+        let natural = shaper.layout("a", &style, None).lines()[0].height();
+        let snapped = shaper
+            .layout("a", &style.clone().with_grid_snap(true), None)
+            .lines()[0]
+            .height();
+        let expected = ((natural / 4.0).round() * 4.0).max(4.0);
+        assert!((snapped - expected).abs() < f32::EPSILON);
+        assert!((snapped % 4.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn grid_snap_keeps_multi_line_rhythm_uniform() {
+        let shaper = FontdueTextShaper::ubuntu_light();
+        let layout = shaper.layout(
+            "a\nb\nc",
+            &TextStyle::new(16.0, Color::BLACK)
+                .with_line_height(30.0)
+                .with_grid_snap(true),
+            None,
+        );
+        for line in layout.lines() {
+            assert!((line.height() - 32.0).abs() < f32::EPSILON);
+        }
+        assert!((layout.size().height() - 96.0).abs() < f32::EPSILON);
     }
 
     #[test]

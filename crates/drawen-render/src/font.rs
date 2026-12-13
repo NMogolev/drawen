@@ -1061,6 +1061,29 @@ impl FontFace {
         }
     }
 
+    /// Returns the face's cap height at `font_size` logical pixels.
+    ///
+    /// The value is the OS/2 table's `sCapHeight` scaled from font units to
+    /// the requested em size — the height of a flat uppercase letter such as
+    /// `H`, without the accent space the ascent reserves. Returns `None` for
+    /// a non-positive or non-finite size, when the face cannot be parsed, or
+    /// when the font carries no cap height (OS/2 before version 2). Optical
+    /// centering uses it; [`Self::metrics`] remains the source of the line
+    /// box. Parsing is zero-copy and only runs when a caller asks.
+    #[must_use]
+    pub fn cap_height(&self, font_size: f32) -> Option<f32> {
+        if !font_size.is_finite() || font_size <= 0.0 {
+            return None;
+        }
+        let face = ttf_parser::Face::parse(self.data(), self.index).ok()?;
+        let cap = f32::from(face.tables().os2?.capital_height()?);
+        let units = f32::from(face.units_per_em());
+        if cap <= 0.0 || units <= 0.0 {
+            return None;
+        }
+        Some(cap * font_size / units)
+    }
+
     /// Returns whether both handles refer to the same face of the same file.
     fn same_face(&self, other: &Self) -> bool {
         self.index == other.index && self.content_hash() == other.content_hash()
@@ -2430,6 +2453,24 @@ mod tests {
         assert!(metrics.descent() > 0.0);
         assert!(metrics.height() > 0.0);
         assert!(face.metrics(0.0).is_none());
+    }
+
+    #[test]
+    fn reports_cap_height_from_the_os2_table() {
+        let face = FontFace::ubuntu_light();
+        let cap = face
+            .cap_height(16.0)
+            .expect("bundled face has OS/2 sCapHeight");
+        // Ubuntu-Light: sCapHeight 693, unitsPerEm 1000.
+        assert!((cap - 693.0 / 1000.0 * 16.0).abs() < 0.01);
+        // Cap height scales linearly with the em size.
+        let double = face.cap_height(32.0).expect("cap height at 32px");
+        assert!((double - cap * 2.0).abs() < 0.01);
+        // The ascent reserves accent space above the caps.
+        let ascent = face.metrics(16.0).expect("line metrics").ascent();
+        assert!(cap < ascent);
+        assert!(face.cap_height(0.0).is_none());
+        assert!(face.cap_height(f32::NAN).is_none());
     }
 
     #[test]

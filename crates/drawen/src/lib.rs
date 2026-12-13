@@ -225,7 +225,7 @@ pub mod render {
         PaintContext, PaintTransition, PositionedGlyph, Progress, RasterImage, RasterImageError,
         ShadowLayer, Spring, SpringMotion, SubpixelGlyphBitmap, SystemFallbackStats, TextAlign,
         TextIcon, TextLayout, TextLayoutCacheStats, TextOverflow, TextShaper, TextSpan, TextStyle,
-        TextureId, elevation_layers, elevation_reach, quantize_subpixel,
+        TextureId, Tracking, elevation_layers, elevation_reach, quantize_subpixel,
     };
 }
 

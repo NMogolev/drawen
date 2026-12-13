@@ -273,6 +273,36 @@ in the headings because the version itself must stay valid semver; see
   its offscreen-free, byte-identical path. An unaffected node (`opacity: 1`, no
   declared clip radius) records no layer at all.
 
+### Typography: tracking tokens, cap-height centering, and the 4-point grid
+
+- `drawen-render` gains `Tracking`, an em-relative letter-spacing table with
+  three tokens: `Tight` (−2%), `Normal` (0%), and `Wide` (+5%) of the shaped
+  font size. `TextStyle::with_tracking` resolves the token against the label's
+  own size after DPI and point conversion, so the same style keeps its
+  proportions at every size, and the resolved gap adds to any explicit
+  `with_letter_spacing`. The tokens mirror the theme's
+  `letter_spacing_tight/normal/wide` values but scale with the text rather than
+  the theme's base size.
+- `TextStyle::with_cap_height_centering` raises the baseline by
+  `(ascent − cap_height) / 2` so uppercase-only labels center on their ink
+  instead of leaving the font's accent space above the caps. The cap height is
+  the primary face's OS/2 `sCapHeight`, exposed through the new
+  `FontFace::cap_height(size)`; the line box height is unchanged and both
+  natural and explicit line heights are centered. A face without a cap height
+  (OS/2 before version 2) keeps the historical baseline, so the option degrades
+  gracefully. Parsing is zero-copy and only runs when a caller asks.
+- `TextStyle::with_grid_snap` rounds every positive line box to the nearest
+  multiple of 4 logical pixels — the 4-point grid — ties away from zero and
+  never below 4, while a zero height stays zero. It applies to natural and
+  explicit line heights alike, keeping multi-line text on a uniform vertical
+  rhythm and pairing with cap-height centering for grid-aligned labels.
+- All three are opt-in and disabled by default, so the historical measurement
+  stays byte-for-byte identical. Like the rest of the typography they are baked
+  into glyph positions and line metrics during shaping, add no per-glyph
+  storage, and join the layout cache key, so restyling never serves stale
+  geometry. The `Text` widget carries them through its reshape fingerprint and
+  the DSS font merge. See `docs/FONTS.md`.
+
 ### Fixed
 
 - The software renderer no longer lets one shape draw answer for another's

@@ -8,7 +8,7 @@ use drawen_core::{
 };
 use drawen_render::{
     Font, FontdueTextShaper, LineHeight, PaintContext, TextAlign, TextIcon, TextLayout,
-    TextOverflow, TextShaper, TextSpan, TextStyle,
+    TextOverflow, TextShaper, TextSpan, TextStyle, Tracking,
 };
 use drawen_ui::{
     Accessibility, AccessibilityRole, AccessibilityState, DssStyle, EventContext, EventPhase,
@@ -100,6 +100,9 @@ struct TextLayoutRequest {
     align: TextAlign,
     line_height: LineHeight,
     letter_spacing: f32,
+    tracking: Tracking,
+    cap_height_centering: bool,
+    grid_snap: bool,
     overflow: TextOverflow,
     max_lines: Option<usize>,
 }
@@ -519,6 +522,9 @@ impl Widget for Text {
                 align: source.style.align(),
                 line_height: source.style.line_height(),
                 letter_spacing: source.style.letter_spacing(),
+                tracking: source.style.tracking(),
+                cap_height_centering: source.style.cap_height_centering(),
+                grid_snap: source.style.grid_snap(),
                 overflow: source.style.overflow(),
                 max_lines: source.style.max_lines(),
             };
@@ -741,7 +747,7 @@ mod tests {
     use drawen_core::{Color, Constraints, Point, Size};
     use drawen_render::{
         DisplayCommand, DisplayList, FontdueTextShaper, PaintContext, TextAlign, TextLayout,
-        TextOverflow, TextShaper, TextStyle,
+        TextOverflow, TextShaper, TextStyle, Tracking,
     };
     use drawen_ui::{Property, UiEnvironment, UiRuntime};
 
@@ -833,6 +839,38 @@ mod tests {
         for line in layout.lines() {
             assert!((line.height() - 30.0).abs() < f32::EPSILON);
         }
+    }
+
+    #[test]
+    fn optical_typography_survives_the_dss_font_merge() {
+        let mut runtime = UiRuntime::new(Text::styled(
+            "UPPER LABEL",
+            TextStyle::new(16.0, Color::BLACK)
+                .with_tracking(Tracking::Wide)
+                .with_line_height(30.0)
+                .with_grid_snap(true)
+                .with_cap_height_centering(true),
+        ));
+        runtime
+            .layout(Constraints::loose(
+                Size::new(200.0, 200.0).expect("valid text constraints"),
+            ))
+            .expect("styled layout succeeds");
+        let label = runtime
+            .widget_as::<Text>(runtime.root())
+            .expect("the root is the label");
+        let layout = label.text_layout();
+        // Grid snap rounds the 30px box to 32 even after the DSS font merge.
+        for line in layout.lines() {
+            assert!((line.height() - 32.0).abs() < f32::EPSILON);
+        }
+        // Wide tracking widens the ink beyond the untracked measurement.
+        let plain = FontdueTextShaper::ubuntu_light().layout(
+            "UPPER LABEL",
+            &TextStyle::new(16.0, Color::BLACK),
+            None,
+        );
+        assert!(layout.size().width() > plain.size().width());
     }
 
     #[test]
