@@ -378,6 +378,50 @@ impl<'a> PaintContext<'a> {
         self.pop_opacity();
     }
 
+    /// Starts an offscreen layer scope clipped to a rounded shape.
+    ///
+    /// Every command until [`Self::pop_layer`] paints into a layer covering
+    /// `bounds`; the pop composites it once with `opacity`, clipped to
+    /// `corners`. Unlike [`Self::push_opacity`], overlapping siblings inside
+    /// the layer blend exactly once before the group fades. Prefer
+    /// [`Self::with_layer`], which restores the previous state when the scope
+    /// ends.
+    pub fn push_layer(&mut self, bounds: Rect, corners: impl Into<ShapeCorners>, opacity: f32) {
+        self.display_list.push(DisplayCommand::PushLayer {
+            bounds,
+            corners: corners.into(),
+            opacity,
+        });
+    }
+
+    /// Composites the most recently started layer scope.
+    pub fn pop_layer(&mut self) {
+        self.display_list.push(DisplayCommand::PopLayer);
+    }
+
+    /// Paints `paint` into an offscreen layer composited with `opacity` and
+    /// clipped to `corners` over `bounds`.
+    ///
+    /// Values <= 0 paint nothing, like [`Self::with_opacity`]. The layer
+    /// isolates state: transforms, clips, and opacity recorded inside cannot
+    /// leak into commands recorded after `paint` returns. An opacity of at
+    /// least one with square corners is a plain rectangular clip and costs no
+    /// offscreen.
+    pub fn with_layer(
+        &mut self,
+        bounds: Rect,
+        corners: impl Into<ShapeCorners>,
+        opacity: f32,
+        paint: impl FnOnce(&mut Self),
+    ) {
+        if !opacity.is_finite() || opacity <= 0.0 {
+            return;
+        }
+        self.push_layer(bounds, corners, opacity.min(1.0));
+        paint(self);
+        self.pop_layer();
+    }
+
     /// Records a draw operation for already shaped and measured text.
     ///
     /// Accepts either an owned [`TextLayout`] or an [`Arc<TextLayout>`]; pass a

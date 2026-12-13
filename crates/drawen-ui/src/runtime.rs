@@ -3274,7 +3274,19 @@ impl UiRuntime {
             if transform != Affine::IDENTITY {
                 context.transform(transform);
             }
-            if opacity < 1.0 {
+            if opacity < 1.0 && !node.bounds.is_empty() {
+                // A fade composites the whole subtree once, so overlapping
+                // children blend as a group instead of each draw fading
+                // separately. The offscreen bounds cover the subtree's widest
+                // shadow reach plus the standard effect margin, so nothing the
+                // subtree paints is clipped away.
+                let margin =
+                    EFFECT_DAMAGE_MARGIN.max(shadow_reach(self.max_subtree_elevation(node)));
+                let bounds = inflate_rect(node.bounds, margin);
+                context.with_layer(bounds, CornerRadii::ZERO, opacity, |context| {
+                    self.paint_node_content(node, context);
+                });
+            } else if opacity < 1.0 {
                 context.with_opacity(opacity, |context| {
                     self.paint_node_content(node, context);
                 });
@@ -3282,6 +3294,19 @@ impl UiRuntime {
                 self.paint_node_content(node, context);
             }
         });
+    }
+
+    /// Returns the largest DSS `elevation` in a node's subtree, including the
+    /// node itself. A group-fade layer composites the node's own shadow too, so
+    /// its bounds must reach past every shadow the subtree paints.
+    fn max_subtree_elevation(&self, node: &Node) -> f32 {
+        let mut elevation = node.style.elevation.unwrap_or(0.0);
+        for &child in &node.children {
+            if let Some(child_node) = self.node(child) {
+                elevation = elevation.max(self.max_subtree_elevation(child_node));
+            }
+        }
+        elevation
     }
 
     fn paint_node_content(&self, node: &Node, context: &mut PaintContext<'_>) {
@@ -3302,21 +3327,33 @@ impl UiRuntime {
         let ordered = self.ordered_children(node);
         let children: &[WidgetId] = ordered.as_deref().unwrap_or(&node.children);
         if clips_children {
-            context.with_clip(node.bounds, |context| {
-                for child in children {
-                    if self.is_overlay_root(*child) {
-                        continue;
-                    }
-                    self.paint_node(*child, context);
-                }
-            });
-        } else {
-            for child in children {
-                if self.is_overlay_root(*child) {
-                    continue;
-                }
-                self.paint_node(*child, context);
+            // An explicit DSS `border-radius` rounds the clip. The theme's
+            // default radius only shapes the widget's own background, so a
+            // clipping widget without a declared radius keeps the plain
+            // rectangular clip and its offscreen-free, byte-identical path.
+            let corners = node.style.corner_radius.unwrap_or(CornerRadii::ZERO);
+            if corners.max() > 0.0 {
+                context.with_layer(node.bounds, corners, 1.0, |context| {
+                    self.paint_visible_children(children, context);
+                });
+            } else {
+                context.with_clip(node.bounds, |context| {
+                    self.paint_visible_children(children, context);
+                });
             }
+        } else {
+            self.paint_visible_children(children, context);
+        }
+    }
+
+    /// Paints the in-tree children, skipping overlay roots (they paint in the
+    /// overlay layer above the tree).
+    fn paint_visible_children(&self, children: &[WidgetId], context: &mut PaintContext<'_>) {
+        for child in children {
+            if self.is_overlay_root(*child) {
+                continue;
+            }
+            self.paint_node(*child, context);
         }
     }
 
@@ -8123,12 +8160,12 @@ mod tests {
         let group = commands
             .iter()
             .position(
-                |command| matches!(command, DisplayCommand::PushOpacity { opacity } if (*opacity - 0.5).abs() < f32::EPSILON),
+                |command| matches!(command, DisplayCommand::PushLayer { opacity, .. } if (*opacity - 0.5).abs() < f32::EPSILON),
             )
-            .expect("an opacity group");
+            .expect("a layer group");
         let close = commands
             .iter()
-            .position(|command| matches!(command, DisplayCommand::PopOpacity))
+            .position(|command| matches!(command, DisplayCommand::PopLayer))
             .expect("the group closes");
         let fills: Vec<usize> = commands
             .iter()
@@ -8139,7 +8176,183 @@ mod tests {
         assert_eq!(fills.len(), 2, "the node and its child both painted");
         assert!(
             fills.iter().all(|&index| group < index && index < close),
-            "one group wraps the whole subtree"
+            "one layer wraps the whole subtree"
+        );
+        // The fade is a true group composite, not a per-draw opacity push.
+        assert!(
+            !commands
+                .iter()
+                .any(|command| matches!(command, DisplayCommand::PushOpacity { .. })),
+            "no per-draw opacity push remains"
+        );
+    }
+
+    /// Collects every layer group's bounds, corner radii, and opacity in order.
+    fn layer_groups(commands: &[DisplayCommand]) -> Vec<(Rect, CornerRadii, f32)> {
+        commands
+            .iter()
+            .filter_map(|command| match command {
+                DisplayCommand::PushLayer {
+                    bounds,
+                    corners,
+                    opacity,
+                } => Some((*bounds, corners.radii, *opacity)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn rounded_clip_composites_children_through_a_layer() {
+        let environment = UiEnvironment::from_dss(LightTheme, ".rounded { border-radius: 12px; }")
+            .expect("valid DSS");
+        let mut runtime = UiRuntime::with_environment(
+            Styled::new(ClipHost {
+                offset: Rc::new(Cell::new(0.0)),
+            })
+            .with_class("rounded"),
+            environment,
+        );
+        runtime
+            .append_child(
+                runtime.root(),
+                Card {
+                    observed: Rc::new(RefCell::new(Vec::new())),
+                },
+            )
+            .expect("child");
+        runtime
+            .layout(Constraints::tight(size(100.0, 100.0)).expect("valid constraints"))
+            .expect("layout succeeds");
+        let mut display_list = DisplayList::new();
+        runtime
+            .paint(&mut PaintContext::new(&mut display_list))
+            .expect("paint succeeds");
+        let commands = display_list.commands();
+        let layers = layer_groups(commands);
+        assert_eq!(layers.len(), 1, "one rounded clip layer");
+        assert_eq!(layers[0].0, Rect::new(Point::ZERO, size(100.0, 100.0)));
+        assert_eq!(layers[0].1, CornerRadii::all(12.0));
+        assert!(
+            (layers[0].2 - 1.0).abs() < f32::EPSILON,
+            "the clip is fully opaque"
+        );
+        assert!(
+            !commands
+                .iter()
+                .any(|command| matches!(command, DisplayCommand::PushClip { .. })),
+            "the rounded clip replaces the rectangular one"
+        );
+        assert!(
+            commands
+                .iter()
+                .any(|command| matches!(command, DisplayCommand::PopLayer))
+        );
+    }
+
+    #[test]
+    fn square_clip_stays_rectangular_and_offscreen_free() {
+        let mut runtime = UiRuntime::new(ClipHost {
+            offset: Rc::new(Cell::new(0.0)),
+        });
+        runtime
+            .append_child(
+                runtime.root(),
+                Card {
+                    observed: Rc::new(RefCell::new(Vec::new())),
+                },
+            )
+            .expect("child");
+        runtime
+            .layout(Constraints::tight(size(100.0, 100.0)).expect("valid constraints"))
+            .expect("layout succeeds");
+        let mut display_list = DisplayList::new();
+        runtime
+            .paint(&mut PaintContext::new(&mut display_list))
+            .expect("paint succeeds");
+        let commands = display_list.commands();
+        assert!(
+            commands
+                .iter()
+                .any(|command| matches!(command, DisplayCommand::PushClip { .. })),
+            "the default clip stays rectangular"
+        );
+        assert!(
+            !commands
+                .iter()
+                .any(|command| matches!(command, DisplayCommand::PushLayer { .. })),
+            "no offscreen layer without a declared radius"
+        );
+    }
+
+    #[test]
+    fn fade_layer_bounds_cover_the_subtree_shadow_reach() {
+        let (_, _, display_list) = card_runtime("card { opacity: 50%; elevation: 24px; }");
+        let layers = layer_groups(display_list.commands());
+        assert_eq!(layers.len(), 1, "one group-fade layer");
+        let reach = super::shadow_reach(24.0);
+        let expected = super::inflate_rect(Rect::new(Point::ZERO, size(20.0, 20.0)), reach);
+        assert_eq!(layers[0].0, expected, "bounds cover the shadow reach");
+        assert_eq!(
+            layers[0].1,
+            CornerRadii::ZERO,
+            "the fade does not clip corners"
+        );
+        assert!((layers[0].2 - 0.5).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn fade_and_rounded_clip_nest_two_layers() {
+        let environment = UiEnvironment::from_dss(
+            LightTheme,
+            ".surface { opacity: 50%; border-radius: 12px; }",
+        )
+        .expect("valid DSS");
+        let mut runtime = UiRuntime::with_environment(
+            Styled::new(ClipHost {
+                offset: Rc::new(Cell::new(0.0)),
+            })
+            .with_class("surface"),
+            environment,
+        );
+        runtime
+            .append_child(
+                runtime.root(),
+                Card {
+                    observed: Rc::new(RefCell::new(Vec::new())),
+                },
+            )
+            .expect("child");
+        runtime
+            .layout(Constraints::tight(size(100.0, 100.0)).expect("valid constraints"))
+            .expect("layout succeeds");
+        let mut display_list = DisplayList::new();
+        runtime
+            .paint(&mut PaintContext::new(&mut display_list))
+            .expect("paint succeeds");
+        let commands = display_list.commands();
+        let layers = layer_groups(commands);
+        assert_eq!(layers.len(), 2, "an outer fade and an inner rounded clip");
+        // Outer: the group fade, square, inflated past the bounds by the margin.
+        assert!((layers[0].2 - 0.5).abs() < f32::EPSILON);
+        assert_eq!(layers[0].1, CornerRadii::ZERO);
+        assert_eq!(
+            layers[0].0,
+            super::inflate_rect(
+                Rect::new(Point::ZERO, size(100.0, 100.0)),
+                super::EFFECT_DAMAGE_MARGIN
+            )
+        );
+        // Inner: the rounded clip at full opacity, exactly the node bounds.
+        assert!((layers[1].2 - 1.0).abs() < f32::EPSILON);
+        assert_eq!(layers[1].1, CornerRadii::all(12.0));
+        assert_eq!(layers[1].0, Rect::new(Point::ZERO, size(100.0, 100.0)));
+        assert_eq!(
+            commands
+                .iter()
+                .filter(|command| matches!(command, DisplayCommand::PopLayer))
+                .count(),
+            2
         );
     }
 

@@ -1,6 +1,8 @@
 use core::fmt;
 
-use drawen_core::{Affine, Diagnostic, DiagnosticReporter, Point, Rect, Size};
+use drawen_core::{
+    Affine, CornerRadii, Diagnostic, DiagnosticReporter, Point, Rect, ShapeCorners, Size,
+};
 use drawen_render::{DisplayCommand, DisplayList, FrameDamage};
 
 use crate::{Pixel, PixelBuffer};
@@ -10,6 +12,16 @@ use crate::{Pixel, PixelBuffer};
 pub struct SoftwareRenderer;
 
 impl SoftwareRenderer {
+    /// Counters for the pool of reusable offscreen layer buffers.
+    ///
+    /// Layers (rounded clips and group opacity) render into pooled buffers
+    /// with a byte budget and LRU eviction; these counters show how much is
+    /// resident and how often a frame reuses it.
+    #[must_use]
+    pub fn layer_cache_stats() -> LayerPoolStats {
+        layer::stats()
+    }
+
     /// Renders `display_list` into `target` at one physical pixel per logical pixel.
     ///
     /// For a high-DPI target, use [`Self::render_with_scale_factor`].
@@ -110,7 +122,11 @@ impl SoftwareRenderer {
         let mut state = RenderState::default();
         let mut saved_states = Vec::new();
         let mut opacities = Vec::new();
+        let mut layers: Vec<LayerFrame> = Vec::new();
         let mut scratch = Scratch::default();
+        if display_list.stats().layers > 0 {
+            layer::begin_frame();
+        }
         // The damage scissor as a logical rectangle with a pixel of margin.
         // Commands whose conservative bounds miss it cannot change any
         // repainted pixel.
@@ -123,21 +139,175 @@ impl SoftwareRenderer {
         }
 
         for command in display_list.commands() {
-            if let Some(damage) = damage_bounds
+            // Inside a layer the offscreen buffer starts empty, so every draw
+            // runs; the composite is clipped to the damage region instead.
+            if layers.is_empty()
+                && let Some(damage) = damage_bounds
                 && let Some(bounds) = command.conservative_bounds(state.transform)
                 && bounds.intersection(damage).is_empty()
             {
                 continue;
             }
+            // A culled layer (zero opacity or an empty device rectangle) runs
+            // state commands so balance errors still surface, but no draws.
+            if layers.last().is_some_and(|frame| frame.culled)
+                && !matches!(
+                    command,
+                    DisplayCommand::Save
+                        | DisplayCommand::Restore
+                        | DisplayCommand::Transform { .. }
+                        | DisplayCommand::PushClip { .. }
+                        | DisplayCommand::PopClip
+                        | DisplayCommand::PushOpacity { .. }
+                        | DisplayCommand::PopOpacity
+                        | DisplayCommand::PushLayer { .. }
+                        | DisplayCommand::PopLayer
+                )
+            {
+                continue;
+            }
+            match command {
+                DisplayCommand::PushLayer {
+                    bounds,
+                    corners,
+                    opacity,
+                } => {
+                    validate_rect(*bounds)?;
+                    validate_corners(*corners)?;
+                    if !opacity.is_finite() {
+                        return Err(RenderError::NonFiniteGeometry);
+                    }
+                    let opacity = opacity.clamp(0.0, 1.0);
+                    let outer_state = state.clone();
+                    let outer_saved = std::mem::take(&mut saved_states);
+                    let outer_opacities = std::mem::take(&mut opacities);
+                    let parent_culled = layers.last().is_some_and(|frame| frame.culled);
+                    let base_clip = layers
+                        .last()
+                        .map_or(damage.is_some(), |frame| frame.has_base_clip);
+                    if opacity >= 1.0 && corners.radii == CornerRadii::ZERO {
+                        // Square and fully opaque: a plain rectangular clip
+                        // costs no offscreen buffer.
+                        let target = current_target(&layers, target);
+                        state.clips.push(Scissor::from_rect(
+                            *bounds,
+                            state.transform,
+                            scale_factor,
+                            target.width(),
+                            target.height(),
+                        ));
+                        layers.push(LayerFrame {
+                            surface: None,
+                            culled: parent_culled,
+                            origin: (0, 0),
+                            bounds: *bounds,
+                            corners: *corners,
+                            opacity,
+                            outer_state,
+                            outer_saved,
+                            outer_opacities,
+                            has_base_clip: base_clip,
+                        });
+                        continue;
+                    }
+                    let (start_x, start_y, end_x, end_y) = physical_bounds(
+                        *bounds,
+                        state.transform,
+                        current_target(&layers, target),
+                        scale_factor,
+                    );
+                    let width = end_x - start_x;
+                    let height = end_y - start_y;
+                    if parent_culled || width == 0 || height == 0 || opacity <= 0.0 {
+                        layers.push(LayerFrame {
+                            surface: None,
+                            culled: true,
+                            origin: (start_x, start_y),
+                            bounds: *bounds,
+                            corners: *corners,
+                            opacity,
+                            outer_state,
+                            outer_saved,
+                            outer_opacities,
+                            has_base_clip: false,
+                        });
+                        state = RenderState::default();
+                        continue;
+                    }
+                    let (slot, buffer) = layer::acquire(width, height)?;
+                    // The layer's pixel grid is the parent's grid shifted by
+                    // the device origin, so the inner transform only needs a
+                    // translation; rotation and scale stay baked into draws.
+                    // The translation applies after the outer transform, in
+                    // the parent's logical coordinates.
+                    let offset = Affine::translate(
+                        -(as_logical_coordinate(start_x)) / scale_factor,
+                        -(as_logical_coordinate(start_y)) / scale_factor,
+                    );
+                    let mut clips = ClipStack::default();
+                    let has_base_clip = state.clips.visible().is_some();
+                    if let Some(visible) = state.clips.visible() {
+                        clips.push(
+                            visible
+                                .translated(start_x, start_y)
+                                .intersect(Scissor::exact(0, 0, width, height)),
+                        );
+                    }
+                    let transform = state.transform.then(offset);
+                    layers.push(LayerFrame {
+                        surface: Some((slot, buffer)),
+                        culled: false,
+                        origin: (start_x, start_y),
+                        bounds: *bounds,
+                        corners: *corners,
+                        opacity,
+                        outer_state,
+                        outer_saved,
+                        outer_opacities,
+                        has_base_clip,
+                    });
+                    state = RenderState {
+                        transform,
+                        clips,
+                        opacity: 1.0,
+                    };
+                    continue;
+                }
+                DisplayCommand::PopLayer => {
+                    let mut frame = layers.pop().ok_or(RenderError::UnmatchedLayerPop)?;
+                    if !saved_states.is_empty() {
+                        return Err(RenderError::UnmatchedSave);
+                    }
+                    if let Some((slot, buffer)) = frame.surface.take() {
+                        {
+                            let parent = current_target_mut(&mut layers, &mut *target);
+                            layer::composite(parent, &frame, scale_factor, &buffer, &mut scratch)?;
+                        }
+                        layer::release(slot, buffer);
+                    }
+                    state = frame.outer_state;
+                    saved_states = frame.outer_saved;
+                    opacities = frame.outer_opacities;
+                    continue;
+                }
+                _ => {}
+            }
+            let target = current_target_mut(&mut layers, &mut *target);
             match command {
                 DisplayCommand::Save => saved_states.push(state.clone()),
                 DisplayCommand::Restore => {
                     state = saved_states.pop().ok_or(RenderError::UnmatchedRestore)?;
                 }
                 DisplayCommand::PopClip => {
-                    // The damage clip is renderer-owned; an unbalanced display
-                    // list must still fail instead of popping it.
-                    if state.clips.len() <= usize::from(damage.is_some()) {
+                    // The damage clip is renderer-owned, and so is a layer's
+                    // translated base clip; an unbalanced display list must
+                    // still fail instead of popping either.
+                    let base = layers
+                        .last()
+                        .map_or(usize::from(damage.is_some()), |frame| {
+                            usize::from(frame.has_base_clip)
+                        });
+                    if state.clips.len() <= base {
                         return Err(RenderError::UnmatchedClipPop);
                     }
                     state.clips.pop();
@@ -264,6 +434,11 @@ impl SoftwareRenderer {
                 } => {
                     Self::draw_scene(target, scene, *camera, *destination, &state, scale_factor)?;
                 }
+                // The layer commands are handled by the match above, which
+                // always continues; they never reach the draw executor.
+                DisplayCommand::PushLayer { .. } | DisplayCommand::PopLayer => {
+                    unreachable!("layer commands are handled before the draw match")
+                }
                 // drawen-render may carry the scene variant while this build
                 // opted out of cubex; the wildcard keeps the executor
                 // exhaustive in every feature combination.
@@ -273,6 +448,9 @@ impl SoftwareRenderer {
             }
         }
 
+        if !layers.is_empty() {
+            return Err(RenderError::UnmatchedLayerPush);
+        }
         if saved_states.is_empty() {
             Ok(())
         } else {
@@ -342,6 +520,50 @@ struct RenderState {
     opacity: f32,
 }
 
+/// One open `PushLayer` scope: the state to restore at its pop, and either an
+/// offscreen buffer or the square-clip fast path's plain scissor.
+struct LayerFrame {
+    /// The pool slot and buffer of an offscreen layer; `None` for the clip
+    /// fast path and for culled layers.
+    surface: Option<(usize, PixelBuffer)>,
+    /// True when nothing inside can paint: zero opacity, an empty device
+    /// rectangle, or a culled ancestor. State commands still run.
+    culled: bool,
+    /// The layer buffer's top-left in the parent target's physical pixels.
+    origin: (u32, u32),
+    bounds: Rect,
+    corners: ShapeCorners,
+    opacity: f32,
+    outer_state: RenderState,
+    outer_saved: Vec<RenderState>,
+    outer_opacities: Vec<f32>,
+    /// Whether the clip stack in effect starts with a renderer-owned base
+    /// clip that an unbalanced `PopClip` must not remove.
+    has_base_clip: bool,
+}
+
+/// The buffer draws currently paint into: the innermost offscreen layer, or
+/// the render target when no open layer owns one.
+fn current_target<'a>(layers: &'a [LayerFrame], fallback: &'a PixelBuffer) -> &'a PixelBuffer {
+    layers
+        .iter()
+        .rev()
+        .find_map(|frame| frame.surface.as_ref().map(|(_, buffer)| buffer))
+        .unwrap_or(fallback)
+}
+
+/// [`current_target`], mutably.
+fn current_target_mut<'a>(
+    layers: &'a mut [LayerFrame],
+    fallback: &'a mut PixelBuffer,
+) -> &'a mut PixelBuffer {
+    layers
+        .iter_mut()
+        .rev()
+        .find_map(|frame| frame.surface.as_mut().map(|(_, buffer)| buffer))
+        .unwrap_or(fallback)
+}
+
 impl Default for RenderState {
     fn default() -> Self {
         Self {
@@ -367,6 +589,12 @@ pub enum RenderError {
     UnmatchedClipPop,
     /// An opacity pop was issued without a preceding opacity push.
     UnmatchedOpacityPop,
+    /// A layer pop was issued without a preceding layer push.
+    UnmatchedLayerPop,
+    /// Rendering ended with a layer that was never popped.
+    UnmatchedLayerPush,
+    /// A layer could not be allocated at the requested pixel size.
+    LayerTooLarge,
     /// Rendering ended with a state that was never restored.
     UnmatchedSave,
     /// The display list referenced a GPU texture that the software renderer
@@ -389,6 +617,9 @@ impl fmt::Display for RenderError {
             Self::UnmatchedRestore => "display list restored an empty state stack",
             Self::UnmatchedClipPop => "display list popped an empty clip stack",
             Self::UnmatchedOpacityPop => "display list popped an empty opacity stack",
+            Self::UnmatchedLayerPop => "display list popped an empty layer stack",
+            Self::UnmatchedLayerPush => "display list ended with an unpopped layer",
+            Self::LayerTooLarge => "software renderer could not allocate the layer buffer",
             Self::UnmatchedSave => "display list ended with an unbalanced save",
             Self::UnsupportedExternalTexture => {
                 "software renderer cannot sample GPU external textures"
@@ -838,6 +1069,7 @@ fn coordinate_to_pixel(coordinate: f32, limit: u32) -> u32 {
     }
 }
 
+mod layer;
 mod quad;
 mod scissor;
 mod shape;
@@ -845,5 +1077,6 @@ mod shape;
 #[cfg(test)]
 mod tests;
 
+pub use layer::LayerPoolStats;
 use scissor::{ClipStack, Scissor};
 use shape::{Scratch, Shape};

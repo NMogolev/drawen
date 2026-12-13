@@ -13,7 +13,7 @@ mod renderer;
 mod worker;
 
 pub use pixel_buffer::{Pixel, PixelBuffer, PixelBufferError, PngError};
-pub use renderer::{RenderError, SoftwareRenderer};
+pub use renderer::{LayerPoolStats, RenderError, SoftwareRenderer};
 pub use worker::{
     ReceiveError, SoftwareRenderError, SoftwareRenderResult, SoftwareRenderWorker, SubmitError,
 };

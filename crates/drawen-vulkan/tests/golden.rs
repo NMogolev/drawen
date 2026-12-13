@@ -195,6 +195,69 @@ fn gradient_scene() -> DisplayList {
     list
 }
 
+/// A scene of layers over the same background as [`scene`]: a rounded
+/// half-opacity group with two overlapping fills (the fade must apply once,
+/// not per draw), a nested fade, the square opaque fast path, a layer under a
+/// rotation, and text inside a faded rounded clip. `card_x` moves the red fill
+/// inside the first layer, which the damage test uses to change one region.
+fn layer_scene(card_x: f32) -> DisplayList {
+    let mut list = DisplayList::new();
+    let mut paint = PaintContext::new(&mut list);
+    paint.fill_rect(rect(0.0, 0.0, 256.0, 192.0), Color::rgba8(24, 28, 36, 255));
+    paint.with_layer(rect(16.0, 16.0, 96.0, 64.0), 12.0, 0.5, |paint| {
+        paint.fill_rect(
+            rect(card_x, 8.0, 80.0, 60.0),
+            Color::rgba8(220, 60, 50, 255),
+        );
+        paint.fill_rect(
+            rect(40.0, 32.0, 80.0, 60.0),
+            Color::rgba8(60, 160, 220, 255),
+        );
+    });
+    paint.with_layer(rect(140.0, 16.0, 100.0, 80.0), 0.0, 0.75, |paint| {
+        paint.with_layer(rect(150.0, 26.0, 60.0, 40.0), 8.0, 0.5, |paint| {
+            paint.fill_rect(
+                rect(140.0, 16.0, 100.0, 80.0),
+                Color::rgba8(120, 220, 140, 255),
+            );
+            paint.fill_rect(
+                rect(170.0, 36.0, 60.0, 40.0),
+                Color::rgba8(235, 235, 240, 255),
+            );
+        });
+    });
+    // Square and fully opaque: a plain clip, no offscreen target.
+    paint.with_layer(rect(16.0, 100.0, 60.0, 40.0), 0.0, 1.0, |paint| {
+        paint.fill_rect(
+            rect(8.0, 92.0, 100.0, 60.0),
+            Color::rgba8(240, 200, 60, 255),
+        );
+    });
+    paint.with_save(|paint| {
+        paint.translate(Point::new(200.0, 140.0));
+        paint.transform(Affine::rotate(0.3));
+        paint.with_layer(rect(-32.0, -20.0, 64.0, 40.0), 6.0, 0.6, |paint| {
+            paint.fill_rect(
+                rect(-40.0, -28.0, 80.0, 56.0),
+                Color::rgba8(230, 130, 50, 255),
+            );
+        });
+    });
+    let layout = FontdueTextShaper::ubuntu_light().layout(
+        "Layer",
+        &TextStyle::new(18.0, Color::WHITE),
+        None,
+    );
+    paint.with_layer(rect(90.0, 110.0, 120.0, 50.0), 10.0, 0.5, |paint| {
+        paint.fill_rect(
+            rect(80.0, 100.0, 140.0, 70.0),
+            Color::rgba8(200, 80, 200, 255),
+        );
+        paint.draw_text(layout, Point::new(104.0, 126.0));
+    });
+    list
+}
+
 /// A 64x48 opaque test image: four colored quadrants with a white diagonal.
 /// A 1:1 destination puts every texel center on a pixel center, so both
 /// renderers' linear sampling reads exact texels.
@@ -555,6 +618,129 @@ fn gradients_match_software_reference() {
             &format!("gradients at {scale}x"),
         );
     }
+}
+
+#[test]
+fn layers_match_software_reference() {
+    let _gpu = gpu_lock();
+    let Some(context) = context() else { return };
+    let mut renderer = VulkanRenderer::new(&context, WIDTH, HEIGHT).unwrap();
+    let mut ring = StagingRing::new(&context).unwrap();
+    let list = layer_scene(8.0);
+    for scale in [1.0, 1.5, 2.0] {
+        renderer.render(&list, scale, FrameDamage::Full).unwrap();
+        let actual = renderer.read_pixels(&mut ring).unwrap();
+        let mut reference = PixelBuffer::new(WIDTH, HEIGHT).unwrap();
+        SoftwareRenderer
+            .render_with_scale_factor(&list, &mut reference, scale)
+            .unwrap();
+        assert_parity(
+            &reference,
+            &actual,
+            WIDTH,
+            HEIGHT,
+            &format!("layers at {scale}x"),
+        );
+    }
+}
+
+#[test]
+fn layer_damage_repaint_matches_full_render() {
+    let _gpu = gpu_lock();
+    let Some(context) = context() else { return };
+    let mut renderer = VulkanRenderer::new(&context, WIDTH, HEIGHT).unwrap();
+    let mut ring = StagingRing::new(&context).unwrap();
+    let before = layer_scene(8.0);
+    renderer.render(&before, 1.0, FrameDamage::Full).unwrap();
+    let retained = renderer.read_pixels(&mut ring).unwrap();
+    let after = layer_scene(40.0);
+    // Covers the red fill's old (8..88) and new (40..120) placement inside
+    // the first layer; the layer's composite is clipped to this region.
+    let damage = rect(4.0, 4.0, 124.0, 72.0);
+    renderer
+        .render(&after, 1.0, FrameDamage::Region(damage))
+        .unwrap();
+    let actual = renderer.read_pixels(&mut ring).unwrap();
+    let mut reference = PixelBuffer::new(WIDTH, HEIGHT).unwrap();
+    SoftwareRenderer.render(&after, &mut reference).unwrap();
+    assert_parity(&reference, &actual, WIDTH, HEIGHT, "layer damage repaint");
+    // Outside the damage region the retained pixels must be bit-identical.
+    for y in 0..HEIGHT as usize {
+        for x in 0..WIDTH as usize {
+            let inside = (4..128).contains(&x) && (4..76).contains(&y);
+            if !inside {
+                let index = (y * WIDTH as usize + x) * 4;
+                assert_eq!(
+                    actual[index..index + 4],
+                    retained[index..index + 4],
+                    "pixel ({x},{y}) outside damage changed"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn layer_targets_reuse_across_frames() {
+    let _gpu = gpu_lock();
+    let Some(context) = context() else { return };
+    let mut renderer = VulkanRenderer::new(&context, WIDTH, HEIGHT).unwrap();
+    let mut ring = StagingRing::new(&context).unwrap();
+    let list = layer_scene(8.0);
+    renderer.render(&list, 1.0, FrameDamage::Full).unwrap();
+    let first = renderer.stats();
+    assert!(first.layer_target_bytes > 0, "offscreen layers were drawn");
+    assert!(
+        first.layer_buffer_bytes > 0,
+        "composite quads were uploaded"
+    );
+    renderer.read_pixels(&mut ring).unwrap();
+    // An unchanged scene reuses every pooled target by exact size.
+    renderer.render(&list, 1.0, FrameDamage::Full).unwrap();
+    let second = renderer.stats();
+    assert_eq!(second.layer_target_bytes, first.layer_target_bytes);
+    assert_eq!(second.layer_buffer_bytes, first.layer_buffer_bytes);
+    // A layer-free frame keeps the pool resident but records no composites.
+    renderer
+        .render(&scene(12.0), 1.0, FrameDamage::Full)
+        .unwrap();
+    let third = renderer.stats();
+    assert_eq!(third.layer_target_bytes, first.layer_target_bytes);
+    let pixels = renderer.read_pixels(&mut ring).unwrap();
+    let mut reference = PixelBuffer::new(WIDTH, HEIGHT).unwrap();
+    SoftwareRenderer
+        .render(&scene(12.0), &mut reference)
+        .unwrap();
+    assert_parity(&reference, &pixels, WIDTH, HEIGHT, "after layers");
+}
+
+#[test]
+fn layer_bounds_outside_the_frame_clamp_identically() {
+    let _gpu = gpu_lock();
+    let Some(context) = context() else { return };
+    let mut renderer = VulkanRenderer::new(&context, WIDTH, HEIGHT).unwrap();
+    let mut ring = StagingRing::new(&context).unwrap();
+    let mut list = DisplayList::new();
+    let mut paint = PaintContext::new(&mut list);
+    paint.fill_rect(rect(0.0, 0.0, 256.0, 192.0), Color::rgba8(24, 28, 36, 255));
+    // A group fade at the frame origin inflates past the top-left corner; the
+    // offscreen target clamps to the frame in every backend, and the rounded
+    // composite still lands on the same pixels.
+    paint.with_layer(rect(-12.0, -12.0, 120.0, 90.0), 10.0, 0.5, |paint| {
+        paint.fill_rect(
+            rect(-12.0, -12.0, 120.0, 90.0),
+            Color::rgba8(220, 60, 50, 255),
+        );
+        paint.fill_rect(
+            rect(20.0, 20.0, 80.0, 60.0),
+            Color::rgba8(60, 160, 220, 255),
+        );
+    });
+    renderer.render(&list, 1.0, FrameDamage::Full).unwrap();
+    let actual = renderer.read_pixels(&mut ring).unwrap();
+    let mut reference = PixelBuffer::new(WIDTH, HEIGHT).unwrap();
+    SoftwareRenderer.render(&list, &mut reference).unwrap();
+    assert_parity(&reference, &actual, WIDTH, HEIGHT, "out-of-frame layer");
 }
 
 #[test]

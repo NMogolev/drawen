@@ -237,6 +237,42 @@ in the headings because the version itself must stay valid semver; see
   `Theme::corner_radius` token; widgets that consume DSS directly keep all
   four. See `docs/DSS.md`.
 
+### Depth: rounded clips and true group opacity
+
+- `drawen-render` gains `DisplayCommand::PushLayer { bounds, corners, opacity }`
+  and `PopLayer`, with `PaintContext::push_layer`, `pop_layer`, and the scoped
+  `with_layer`. A layer isolates state like `Save`: transforms, clips, and
+  opacity recorded inside cannot leak into the commands that follow, and layers
+  nest. The opacity is clamped to `0.0..=1.0` and a non-finite value is rejected
+  as `NonFiniteGeometry`; an opacity of at least one with square corners is a
+  plain rectangular clip that costs no offscreen target. `DisplayListStats`
+  gains a `layers` counter.
+- All three backends composite a layer once. The software renderer draws the
+  subtree into a pooled offscreen buffer and blends it through the rounded-box
+  coverage; the wgpu and Vulkan executors retarget recording into a pooled
+  offscreen texture and composite it through a rounded-box signed-distance
+  shader that samples the layer texture, so the group fade and the rounded clip
+  apply to the composed result rather than to each draw. Layer content records
+  in full into its own cleared pixel grid, and only the composite meets the
+  frame's damage region, so a retained repaint never blends a translucent group
+  twice. Offscreen targets reuse by exact size with least-recently-used trimming
+  over a 32 MiB budget and keep the last target resident; a layer larger than the
+  device's maximum texture dimension is rejected as `LayerTooLarge`, and an
+  unbalanced stream as `UnmatchedLayerPush`/`UnmatchedLayerPop`. Where a layer's
+  rounded edge coincides with a content edge the two antialiased coverages
+  multiply, identically in every backend.
+- `drawen-ui` paints a faded subtree — a widget's `subtree_opacity` times the
+  node's DSS `opacity`, below one — as one group layer instead of a per-draw
+  opacity push, so overlapping children blend with each other first and the fade
+  applies once. The layer bounds reach past the subtree's widest elevation shadow
+  (`shadow_reach`) plus the standard effect margin, so shadows and focus rings
+  fade with the group instead of being clipped. A widget that clips its children
+  rounds that clip to an explicit DSS `border-radius` through a full-opacity
+  layer; the theme's default radius shapes only the widget's own surface, so a
+  clipping widget without a declared radius keeps the plain rectangular clip and
+  its offscreen-free, byte-identical path. An unaffected node (`opacity: 1`, no
+  declared clip radius) records no layer at all.
+
 ### Fixed
 
 - The software renderer no longer lets one shape draw answer for another's
@@ -268,6 +304,25 @@ in the headings because the version itself must stay valid semver; see
 - `drawen-ui`: `DssStyle` gains the public fields `transition`, `opacity`, and
   `elevation`. Code that builds a `DssStyle` with a struct literal must add
   the three fields or use `..Default::default()`.
+- `drawen-render`: `DisplayCommand` gains the `PushLayer` and `PopLayer`
+  variants, and `DisplayListStats` gains a `layers` field. Exhaustive matches on
+  `DisplayCommand` must handle the two new variants; struct-literal
+  `DisplayListStats` constructors must add the field.
+- `drawen-software`: `RenderError` gains `UnmatchedLayerPop`, `UnmatchedLayerPush`,
+  and `LayerTooLarge`. Exhaustive matches must handle them.
+  `SoftwareRenderer::layer_cache_stats()` exposes the offscreen pool's counters.
+- `drawen-wgpu`: `GpuRendererError` gains `UnmatchedLayerPop`,
+  `UnmatchedLayerPush`, and `LayerTooLarge`, and `RendererStats` gains
+  `layer_target_bytes`. Exhaustive matches and struct-literal constructors must
+  handle the additions.
+- `drawen-vulkan`: `Error` gains `UnmatchedLayerPop`, `UnmatchedLayerPush`, and
+  `LayerTooLarge`, and `RendererStats` gains `layer_buffer_bytes` and
+  `layer_target_bytes`. Exhaustive matches and struct-literal constructors must
+  handle the additions.
+- Group opacity now composites a faded subtree once instead of fading each draw
+  separately, so overlapping translucent children under a fade blend differently
+  than before. Applications that compare golden images of faded overlapping
+  subtrees need new references; an unaffected node paints byte-identical output.
 
 ## 0.6.0 - 2026-12-10
 

@@ -47,7 +47,7 @@ pub use ember;
 
 use image_cache::ImageCache;
 use pipeline::Pipelines;
-use prepare::{GradientVertex, PreparedFrame, PreparedOperation, QuadVertex, Scissor};
+use prepare::{GradientVertex, LayerVertex, PreparedFrame, PreparedOperation, QuadVertex, Scissor};
 use text_atlas::TextAtlasCache;
 use text_bitmap::TextBitmapCache;
 
@@ -82,6 +82,10 @@ pub struct RendererStats {
     pub quad_buffer_bytes: u64,
     /// Capacity of the persistent gradient vertex buffer in bytes.
     pub gradient_buffer_bytes: u64,
+    /// Capacity of the persistent layer-composite vertex buffer in bytes.
+    pub layer_buffer_bytes: u64,
+    /// Offscreen layer-target texture bytes held by the pool.
+    pub layer_target_bytes: u64,
     /// Distinct gradient stop lists currently cached as ramp textures.
     pub gradient_ramp_entries: usize,
     /// CPU-side ramp pixels retained by the gradient ramp cache.
@@ -117,17 +121,27 @@ struct Target {
 
 impl Target {
     fn new(context: &Context, format: vk::Format, width: u32, height: u32) -> Result<Self> {
+        Self::with_usage(
+            context,
+            format,
+            width,
+            height,
+            TextureUsage::RENDER_TARGET | TextureUsage::TRANSFER_SRC,
+        )
+    }
+
+    fn with_usage(
+        context: &Context,
+        format: vk::Format,
+        width: u32,
+        height: u32,
+        usage: TextureUsage,
+    ) -> Result<Self> {
         let ember_format = match format {
             vk::Format::B8G8R8A8_SRGB => ember::Format::Bgra8Srgb,
             _ => ember::Format::Rgba8Srgb,
         };
-        let texture = Texture::new(
-            context,
-            width,
-            height,
-            ember_format,
-            TextureUsage::RENDER_TARGET | TextureUsage::TRANSFER_SRC,
-        )?;
+        let texture = Texture::new(context, width, height, ember_format, usage)?;
         let device = context.device();
         let clear_pass = create_render_pass(device, format, false)?;
         let load_pass = match create_render_pass(device, format, true) {
@@ -181,6 +195,119 @@ impl Drop for Target {
     }
 }
 
+/// Live layer-target budget, matching the wgpu executor.
+const LAYER_TARGET_BUDGET_BYTES: u64 = 32 * 1024 * 1024;
+
+/// One pooled offscreen layer target. The render passes end shader-readable,
+/// so the composite that follows a layer pass samples the target without an
+/// explicit barrier, and the parent's load pass resumes it in the same layout.
+struct PooledLayerTarget {
+    target: Target,
+    width: u32,
+    height: u32,
+    byte_count: u64,
+    used: bool,
+    last_used: u64,
+}
+
+/// Recycled offscreen targets for rounded or faded layers, ported from the
+/// wgpu executor's `LayerTargetPool`: exact-size reuse, least-recently-used
+/// trimming over budget, and the last target always kept resident.
+struct LayerTargetPool {
+    targets: Vec<PooledLayerTarget>,
+    bytes: u64,
+    budget: u64,
+    next_access: u64,
+}
+
+impl LayerTargetPool {
+    const fn new(budget: u64) -> Self {
+        Self {
+            targets: Vec::new(),
+            bytes: 0,
+            budget,
+            next_access: 0,
+        }
+    }
+
+    /// Frame boundary: every target becomes reusable and cold ones are trimmed.
+    /// The caller must have drained the previous frame first.
+    fn begin_frame(&mut self) {
+        for target in &mut self.targets {
+            target.used = false;
+        }
+        self.trim();
+    }
+
+    /// Takes an idle target of exactly the requested size or creates one.
+    fn acquire(
+        &mut self,
+        context: &Context,
+        format: vk::Format,
+        width: u32,
+        height: u32,
+    ) -> Result<usize> {
+        self.next_access = self.next_access.wrapping_add(1);
+        let access = self.next_access;
+        if let Some(index) = self
+            .targets
+            .iter()
+            .position(|target| !target.used && target.width == width && target.height == height)
+        {
+            let target = &mut self.targets[index];
+            target.used = true;
+            target.last_used = access;
+            return Ok(index);
+        }
+        let target = Target::with_usage(
+            context,
+            format,
+            width,
+            height,
+            TextureUsage::RENDER_TARGET | TextureUsage::SAMPLED,
+        )?;
+        let byte_count = u64::from(width) * u64::from(height) * 4;
+        self.bytes = self.bytes.saturating_add(byte_count);
+        self.targets.push(PooledLayerTarget {
+            target,
+            width,
+            height,
+            byte_count,
+            used: true,
+            last_used: access,
+        });
+        Ok(self.targets.len() - 1)
+    }
+
+    /// Drops every target; used when the frame format changes and pooled
+    /// targets no longer match the pipelines. The caller drains first.
+    fn clear(&mut self) {
+        self.targets.clear();
+        self.bytes = 0;
+    }
+
+    fn trim(&mut self) {
+        // Never trim the last target: a layer larger than the budget would
+        // then be recreated every frame instead of staying resident.
+        while self.bytes > self.budget && self.targets.len() > 1 {
+            let Some((index, _)) = self
+                .targets
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, target)| target.last_used)
+            else {
+                break;
+            };
+            let target = self.targets.remove(index);
+            self.bytes = self.bytes.saturating_sub(target.byte_count);
+        }
+    }
+
+    const fn bytes(&self) -> u64 {
+        self.bytes
+    }
+}
+
 /// Executes Drawen display lists on Vulkan through ember.
 ///
 /// Rasterization lands in a retained offscreen frame; [`Self::present`] copies
@@ -206,9 +333,11 @@ pub struct VulkanRenderer {
     vertex_buffer: Option<Buffer>,
     quad_buffer: Option<Buffer>,
     gradient_buffer: Option<Buffer>,
+    layer_buffer: Option<Buffer>,
     readback_buffer: Option<Buffer>,
     upload_ring: Option<StagingRing>,
     images: ImageCache,
+    layer_targets: LayerTargetPool,
     text_atlas: TextAtlasCache,
     text_bitmaps: TextBitmapCache,
     external_textures: HashMap<TextureId, vk::ImageView>,
@@ -341,6 +470,8 @@ impl VulkanRenderer {
             mipmap: MipmapMode::None,
         })?;
         let descriptor_pool = create_descriptor_pool(device, 64)?;
+        let mut prepared = PreparedFrame::new();
+        prepared.max_texture_dimension_2d = max_dim;
         Ok(Self {
             context: context.clone(),
             pipelines,
@@ -358,9 +489,11 @@ impl VulkanRenderer {
             vertex_buffer: None,
             quad_buffer: None,
             gradient_buffer: None,
+            layer_buffer: None,
             readback_buffer: None,
             upload_ring: None,
             images,
+            layer_targets: LayerTargetPool::new(LAYER_TARGET_BUDGET_BYTES),
             text_atlas,
             text_bitmaps: TextBitmapCache::default(),
             external_textures: HashMap::new(),
@@ -369,7 +502,7 @@ impl VulkanRenderer {
             text_sampler,
             descriptor_pool,
             descriptor_pool_capacity: 64,
-            prepared: PreparedFrame::new(),
+            prepared,
             retained: false,
             stats: RendererStats::default(),
         })
@@ -449,6 +582,8 @@ impl VulkanRenderer {
         stats.readback_buffer_bytes = self.readback_buffer.as_ref().map_or(0, Buffer::size);
         stats.quad_buffer_bytes = self.quad_buffer.as_ref().map_or(0, Buffer::size);
         stats.gradient_buffer_bytes = self.gradient_buffer.as_ref().map_or(0, Buffer::size);
+        stats.layer_buffer_bytes = self.layer_buffer.as_ref().map_or(0, Buffer::size);
+        stats.layer_target_bytes = self.layer_targets.bytes();
         stats.gradient_ramp_entries = self.prepared.gradient_ramps.entries();
         stats.gradient_ramp_bytes = self.prepared.gradient_ramps.bytes();
         stats.raster_image_bytes = self.images.bytes();
@@ -628,31 +763,19 @@ impl VulkanRenderer {
             None => None,
         };
         if let Some((_, damage)) = region {
-            // Draws intersecting the damage region are still recorded in full;
-            // clip them to it so retained pixels outside are never repainted
-            // (a translucent shape would otherwise composite twice).
-            for operation in &mut self.prepared.operations {
-                match operation {
-                    PreparedOperation::Shape(draw) => {
-                        draw.scissor = draw.scissor.intersect(damage);
-                    }
-                    PreparedOperation::Text(index) => {
-                        let text = &mut self.prepared.texts[*index];
-                        text.scissor = text.scissor.intersect(damage);
-                    }
-                    PreparedOperation::Image(index) => {
-                        let image = &mut self.prepared.images[*index];
-                        image.scissor = image.scissor.intersect(damage);
-                    }
-                    PreparedOperation::Gradient(index) => {
-                        let gradient = &mut self.prepared.gradients[*index];
-                        gradient.scissor = gradient.scissor.intersect(damage);
-                    }
-                    PreparedOperation::Texture(index) => {
-                        let texture = &mut self.prepared.textures[*index];
-                        texture.scissor = texture.scissor.intersect(damage);
-                    }
-                }
+            self.prepared.restrict_to_damage(damage);
+        }
+        // Acquire offscreen targets in record order. The previous frame was
+        // drained above, so trimming cold targets is safe.
+        self.layer_targets.begin_frame();
+        for layer in &mut self.prepared.layers {
+            if layer.offscreen && !layer.culled {
+                layer.target = self.layer_targets.acquire(
+                    &self.context,
+                    self.target.format,
+                    layer.width,
+                    layer.height,
+                )?;
             }
         }
         // Upload shape vertices.
@@ -665,6 +788,15 @@ impl VulkanRenderer {
                 .expect("vertex buffer was just ensured")
                 .write(0, bytes)?;
         }
+        // Upload layer composite vertices into their own persistent buffer.
+        let layer_bytes = self.prepared.layer_vertices.len() * core::mem::size_of::<LayerVertex>();
+        self.ensure_layer_buffer(layer_bytes)?;
+        if layer_bytes != 0 {
+            self.layer_buffer
+                .as_mut()
+                .expect("layer buffer was just ensured")
+                .write(0, bytemuck::cast_slice(&self.prepared.layer_vertices))?;
+        }
         // Ensure every drawn image has a GPU texture and every text run has an
         // atlas placement, then assemble the shared quad vertex buffer and one
         // descriptor set per distinct image, one for the glyph atlas, and one
@@ -672,10 +804,22 @@ impl VulkanRenderer {
         let has_text = !self.prepared.texts.is_empty();
         let has_external = !self.prepared.textures.is_empty();
         let has_gradients = !self.prepared.gradients.is_empty();
+        let layer_count = self
+            .prepared
+            .layers
+            .iter()
+            .filter(|layer| layer.offscreen && !layer.culled)
+            .count();
         let mut set_by_key: HashMap<usize, vk::DescriptorSet> = HashMap::new();
         let mut texture_sets: HashMap<TextureId, vk::DescriptorSet> = HashMap::new();
+        let mut layer_sets: HashMap<usize, vk::DescriptorSet> = HashMap::new();
         let mut atlas_set = vk::DescriptorSet::null();
-        if !self.prepared.images.is_empty() || has_text || has_external || has_gradients {
+        if !self.prepared.images.is_empty()
+            || has_text
+            || has_external
+            || has_gradients
+            || layer_count != 0
+        {
             let mut views: Vec<(usize, vk::ImageView)> = Vec::new();
             let mut placements = Vec::new();
             if !self.prepared.images.is_empty() || has_text || has_gradients {
@@ -788,7 +932,8 @@ impl VulkanRenderer {
                     .expect("gradient buffer was just ensured")
                     .write(0, bytemuck::cast_slice(&self.prepared.gradient_vertices))?;
             }
-            let total_sets = views.len() + usize::from(has_text) + external_views.len();
+            let total_sets =
+                views.len() + usize::from(has_text) + external_views.len() + layer_count;
             self.prepare_descriptor_pool(u32::try_from(total_sets).unwrap_or(u32::MAX))?;
             let sets = allocate_descriptor_sets(
                 self.context.device(),
@@ -814,6 +959,21 @@ impl VulkanRenderer {
                 write_descriptor_set(self.context.device(), *set, *view, self.image_sampler);
                 texture_sets.insert(*id, *set);
             }
+            // One set per active layer, sampling its finished offscreen target
+            // with the bilinear image sampler, matching the wgpu executor.
+            let mut next_set = external_start + external_views.len();
+            for (index, layer) in self.prepared.layers.iter().enumerate() {
+                if layer.offscreen && !layer.culled {
+                    let set = sets[next_set];
+                    next_set += 1;
+                    let view = self.layer_targets.targets[layer.target]
+                        .target
+                        .texture
+                        .view();
+                    write_descriptor_set(self.context.device(), set, view, self.image_sampler);
+                    layer_sets.insert(index, set);
+                }
+            }
         }
         let device = self.context.device();
         let vertex_buffer = self
@@ -826,6 +986,10 @@ impl VulkanRenderer {
             .map_or(vk::Buffer::null(), Buffer::handle);
         let gradient_buffer = self
             .gradient_buffer
+            .as_ref()
+            .map_or(vk::Buffer::null(), Buffer::handle);
+        let layer_buffer = self
+            .layer_buffer
             .as_ref()
             .map_or(vk::Buffer::null(), Buffer::handle);
         // SAFETY: the fence wait above made the recorder idle; every handle
@@ -878,6 +1042,9 @@ impl VulkanRenderer {
             let mut current_pipeline = vk::Pipeline::null();
             let mut current_buffer = vk::Buffer::null();
             let mut current_set = vk::DescriptorSet::null();
+            // Pool indices of the open layer targets, innermost last; the
+            // frame's retained target is the parent when this stack is empty.
+            let mut open_layers: Vec<usize> = Vec::new();
             if let (Some(range), Some((_, scissor))) = (clear_range, region) {
                 // Reset the damaged region to transparency before repainting
                 // it, so translucent content composites over a clean
@@ -901,6 +1068,130 @@ impl VulkanRenderer {
             let mut op_index = 0;
             while op_index < operations.len() {
                 match &operations[op_index] {
+                    PreparedOperation::BeginLayer(index) => {
+                        op_index += 1;
+                        let layer = &self.prepared.layers[*index];
+                        let pooled = &self.layer_targets.targets[layer.target];
+                        // Ending the pass transitions the parent to
+                        // shader-readable; the layer pass clears its own grid.
+                        device.cmd_end_render_pass(self.buffer);
+                        let begin = vk::RenderPassBeginInfo::default()
+                            .render_pass(pooled.target.clear_pass)
+                            .framebuffer(pooled.target.framebuffer)
+                            .render_area(vk::Rect2D {
+                                offset: vk::Offset2D::default(),
+                                extent: vk::Extent2D {
+                                    width: layer.width,
+                                    height: layer.height,
+                                },
+                            })
+                            .clear_values(&clear_values);
+                        device.cmd_begin_render_pass(
+                            self.buffer,
+                            &begin,
+                            vk::SubpassContents::INLINE,
+                        );
+                        let viewport = vk::Viewport {
+                            x: 0.0,
+                            y: 0.0,
+                            width: u32_to_f32(layer.width),
+                            height: u32_to_f32(layer.height),
+                            min_depth: 0.0,
+                            max_depth: 1.0,
+                        };
+                        device.cmd_set_viewport(self.buffer, 0, &[viewport]);
+                        device.cmd_set_scissor(
+                            self.buffer,
+                            0,
+                            &[scissor_rect(Scissor::full(layer.width, layer.height))],
+                        );
+                        open_layers.push(layer.target);
+                        current_pipeline = vk::Pipeline::null();
+                        current_buffer = vk::Buffer::null();
+                        current_set = vk::DescriptorSet::null();
+                    }
+                    PreparedOperation::EndLayer(index) => {
+                        op_index += 1;
+                        let layer = &self.prepared.layers[*index];
+                        let composite_vertices = layer.composite_vertices.clone();
+                        let composite_scissor = layer.composite_scissor;
+                        let set = layer_sets
+                            .get(index)
+                            .copied()
+                            .expect("active layer has a descriptor set");
+                        open_layers.pop();
+                        // The layer pass ended shader-readable, so the
+                        // composite samples it without an explicit barrier.
+                        device.cmd_end_render_pass(self.buffer);
+                        // Resume the parent target with its pixels intact,
+                        // then composite the finished layer over them once.
+                        let (framebuffer, load_pass, width, height) = match open_layers.last() {
+                            Some(&parent) => {
+                                let pooled = &self.layer_targets.targets[parent];
+                                (
+                                    pooled.target.framebuffer,
+                                    pooled.target.load_pass,
+                                    pooled.width,
+                                    pooled.height,
+                                )
+                            }
+                            None => (
+                                self.target.framebuffer,
+                                self.target.load_pass,
+                                self.width,
+                                self.height,
+                            ),
+                        };
+                        let begin = vk::RenderPassBeginInfo::default()
+                            .render_pass(load_pass)
+                            .framebuffer(framebuffer)
+                            .render_area(vk::Rect2D {
+                                offset: vk::Offset2D::default(),
+                                extent: vk::Extent2D { width, height },
+                            })
+                            .clear_values(&clear_values);
+                        device.cmd_begin_render_pass(
+                            self.buffer,
+                            &begin,
+                            vk::SubpassContents::INLINE,
+                        );
+                        let viewport = vk::Viewport {
+                            x: 0.0,
+                            y: 0.0,
+                            width: u32_to_f32(width),
+                            height: u32_to_f32(height),
+                            min_depth: 0.0,
+                            max_depth: 1.0,
+                        };
+                        device.cmd_set_viewport(self.buffer, 0, &[viewport]);
+                        device.cmd_set_scissor(
+                            self.buffer,
+                            0,
+                            &[scissor_rect(Scissor::full(width, height))],
+                        );
+                        device.cmd_bind_pipeline(
+                            self.buffer,
+                            vk::PipelineBindPoint::GRAPHICS,
+                            self.pipelines.layer,
+                        );
+                        current_pipeline = self.pipelines.layer;
+                        let bindings = [layer_buffer];
+                        let offsets = [0u64];
+                        device.cmd_bind_vertex_buffers(self.buffer, 0, &bindings, &offsets);
+                        current_buffer = layer_buffer;
+                        let sets = [set];
+                        device.cmd_bind_descriptor_sets(
+                            self.buffer,
+                            vk::PipelineBindPoint::GRAPHICS,
+                            self.pipelines.quad_layout,
+                            0,
+                            &sets,
+                            &[],
+                        );
+                        current_set = set;
+                        device.cmd_set_scissor(self.buffer, 0, &[scissor_rect(composite_scissor)]);
+                        device.cmd_draw(self.buffer, 6, 1, composite_vertices.start, 0);
+                    }
                     PreparedOperation::Shape(draw) => {
                         op_index += 1;
                         if draw.scissor.is_empty() {
@@ -1115,8 +1406,9 @@ impl VulkanRenderer {
         self.fence_pending = true;
         self.retained = true;
         self.stats.rasterized_frames += 1;
-        self.stats.last_vertices =
-            self.prepared.shape_vertices.len() + self.prepared.quad_vertices.len();
+        self.stats.last_vertices = self.prepared.shape_vertices.len()
+            + self.prepared.quad_vertices.len()
+            + self.prepared.layer_vertices.len();
         self.stats.last_draws = self.prepared.operations.len();
         Ok(())
     }
@@ -1294,6 +1586,9 @@ impl VulkanRenderer {
         unsafe { device.device_wait_idle() }?;
         let target = Target::new(&self.context, format, self.width, self.height)?;
         self.target = target;
+        // Pooled layer targets were created in the old format and no longer
+        // match the frame's render passes.
+        self.layer_targets.clear();
         self.retained = false;
         self.clear_target()
     }
@@ -1397,6 +1692,27 @@ impl VulkanRenderer {
             Memory::Upload,
         )?;
         self.gradient_buffer = Some(buffer);
+        Ok(())
+    }
+
+    /// Grows the persistent layer-composite vertex buffer to hold `bytes`,
+    /// doubling capacity so a steady UI never reallocates.
+    fn ensure_layer_buffer(&mut self, bytes: usize) -> Result<()> {
+        if bytes == 0 {
+            return Ok(());
+        }
+        let needed = bytes as u64;
+        let previous = self.layer_buffer.as_ref().map_or(0, Buffer::size);
+        if previous >= needed {
+            return Ok(());
+        }
+        let buffer = Buffer::new(
+            &self.context,
+            needed.max(previous * 2),
+            BufferUsage::VERTEX,
+            Memory::Upload,
+        )?;
+        self.layer_buffer = Some(buffer);
         Ok(())
     }
 

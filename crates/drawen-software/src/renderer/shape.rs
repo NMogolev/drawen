@@ -201,7 +201,7 @@ impl SoftwareRenderer {
 /// Each row is split in two: the antialiased band, shaded per pixel through
 /// `shade` with the pixel's coverage, and the span between, which is exactly
 /// opaque and painted in one go through `interior`.
-fn paint_shape(
+pub(super) fn paint_shape(
     target: &mut PixelBuffer,
     state: &RenderState,
     field: &DistanceField,
@@ -257,7 +257,7 @@ fn paint_shape(
 }
 
 /// A shape in the local coordinates its signed distance is measured in.
-struct DistanceField {
+pub(super) struct DistanceField {
     centre: Point,
     /// Half extents of the shape, for the per-corner distance path.
     half: Point,
@@ -286,7 +286,7 @@ struct DistanceField {
 }
 
 impl DistanceField {
-    fn new(shape: Shape, inverse: Affine, scale_factor: f32) -> Self {
+    pub(super) fn new(shape: Shape, inverse: Affine, scale_factor: f32) -> Self {
         let stroke = shape.stroke_width.unwrap_or(0.0);
         let is_stroke = stroke > 0.0;
         let rect = if is_stroke {

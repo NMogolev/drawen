@@ -33,6 +33,8 @@ pub struct DisplayListStats {
     pub scenes: usize,
     /// Number of clipping regions pushed.
     pub clips: usize,
+    /// Number of offscreen layers pushed.
+    pub layers: usize,
     /// Number of save/restore and transform state operations.
     pub state_changes: usize,
 }
@@ -51,6 +53,7 @@ impl DisplayListStats {
         textures: 0,
         scenes: 0,
         clips: 0,
+        layers: 0,
         state_changes: 0,
     };
 
@@ -68,6 +71,7 @@ impl DisplayListStats {
             + self.textures
             + self.scenes
             + self.clips
+            + self.layers
             + self.state_changes
     }
 }
@@ -296,12 +300,14 @@ fn count_command(stats: &mut DisplayListStats, command: &DisplayCommand) {
         #[cfg(feature = "cubex")]
         DisplayCommand::DrawScene { .. } => stats.scenes += 1,
         DisplayCommand::PushClip { .. } => stats.clips += 1,
+        DisplayCommand::PushLayer { .. } => stats.layers += 1,
         DisplayCommand::Save
         | DisplayCommand::Restore
         | DisplayCommand::Transform { .. }
         | DisplayCommand::PushOpacity { .. }
         | DisplayCommand::PopClip
-        | DisplayCommand::PopOpacity => stats.state_changes += 1,
+        | DisplayCommand::PopOpacity
+        | DisplayCommand::PopLayer => stats.state_changes += 1,
     }
 }
 
@@ -318,6 +324,7 @@ fn merge_stats(a: DisplayListStats, b: DisplayListStats) -> DisplayListStats {
         textures: a.textures + b.textures,
         scenes: a.scenes + b.scenes,
         clips: a.clips + b.clips,
+        layers: a.layers + b.layers,
         state_changes: a.state_changes + b.state_changes,
     }
 }
@@ -349,7 +356,11 @@ fn command_bounds(command: &DisplayCommand) -> Option<Rect> {
         | DisplayCommand::Transform { .. }
         | DisplayCommand::PushOpacity { .. }
         | DisplayCommand::PopClip
-        | DisplayCommand::PopOpacity => None,
+        | DisplayCommand::PopOpacity
+        // Layers are state: a culled push would orphan its pop, and the
+        // commands inside contribute their own bounds.
+        | DisplayCommand::PushLayer { .. }
+        | DisplayCommand::PopLayer => None,
     }
 }
 
@@ -468,6 +479,36 @@ pub enum DisplayCommand {
     /// Restores the opacity in effect before the most recent
     /// [`DisplayCommand::PushOpacity`].
     PopOpacity,
+    /// Renders the following commands into an offscreen layer, then composites
+    /// it once over the current target.
+    ///
+    /// The layer covers `bounds` in the current transform's logical pixels.
+    /// Every command up to the matching [`DisplayCommand::PopLayer`] paints
+    /// into the layer instead of the target; the pop blends the finished layer
+    /// over the target with `opacity`, clipped to the rounded shape `corners`
+    /// describes. Because the group is composed before it is faded, overlapping
+    /// translucent siblings blend exactly once — the correctness
+    /// [`DisplayCommand::PushOpacity`] cannot offer.
+    ///
+    /// A layer isolates state like [`DisplayCommand::Save`]: the transform,
+    /// clips, and opacity in effect at the push continue inside, and the pop
+    /// restores them. Layers nest. Backends clamp `opacity` to `0.0..=1.0` and
+    /// report non-finite geometry as an error; an opacity of at least one with
+    /// square corners is a plain rectangular clip and costs no offscreen.
+    /// Content that ends exactly at `bounds` meets the clip edge with its own
+    /// antialiasing, so the two coverages multiply there on every backend.
+    PushLayer {
+        /// Bounds of the layer in logical pixels.
+        bounds: Rect,
+        /// Corner radii and curve of the clip shape; a plain radius converts
+        /// into uniform circular corners.
+        corners: ShapeCorners,
+        /// Alpha multiplier applied once to the composed layer.
+        opacity: f32,
+    },
+    /// Composites the most recently pushed layer and restores the state in
+    /// effect before its [`DisplayCommand::PushLayer`].
+    PopLayer,
     /// Draws pre-laid-out text at the supplied top-left origin.
     DrawText {
         /// Pre-laid-out text data, shared with the caller so repainting an
@@ -553,7 +594,9 @@ impl DisplayCommand {
             | Self::PushClip { .. }
             | Self::PopClip
             | Self::PushOpacity { .. }
-            | Self::PopOpacity => return None,
+            | Self::PopOpacity
+            | Self::PushLayer { .. }
+            | Self::PopLayer => return None,
         };
         let bounds = inflate(bounds, margin);
         let points = [

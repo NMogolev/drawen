@@ -14,7 +14,7 @@ use std::{
 };
 
 use bytemuck::{Pod, Zeroable};
-use drawen_core::{Affine, Color, Point, Rect, ShapeCorners};
+use drawen_core::{Affine, Color, CornerRadii, Point, Rect, ShapeCorners};
 use drawen_render::{
     DisplayCommand, DisplayList, FrameDamage, Gradient, GradientKind, RasterImage, TextLayout,
     TextureId, quantize_subpixel,
@@ -61,6 +61,9 @@ const GRADIENT_RAMP_CACHE_BYTES: usize = 64 * 1024;
 const SCENE_MESH_CACHE_BYTES: usize = 64 * 1024 * 1024;
 #[cfg(feature = "cubex")]
 const SCENE_TARGET_BUDGET_BYTES: usize = 64 * 1024 * 1024;
+// Offscreen layer targets (rounded clips and group opacity) stay resident up
+// to this many bytes, mirroring the software renderer's layer buffer pool.
+const LAYER_TARGET_BUDGET_BYTES: usize = 32 * 1024 * 1024;
 #[cfg(feature = "cubex")]
 const SCENE_MAX_LIGHTS: usize = 8;
 #[cfg(feature = "cubex")]
@@ -172,6 +175,87 @@ fn fragment(input: VertexOutput) -> @location(0) vec4<f32> {
     }
     let alpha = clamp(input.color.a, 0.0, 1.0) * coverage;
     return vec4(srgb_to_linear(clamp(input.color.rgb, vec3(0.0), vec3(1.0))) * alpha, alpha);
+}
+";
+
+// Composites a finished offscreen layer through its rounded clip. The layer
+// target holds premultiplied values in an sRGB format, so the sampler decodes
+// to linear light and the fade scales all four components at once.
+const LAYER_SHADER: &str = r"
+struct VertexInput {
+    @location(0) position: vec2<f32>,
+    @location(1) uv: vec2<f32>,
+    @location(2) local_position: vec2<f32>,
+    @location(3) size: vec2<f32>,
+    // Corner radii in screen order: top-left, top-right, bottom-right,
+    // bottom-left.
+    @location(4) radii: vec4<f32>,
+    @location(5) squircle: f32,
+    @location(6) opacity: f32,
+};
+
+struct VertexOutput {
+    @builtin(position) position: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) local_position: vec2<f32>,
+    @location(2) size: vec2<f32>,
+    @location(3) radii: vec4<f32>,
+    @location(4) squircle: f32,
+    @location(5) opacity: f32,
+};
+
+@vertex
+fn vertex(input: VertexInput) -> VertexOutput {
+    var output: VertexOutput;
+    output.position = vec4(input.position, 0.0, 1.0);
+    output.uv = input.uv;
+    output.local_position = input.local_position;
+    output.size = input.size;
+    output.radii = input.radii;
+    output.squircle = input.squircle;
+    output.opacity = input.opacity;
+    return output;
+}
+
+fn rounded_box_distance(
+    point: vec2<f32>,
+    half_size: vec2<f32>,
+    radii: vec4<f32>,
+    squircle: f32,
+) -> f32 {
+    let radius = select(
+        select(radii.x, radii.y, point.x > 0.0),
+        select(radii.w, radii.z, point.x > 0.0),
+        point.y > 0.0,
+    );
+    let corner = max(half_size - vec2(radius), vec2(0.0));
+    let offset = abs(point) - corner;
+    let legs = max(offset, vec2(0.0));
+    var outside = length(legs);
+    if (squircle > 2.0 && legs.x > 0.0 && legs.y > 0.0) {
+        outside = pow(pow(legs.x, squircle) + pow(legs.y, squircle), 1.0 / squircle);
+    }
+    return outside + min(max(offset.x, offset.y), 0.0) - radius;
+}
+
+@group(0) @binding(0) var layer_texture: texture_2d<f32>;
+@group(0) @binding(1) var layer_sampler: sampler;
+
+@fragment
+fn fragment(input: VertexOutput) -> @location(0) vec4<f32> {
+    let distance = rounded_box_distance(
+        input.local_position - input.size * 0.5,
+        input.size * 0.5,
+        input.radii,
+        input.squircle,
+    );
+    let antialias_width = max(fwidth(distance), 0.001);
+    let coverage = 1.0 - smoothstep(-antialias_width, antialias_width, distance);
+    if (coverage <= 0.0) {
+        discard;
+    }
+    let sample = textureSample(layer_texture, layer_sampler, input.uv);
+    return sample * (coverage * input.opacity);
 }
 ";
 
@@ -673,6 +757,12 @@ pub enum GpuRendererError {
     UnmatchedClipPop,
     /// An opacity pop was issued without a preceding opacity push.
     UnmatchedOpacityPop,
+    /// A layer pop was issued without a preceding layer push.
+    UnmatchedLayerPop,
+    /// Rendering ended with a layer that was never popped.
+    UnmatchedLayerPush,
+    /// A layer exceeded the device's maximum texture dimension.
+    LayerTooLarge,
     /// Rendering ended with a state that was never restored.
     UnmatchedSave,
     /// A display list referenced a texture that was not registered with this
@@ -696,6 +786,9 @@ impl fmt::Display for GpuRendererError {
             Self::UnmatchedRestore => "display list restored an empty state stack",
             Self::UnmatchedClipPop => "display list popped an empty clip stack",
             Self::UnmatchedOpacityPop => "display list popped an empty opacity stack",
+            Self::UnmatchedLayerPop => "display list popped an empty layer stack",
+            Self::UnmatchedLayerPush => "display list ended with an unpopped layer",
+            Self::LayerTooLarge => "offscreen layer exceeds the maximum texture dimension",
             Self::UnmatchedSave => "display list ended with an unbalanced save",
             Self::UnknownTexture => "display list referenced an unregistered GPU texture",
             Self::TextAtlasFull => {
@@ -747,6 +840,8 @@ pub struct GpuCacheStats {
     pub text_bitmap_bytes: usize,
     /// Pixel bytes held by the recycled texture pool, ready for reuse.
     pub texture_pool_bytes: usize,
+    /// GPU bytes held by the offscreen layer target pool.
+    pub layer_target_bytes: usize,
     /// Pixel bytes of the single oversized image kept outside the LRU.
     pub oversized_image_bytes: usize,
     /// Number of gradient stop lists currently cached as ramp textures.
@@ -785,6 +880,9 @@ pub struct GpuRenderer {
     image_pipeline: wgpu::RenderPipeline,
     gradient_pipeline: wgpu::RenderPipeline,
     texture_pipeline: wgpu::RenderPipeline,
+    layer_pipeline: wgpu::RenderPipeline,
+    layer_sampler: wgpu::Sampler,
+    layer_targets: LayerTargetPool,
     #[cfg(feature = "cubex")]
     scene_pipeline: wgpu::RenderPipeline,
     #[cfg(feature = "cubex")]
@@ -831,6 +929,7 @@ pub struct GpuRenderer {
     image_vertex_buffer: Option<VertexUpload>,
     gradient_vertex_buffer: Option<VertexUpload>,
     texture_vertex_buffer: Option<VertexUpload>,
+    layer_vertex_buffer: Option<VertexUpload>,
     #[cfg(feature = "cubex")]
     scene_vertex_buffer: Option<VertexUpload>,
     damage_clear_buffer: Option<VertexUpload>,
@@ -951,6 +1050,24 @@ impl GpuRenderer {
             config.format,
             &texture_bind_group_layout,
         );
+        let layer_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("Drawen layer shader"),
+            source: wgpu::ShaderSource::Wgsl(LAYER_SHADER.into()),
+        });
+        let layer_pipeline = create_layer_pipeline(
+            &device,
+            &layer_shader,
+            config.format,
+            &texture_bind_group_layout,
+        );
+        // Layers sample like the software renderer composites: bilinear in
+        // premultiplied linear light, clamped at the layer's edge texels.
+        let layer_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("Drawen layer sampler"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
         #[cfg(feature = "cubex")]
         let scene_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Drawen CubeX scene shader"),
@@ -1013,6 +1130,9 @@ impl GpuRenderer {
             image_pipeline,
             gradient_pipeline,
             texture_pipeline,
+            layer_pipeline,
+            layer_sampler,
+            layer_targets: LayerTargetPool::new(LAYER_TARGET_BUDGET_BYTES),
             #[cfg(feature = "cubex")]
             scene_pipeline,
             #[cfg(feature = "cubex")]
@@ -1051,6 +1171,7 @@ impl GpuRenderer {
             image_vertex_buffer: None,
             gradient_vertex_buffer: None,
             texture_vertex_buffer: None,
+            layer_vertex_buffer: None,
             #[cfg(feature = "cubex")]
             scene_vertex_buffer: None,
             damage_clear_buffer: None,
@@ -1166,6 +1287,7 @@ impl GpuRenderer {
             text_bitmap_entries: self.text_bitmaps.entries.len(),
             text_bitmap_bytes: self.text_bitmaps.bytes,
             texture_pool_bytes: self.image_textures.bytes(),
+            layer_target_bytes: self.layer_targets.bytes,
             oversized_image_bytes: self
                 .oversized_image
                 .as_ref()
@@ -1326,6 +1448,23 @@ impl GpuRenderer {
                 damage_scissor,
             );
         }
+        // Layer targets are acquired in record order, so nested layers never
+        // share one target; the pool recycles them by exact size across frames.
+        if !prepared.layers.is_empty() {
+            self.layer_targets.begin_frame();
+            for layer in &mut prepared.layers {
+                if layer.offscreen && !layer.culled {
+                    layer.target = self.layer_targets.acquire(
+                        &self.device,
+                        &self.layer_sampler,
+                        &self.texture_bind_group_layout,
+                        self.config.format,
+                        layer.width,
+                        layer.height,
+                    );
+                }
+            }
+        }
         let clear_vertices =
             region.map(|(_, damage_scissor)| clear_quad_vertices(damage_scissor, width, height));
         // Upload into persistent buffers instead of allocating a fresh GPU
@@ -1374,6 +1513,15 @@ impl GpuRenderer {
                 &mut self.texture_vertex_buffer,
                 "Drawen external texture vertices",
                 &prepared.texture_vertices,
+            );
+        }
+        if !prepared.layer_vertices.is_empty() {
+            upload_vertices(
+                &self.device,
+                &self.queue,
+                &mut self.layer_vertex_buffer,
+                "Drawen layer vertices",
+                &prepared.layer_vertices,
             );
         }
         #[cfg(feature = "cubex")]
@@ -1428,6 +1576,10 @@ impl GpuRenderer {
             .texture_vertex_buffer
             .as_ref()
             .map(|upload| &upload.buffer);
+        let layer_buffer = self
+            .layer_vertex_buffer
+            .as_ref()
+            .map(|upload| &upload.buffer);
         #[cfg(feature = "cubex")]
         let scene_buffer = self
             .scene_vertex_buffer
@@ -1474,8 +1626,74 @@ impl GpuRenderer {
             let mut current_bind_group = None;
             let mut current_scissor = None;
             let mut last_text_draw = None;
+            // Pool indices of the open layer targets, innermost last; the
+            // frame's retained view is the parent when this stack is empty.
+            let mut open_layers: Vec<usize> = Vec::new();
             for operation in &prepared.operations {
                 match operation {
+                    PreparedOperation::BeginLayer(index) => {
+                        let layer = &prepared.layers[*index];
+                        let view = &self.layer_targets.targets[layer.target].view;
+                        drop(pass);
+                        pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                            label: Some("Drawen GPU layer pass"),
+                            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                                view,
+                                depth_slice: None,
+                                resolve_target: None,
+                                ops: wgpu::Operations {
+                                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                                    store: wgpu::StoreOp::Store,
+                                },
+                            })],
+                            ..Default::default()
+                        });
+                        open_layers.push(layer.target);
+                        current_pipeline = None;
+                        current_vertex_buffer = None;
+                        current_bind_group = None;
+                        current_scissor = None;
+                        last_text_draw = None;
+                    }
+                    PreparedOperation::EndLayer(index) => {
+                        let layer = &prepared.layers[*index];
+                        let target_index = layer.target;
+                        let composite_vertices = layer.composite_vertices.clone();
+                        let composite_scissor = layer.composite_scissor;
+                        open_layers.pop();
+                        drop(pass);
+                        // Resume the parent target with its pixels intact,
+                        // then composite the finished layer over them once.
+                        let parent_view = open_layers.last().map_or(&retained_view, |&parent| {
+                            &self.layer_targets.targets[parent].view
+                        });
+                        pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                            label: Some("Drawen GPU composite pass"),
+                            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                                view: parent_view,
+                                depth_slice: None,
+                                resolve_target: None,
+                                ops: wgpu::Operations {
+                                    load: wgpu::LoadOp::Load,
+                                    store: wgpu::StoreOp::Store,
+                                },
+                            })],
+                            ..Default::default()
+                        });
+                        current_scissor = None;
+                        last_text_draw = None;
+                        let target = &self.layer_targets.targets[target_index];
+                        let buffer =
+                            layer_buffer.expect("layer operation has a layer vertex buffer");
+                        pass.set_pipeline(&self.layer_pipeline);
+                        pass.set_vertex_buffer(0, buffer.slice(..));
+                        pass.set_bind_group(0, &target.bind_group, &[]);
+                        set_scissor(&mut pass, &mut current_scissor, composite_scissor);
+                        pass.draw(composite_vertices, 0..1);
+                        current_pipeline = Some(PaintPipeline::Layer);
+                        current_vertex_buffer = Some(VertexBuffer::Layer);
+                        current_bind_group = Some(BindGroupId::Layer(target_index));
+                    }
                     PreparedOperation::Shape(draw) => {
                         let buffer =
                             shape_buffer.expect("shape operation has a shape vertex buffer");
@@ -2216,6 +2434,25 @@ struct TextVertex {
     opacity: f32,
 }
 
+/// One corner of a layer composite quad: the destination in the parent
+/// target, the sample position in the layer texture, and the rounded clip
+/// the fragment shader measures its coverage against.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct LayerVertex {
+    position: [f32; 2],
+    uv: [f32; 2],
+    local_position: [f32; 2],
+    size: [f32; 2],
+    /// Corner radii in screen order: top-left, top-right, bottom-right,
+    /// bottom-left.
+    radii: [f32; 4],
+    /// The Lp exponent of the corner curve; 2 is a circular arc.
+    squircle: f32,
+    /// Layer opacity times the opacity in effect at the push.
+    opacity: f32,
+}
+
 #[derive(Clone)]
 struct RenderState {
     transform: Affine,
@@ -2361,6 +2598,10 @@ enum PreparedOperation {
     Image(usize),
     Gradient(usize),
     Texture(usize),
+    /// Switches encoding into the offscreen target of `layers[index]`.
+    BeginLayer(usize),
+    /// Composites `layers[index]` and resumes its parent target.
+    EndLayer(usize),
     #[cfg(feature = "cubex")]
     Scene(usize),
 }
@@ -2372,6 +2613,7 @@ enum PaintPipeline {
     Image,
     Gradient,
     Texture,
+    Layer,
     #[cfg(feature = "cubex")]
     Scene,
 }
@@ -2384,6 +2626,8 @@ enum BindGroupId {
     // `Arc<RasterImage>` ramp pointer, matching `GradientBatch::keys`.
     Gradient(usize),
     Texture(TextureId),
+    // Layer target pool index.
+    Layer(usize),
     #[cfg(feature = "cubex")]
     Scene(usize),
 }
@@ -2395,6 +2639,7 @@ enum VertexBuffer {
     Image,
     Gradient,
     ExternalTexture,
+    Layer,
     #[cfg(feature = "cubex")]
     Scene,
 }
@@ -3405,6 +3650,178 @@ fn create_scene_target(
     }
 }
 
+/// One pooled offscreen layer target: a color texture in the surface format,
+/// so every paint pipeline renders into it unchanged, plus the bind group the
+/// composite pass samples it through.
+struct LayerTarget {
+    _texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    bind_group: wgpu::BindGroup,
+    width: u32,
+    height: u32,
+    byte_count: usize,
+    used: bool,
+    last_used: u64,
+}
+
+/// Reuses layer render targets across frames, matched by exact size.
+///
+/// Mirrors the scene target pool without depth: targets are recycled once a
+/// frame no longer references them, and the pool trims itself to its byte
+/// budget while keeping the last target resident.
+struct LayerTargetPool {
+    targets: Vec<LayerTarget>,
+    bytes: usize,
+    budget: usize,
+    next_access: u64,
+}
+
+impl LayerTargetPool {
+    const fn new(budget: usize) -> Self {
+        Self {
+            targets: Vec::new(),
+            bytes: 0,
+            budget,
+            next_access: 0,
+        }
+    }
+
+    fn begin_frame(&mut self) {
+        for target in &mut self.targets {
+            target.used = false;
+        }
+        self.trim();
+    }
+
+    fn acquire(
+        &mut self,
+        device: &wgpu::Device,
+        sampler: &wgpu::Sampler,
+        layout: &wgpu::BindGroupLayout,
+        format: wgpu::TextureFormat,
+        width: u32,
+        height: u32,
+    ) -> usize {
+        let access = self.record_access();
+        if let Some(index) = self
+            .targets
+            .iter()
+            .position(|target| !target.used && target.width == width && target.height == height)
+        {
+            let target = &mut self.targets[index];
+            target.used = true;
+            target.last_used = access;
+            return index;
+        }
+        let target = create_layer_target(device, sampler, layout, format, width, height);
+        self.bytes = self.bytes.saturating_add(target.byte_count);
+        self.targets.push(target);
+        self.targets.len() - 1
+    }
+
+    fn trim(&mut self) {
+        // Never trim the last target: a layer larger than the budget would
+        // then be recreated every frame instead of staying resident.
+        while self.bytes > self.budget && self.targets.len() > 1 {
+            let Some((index, _)) = self
+                .targets
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, target)| target.last_used)
+            else {
+                break;
+            };
+            let target = self.targets.remove(index);
+            self.bytes = self.bytes.saturating_sub(target.byte_count);
+        }
+    }
+
+    fn record_access(&mut self) -> u64 {
+        self.next_access = self.next_access.wrapping_add(1);
+        self.next_access
+    }
+}
+
+fn create_layer_target(
+    device: &wgpu::Device,
+    sampler: &wgpu::Sampler,
+    layout: &wgpu::BindGroupLayout,
+    format: wgpu::TextureFormat,
+    width: u32,
+    height: u32,
+) -> LayerTarget {
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("Drawen layer target"),
+        size: wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    });
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("Drawen layer bind group"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(&view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::Sampler(sampler),
+            },
+        ],
+    });
+    let byte_count = usize::try_from(u64::from(width) * u64::from(height))
+        .unwrap_or(usize::MAX)
+        .saturating_mul(4);
+    LayerTarget {
+        _texture: texture,
+        view,
+        bind_group,
+        width,
+        height,
+        byte_count,
+        used: true,
+        last_used: 0,
+    }
+}
+
+/// One recorded `PushLayer` scope: everything the encoder needs to switch
+/// targets, composite the finished layer, and restore the parent state.
+struct PreparedLayer {
+    bounds: Rect,
+    corners: ShapeCorners,
+    opacity: f32,
+    /// The layer target's top-left in the parent target's physical pixels.
+    origin: (u32, u32),
+    width: u32,
+    height: u32,
+    /// False for the square, fully opaque fast path: a plain clip, no
+    /// offscreen target and no operations in the stream.
+    offscreen: bool,
+    /// True when nothing inside can paint: zero opacity, an empty device
+    /// rectangle, or a culled ancestor. State commands still record.
+    culled: bool,
+    /// Pool index, assigned before encoding.
+    target: usize,
+    composite_vertices: Range<u32>,
+    composite_scissor: Scissor,
+    outer_state: RenderState,
+    outer_saved: Vec<RenderState>,
+    outer_opacities: Vec<f32>,
+    /// Parent target dimensions, restored at the pop so the composite quad
+    /// is baked into the parent's NDC space.
+    outer_target: (u32, u32),
+}
+
 struct PreparedFrame {
     width: u32,
     height: u32,
@@ -3428,6 +3845,14 @@ struct PreparedFrame {
     state: RenderState,
     saved_states: Vec<RenderState>,
     opacities: Vec<f32>,
+    /// Dimensions of the target draws currently record into: the frame, or
+    /// the innermost open offscreen layer. `ndc` and `scissor` bake against
+    /// these, so layer content lands in the layer's pixel grid.
+    target_width: u32,
+    target_height: u32,
+    layers: Vec<PreparedLayer>,
+    layer_stack: Vec<usize>,
+    layer_vertices: Vec<LayerVertex>,
     max_texture_dimension_2d: u32,
 }
 
@@ -3474,6 +3899,11 @@ impl PreparedFrame {
             state: RenderState::default(),
             saved_states: Vec::new(),
             opacities: Vec::new(),
+            target_width: width,
+            target_height: height,
+            layers: Vec::new(),
+            layer_stack: Vec::new(),
+            layer_vertices: Vec::new(),
             max_texture_dimension_2d: u32::MAX,
         }
     }
@@ -3503,6 +3933,11 @@ impl PreparedFrame {
         self.state = RenderState::default();
         self.saved_states.clear();
         self.opacities.clear();
+        self.target_width = width;
+        self.target_height = height;
+        self.layers.clear();
+        self.layer_stack.clear();
+        self.layer_vertices.clear();
     }
 
     #[allow(clippy::too_many_lines)]
@@ -3515,10 +3950,34 @@ impl PreparedFrame {
         for command in display_list.commands() {
             // Commands whose conservative bounds miss the damage region cannot
             // change any repainted pixel, so skip their vertex generation and
-            // CPU text composition entirely. State commands always run.
-            if let Some(damage) = damage
+            // CPU text composition entirely. State commands always run. Inside
+            // a layer the offscreen target starts empty, so every draw runs;
+            // the composite is clipped to the damage region instead.
+            if self.layer_stack.is_empty()
+                && let Some(damage) = damage
                 && let Some(bounds) = command.conservative_bounds(self.state.transform)
                 && bounds.intersection(damage).is_empty()
+            {
+                continue;
+            }
+            // A culled layer runs state commands so balance errors still
+            // surface, but records no draws.
+            if self
+                .layer_stack
+                .last()
+                .is_some_and(|&index| self.layers[index].culled)
+                && !matches!(
+                    command,
+                    DisplayCommand::Save
+                        | DisplayCommand::Restore
+                        | DisplayCommand::Transform { .. }
+                        | DisplayCommand::PushClip { .. }
+                        | DisplayCommand::PopClip
+                        | DisplayCommand::PushOpacity { .. }
+                        | DisplayCommand::PopOpacity
+                        | DisplayCommand::PushLayer { .. }
+                        | DisplayCommand::PopLayer
+                )
             {
                 continue;
             }
@@ -3538,6 +3997,12 @@ impl PreparedFrame {
                 }
                 DisplayCommand::PushOpacity { opacity } => self.push_opacity(*opacity)?,
                 DisplayCommand::PopOpacity => self.pop_opacity()?,
+                DisplayCommand::PushLayer {
+                    bounds,
+                    corners,
+                    opacity,
+                } => self.push_layer(*bounds, *corners, *opacity)?,
+                DisplayCommand::PopLayer => self.pop_layer()?,
                 DisplayCommand::Transform { transform } => {
                     if !transform.is_finite() {
                         return Err(GpuRendererError::NonFiniteGeometry);
@@ -3615,6 +4080,9 @@ impl PreparedFrame {
                 _ => return Err(GpuRendererError::UnsupportedScene),
             }
         }
+        if !self.layer_stack.is_empty() {
+            return Err(GpuRendererError::UnmatchedLayerPush);
+        }
         self.saved_states
             .is_empty()
             .then_some(())
@@ -3638,6 +4106,195 @@ impl PreparedFrame {
             .opacities
             .pop()
             .ok_or(GpuRendererError::UnmatchedOpacityPop)?;
+        Ok(())
+    }
+
+    /// Opens a layer scope: a plain clip when square and fully opaque, an
+    /// offscreen target otherwise.
+    ///
+    /// The offscreen path retargets recording into the layer's pixel grid:
+    /// the transform gains the device-origin translation, every open clip is
+    /// rebuilt in the layer's coordinates, and the opacity restarts at one so
+    /// the group fades exactly once, at the composite.
+    fn push_layer(
+        &mut self,
+        bounds: Rect,
+        corners: ShapeCorners,
+        opacity: f32,
+    ) -> Result<(), GpuRendererError> {
+        validate_rect(bounds)?;
+        validate_corners(corners)?;
+        if !opacity.is_finite() {
+            return Err(GpuRendererError::NonFiniteGeometry);
+        }
+        let opacity = opacity.clamp(0.0, 1.0);
+        let outer_state = self.state.clone();
+        let outer_saved = std::mem::take(&mut self.saved_states);
+        let outer_opacities = std::mem::take(&mut self.opacities);
+        let outer_target = (self.target_width, self.target_height);
+        let parent_culled = self
+            .layer_stack
+            .last()
+            .is_some_and(|&index| self.layers[index].culled);
+        let index = self.layers.len();
+        let mut layer = PreparedLayer {
+            bounds,
+            corners,
+            opacity,
+            origin: (0, 0),
+            width: 0,
+            height: 0,
+            offscreen: true,
+            culled: parent_culled,
+            target: 0,
+            composite_vertices: 0..0,
+            composite_scissor: Scissor::full(0, 0),
+            outer_state,
+            outer_saved,
+            outer_opacities,
+            outer_target,
+        };
+        if opacity >= 1.0 && corners.radii == CornerRadii::ZERO {
+            // Square and fully opaque: a plain rectangular clip costs no
+            // offscreen target and leaves the operation stream untouched.
+            layer.offscreen = false;
+            self.state.clips.push(Clip {
+                rect: bounds,
+                transform: self.state.transform,
+            });
+            self.layers.push(layer);
+            self.layer_stack.push(index);
+            return Ok(());
+        }
+        let bbox = Scissor::from_rect(
+            bounds,
+            self.state.transform,
+            self.scale_factor,
+            self.target_width,
+            self.target_height,
+        );
+        layer.origin = (bbox.x, bbox.y);
+        layer.width = bbox.width;
+        layer.height = bbox.height;
+        if parent_culled || bbox.width == 0 || bbox.height == 0 || opacity <= 0.0 {
+            layer.culled = true;
+            self.layers.push(layer);
+            self.layer_stack.push(index);
+            self.state = RenderState::default();
+            return Ok(());
+        }
+        if bbox.width > self.max_texture_dimension_2d || bbox.height > self.max_texture_dimension_2d
+        {
+            return Err(GpuRendererError::LayerTooLarge);
+        }
+        // The layer's pixel grid is the parent's grid shifted by the device
+        // origin, so the inner transform only needs a translation; rotation
+        // and scale stay baked into draws. The translation applies after the
+        // outer transform, in the parent's logical coordinates.
+        let offset = Affine::translate(
+            -u32_to_f32(bbox.x) / self.scale_factor,
+            -u32_to_f32(bbox.y) / self.scale_factor,
+        );
+        // The clip stack is a persistent Arc list, so translating the open
+        // clips rebuilds it once per layer push.
+        let translated: Vec<Clip> = self
+            .state
+            .clips
+            .iter()
+            .map(|clip| Clip {
+                rect: clip.rect,
+                transform: clip.transform.then(offset),
+            })
+            .collect();
+        let mut clips = ClipStack::default();
+        for clip in translated.into_iter().rev() {
+            clips.push(clip);
+        }
+        self.state.clips = clips;
+        self.state.transform = self.state.transform.then(offset);
+        self.state.opacity = 1.0;
+        self.target_width = bbox.width;
+        self.target_height = bbox.height;
+        self.layers.push(layer);
+        self.layer_stack.push(index);
+        self.operations.push(PreparedOperation::BeginLayer(index));
+        Ok(())
+    }
+
+    /// Composites the most recently opened layer and restores its parent
+    /// state, baking the composite quad into the parent's NDC space.
+    fn pop_layer(&mut self) -> Result<(), GpuRendererError> {
+        let index = self
+            .layer_stack
+            .pop()
+            .ok_or(GpuRendererError::UnmatchedLayerPop)?;
+        if !self.saved_states.is_empty() {
+            return Err(GpuRendererError::UnmatchedSave);
+        }
+        let layer = &mut self.layers[index];
+        self.state = layer.outer_state.clone();
+        self.saved_states = std::mem::take(&mut layer.outer_saved);
+        self.opacities = std::mem::take(&mut layer.outer_opacities);
+        self.target_width = layer.outer_target.0;
+        self.target_height = layer.outer_target.1;
+        let (offscreen, culled) = (layer.offscreen, layer.culled);
+        let (bounds, corners, origin) = (layer.bounds, layer.corners, layer.origin);
+        let (layer_width, layer_height) = (layer.width, layer.height);
+        let fade = layer.opacity * self.state.opacity;
+        if !offscreen || culled {
+            return Ok(());
+        }
+        let start = u32::try_from(self.layer_vertices.len()).unwrap_or(u32::MAX);
+        if start == u32::MAX {
+            return Err(GpuRendererError::NonFiniteGeometry);
+        }
+        let size = [bounds.size.width(), bounds.size.height()];
+        let radii = corners.radii.clamped(size[0].min(size[1]) * 0.5);
+        let radii = [
+            radii.top_left,
+            radii.top_right,
+            radii.bottom_right,
+            radii.bottom_left,
+        ];
+        let dims = [u32_to_f32(layer_width), u32_to_f32(layer_height)];
+        let origin = [u32_to_f32(origin.0), u32_to_f32(origin.1)];
+        for (x, y) in [
+            (0.0, 0.0),
+            (1.0, 0.0),
+            (0.0, 1.0),
+            (0.0, 1.0),
+            (1.0, 0.0),
+            (1.0, 1.0),
+        ] {
+            let local = Point::new(x * size[0], y * size[1]);
+            let point = self.state.transform.transform_point(Point::new(
+                bounds.origin.x + local.x,
+                bounds.origin.y + local.y,
+            ));
+            // The uv maps parent physical pixels onto the layer's texel grid
+            // one-to-one, so an unscaled layer samples texel centres exactly.
+            let physical = [point.x * self.scale_factor, point.y * self.scale_factor];
+            self.layer_vertices.push(LayerVertex {
+                position: self.ndc(point),
+                uv: [
+                    (physical[0] - origin[0]) / dims[0],
+                    (physical[1] - origin[1]) / dims[1],
+                ],
+                local_position: [local.x, local.y],
+                size,
+                radii,
+                squircle: corners.squircle,
+                opacity: fade,
+            });
+        }
+        let end = start
+            .checked_add(6)
+            .ok_or(GpuRendererError::NonFiniteGeometry)?;
+        let scissor = self.scissor();
+        let layer = &mut self.layers[index];
+        layer.composite_vertices = start..end;
+        layer.composite_scissor = scissor;
+        self.operations.push(PreparedOperation::EndLayer(index));
         Ok(())
     }
 
@@ -4085,8 +4742,8 @@ impl PreparedFrame {
     }
 
     fn ndc(&self, point: Point) -> [f32; 2] {
-        let width = u32_to_f32(self.width);
-        let height = u32_to_f32(self.height);
+        let width = u32_to_f32(self.target_width);
+        let height = u32_to_f32(self.target_height);
         [
             point.x * self.scale_factor / width * 2.0 - 1.0,
             1.0 - point.y * self.scale_factor / height * 2.0,
@@ -4094,18 +4751,18 @@ impl PreparedFrame {
     }
 
     fn scissor(&self) -> Scissor {
-        self.state
-            .clips
-            .iter()
-            .fold(Scissor::full(self.width, self.height), |current, clip| {
+        self.state.clips.iter().fold(
+            Scissor::full(self.target_width, self.target_height),
+            |current, clip| {
                 current.intersect(Scissor::from_rect(
                     clip.rect,
                     clip.transform,
                     self.scale_factor,
-                    self.width,
-                    self.height,
+                    self.target_width,
+                    self.target_height,
                 ))
-            })
+            },
+        )
     }
 }
 
@@ -4206,29 +4863,54 @@ fn restrict_to_damage(
     gradient_batch: &mut GradientBatch,
     damage: Scissor,
 ) {
-    for operation in &mut prepared.operations {
-        match operation {
-            PreparedOperation::Shape(draw) => draw.scissor = draw.scissor.intersect(damage),
+    // Draws inside an offscreen layer record into the layer's own pixel grid,
+    // which starts cleared; only the composite meets the frame's damage.
+    let mut depth = 0_usize;
+    for operation_index in 0..prepared.operations.len() {
+        match &mut prepared.operations[operation_index] {
+            PreparedOperation::BeginLayer(_) => depth += 1,
+            PreparedOperation::EndLayer(index) => {
+                depth -= 1;
+                if depth == 0 {
+                    let layer = &mut prepared.layers[*index];
+                    layer.composite_scissor = layer.composite_scissor.intersect(damage);
+                }
+            }
+            PreparedOperation::Shape(draw) => {
+                if depth == 0 {
+                    draw.scissor = draw.scissor.intersect(damage);
+                }
+            }
             PreparedOperation::Text(index) => {
-                let draw = &mut text_batch.draws[text_batch.text_draws[*index]];
-                draw.scissor = draw.scissor.intersect(damage);
+                if depth == 0 {
+                    let draw = &mut text_batch.draws[text_batch.text_draws[*index]];
+                    draw.scissor = draw.scissor.intersect(damage);
+                }
             }
             PreparedOperation::Image(index) => {
-                let draw = &mut image_batch.draws[*index];
-                draw.scissor = draw.scissor.intersect(damage);
+                if depth == 0 {
+                    let draw = &mut image_batch.draws[*index];
+                    draw.scissor = draw.scissor.intersect(damage);
+                }
             }
             PreparedOperation::Gradient(index) => {
-                let draw = &mut gradient_batch.draws[*index];
-                draw.scissor = draw.scissor.intersect(damage);
+                if depth == 0 {
+                    let draw = &mut gradient_batch.draws[*index];
+                    draw.scissor = draw.scissor.intersect(damage);
+                }
             }
             PreparedOperation::Texture(index) => {
-                let draw = &mut prepared.textures[*index];
-                draw.scissor = draw.scissor.intersect(damage);
+                if depth == 0 {
+                    let draw = &mut prepared.textures[*index];
+                    draw.scissor = draw.scissor.intersect(damage);
+                }
             }
             #[cfg(feature = "cubex")]
             PreparedOperation::Scene(index) => {
-                let draw = &mut prepared.scenes[*index];
-                draw.scissor = draw.scissor.intersect(damage);
+                if depth == 0 {
+                    let draw = &mut prepared.scenes[*index];
+                    draw.scissor = draw.scissor.intersect(damage);
+                }
             }
         }
     }
@@ -4308,6 +4990,58 @@ fn create_shape_pipeline(
             targets: &[Some(wgpu::ColorTargetState {
                 format,
                 blend,
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+/// The layer composite pipeline draws one rounded-clip quad sampling a
+/// finished offscreen layer, with premultiplied source-over blending.
+fn create_layer_pipeline(
+    device: &wgpu::Device,
+    shader: &wgpu::ShaderModule,
+    format: wgpu::TextureFormat,
+    bind_group_layout: &wgpu::BindGroupLayout,
+) -> wgpu::RenderPipeline {
+    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("Drawen layer pipeline layout"),
+        bind_group_layouts: &[Some(bind_group_layout)],
+        immediate_size: 0,
+    });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("Drawen layer pipeline"),
+        layout: Some(&pipeline_layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vertex"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            buffers: &[Some(wgpu::VertexBufferLayout {
+                array_stride: std::mem::size_of::<LayerVertex>() as u64,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &wgpu::vertex_attr_array![
+                    0 => Float32x2,
+                    1 => Float32x2,
+                    2 => Float32x2,
+                    3 => Float32x2,
+                    4 => Float32x4,
+                    5 => Float32,
+                    6 => Float32,
+                ],
+            })],
+        },
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some("fragment"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
                 write_mask: wgpu::ColorWrites::ALL,
             })],
         }),
@@ -5309,6 +6043,377 @@ mod tests {
     }
 
     #[test]
+    fn square_opaque_layer_records_a_plain_clip() {
+        let bounds = Rect::new(
+            Point::new(10.0, 10.0),
+            Size::new(20.0, 20.0).expect("valid size"),
+        );
+        let full = Rect::new(Point::ZERO, Size::new(100.0, 100.0).expect("valid size"));
+        let mut list = DisplayList::new();
+        {
+            let mut paint = PaintContext::new(&mut list);
+            paint.with_layer(bounds, 0.0, 1.0, |paint| {
+                paint.fill_rect(full, Color::BLACK);
+            });
+            paint.fill_rect(full, Color::WHITE);
+        }
+        let mut frame = PreparedFrame::new(100, 100, 1.0);
+
+        frame
+            .record(&list, None, &mut TextBitmapCache::default())
+            .expect("valid display list");
+
+        // No offscreen target, no composite, no operations beyond the draws.
+        assert!(frame.operations.iter().all(|operation| !matches!(
+            operation,
+            PreparedOperation::BeginLayer(_) | PreparedOperation::EndLayer(_)
+        )));
+        assert_eq!(frame.layers.len(), 1);
+        assert!(!frame.layers[0].offscreen);
+        assert!(frame.layer_vertices.is_empty());
+        let PreparedOperation::Shape(inner) = &frame.operations[0] else {
+            panic!("first draw should be a shape");
+        };
+        assert_eq!(
+            inner.scissor,
+            Scissor::from_rect(bounds, Affine::IDENTITY, 1.0, 100, 100)
+        );
+        let PreparedOperation::Shape(outer) = &frame.operations[1] else {
+            panic!("second draw should be a shape");
+        };
+        assert_eq!(outer.scissor, Scissor::full(100, 100));
+        assert_eq!(frame.state.clips.len(), 0);
+    }
+
+    #[test]
+    fn rounded_layer_retargets_recording_and_composites_once() {
+        let bounds = Rect::new(
+            Point::new(10.0, 10.0),
+            Size::new(20.0, 20.0).expect("valid size"),
+        );
+        let full = Rect::new(Point::ZERO, Size::new(100.0, 100.0).expect("valid size"));
+        let mut list = DisplayList::new();
+        PaintContext::new(&mut list).with_layer(bounds, 4.0, 0.5, |paint| {
+            paint.fill_rect(full, Color::WHITE);
+            paint.fill_rect(full, Color::WHITE);
+        });
+        let mut frame = PreparedFrame::new(100, 100, 1.0);
+
+        frame
+            .record(&list, None, &mut TextBitmapCache::default())
+            .expect("valid display list");
+
+        assert!(matches!(
+            frame.operations[0],
+            PreparedOperation::BeginLayer(0)
+        ));
+        // Adjacent shapes with one scissor merge into a single draw.
+        assert!(matches!(frame.operations[1], PreparedOperation::Shape(_)));
+        assert!(matches!(
+            frame.operations[2],
+            PreparedOperation::EndLayer(0)
+        ));
+        assert_eq!(frame.operations.len(), 3);
+        assert_eq!(frame.shape_vertices.len(), 12);
+        let layer = &frame.layers[0];
+        assert!(layer.offscreen && !layer.culled);
+        assert_eq!(layer.origin, (10, 10));
+        assert_eq!((layer.width, layer.height), (20, 20));
+        // Content records at full alpha into the layer's own pixel grid: the
+        // origin translation moves (0,0) to (-10,-10) in a 20x20 target.
+        assert!((frame.shape_vertices[0].color[3] - 1.0).abs() < f32::EPSILON);
+        assert_eq!(frame.shape_vertices[0].position, [-2.0, 2.0]);
+        // The composite fades the composed group once, in the parent's NDC
+        // space, sampling the layer one-to-one.
+        assert_eq!(frame.layer_vertices.len(), 6);
+        let first = frame.layer_vertices[0];
+        let far_corner = frame.layer_vertices[5];
+        assert!((first.opacity - 0.5).abs() < f32::EPSILON);
+        assert_eq!(first.position, [-0.8, 0.8]);
+        assert_eq!(first.uv, [0.0, 0.0]);
+        assert_eq!(far_corner.uv, [1.0, 1.0]);
+        assert_eq!(first.radii, [4.0, 4.0, 4.0, 4.0]);
+        assert_eq!(layer.composite_vertices, 0..6);
+        // The parent state is restored exactly.
+        assert_eq!(frame.target_width, 100);
+        assert_eq!(frame.target_height, 100);
+        assert_eq!(frame.state.clips.len(), 0);
+        assert!((frame.state.opacity - 1.0).abs() < f32::EPSILON);
+        assert_eq!(frame.state.transform, Affine::IDENTITY);
+    }
+
+    #[test]
+    fn nested_layers_fade_once_per_level() {
+        let outer = Rect::new(Point::ZERO, Size::new(40.0, 40.0).expect("valid size"));
+        let inner = Rect::new(
+            Point::new(10.0, 10.0),
+            Size::new(20.0, 20.0).expect("valid size"),
+        );
+        let full = Rect::new(Point::ZERO, Size::new(100.0, 100.0).expect("valid size"));
+        let mut list = DisplayList::new();
+        {
+            let mut paint = PaintContext::new(&mut list);
+            paint.push_opacity(0.5);
+            paint.with_layer(outer, 0.0, 0.5, |paint| {
+                paint.with_layer(inner, 4.0, 0.5, |paint| {
+                    paint.fill_rect(full, Color::WHITE);
+                });
+            });
+            paint.pop_opacity();
+        }
+        let mut frame = PreparedFrame::new(100, 100, 1.0);
+
+        frame
+            .record(&list, None, &mut TextBitmapCache::default())
+            .expect("valid display list");
+
+        assert!(matches!(
+            frame.operations[0],
+            PreparedOperation::BeginLayer(0)
+        ));
+        assert!(matches!(
+            frame.operations[1],
+            PreparedOperation::BeginLayer(1)
+        ));
+        assert!(matches!(frame.operations[2], PreparedOperation::Shape(_)));
+        assert!(matches!(
+            frame.operations[3],
+            PreparedOperation::EndLayer(1)
+        ));
+        assert!(matches!(
+            frame.operations[4],
+            PreparedOperation::EndLayer(0)
+        ));
+        // The inner layer's origin is relative to the outer layer's grid.
+        assert_eq!(frame.layers[1].origin, (10, 10));
+        assert_eq!((frame.layers[1].width, frame.layers[1].height), (20, 20));
+        // Each composite carries only its own fade times the opacity in
+        // effect at its push; the nesting multiplies them on the GPU.
+        assert!((frame.layer_vertices[0].opacity - 0.5).abs() < f32::EPSILON);
+        assert!((frame.layer_vertices[6].opacity - 0.25).abs() < f32::EPSILON);
+        assert!((frame.shape_vertices[0].color[3] - 1.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn culled_layers_run_state_commands_but_no_draws() {
+        let bounds = Rect::new(Point::ZERO, Size::new(8.0, 8.0).expect("valid size"));
+        let full = Rect::new(Point::ZERO, Size::new(100.0, 100.0).expect("valid size"));
+        let mut list = DisplayList::new();
+        {
+            let mut paint = PaintContext::new(&mut list);
+            // Zero opacity, an off-frame rectangle, and a culled parent all
+            // skip draws while keeping the command stream balanced.
+            paint.push_layer(bounds, 4.0, 0.0);
+            paint.fill_rect(full, Color::WHITE);
+            paint.pop_layer();
+            paint.push_layer(
+                Rect::new(
+                    Point::new(200.0, 200.0),
+                    Size::new(10.0, 10.0).expect("valid size"),
+                ),
+                4.0,
+                0.5,
+            );
+            paint.fill_rect(full, Color::WHITE);
+            paint.pop_layer();
+            paint.push_layer(bounds, 4.0, 0.0);
+            paint.with_layer(bounds, 4.0, 0.5, |paint| {
+                paint.fill_rect(full, Color::WHITE);
+            });
+            paint.pop_layer();
+        }
+        let mut frame = PreparedFrame::new(100, 100, 1.0);
+
+        frame
+            .record(&list, None, &mut TextBitmapCache::default())
+            .expect("valid display list");
+
+        assert!(frame.operations.is_empty());
+        assert!(frame.shape_vertices.is_empty());
+        assert!(frame.layer_vertices.is_empty());
+        assert!(frame.layers.iter().all(|layer| layer.culled));
+
+        // A state imbalance inside a culled layer still surfaces.
+        let mut list = DisplayList::new();
+        {
+            let mut paint = PaintContext::new(&mut list);
+            paint.push_layer(bounds, 4.0, 0.0);
+            paint.save();
+            paint.pop_layer();
+        }
+        assert_eq!(
+            frame.record(&list, None, &mut TextBitmapCache::default()),
+            Err(GpuRendererError::UnmatchedSave)
+        );
+    }
+
+    #[test]
+    fn reports_unmatched_and_invalid_layers() {
+        let bounds = Rect::new(Point::ZERO, Size::new(8.0, 8.0).expect("valid size"));
+        let mut frame = PreparedFrame::new(100, 100, 1.0);
+
+        let mut list = DisplayList::new();
+        PaintContext::new(&mut list).pop_layer();
+        assert_eq!(
+            frame.record(&list, None, &mut TextBitmapCache::default()),
+            Err(GpuRendererError::UnmatchedLayerPop)
+        );
+
+        let mut list = DisplayList::new();
+        PaintContext::new(&mut list).push_layer(bounds, 4.0, 0.5);
+        assert_eq!(
+            frame.record(&list, None, &mut TextBitmapCache::default()),
+            Err(GpuRendererError::UnmatchedLayerPush)
+        );
+
+        let mut list = DisplayList::new();
+        PaintContext::new(&mut list).push_layer(bounds, 4.0, f32::NAN);
+        assert_eq!(
+            frame.record(&list, None, &mut TextBitmapCache::default()),
+            Err(GpuRendererError::NonFiniteGeometry)
+        );
+
+        let mut list = DisplayList::new();
+        PaintContext::new(&mut list).with_layer(bounds, 4.0, 0.5, |_| {});
+        frame.max_texture_dimension_2d = 4;
+        assert_eq!(
+            frame.record(&list, None, &mut TextBitmapCache::default()),
+            Err(GpuRendererError::LayerTooLarge)
+        );
+    }
+
+    #[test]
+    fn layer_state_is_isolated_from_the_parent() {
+        let bounds = Rect::new(Point::ZERO, Size::new(8.0, 8.0).expect("valid size"));
+        let full = Rect::new(Point::ZERO, Size::new(100.0, 100.0).expect("valid size"));
+        let mut list = DisplayList::new();
+        {
+            let mut paint = PaintContext::new(&mut list);
+            paint.push_opacity(0.5);
+            paint.save();
+            paint.with_layer(bounds, 4.0, 0.5, |paint| {
+                paint.transform(Affine::translate(100.0, 100.0));
+                paint.push_opacity(0.25);
+                paint.fill_rect(full, Color::WHITE);
+            });
+            // The layer's transform and opacity never leak out; the outer
+            // opacity applies to the composite and to this fill alike.
+            paint.fill_rect(full, Color::BLACK);
+            paint.restore();
+            paint.pop_opacity();
+            paint.fill_rect(full, Color::BLACK);
+        }
+        let mut frame = PreparedFrame::new(100, 100, 1.0);
+
+        frame
+            .record(&list, None, &mut TextBitmapCache::default())
+            .expect("valid display list");
+
+        // The inner opacity push applies inside the layer's restarted stack.
+        assert!((frame.shape_vertices[0].color[3] - 0.25).abs() < f32::EPSILON);
+        assert!((frame.shape_vertices[6].color[3] - 0.5).abs() < f32::EPSILON);
+        assert!((frame.shape_vertices[12].color[3] - 1.0).abs() < f32::EPSILON);
+        assert!((frame.layer_vertices[0].opacity - 0.25).abs() < f32::EPSILON);
+        assert_eq!(frame.state.transform, Affine::IDENTITY);
+        assert_eq!(frame.saved_states.len(), 0);
+        assert_eq!(frame.opacities.len(), 0);
+    }
+
+    #[test]
+    fn damage_clips_the_composite_not_the_layer_content() {
+        let bounds = Rect::new(
+            Point::new(10.0, 10.0),
+            Size::new(20.0, 20.0).expect("valid size"),
+        );
+        let full = Rect::new(Point::ZERO, Size::new(100.0, 100.0).expect("valid size"));
+        let mut list = DisplayList::new();
+        PaintContext::new(&mut list).with_layer(bounds, 4.0, 0.5, |paint| {
+            paint.fill_rect(full, Color::WHITE);
+        });
+        let mut frame = PreparedFrame::new(100, 100, 1.0);
+        let damage = Rect::new(
+            Point::new(60.0, 60.0),
+            Size::new(10.0, 10.0).expect("valid size"),
+        );
+
+        frame
+            .record(&list, Some(damage), &mut TextBitmapCache::default())
+            .expect("valid display list");
+
+        // The layer target starts cleared, so its content records in full.
+        let PreparedOperation::Shape(inner) = &frame.operations[1] else {
+            panic!("layer content should be a shape");
+        };
+        let inner_scissor = inner.scissor;
+        assert_eq!(inner_scissor, Scissor::full(20, 20));
+        let damage_scissor = Scissor::from_rect(damage, Affine::IDENTITY, 1.0, 100, 100);
+        restrict_to_damage(
+            &mut frame,
+            &mut TextBatch::default(),
+            &mut ImageBatch::default(),
+            &mut GradientBatch::default(),
+            damage_scissor,
+        );
+        let PreparedOperation::Shape(inner) = &frame.operations[1] else {
+            panic!("layer content should be a shape");
+        };
+        assert_eq!(inner.scissor, inner_scissor);
+        assert_eq!(frame.layers[0].composite_scissor, damage_scissor);
+    }
+
+    #[test]
+    fn transformed_layer_bakes_origin_uv_and_translated_clips() {
+        let bounds = Rect::new(
+            Point::new(10.0, 10.0),
+            Size::new(20.0, 20.0).expect("valid size"),
+        );
+        let mut list = DisplayList::new();
+        {
+            let mut paint = PaintContext::new(&mut list);
+            paint.transform(Affine::scale(2.0, 2.0));
+            paint.push_clip(Rect::new(
+                Point::ZERO,
+                Size::new(15.0, 15.0).expect("valid size"),
+            ));
+            paint.with_layer(bounds, 4.0, 0.5, |paint| {
+                paint.fill_rect(bounds, Color::WHITE);
+            });
+            paint.pop_clip();
+        }
+        // 200x200 physical pixels at scale 2: the layer spans logical
+        // (20,20)..(60,60), physical (40,40)..(120,120).
+        let mut frame = PreparedFrame::new(200, 200, 2.0);
+
+        frame
+            .record(&list, None, &mut TextBitmapCache::default())
+            .expect("valid display list");
+
+        let layer = &frame.layers[0];
+        assert_eq!(layer.origin, (40, 40));
+        assert_eq!((layer.width, layer.height), (80, 80));
+        // The open clip keeps its rectangle but gains the origin translation
+        // after the outer transform: physical (0,0)..(60,60) shifted by
+        // (-40,-40) intersects the 80x80 target as (0,0)..(20,20).
+        let PreparedOperation::Shape(inner) = &frame.operations[1] else {
+            panic!("layer content should be a shape");
+        };
+        assert_eq!(
+            inner.scissor,
+            Scissor {
+                x: 0,
+                y: 0,
+                width: 20,
+                height: 20,
+            }
+        );
+        // The composite samples the layer one-to-one in parent physical
+        // pixels, despite the 2x transform.
+        assert_eq!(frame.layer_vertices[0].uv, [0.0, 0.0]);
+        assert_eq!(frame.layer_vertices[5].uv, [1.0, 1.0]);
+        assert_eq!(frame.layer_vertices[0].position, [-0.6, 0.6]);
+    }
+
+    #[test]
     fn reset_restores_full_opacity_and_clears_the_opacity_stack() {
         let rect = Rect::new(Point::ZERO, Size::new(10.0, 10.0).expect("valid size"));
         let mut list = DisplayList::new();
@@ -6172,5 +7277,275 @@ mod tests {
             error.is_none(),
             "scene pipeline validation failed: {error:?}"
         );
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn headless_layer_composites_overlaps_once_through_a_rounded_clip() {
+        let instance = wgpu::Instance::default();
+        let Ok(adapter) =
+            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+        else {
+            return;
+        };
+        let Ok((device, queue)) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
+        else {
+            return;
+        };
+        let error_scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+
+        // A black backdrop, then two coincident white fills inside a rounded
+        // half-opacity layer: the group must fade once, not per draw.
+        let full = Rect::new(Point::ZERO, Size::new(64.0, 64.0).expect("valid size"));
+        let bounds = Rect::new(
+            Point::new(16.0, 16.0),
+            Size::new(32.0, 32.0).expect("valid size"),
+        );
+        let mut list = DisplayList::new();
+        {
+            let mut paint = PaintContext::new(&mut list);
+            paint.fill_rect(full, Color::BLACK);
+            paint.with_layer(bounds, 8.0, 0.5, |paint| {
+                paint.fill_rect(bounds, Color::WHITE);
+                paint.fill_rect(bounds, Color::WHITE);
+            });
+        }
+        let mut frame = PreparedFrame::new(64, 64, 1.0);
+        frame
+            .record(&list, None, &mut TextBitmapCache::default())
+            .expect("valid display list");
+
+        let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+        let shape_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("test layer shape shader"),
+            source: wgpu::ShaderSource::Wgsl(super::SHAPE_SHADER.into()),
+        });
+        let shape_pipeline = super::create_shape_pipeline(
+            &device,
+            &shape_shader,
+            format,
+            Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+            "test layer shape pipeline",
+        );
+        let layer_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("test layer shader"),
+            source: wgpu::ShaderSource::Wgsl(super::LAYER_SHADER.into()),
+        });
+        let texture_layout = super::create_texture_bind_group_layout(&device);
+        let layer_pipeline =
+            super::create_layer_pipeline(&device, &layer_shader, format, &texture_layout);
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let mut pool = super::LayerTargetPool::new(super::LAYER_TARGET_BUDGET_BYTES);
+        pool.begin_frame();
+        for layer in &mut frame.layers {
+            if layer.offscreen && !layer.culled {
+                layer.target = pool.acquire(
+                    &device,
+                    &sampler,
+                    &texture_layout,
+                    format,
+                    layer.width,
+                    layer.height,
+                );
+            }
+        }
+        let mut shape_buffer = None;
+        super::upload_vertices(
+            &device,
+            &queue,
+            &mut shape_buffer,
+            "test layer shape vertices",
+            &frame.shape_vertices,
+        );
+        let mut layer_buffer = None;
+        super::upload_vertices(
+            &device,
+            &queue,
+            &mut layer_buffer,
+            "test layer composite vertices",
+            &frame.layer_vertices,
+        );
+        let shape_buffer = shape_buffer.expect("shape vertices uploaded");
+        let layer_buffer = layer_buffer.expect("layer vertices uploaded");
+
+        let target_texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("test layer frame target"),
+            size: wgpu::Extent3d {
+                width: 64,
+                height: 64,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let target_view = target_texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("test layer encoder"),
+        });
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("test layer frame pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &target_view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            ..Default::default()
+        });
+        let mut current_scissor = None;
+        for operation in &frame.operations {
+            match operation {
+                PreparedOperation::Shape(draw) => {
+                    pass.set_pipeline(&shape_pipeline);
+                    pass.set_vertex_buffer(0, shape_buffer.buffer.slice(..));
+                    super::set_scissor(&mut pass, &mut current_scissor, draw.scissor);
+                    pass.draw(draw.vertices.clone(), 0..1);
+                }
+                PreparedOperation::BeginLayer(index) => {
+                    let layer = &frame.layers[*index];
+                    let view = &pool.targets[layer.target].view;
+                    drop(pass);
+                    pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("test layer offscreen pass"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view,
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                                store: wgpu::StoreOp::Store,
+                            },
+                        })],
+                        ..Default::default()
+                    });
+                    current_scissor = None;
+                }
+                PreparedOperation::EndLayer(index) => {
+                    let layer = &frame.layers[*index];
+                    let target = &pool.targets[layer.target];
+                    let vertices = layer.composite_vertices.clone();
+                    let scissor = layer.composite_scissor;
+                    drop(pass);
+                    pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("test layer composite pass"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: &target_view,
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Load,
+                                store: wgpu::StoreOp::Store,
+                            },
+                        })],
+                        ..Default::default()
+                    });
+                    current_scissor = None;
+                    pass.set_pipeline(&layer_pipeline);
+                    pass.set_vertex_buffer(0, layer_buffer.buffer.slice(..));
+                    pass.set_bind_group(0, &target.bind_group, &[]);
+                    super::set_scissor(&mut pass, &mut current_scissor, scissor);
+                    pass.draw(vertices, 0..1);
+                }
+                _ => panic!("unexpected operation in a shape-only layer scene"),
+            }
+        }
+        drop(pass);
+        let readback = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("test layer readback"),
+            size: 64 * 64 * 4,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &target_texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &readback,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(64 * 4),
+                    rows_per_image: Some(64),
+                },
+            },
+            wgpu::Extent3d {
+                width: 64,
+                height: 64,
+                depth_or_array_layers: 1,
+            },
+        );
+        queue.submit([encoder.finish()]);
+        readback.slice(..).map_async(wgpu::MapMode::Read, |result| {
+            result.expect("layer readback maps");
+        });
+        device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .expect("device poll");
+        let data = readback
+            .slice(..)
+            .get_mapped_range()
+            .expect("layer readback is mapped");
+        let pixel = |x: usize, y: usize| &data[(y * 64 + x) * 4..][..4];
+        // White at half coverage over black is linear 0.5, sRGB byte 188.
+        // Per-draw fading would compose 0.75 (byte 225) instead.
+        let center = pixel(32, 32);
+        assert!(
+            (186..=190).contains(&center[0]) && center[0] == center[1] && center[1] == center[2],
+            "the group should fade exactly once: {center:?}"
+        );
+        assert_eq!(
+            pixel(4, 4),
+            [0, 0, 0, 255].as_slice(),
+            "the backdrop stays black"
+        );
+        // The corner pixel sits beyond the arc's fwidth antialiasing band.
+        assert_eq!(
+            pixel(16, 16),
+            [0, 0, 0, 255].as_slice(),
+            "the rounded clip cuts the corner"
+        );
+        let inside_corner = pixel(24, 24);
+        assert!(
+            (186..=190).contains(&inside_corner[0]),
+            "the clip interior keeps the fade: {inside_corner:?}"
+        );
+        drop(data);
+        readback.unmap();
+        let error = pollster::block_on(error_scope.pop());
+        assert!(
+            error.is_none(),
+            "layer pipeline validation failed: {error:?}"
+        );
+
+        // The pool recycles targets by exact size across frames and trims to
+        // its budget while keeping the last target resident.
+        let bytes = pool.bytes;
+        pool.begin_frame();
+        let reused = pool.acquire(&device, &sampler, &texture_layout, format, 32, 32);
+        assert_eq!(reused, 0);
+        assert_eq!(pool.bytes, bytes);
+        let mut small = super::LayerTargetPool::new(32 * 32 * 4);
+        small.acquire(&device, &sampler, &texture_layout, format, 32, 32);
+        small.begin_frame();
+        small.acquire(&device, &sampler, &texture_layout, format, 64, 64);
+        assert_eq!(small.targets.len(), 2);
+        small.begin_frame();
+        assert_eq!(small.targets.len(), 1);
+        assert_eq!(small.targets[0].width, 64);
     }
 }

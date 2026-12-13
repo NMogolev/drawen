@@ -269,7 +269,11 @@ set top-left, the horizontal pair, and bottom-right, and four set each corner
 in clockwise order from the top-left. The node's elevation shadow and keyboard
 focus ring follow the same per-corner radii. A per-corner `:root` radius
 collapses to its largest corner for the scalar `Theme::corner_radius` token;
-widgets that consume DSS directly keep all four.
+widgets that consume DSS directly keep all four. A widget that clips its
+children (a scroll view or list) rounds that clip to the declared
+`border-radius` by compositing the children through an offscreen layer; the
+theme's default radius shapes only the widget's own surface, so a clipping
+widget without a declared `border-radius` keeps the plain rectangular clip.
 
 Colors accept the CSS Color Level 4 palette, so `rebeccapurple`, `tomato`, or
 `steelblue` work alongside hex and functional forms. `rgb()` and `hsl()` take
@@ -318,8 +322,13 @@ come before or after it, and a duration on its own uses `smooth`. Without a
   `border-radius`. The layer geometry comes from the render crate's
   elevation table (`drawen::render::elevation_layers`), interpolated between
   knots and scaled above 24 px; `elevation: 0` paints nothing.
-- `opacity` fades the node and everything under it as one group, so a child's
-  own `opacity` multiplies with its ancestors'. A node at `opacity: 1` records
+- `opacity` fades the node and everything under it as one group: the subtree
+  paints into an offscreen layer composited once at the group opacity, so
+  overlapping children blend with each other first and the fade applies to the
+  composed result rather than to each draw separately. A child's own `opacity`
+  multiplies with its ancestors'. The layer reaches past the subtree's widest
+  elevation shadow plus the standard effect margin, so shadows and focus rings
+  fade with the group instead of being clipped. A node at `opacity: 1` records
   no group at all.
 
 `transition` covers hover, press, and focus only. `opacity` and `elevation`

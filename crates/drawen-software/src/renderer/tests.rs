@@ -1429,3 +1429,307 @@ fn reports_unmatched_restore_as_a_diagnostic() {
     assert_eq!(diagnostics[0].severity(), DiagnosticSeverity::Error);
     assert_eq!(diagnostics[0].component(), "drawen-software");
 }
+
+#[test]
+fn layer_composes_overlapping_siblings_before_fading() {
+    let mut list = DisplayList::new();
+    let mut paint = PaintContext::new(&mut list);
+    paint.with_layer(rect(0.0, 0.0, 8.0, 8.0), 0.0, 0.5, |paint| {
+        paint.fill_rect(rect(0.0, 0.0, 6.0, 8.0), Color::rgba8(255, 0, 0, 255));
+        paint.fill_rect(rect(2.0, 0.0, 6.0, 8.0), Color::rgba8(0, 255, 0, 255));
+    });
+    let pixels = render(&list, 8, 8);
+
+    // The overlap is green inside the layer: the siblings compose once, then
+    // the finished group fades. A per-command opacity would mix red and green.
+    assert_eq!(pixels.get(3, 4), Some(Pixel::rgba(0, 255, 0, 128)));
+    assert_eq!(pixels.get(1, 4), Some(Pixel::rgba(255, 0, 0, 128)));
+    assert_eq!(pixels.get(5, 4), Some(Pixel::rgba(0, 255, 0, 128)));
+}
+
+#[test]
+fn layer_opacity_fades_the_group_once_over_a_backdrop() {
+    let red = Color::rgba8(200, 60, 30, 255);
+    let mut list = DisplayList::new();
+    let mut paint = PaintContext::new(&mut list);
+    paint.fill_rect(rect(0.0, 0.0, 8.0, 8.0), Color::rgba8(255, 255, 255, 255));
+    paint.with_layer(rect(1.0, 1.0, 6.0, 6.0), 0.0, 0.5, |paint| {
+        paint.fill_rect(rect(1.0, 1.0, 6.0, 6.0), red);
+    });
+    let pixels = render(&list, 8, 8);
+
+    let white = Pixel::rgba(255, 255, 255, 255);
+    assert_eq!(pixels.get(4, 4), Some(blended(white, red, 0.5)));
+    assert_eq!(pixels.get(0, 0), Some(white));
+}
+
+#[test]
+fn rounded_layer_clip_matches_a_painted_rounded_rect() {
+    let color = Color::rgba8(40, 120, 200, 255);
+    let mut layered = DisplayList::new();
+    PaintContext::new(&mut layered).with_layer(rect(0.0, 0.0, 8.0, 8.0), 3.0, 1.0, |paint| {
+        // Content overflowing the bounds leaves the buffer's edge texels
+        // fully opaque, so the composite's mask is the only antialiased edge.
+        paint.fill_rect(rect(-1.0, -1.0, 10.0, 10.0), color);
+    });
+    let mut painted = DisplayList::new();
+    PaintContext::new(&mut painted).fill_rounded_rect(rect(0.0, 0.0, 8.0, 8.0), 3.0, color);
+
+    // The composite runs the same distance field and linear blend as a fill,
+    // so an opaque layer through a rounded clip matches painting the rounded
+    // shape directly. The software block AA leaves a few steps of slack in
+    // the buffer's bottom-right texels, which the composite inherits.
+    let layered = render(&layered, 8, 8);
+    let painted = render(&painted, 8, 8);
+    for y in 0..8 {
+        for x in 0..8 {
+            let got = layered.get(x, y).expect("layer pixel");
+            let want = painted.get(x, y).expect("painted pixel");
+            assert_eq!(
+                (got.red, got.green, got.blue),
+                (want.red, want.green, want.blue)
+            );
+            let slack = if (x == 7 && y >= 6) || (y == 7 && x >= 6) {
+                6
+            } else {
+                0
+            };
+            assert!(
+                got.alpha.abs_diff(want.alpha) <= slack,
+                "pixel ({x}, {y}): layer {got:?}, painted {want:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn square_opaque_layer_is_a_plain_clip() {
+    let color = Color::rgba8(90, 160, 40, 255);
+    let mut layered = DisplayList::new();
+    PaintContext::new(&mut layered).with_layer(rect(1.0, 1.0, 4.0, 4.0), 0.0, 1.0, |paint| {
+        paint.fill_rect(rect(0.0, 0.0, 8.0, 8.0), color);
+    });
+    let mut clipped = DisplayList::new();
+    PaintContext::new(&mut clipped).with_clip(rect(1.0, 1.0, 4.0, 4.0), |paint| {
+        paint.fill_rect(rect(0.0, 0.0, 8.0, 8.0), color);
+    });
+
+    assert_eq!(layered.stats().layers, 1);
+    assert_eq!(render(&layered, 8, 8), render(&clipped, 8, 8));
+}
+
+#[test]
+fn layer_bounds_outside_the_frame_clamp_to_the_target() {
+    // A group fade inflates its bounds past the node by the effect margin, so
+    // a fade at the frame origin opens a layer with a negative origin. The
+    // offscreen target clamps to the frame and the composite still lands on
+    // the right pixels, with no shift from the out-of-frame margin.
+    let red = Color::rgba8(200, 60, 30, 255);
+    let mut list = DisplayList::new();
+    let mut paint = PaintContext::new(&mut list);
+    paint.fill_rect(rect(0.0, 0.0, 8.0, 8.0), Color::rgba8(255, 255, 255, 255));
+    paint.with_layer(rect(-4.0, -4.0, 16.0, 16.0), 0.0, 0.5, |paint| {
+        // Content overflowing the clamped target leaves every texel opaque.
+        paint.fill_rect(rect(-4.0, -4.0, 16.0, 16.0), red);
+    });
+    let pixels = render(&list, 8, 8);
+    assert_eq!(list.stats().layers, 1);
+    let white = Pixel::rgba(255, 255, 255, 255);
+    // The interior is exact; the buffer's bottom-right texels carry the usual
+    // block-AA slack, so stay clear of the outer ring.
+    for y in 1..6 {
+        for x in 1..6 {
+            assert_eq!(
+                pixels.get(x, y),
+                Some(blended(white, red, 0.5)),
+                "pixel ({x}, {y})"
+            );
+        }
+    }
+}
+
+#[test]
+fn nested_layers_multiply_their_opacity() {
+    let red = Color::rgba8(255, 0, 0, 255);
+    let mut list = DisplayList::new();
+    let mut paint = PaintContext::new(&mut list);
+    paint.fill_rect(rect(0.0, 0.0, 8.0, 8.0), Color::rgba8(255, 255, 255, 255));
+    paint.with_layer(rect(0.0, 0.0, 8.0, 8.0), 0.0, 0.5, |paint| {
+        paint.with_layer(rect(0.0, 0.0, 8.0, 8.0), 0.0, 0.5, |paint| {
+            paint.fill_rect(rect(0.0, 0.0, 8.0, 8.0), red);
+        });
+    });
+    let pixels = render(&list, 8, 8);
+
+    // The intermediate layer stores 8-bit alpha, so the composed fade carries
+    // one quantization step of slack against the analytic quarter fade.
+    let white = Pixel::rgba(255, 255, 255, 255);
+    let expected = blended(white, red, 0.25);
+    let actual = pixels.get(4, 4).expect("center pixel");
+    for (got, want) in [
+        (actual.red, expected.red),
+        (actual.green, expected.green),
+        (actual.blue, expected.blue),
+    ] {
+        assert!(got.abs_diff(want) <= 1, "got {actual:?}, want {expected:?}");
+    }
+    assert_eq!(actual.alpha, 255);
+}
+
+#[test]
+fn layer_state_is_isolated_and_outer_opacity_applies_once() {
+    let red = Color::rgba8(255, 0, 0, 255);
+    let mut list = DisplayList::new();
+    let mut paint = PaintContext::new(&mut list);
+    paint.fill_rect(rect(0.0, 0.0, 8.0, 8.0), Color::rgba8(255, 255, 255, 255));
+    paint.push_opacity(0.5);
+    paint.with_layer(rect(0.0, 0.0, 8.0, 8.0), 2.0, 1.0, |paint| {
+        paint.with_save(|paint| {
+            paint.translate(Point::new(100.0, 100.0));
+        });
+        paint.with_clip(rect(0.0, 0.0, 8.0, 8.0), |_| {});
+        paint.with_opacity(0.5, |_| {});
+        paint.fill_rect(rect(0.0, 0.0, 8.0, 8.0), red);
+    });
+    paint.pop_opacity();
+    paint.fill_rect(rect(0.0, 0.0, 2.0, 2.0), Color::rgba8(0, 255, 0, 255));
+    let pixels = render(&list, 8, 8);
+
+    // The layer composites with the outer opacity, once, over the backdrop;
+    // nothing recorded inside leaks into the fill that follows.
+    let white = Pixel::rgba(255, 255, 255, 255);
+    assert_eq!(pixels.get(4, 4), Some(blended(white, red, 0.5)));
+    assert_eq!(pixels.get(0, 0), Some(Pixel::rgba(0, 255, 0, 255)));
+}
+
+#[test]
+fn clips_inside_a_layer_limit_the_composite() {
+    let mut list = DisplayList::new();
+    let mut paint = PaintContext::new(&mut list);
+    paint.with_layer(rect(0.0, 0.0, 8.0, 8.0), 0.0, 0.5, |paint| {
+        paint.with_clip(rect(0.0, 0.0, 4.0, 8.0), |paint| {
+            paint.fill_rect(rect(0.0, 0.0, 8.0, 8.0), Color::rgba8(255, 0, 0, 255));
+        });
+    });
+    let pixels = render(&list, 8, 8);
+
+    assert_eq!(pixels.get(2, 4), Some(Pixel::rgba(255, 0, 0, 128)));
+    assert_eq!(pixels.get(6, 4), Some(Pixel::TRANSPARENT));
+}
+
+#[test]
+fn layer_under_translation_and_scale_lands_on_the_right_pixels() {
+    let mut list = DisplayList::new();
+    let mut paint = PaintContext::new(&mut list);
+    paint.translate(Point::new(4.0, 3.0));
+    paint.with_layer(rect(0.0, 0.0, 4.0, 4.0), 0.0, 0.5, |paint| {
+        paint.fill_rect(rect(0.0, 0.0, 4.0, 4.0), Color::rgba8(255, 0, 0, 255));
+    });
+    let mut pixels = PixelBuffer::new(20, 16).expect("test buffer");
+    SoftwareRenderer
+        .render_with_scale_factor(&list, &mut pixels, 2.0)
+        .expect("valid display list");
+
+    // Logical (4,3)..(8,7) at scale 2 is physical (8,6)..(16,14).
+    assert_eq!(pixels.get(10, 8), Some(Pixel::rgba(255, 0, 0, 128)));
+    assert_eq!(pixels.get(17, 8), Some(Pixel::TRANSPARENT));
+    assert_eq!(pixels.get(10, 15), Some(Pixel::TRANSPARENT));
+}
+
+#[test]
+fn layer_under_an_outer_scale_transform_keeps_its_pixel_grid() {
+    let mut list = DisplayList::new();
+    let mut paint = PaintContext::new(&mut list);
+    paint.transform(Affine::scale(2.0, 2.0));
+    paint.translate(Point::new(2.0, 1.0));
+    paint.with_layer(rect(0.0, 0.0, 4.0, 4.0), 0.0, 0.5, |paint| {
+        paint.fill_rect(rect(0.0, 0.0, 4.0, 4.0), Color::rgba8(255, 0, 0, 255));
+    });
+    let pixels = render(&list, 16, 12);
+
+    // The layer spans logical (2,1)..(10,9) under the 2x transform. The
+    // origin translation must apply after the outer transform, or the fill
+    // lands shifted by the scaled origin inside the composite's mask.
+    // Interior pixels only: the bottom-right texels carry the shape painter's
+    // block-antialiasing slack, like every other painted shape.
+    assert_eq!(pixels.get(5, 4), Some(Pixel::rgba(255, 0, 0, 128)));
+    assert_eq!(pixels.get(6, 6), Some(Pixel::rgba(255, 0, 0, 128)));
+    assert_eq!(pixels.get(1, 4), Some(Pixel::TRANSPARENT));
+    assert_eq!(pixels.get(10, 4), Some(Pixel::TRANSPARENT));
+    assert_eq!(pixels.get(5, 9), Some(Pixel::TRANSPARENT));
+}
+
+#[test]
+fn damaged_layer_render_matches_a_full_render() {
+    let mut list = DisplayList::new();
+    let mut paint = PaintContext::new(&mut list);
+    paint.fill_rect(rect(0.0, 0.0, 8.0, 8.0), Color::rgba8(255, 255, 255, 255));
+    paint.with_layer(rect(1.0, 1.0, 6.0, 6.0), 2.0, 0.5, |paint| {
+        paint.fill_rect(rect(0.0, 0.0, 5.0, 8.0), Color::rgba8(255, 0, 0, 255));
+        paint.fill_rect(rect(3.0, 0.0, 5.0, 8.0), Color::rgba8(0, 0, 255, 255));
+    });
+    let mut pixels = PixelBuffer::new(8, 8).expect("test buffer");
+    SoftwareRenderer
+        .render(&list, &mut pixels)
+        .expect("valid display list");
+    SoftwareRenderer
+        .render_with_damage(
+            &list,
+            &mut pixels,
+            1.0,
+            FrameDamage::Region(rect(2.0, 2.0, 4.0, 4.0)),
+        )
+        .expect("valid display list");
+
+    assert_eq!(pixels, render(&list, 8, 8));
+}
+
+#[test]
+fn zero_opacity_layer_paints_nothing_and_keeps_balance() {
+    let mut list = DisplayList::new();
+    let mut paint = PaintContext::new(&mut list);
+    paint.push_layer(rect(0.0, 0.0, 8.0, 8.0), 0.0, 0.0);
+    paint.fill_rect(rect(0.0, 0.0, 8.0, 8.0), Color::rgba8(255, 0, 0, 255));
+    paint.pop_layer();
+    let pixels = render(&list, 8, 8);
+
+    assert_eq!(pixels.get(4, 4), Some(Pixel::TRANSPARENT));
+}
+
+#[test]
+fn unbalanced_layer_commands_are_errors() {
+    let mut pop_only = DisplayList::new();
+    PaintContext::new(&mut pop_only).pop_layer();
+    let mut pixels = PixelBuffer::new(1, 1).expect("small test buffer");
+    assert_eq!(
+        SoftwareRenderer.render(&pop_only, &mut pixels),
+        Err(RenderError::UnmatchedLayerPop)
+    );
+
+    let mut push_only = DisplayList::new();
+    PaintContext::new(&mut push_only).push_layer(rect(0.0, 0.0, 1.0, 1.0), 0.0, 0.5);
+    assert_eq!(
+        SoftwareRenderer.render(&push_only, &mut pixels),
+        Err(RenderError::UnmatchedLayerPush)
+    );
+}
+
+#[test]
+fn layer_pool_reuses_buffers_across_frames() {
+    let mut list = DisplayList::new();
+    PaintContext::new(&mut list).with_layer(rect(0.0, 0.0, 8.0, 8.0), 0.0, 0.5, |paint| {
+        paint.fill_rect(rect(0.0, 0.0, 8.0, 8.0), Color::rgba8(255, 0, 0, 255));
+    });
+    let before = SoftwareRenderer::layer_cache_stats();
+    render(&list, 8, 8);
+    let first = SoftwareRenderer::layer_cache_stats();
+    render(&list, 8, 8);
+    let second = SoftwareRenderer::layer_cache_stats();
+
+    assert_eq!(first.misses, before.misses + 1);
+    assert_eq!(second.misses, first.misses);
+    assert_eq!(second.hits, first.hits + 1);
+    assert_eq!(second.slots, 1);
+    assert!(second.bytes > 0);
+    assert!(second.bytes <= second.budget);
+}

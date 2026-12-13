@@ -8,7 +8,7 @@
 use ash::vk;
 
 use crate::error::{Error, Result};
-use crate::prepare::{GradientVertex, QuadVertex, ShapeVertex};
+use crate::prepare::{GradientVertex, LayerVertex, QuadVertex, ShapeVertex};
 use ember::Context;
 
 /// The embedded shape shader, compiled with naga's Vulkan coordinate adjust.
@@ -19,6 +19,8 @@ const QUAD_SPIRV: &[u8] = include_bytes!("../shaders/quad.spv");
 const EXTERNAL_SPIRV: &[u8] = include_bytes!("../shaders/external.spv");
 /// The embedded gradient shader (analytic coordinate + stop-list ramp).
 const GRADIENT_SPIRV: &[u8] = include_bytes!("../shaders/gradient.spv");
+/// The embedded layer-composite shader (rounded-box SDF × layer texture).
+const LAYER_SPIRV: &[u8] = include_bytes!("../shaders/layer.spv");
 
 /// The executor's pipelines: premultiplied source-over shape paint, an unblended
 /// shape variant that resets damaged regions, a textured-quad pipeline for text
@@ -33,11 +35,13 @@ pub(crate) struct Pipelines {
     quad_module: vk::ShaderModule,
     external_module: vk::ShaderModule,
     gradient_module: vk::ShaderModule,
+    layer_module: vk::ShaderModule,
     pub descriptor_set_layout: vk::DescriptorSetLayout,
     pub quad_layout: vk::PipelineLayout,
     pub quad: vk::Pipeline,
     pub external: vk::Pipeline,
     pub gradient: vk::Pipeline,
+    pub layer: vk::Pipeline,
 }
 
 impl Pipelines {
@@ -249,6 +253,53 @@ impl Pipelines {
                 return Err(error);
             }
         };
+        // The layer composite shares the quad pipeline layout (one sampled
+        // texture plus sampler); its vertex input carries the rounded clip.
+        let layer_words = shader_words(LAYER_SPIRV);
+        let layer_module = match create_module(device, &layer_words) {
+            Ok(module) => module,
+            Err(error) => {
+                // SAFETY: every object below is idle.
+                unsafe {
+                    device.destroy_pipeline(gradient, None);
+                    device.destroy_shader_module(gradient_module, None);
+                    device.destroy_pipeline(external, None);
+                    device.destroy_shader_module(external_module, None);
+                    device.destroy_pipeline(quad, None);
+                    device.destroy_pipeline_layout(quad_layout, None);
+                    device.destroy_descriptor_set_layout(descriptor_set_layout, None);
+                    device.destroy_shader_module(quad_module, None);
+                    device.destroy_pipeline(clear, None);
+                    device.destroy_pipeline(shape, None);
+                    device.destroy_pipeline_layout(shape_layout, None);
+                    device.destroy_shader_module(shape_module, None);
+                }
+                return Err(error);
+            }
+        };
+        let layer =
+            match create_layer_pipeline(device, layer_module, quad_layout, render_pass, cache) {
+                Ok(pipeline) => pipeline,
+                Err(error) => {
+                    // SAFETY: every object below is idle.
+                    unsafe {
+                        device.destroy_shader_module(layer_module, None);
+                        device.destroy_pipeline(gradient, None);
+                        device.destroy_shader_module(gradient_module, None);
+                        device.destroy_pipeline(external, None);
+                        device.destroy_shader_module(external_module, None);
+                        device.destroy_pipeline(quad, None);
+                        device.destroy_pipeline_layout(quad_layout, None);
+                        device.destroy_descriptor_set_layout(descriptor_set_layout, None);
+                        device.destroy_shader_module(quad_module, None);
+                        device.destroy_pipeline(clear, None);
+                        device.destroy_pipeline(shape, None);
+                        device.destroy_pipeline_layout(shape_layout, None);
+                        device.destroy_shader_module(shape_module, None);
+                    }
+                    return Err(error);
+                }
+            };
         Ok(Self {
             context: context.clone(),
             shape_module,
@@ -258,11 +309,13 @@ impl Pipelines {
             quad_module,
             external_module,
             gradient_module,
+            layer_module,
             descriptor_set_layout,
             quad_layout,
             quad,
             external,
             gradient,
+            layer,
         })
     }
 }
@@ -273,6 +326,8 @@ impl Drop for Pipelines {
         // in-flight work before dropping its pipelines.
         unsafe {
             let device = self.context.device();
+            device.destroy_pipeline(self.layer, None);
+            device.destroy_shader_module(self.layer_module, None);
             device.destroy_pipeline(self.gradient, None);
             device.destroy_shader_module(self.gradient_module, None);
             device.destroy_pipeline(self.external, None);
@@ -487,6 +542,69 @@ fn create_gradient_pipeline(
             7,
             vk::Format::R32_SFLOAT,
             core::mem::offset_of!(GradientVertex, opacity),
+        ),
+    ];
+    create_pipeline(
+        device,
+        module,
+        layout,
+        render_pass,
+        true,
+        &binding,
+        &attributes,
+        cache,
+    )
+}
+
+/// Builds the layer-composite pipeline: its own seven-attribute vertex input
+/// (destination, sample uv, and the rounded clip), sharing the textured-quad
+/// descriptor set layout and premultiplied blending.
+fn create_layer_pipeline(
+    device: &ash::Device,
+    module: vk::ShaderModule,
+    layout: vk::PipelineLayout,
+    render_pass: vk::RenderPass,
+    cache: vk::PipelineCache,
+) -> Result<vk::Pipeline> {
+    let binding = vk::VertexInputBindingDescription::default()
+        .binding(0)
+        .stride(u32::try_from(core::mem::size_of::<LayerVertex>()).unwrap_or(u32::MAX))
+        .input_rate(vk::VertexInputRate::VERTEX);
+    let attributes = [
+        attribute(
+            0,
+            vk::Format::R32G32_SFLOAT,
+            core::mem::offset_of!(LayerVertex, position),
+        ),
+        attribute(
+            1,
+            vk::Format::R32G32_SFLOAT,
+            core::mem::offset_of!(LayerVertex, uv),
+        ),
+        attribute(
+            2,
+            vk::Format::R32G32_SFLOAT,
+            core::mem::offset_of!(LayerVertex, local_position),
+        ),
+        attribute(
+            3,
+            vk::Format::R32G32_SFLOAT,
+            core::mem::offset_of!(LayerVertex, size),
+        ),
+        attribute(
+            4,
+            vk::Format::R32G32B32A32_SFLOAT,
+            core::mem::offset_of!(LayerVertex, radii),
+        ),
+        attribute(
+            5,
+            vk::Format::R32_SFLOAT,
+            core::mem::offset_of!(LayerVertex, squircle),
+        ),
+        attribute(
+            6,
+            vk::Format::R32_SFLOAT,
+            core::mem::offset_of!(LayerVertex, opacity),
         ),
     ];
     create_pipeline(

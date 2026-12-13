@@ -10,7 +10,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::ops::Range;
 use std::sync::Arc;
 
-use drawen_core::{Affine, Color, Point, Rect, ShapeCorners};
+use drawen_core::{Affine, Color, CornerRadii, Point, Rect, ShapeCorners};
 use drawen_render::{
     DisplayCommand, DisplayList, Gradient, GradientKind, RasterImage, TextLayout, TextureId,
     compose_text_bitmap,
@@ -76,6 +76,26 @@ pub(crate) struct GradientVertex {
     pub opacity: f32,
 }
 
+/// One corner of a layer composite quad: the destination in the parent
+/// target, the sample position in the layer texture, and the rounded clip
+/// the fragment shader measures its coverage against. Laid out exactly like
+/// the wgpu executor's `LayerVertex`.
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+pub(crate) struct LayerVertex {
+    pub position: [f32; 2],
+    pub uv: [f32; 2],
+    pub local_position: [f32; 2],
+    pub size: [f32; 2],
+    /// Corner radii in screen order: top-left, top-right, bottom-right,
+    /// bottom-left.
+    pub radii: [f32; 4],
+    /// The Lp exponent of the corner curve; 2 is a circular arc.
+    pub squircle: f32,
+    /// Layer opacity times the opacity in effect at the push.
+    pub opacity: f32,
+}
+
 /// A raster image drawn as a textured quad, kept shared so repainting an
 /// unchanged image does not copy its pixels.
 #[derive(Clone)]
@@ -118,10 +138,41 @@ pub(crate) struct PreparedTexture {
     pub scissor: Scissor,
 }
 
+/// One recorded `PushLayer` scope: everything the encoder needs to switch
+/// targets, composite the finished layer, and restore the parent state.
+#[derive(Clone)]
+pub(crate) struct PreparedLayer {
+    pub bounds: Rect,
+    pub corners: ShapeCorners,
+    pub opacity: f32,
+    /// The layer target's top-left in the parent target's physical pixels.
+    pub origin: (u32, u32),
+    pub width: u32,
+    pub height: u32,
+    /// False for the square, fully opaque fast path: a plain clip, no
+    /// offscreen target and no operations in the stream.
+    pub offscreen: bool,
+    /// True when nothing inside can paint: zero opacity, an empty device
+    /// rectangle, or a culled ancestor. State commands still record.
+    pub culled: bool,
+    /// Pool index, assigned before encoding.
+    pub target: usize,
+    pub composite_vertices: Range<u32>,
+    pub composite_scissor: Scissor,
+    outer_state: RenderState,
+    outer_saved: Vec<RenderState>,
+    outer_opacities: Vec<f32>,
+    /// Parent target dimensions, restored at the pop so the composite quad
+    /// is baked into the parent's NDC space.
+    outer_target: (u32, u32),
+}
+
 /// One paint operation in display-list order. Shapes reference the shape
 /// vertex buffer; text, images, and external textures index
 /// [`PreparedFrame::texts`] / [`PreparedFrame::images`] /
 /// [`PreparedFrame::textures`] and reference the shared quad vertex buffer.
+/// `BeginLayer`/`EndLayer` index [`PreparedFrame::layers`] and switch the
+/// render target; the composite quad references the layer vertex buffer.
 #[derive(Clone)]
 pub(crate) enum PreparedOperation {
     Shape(ShapeDraw),
@@ -129,6 +180,8 @@ pub(crate) enum PreparedOperation {
     Image(usize),
     Gradient(usize),
     Texture(usize),
+    BeginLayer(usize),
+    EndLayer(usize),
 }
 
 #[derive(Clone)]
@@ -302,6 +355,15 @@ pub(crate) struct PreparedFrame {
     state: RenderState,
     saved_states: Vec<RenderState>,
     opacities: Vec<f32>,
+    /// Dimensions of the target draws currently record into: the frame, or
+    /// the innermost open offscreen layer. `ndc` and `scissor` bake against
+    /// these, so layer content lands in the layer's pixel grid.
+    target_width: u32,
+    target_height: u32,
+    pub layers: Vec<PreparedLayer>,
+    layer_stack: Vec<usize>,
+    pub layer_vertices: Vec<LayerVertex>,
+    pub max_texture_dimension_2d: u32,
 }
 
 impl PreparedFrame {
@@ -322,6 +384,12 @@ impl PreparedFrame {
             state: RenderState::default(),
             saved_states: Vec::new(),
             opacities: Vec::new(),
+            target_width: 0,
+            target_height: 0,
+            layers: Vec::new(),
+            layer_stack: Vec::new(),
+            layer_vertices: Vec::new(),
+            max_texture_dimension_2d: u32::MAX,
         }
     }
 
@@ -341,9 +409,15 @@ impl PreparedFrame {
         self.state = RenderState::default();
         self.saved_states.clear();
         self.opacities.clear();
+        self.target_width = width;
+        self.target_height = height;
+        self.layers.clear();
+        self.layer_stack.clear();
+        self.layer_vertices.clear();
     }
 
     /// Records the display list, culling draws outside `damage` when given.
+    #[allow(clippy::too_many_lines)]
     pub fn record(
         &mut self,
         display_list: &DisplayList,
@@ -353,10 +427,34 @@ impl PreparedFrame {
         for command in display_list.commands() {
             // Commands whose conservative bounds miss the damage region cannot
             // change any repainted pixel, so skip their vertex generation.
-            // State commands always run.
-            if let Some(damage) = damage
+            // State commands always run. Inside a layer the offscreen target
+            // starts empty, so every draw runs; the composite is clipped to
+            // the damage region instead.
+            if self.layer_stack.is_empty()
+                && let Some(damage) = damage
                 && let Some(bounds) = command.conservative_bounds(self.state.transform)
                 && bounds.intersection(damage).is_empty()
+            {
+                continue;
+            }
+            // A culled layer runs state commands so balance errors still
+            // surface, but records no draws.
+            if self
+                .layer_stack
+                .last()
+                .is_some_and(|&index| self.layers[index].culled)
+                && !matches!(
+                    command,
+                    DisplayCommand::Save
+                        | DisplayCommand::Restore
+                        | DisplayCommand::Transform { .. }
+                        | DisplayCommand::PushClip { .. }
+                        | DisplayCommand::PopClip
+                        | DisplayCommand::PushOpacity { .. }
+                        | DisplayCommand::PopOpacity
+                        | DisplayCommand::PushLayer { .. }
+                        | DisplayCommand::PopLayer
+                )
             {
                 continue;
             }
@@ -378,6 +476,12 @@ impl PreparedFrame {
                 DisplayCommand::PopOpacity => {
                     self.state.opacity = self.opacities.pop().ok_or(Error::UnmatchedOpacityPop)?;
                 }
+                DisplayCommand::PushLayer {
+                    bounds,
+                    corners,
+                    opacity,
+                } => self.push_layer(*bounds, *corners, *opacity)?,
+                DisplayCommand::PopLayer => self.pop_layer()?,
                 DisplayCommand::Transform { transform } => {
                     if !transform.is_finite() {
                         return Err(Error::NonFiniteGeometry);
@@ -451,10 +555,236 @@ impl PreparedFrame {
                 _ => return Err(Error::UnsupportedCommand("scene")),
             }
         }
+        if !self.layer_stack.is_empty() {
+            return Err(Error::UnmatchedLayerPush);
+        }
         if !self.saved_states.is_empty() {
             return Err(Error::UnmatchedSave);
         }
         Ok(())
+    }
+
+    /// Opens a layer scope. The square, fully opaque case stays a plain
+    /// rectangular clip; anything else retargets recording into an offscreen
+    /// pixel grid whose origin is the layer's device-space top-left.
+    fn push_layer(&mut self, bounds: Rect, corners: ShapeCorners, opacity: f32) -> Result<()> {
+        validate_rect(bounds)?;
+        validate_corners(corners)?;
+        if !opacity.is_finite() {
+            return Err(Error::NonFiniteGeometry);
+        }
+        let opacity = opacity.clamp(0.0, 1.0);
+        let outer_state = self.state.clone();
+        let outer_saved = std::mem::take(&mut self.saved_states);
+        let outer_opacities = std::mem::take(&mut self.opacities);
+        let outer_target = (self.target_width, self.target_height);
+        let parent_culled = self
+            .layer_stack
+            .last()
+            .is_some_and(|&index| self.layers[index].culled);
+        let index = self.layers.len();
+        let mut layer = PreparedLayer {
+            bounds,
+            corners,
+            opacity,
+            origin: (0, 0),
+            width: 0,
+            height: 0,
+            offscreen: true,
+            culled: parent_culled,
+            target: 0,
+            composite_vertices: 0..0,
+            composite_scissor: Scissor::full(0, 0),
+            outer_state,
+            outer_saved,
+            outer_opacities,
+            outer_target,
+        };
+        if opacity >= 1.0 && corners.radii == CornerRadii::ZERO {
+            // Square and fully opaque: a plain rectangular clip costs no
+            // offscreen target and leaves the operation stream untouched.
+            layer.offscreen = false;
+            self.state.clips.push(Clip {
+                rect: bounds,
+                transform: self.state.transform,
+            });
+            self.layers.push(layer);
+            self.layer_stack.push(index);
+            return Ok(());
+        }
+        let bbox = Scissor::from_rect(
+            bounds,
+            self.state.transform,
+            self.scale_factor,
+            self.target_width,
+            self.target_height,
+        );
+        layer.origin = (bbox.x, bbox.y);
+        layer.width = bbox.width;
+        layer.height = bbox.height;
+        if parent_culled || bbox.width == 0 || bbox.height == 0 || opacity <= 0.0 {
+            layer.culled = true;
+            self.layers.push(layer);
+            self.layer_stack.push(index);
+            self.state = RenderState::default();
+            return Ok(());
+        }
+        if bbox.width > self.max_texture_dimension_2d || bbox.height > self.max_texture_dimension_2d
+        {
+            return Err(Error::LayerTooLarge);
+        }
+        // The layer's pixel grid is the parent's grid shifted by the device
+        // origin, so the inner transform only needs a translation; rotation
+        // and scale stay baked into draws. The translation applies after the
+        // outer transform, in the parent's logical coordinates.
+        let offset = Affine::translate(
+            -u32_to_f32(bbox.x) / self.scale_factor,
+            -u32_to_f32(bbox.y) / self.scale_factor,
+        );
+        // The clip stack is a persistent Arc list, so translating the open
+        // clips rebuilds it once per layer push.
+        let translated: Vec<Clip> = self
+            .state
+            .clips
+            .iter()
+            .map(|clip| Clip {
+                rect: clip.rect,
+                transform: clip.transform.then(offset),
+            })
+            .collect();
+        let mut clips = ClipStack::default();
+        for clip in translated.into_iter().rev() {
+            clips.push(clip);
+        }
+        self.state.clips = clips;
+        self.state.transform = self.state.transform.then(offset);
+        self.state.opacity = 1.0;
+        self.target_width = bbox.width;
+        self.target_height = bbox.height;
+        self.layers.push(layer);
+        self.layer_stack.push(index);
+        self.operations.push(PreparedOperation::BeginLayer(index));
+        Ok(())
+    }
+
+    /// Composites the most recently opened layer and restores its parent
+    /// state, baking the composite quad into the parent's NDC space.
+    fn pop_layer(&mut self) -> Result<()> {
+        let index = self.layer_stack.pop().ok_or(Error::UnmatchedLayerPop)?;
+        if !self.saved_states.is_empty() {
+            return Err(Error::UnmatchedSave);
+        }
+        let layer = &mut self.layers[index];
+        self.state = layer.outer_state.clone();
+        self.saved_states = std::mem::take(&mut layer.outer_saved);
+        self.opacities = std::mem::take(&mut layer.outer_opacities);
+        self.target_width = layer.outer_target.0;
+        self.target_height = layer.outer_target.1;
+        let (offscreen, culled) = (layer.offscreen, layer.culled);
+        let (bounds, corners, origin) = (layer.bounds, layer.corners, layer.origin);
+        let (layer_width, layer_height) = (layer.width, layer.height);
+        let fade = layer.opacity * self.state.opacity;
+        if !offscreen || culled {
+            return Ok(());
+        }
+        let start =
+            u32::try_from(self.layer_vertices.len()).map_err(|_| Error::NonFiniteGeometry)?;
+        let size = [bounds.size.width(), bounds.size.height()];
+        let radii = corners.radii.clamped(size[0].min(size[1]) * 0.5);
+        let radii = [
+            radii.top_left,
+            radii.top_right,
+            radii.bottom_right,
+            radii.bottom_left,
+        ];
+        let dims = [u32_to_f32(layer_width), u32_to_f32(layer_height)];
+        let origin = [u32_to_f32(origin.0), u32_to_f32(origin.1)];
+        for (x, y) in [
+            (0.0, 0.0),
+            (1.0, 0.0),
+            (0.0, 1.0),
+            (0.0, 1.0),
+            (1.0, 0.0),
+            (1.0, 1.0),
+        ] {
+            let local = Point::new(x * size[0], y * size[1]);
+            let point = self.state.transform.transform_point(Point::new(
+                bounds.origin.x + local.x,
+                bounds.origin.y + local.y,
+            ));
+            // The uv maps parent physical pixels onto the layer's texel grid
+            // one-to-one, so an unscaled layer samples texel centres exactly.
+            let physical = [point.x * self.scale_factor, point.y * self.scale_factor];
+            self.layer_vertices.push(LayerVertex {
+                position: self.ndc(point),
+                uv: [
+                    (physical[0] - origin[0]) / dims[0],
+                    (physical[1] - origin[1]) / dims[1],
+                ],
+                local_position: [local.x, local.y],
+                size,
+                radii,
+                squircle: corners.squircle,
+                opacity: fade,
+            });
+        }
+        let end = start.checked_add(6).ok_or(Error::NonFiniteGeometry)?;
+        let scissor = self.scissor();
+        let layer = &mut self.layers[index];
+        layer.composite_vertices = start..end;
+        layer.composite_scissor = scissor;
+        self.operations.push(PreparedOperation::EndLayer(index));
+        Ok(())
+    }
+
+    /// Clips recorded draws to the damage region so retained pixels outside
+    /// are never repainted (a translucent shape would otherwise composite
+    /// twice). Draws inside an offscreen layer record into the layer's own
+    /// pixel grid, which starts cleared; only the composite meets the frame's
+    /// damage.
+    pub fn restrict_to_damage(&mut self, damage: Scissor) {
+        let mut depth = 0_usize;
+        for operation_index in 0..self.operations.len() {
+            match &mut self.operations[operation_index] {
+                PreparedOperation::BeginLayer(_) => depth += 1,
+                PreparedOperation::EndLayer(index) => {
+                    depth -= 1;
+                    if depth == 0 {
+                        let layer = &mut self.layers[*index];
+                        layer.composite_scissor = layer.composite_scissor.intersect(damage);
+                    }
+                }
+                PreparedOperation::Shape(draw) => {
+                    if depth == 0 {
+                        draw.scissor = draw.scissor.intersect(damage);
+                    }
+                }
+                PreparedOperation::Text(index) => {
+                    if depth == 0 {
+                        let text = &mut self.texts[*index];
+                        text.scissor = text.scissor.intersect(damage);
+                    }
+                }
+                PreparedOperation::Image(index) => {
+                    if depth == 0 {
+                        let image = &mut self.images[*index];
+                        image.scissor = image.scissor.intersect(damage);
+                    }
+                }
+                PreparedOperation::Gradient(index) => {
+                    if depth == 0 {
+                        let gradient = &mut self.gradients[*index];
+                        gradient.scissor = gradient.scissor.intersect(damage);
+                    }
+                }
+                PreparedOperation::Texture(index) => {
+                    if depth == 0 {
+                        let texture = &mut self.textures[*index];
+                        texture.scissor = texture.scissor.intersect(damage);
+                    }
+                }
+            }
+        }
     }
 
     fn add_shape(
@@ -873,8 +1203,8 @@ impl PreparedFrame {
     }
 
     fn ndc(&self, point: Point) -> [f32; 2] {
-        let width = u32_to_f32(self.width);
-        let height = u32_to_f32(self.height);
+        let width = u32_to_f32(self.target_width);
+        let height = u32_to_f32(self.target_height);
         [
             point.x * self.scale_factor / width * 2.0 - 1.0,
             1.0 - point.y * self.scale_factor / height * 2.0,
@@ -882,18 +1212,18 @@ impl PreparedFrame {
     }
 
     fn scissor(&self) -> Scissor {
-        self.state
-            .clips
-            .iter()
-            .fold(Scissor::full(self.width, self.height), |current, clip| {
+        self.state.clips.iter().fold(
+            Scissor::full(self.target_width, self.target_height),
+            |current, clip| {
                 current.intersect(Scissor::from_rect(
                     clip.rect,
                     clip.transform,
                     self.scale_factor,
-                    self.width,
-                    self.height,
+                    self.target_width,
+                    self.target_height,
                 ))
-            })
+            },
+        )
     }
 }
 
@@ -1066,7 +1396,7 @@ fn logical_to_pixel(value: f32, scale_factor: f32) -> Result<u32> {
 
 #[cfg(test)]
 mod tests {
-    use drawen_core::{Color, Point, Rect, Size};
+    use drawen_core::{Affine, Color, Point, Rect, Size};
     use drawen_render::{
         FontdueTextShaper, Gradient, GradientStop, PaintContext, RasterImage, TextStyle, TextureId,
     };
@@ -1309,5 +1639,373 @@ mod tests {
 
         assert_eq!(frame.opacities.len(), 0);
         assert!((frame.state.opacity - 1.0).abs() < f32::EPSILON);
+    }
+
+    fn layer_frame(width: u32, height: u32, scale_factor: f32) -> PreparedFrame {
+        let mut frame = PreparedFrame::new();
+        frame.reset(width, height, scale_factor);
+        frame
+    }
+
+    #[test]
+    fn square_opaque_layer_records_a_plain_clip() {
+        let bounds = Rect::new(
+            Point::new(10.0, 10.0),
+            Size::new(20.0, 20.0).expect("valid size"),
+        );
+        let full = test_rect(100.0, 100.0);
+        let mut list = DisplayList::new();
+        {
+            let mut paint = PaintContext::new(&mut list);
+            paint.with_layer(bounds, 0.0, 1.0, |paint| {
+                paint.fill_rect(full, Color::BLACK);
+            });
+            paint.fill_rect(full, Color::WHITE);
+        }
+        let mut frame = layer_frame(100, 100, 1.0);
+
+        frame
+            .record(&list, None, &mut TextBitmapCache::default())
+            .expect("valid display list");
+
+        // No offscreen target, no composite, no operations beyond the draws.
+        assert!(frame.operations.iter().all(|operation| !matches!(
+            operation,
+            PreparedOperation::BeginLayer(_) | PreparedOperation::EndLayer(_)
+        )));
+        assert_eq!(frame.layers.len(), 1);
+        assert!(!frame.layers[0].offscreen);
+        assert!(frame.layer_vertices.is_empty());
+        let PreparedOperation::Shape(inner) = &frame.operations[0] else {
+            panic!("first draw should be a shape");
+        };
+        assert_eq!(
+            inner.scissor,
+            Scissor::from_rect(bounds, Affine::IDENTITY, 1.0, 100, 100)
+        );
+        let PreparedOperation::Shape(outer) = &frame.operations[1] else {
+            panic!("second draw should be a shape");
+        };
+        assert_eq!(outer.scissor, Scissor::full(100, 100));
+        assert_eq!(frame.state.clips.iter().count(), 0);
+    }
+
+    #[test]
+    fn rounded_layer_retargets_recording_and_composites_once() {
+        let bounds = Rect::new(
+            Point::new(10.0, 10.0),
+            Size::new(20.0, 20.0).expect("valid size"),
+        );
+        let full = test_rect(100.0, 100.0);
+        let mut list = DisplayList::new();
+        PaintContext::new(&mut list).with_layer(bounds, 4.0, 0.5, |paint| {
+            paint.fill_rect(full, Color::WHITE);
+            paint.fill_rect(full, Color::WHITE);
+        });
+        let mut frame = layer_frame(100, 100, 1.0);
+
+        frame
+            .record(&list, None, &mut TextBitmapCache::default())
+            .expect("valid display list");
+
+        assert!(matches!(
+            frame.operations[0],
+            PreparedOperation::BeginLayer(0)
+        ));
+        // Adjacent shapes with one scissor merge into a single draw.
+        assert!(matches!(frame.operations[1], PreparedOperation::Shape(_)));
+        assert!(matches!(
+            frame.operations[2],
+            PreparedOperation::EndLayer(0)
+        ));
+        assert_eq!(frame.operations.len(), 3);
+        assert_eq!(frame.shape_vertices.len(), 12);
+        let layer = &frame.layers[0];
+        assert!(layer.offscreen && !layer.culled);
+        assert_eq!(layer.origin, (10, 10));
+        assert_eq!((layer.width, layer.height), (20, 20));
+        // Content records at full alpha into the layer's own pixel grid: the
+        // origin translation moves (0,0) to (-10,-10) in a 20x20 target.
+        assert!((frame.shape_vertices[0].color[3] - 1.0).abs() < f32::EPSILON);
+        assert_eq!(frame.shape_vertices[0].position, [-2.0, 2.0]);
+        // The composite fades the composed group once, in the parent's NDC
+        // space, sampling the layer one-to-one.
+        assert_eq!(frame.layer_vertices.len(), 6);
+        let first = frame.layer_vertices[0];
+        let far_corner = frame.layer_vertices[5];
+        assert!((first.opacity - 0.5).abs() < f32::EPSILON);
+        assert_eq!(first.position, [-0.8, 0.8]);
+        assert_eq!(first.uv, [0.0, 0.0]);
+        assert_eq!(far_corner.uv, [1.0, 1.0]);
+        assert_eq!(first.radii, [4.0, 4.0, 4.0, 4.0]);
+        assert_eq!(layer.composite_vertices, 0..6);
+        // The parent state is restored exactly.
+        assert_eq!(frame.target_width, 100);
+        assert_eq!(frame.target_height, 100);
+        assert_eq!(frame.state.clips.iter().count(), 0);
+        assert!((frame.state.opacity - 1.0).abs() < f32::EPSILON);
+        assert_eq!(frame.state.transform, Affine::IDENTITY);
+    }
+
+    #[test]
+    fn nested_layers_fade_once_per_level() {
+        let outer = test_rect(40.0, 40.0);
+        let inner = Rect::new(
+            Point::new(10.0, 10.0),
+            Size::new(20.0, 20.0).expect("valid size"),
+        );
+        let full = test_rect(100.0, 100.0);
+        let mut list = DisplayList::new();
+        {
+            let mut paint = PaintContext::new(&mut list);
+            paint.push_opacity(0.5);
+            paint.with_layer(outer, 0.0, 0.5, |paint| {
+                paint.with_layer(inner, 4.0, 0.5, |paint| {
+                    paint.fill_rect(full, Color::WHITE);
+                });
+            });
+            paint.pop_opacity();
+        }
+        let mut frame = layer_frame(100, 100, 1.0);
+
+        frame
+            .record(&list, None, &mut TextBitmapCache::default())
+            .expect("valid display list");
+
+        assert!(matches!(
+            frame.operations[0],
+            PreparedOperation::BeginLayer(0)
+        ));
+        assert!(matches!(
+            frame.operations[1],
+            PreparedOperation::BeginLayer(1)
+        ));
+        assert!(matches!(frame.operations[2], PreparedOperation::Shape(_)));
+        assert!(matches!(
+            frame.operations[3],
+            PreparedOperation::EndLayer(1)
+        ));
+        assert!(matches!(
+            frame.operations[4],
+            PreparedOperation::EndLayer(0)
+        ));
+        // The inner layer's origin is relative to the outer layer's grid.
+        assert_eq!(frame.layers[1].origin, (10, 10));
+        assert_eq!((frame.layers[1].width, frame.layers[1].height), (20, 20));
+        // Each composite carries only its own fade times the opacity in
+        // effect at its push; the nesting multiplies them on the GPU.
+        assert!((frame.layer_vertices[0].opacity - 0.5).abs() < f32::EPSILON);
+        assert!((frame.layer_vertices[6].opacity - 0.25).abs() < f32::EPSILON);
+        assert!((frame.shape_vertices[0].color[3] - 1.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn culled_layers_run_state_commands_but_no_draws() {
+        let bounds = test_rect(8.0, 8.0);
+        let full = test_rect(100.0, 100.0);
+        let mut list = DisplayList::new();
+        {
+            let mut paint = PaintContext::new(&mut list);
+            // Zero opacity, an off-frame rectangle, and a culled parent all
+            // skip draws while keeping the command stream balanced.
+            paint.push_layer(bounds, 4.0, 0.0);
+            paint.fill_rect(full, Color::WHITE);
+            paint.pop_layer();
+            paint.push_layer(
+                Rect::new(
+                    Point::new(200.0, 200.0),
+                    Size::new(10.0, 10.0).expect("valid size"),
+                ),
+                4.0,
+                0.5,
+            );
+            paint.fill_rect(full, Color::WHITE);
+            paint.pop_layer();
+            paint.push_layer(bounds, 4.0, 0.0);
+            paint.with_layer(bounds, 4.0, 0.5, |paint| {
+                paint.fill_rect(full, Color::WHITE);
+            });
+            paint.pop_layer();
+        }
+        let mut frame = layer_frame(100, 100, 1.0);
+
+        frame
+            .record(&list, None, &mut TextBitmapCache::default())
+            .expect("valid display list");
+
+        assert!(frame.operations.is_empty());
+        assert!(frame.shape_vertices.is_empty());
+        assert!(frame.layer_vertices.is_empty());
+        assert!(frame.layers.iter().all(|layer| layer.culled));
+
+        // A state imbalance inside a culled layer still surfaces.
+        let mut list = DisplayList::new();
+        {
+            let mut paint = PaintContext::new(&mut list);
+            paint.push_layer(bounds, 4.0, 0.0);
+            paint.save();
+            paint.pop_layer();
+        }
+        assert!(matches!(
+            frame.record(&list, None, &mut TextBitmapCache::default()),
+            Err(Error::UnmatchedSave)
+        ));
+    }
+
+    #[test]
+    fn reports_unmatched_and_invalid_layers() {
+        let bounds = test_rect(8.0, 8.0);
+        let mut frame = layer_frame(100, 100, 1.0);
+
+        let mut list = DisplayList::new();
+        PaintContext::new(&mut list).pop_layer();
+        assert!(matches!(
+            frame.record(&list, None, &mut TextBitmapCache::default()),
+            Err(Error::UnmatchedLayerPop)
+        ));
+
+        let mut list = DisplayList::new();
+        PaintContext::new(&mut list).push_layer(bounds, 4.0, 0.5);
+        assert!(matches!(
+            frame.record(&list, None, &mut TextBitmapCache::default()),
+            Err(Error::UnmatchedLayerPush)
+        ));
+
+        let mut list = DisplayList::new();
+        PaintContext::new(&mut list).push_layer(bounds, 4.0, f32::NAN);
+        assert!(matches!(
+            frame.record(&list, None, &mut TextBitmapCache::default()),
+            Err(Error::NonFiniteGeometry)
+        ));
+
+        let mut list = DisplayList::new();
+        PaintContext::new(&mut list).with_layer(bounds, 4.0, 0.5, |_| {});
+        frame.max_texture_dimension_2d = 4;
+        assert!(matches!(
+            frame.record(&list, None, &mut TextBitmapCache::default()),
+            Err(Error::LayerTooLarge)
+        ));
+    }
+
+    #[test]
+    fn layer_state_is_isolated_from_the_parent() {
+        let bounds = test_rect(8.0, 8.0);
+        let full = test_rect(100.0, 100.0);
+        let mut list = DisplayList::new();
+        {
+            let mut paint = PaintContext::new(&mut list);
+            paint.push_opacity(0.5);
+            paint.save();
+            paint.with_layer(bounds, 4.0, 0.5, |paint| {
+                paint.transform(Affine::translate(100.0, 100.0));
+                paint.push_opacity(0.25);
+                paint.fill_rect(full, Color::WHITE);
+            });
+            // The layer's transform and opacity never leak out; the outer
+            // opacity applies to the composite and to this fill alike.
+            paint.fill_rect(full, Color::BLACK);
+            paint.restore();
+            paint.pop_opacity();
+            paint.fill_rect(full, Color::BLACK);
+        }
+        let mut frame = layer_frame(100, 100, 1.0);
+
+        frame
+            .record(&list, None, &mut TextBitmapCache::default())
+            .expect("valid display list");
+
+        // The inner opacity push applies inside the layer's restarted stack.
+        assert!((frame.shape_vertices[0].color[3] - 0.25).abs() < f32::EPSILON);
+        assert!((frame.shape_vertices[6].color[3] - 0.5).abs() < f32::EPSILON);
+        assert!((frame.shape_vertices[12].color[3] - 1.0).abs() < f32::EPSILON);
+        assert!((frame.layer_vertices[0].opacity - 0.25).abs() < f32::EPSILON);
+        assert_eq!(frame.state.transform, Affine::IDENTITY);
+        assert_eq!(frame.saved_states.len(), 0);
+        assert_eq!(frame.opacities.len(), 0);
+    }
+
+    #[test]
+    fn damage_clips_the_composite_not_the_layer_content() {
+        let bounds = Rect::new(
+            Point::new(10.0, 10.0),
+            Size::new(20.0, 20.0).expect("valid size"),
+        );
+        let full = test_rect(100.0, 100.0);
+        let mut list = DisplayList::new();
+        PaintContext::new(&mut list).with_layer(bounds, 4.0, 0.5, |paint| {
+            paint.fill_rect(full, Color::WHITE);
+        });
+        let mut frame = layer_frame(100, 100, 1.0);
+        let damage = Rect::new(
+            Point::new(60.0, 60.0),
+            Size::new(10.0, 10.0).expect("valid size"),
+        );
+
+        frame
+            .record(&list, Some(damage), &mut TextBitmapCache::default())
+            .expect("valid display list");
+
+        // The layer target starts cleared, so its content records in full.
+        let PreparedOperation::Shape(inner) = &frame.operations[1] else {
+            panic!("layer content should be a shape");
+        };
+        let inner_scissor = inner.scissor;
+        assert_eq!(inner_scissor, Scissor::full(20, 20));
+        let damage_scissor = Scissor::from_rect(damage, Affine::IDENTITY, 1.0, 100, 100);
+        frame.restrict_to_damage(damage_scissor);
+        let PreparedOperation::Shape(inner) = &frame.operations[1] else {
+            panic!("layer content should be a shape");
+        };
+        assert_eq!(inner.scissor, inner_scissor);
+        assert_eq!(frame.layers[0].composite_scissor, damage_scissor);
+    }
+
+    #[test]
+    fn transformed_layer_bakes_origin_uv_and_translated_clips() {
+        let bounds = Rect::new(
+            Point::new(10.0, 10.0),
+            Size::new(20.0, 20.0).expect("valid size"),
+        );
+        let mut list = DisplayList::new();
+        {
+            let mut paint = PaintContext::new(&mut list);
+            paint.transform(Affine::scale(2.0, 2.0));
+            paint.push_clip(test_rect(15.0, 15.0));
+            paint.with_layer(bounds, 4.0, 0.5, |paint| {
+                paint.fill_rect(bounds, Color::WHITE);
+            });
+            paint.pop_clip();
+        }
+        // 200x200 physical pixels at scale 2: the layer spans logical
+        // (20,20)..(60,60), physical (40,40)..(120,120).
+        let mut frame = layer_frame(200, 200, 2.0);
+
+        frame
+            .record(&list, None, &mut TextBitmapCache::default())
+            .expect("valid display list");
+
+        let layer = &frame.layers[0];
+        assert_eq!(layer.origin, (40, 40));
+        assert_eq!((layer.width, layer.height), (80, 80));
+        // The open clip keeps its rectangle but gains the origin translation
+        // after the outer transform: physical (0,0)..(60,60) shifted by
+        // (-40,-40) intersects the 80x80 target as (0,0)..(20,20).
+        let PreparedOperation::Shape(inner) = &frame.operations[1] else {
+            panic!("layer content should be a shape");
+        };
+        assert_eq!(
+            inner.scissor,
+            Scissor {
+                x: 0,
+                y: 0,
+                width: 20,
+                height: 20,
+            }
+        );
+        // The composite samples the layer one-to-one in parent physical
+        // pixels, despite the 2x transform.
+        assert_eq!(frame.layer_vertices[0].uv, [0.0, 0.0]);
+        assert_eq!(frame.layer_vertices[5].uv, [1.0, 1.0]);
+        assert_eq!(frame.layer_vertices[0].position, [-0.6, 0.6]);
     }
 }

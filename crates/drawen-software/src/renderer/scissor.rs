@@ -64,12 +64,23 @@ impl Scissor {
         }
     }
 
-    fn intersect(self, other: Self) -> Self {
+    pub(super) fn intersect(self, other: Self) -> Self {
         Self {
             left: self.left.max(other.left),
             top: self.top.max(other.top),
             right: self.right.min(other.right),
             bottom: self.bottom.min(other.bottom),
+        }
+    }
+
+    /// Moves the rectangle into a buffer whose origin is `(dx, dy)` physical
+    /// pixels inside this one. Edges that fall before the new origin clip away.
+    pub(super) fn translated(self, dx: u32, dy: u32) -> Self {
+        Self {
+            left: self.left.saturating_sub(dx),
+            top: self.top.saturating_sub(dy),
+            right: self.right.saturating_sub(dx),
+            bottom: self.bottom.saturating_sub(dy),
         }
     }
 

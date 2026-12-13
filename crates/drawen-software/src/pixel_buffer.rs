@@ -80,6 +80,12 @@ impl PixelBuffer {
         &self.pixels
     }
 
+    /// Returns pixel data mutably, in row-major order. The layer pool clears
+    /// reused buffers through it.
+    pub(crate) fn pixels_mut(&mut self) -> &mut [Pixel] {
+        &mut self.pixels
+    }
+
     /// Encodes the buffer as an 8-bit RGBA PNG image.
     ///
     /// The output is deterministic, making it suitable for Golden Tests.
