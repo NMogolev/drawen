@@ -303,6 +303,30 @@ in the headings because the version itself must stay valid semver; see
   geometry. The `Text` widget carries them through its reshape fingerprint and
   the DSS font merge. See `docs/FONTS.md`.
 
+### Icons: a named vector glyph set
+
+- `drawen-widgets` gains `Icon`, a decorative widget that paints one named
+  procedural glyph into a square box, and `IconName`, the glyph set: `Check`,
+  `Close`, `Plus`, `Minus`, the four chevrons, the four arrows, `Search`,
+  `Menu`, `Info`, `Warning`, `Error`, and `Dot`, with `IconName::ALL` for
+  galleries. Every glyph is a handful of rotated capsules, rings, and dots —
+  the same display-list primitives the checkbox tick and dropdown arrow use —
+  so icons stay crisp at any size and DPI on every backend without font
+  glyphs, raster assets, or a cache. `Check` and `ChevronDown` reuse the
+  control glyphs byte-for-byte; rotated variants compute their capsule centers
+  and angles in world space so each capsule records a single composed
+  transform, matching the engine's transform convention.
+- The icon lays out as a square of `with_size` logical pixels (default 16),
+  constrained like any fixed-size widget. The color resolves from the explicit
+  `with_color`, then the DSS `color` declaration, then the theme foreground;
+  the stroke defaults to 12% of the box (at least one pixel), overrides through
+  `with_stroke`, and never paints wider than half the box. Non-positive and
+  non-finite sizes and strokes normalize away on every write, builders and
+  setters alike. Icons are hit-test transparent and carry no signals —
+  interactivity comes from a parent `Button` — and post-mount changes go
+  through `UiRuntime::widget_mut_as::<Icon>(id)`. The style target is `icon`.
+  See `docs/RECIPES.md` recipe 43.
+
 ### Fixed
 
 - The software renderer no longer lets one shape draw answer for another's

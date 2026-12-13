@@ -2689,3 +2689,44 @@ Notes:
   bound clamps at layout.
 - Style targets are `tree-table`, `property-grid`, `log-view`, `diff-view`,
   `markdown-view`, and `code-view`.
+
+## 43. Vector icons
+
+`Icon` paints a named procedural glyph — capsules, rings, and dots, the same
+display-list primitives the control glyphs use. There are no font glyphs,
+raster assets, or caches: every icon is crisp at any size and DPI on every
+backend, and an idle icon costs nothing beyond its few display commands.
+
+```rust
+use drawen::{Icon, IconName};
+
+// A toolbar button with a vector glyph instead of a text label.
+let button = Button::new();
+let button = runtime.append_child(parent, button)?;
+let icon = Icon::new(IconName::Plus).with_size(18.0);
+runtime.append_child(button, icon)?;
+
+// Color resolves from the explicit override, then DSS `color`, then the
+// theme foreground — so icons follow the cascade like text.
+let danger = Icon::new(IconName::Error).with_color(theme.danger());
+// Or style a whole toolbar at once: `icon { color: #6b7280; }`.
+
+// Swap the glyph after mounting through the typed accessor.
+runtime.widget_mut_as::<Icon>(icon)?.set_name(IconName::Check);
+```
+
+Notes:
+
+- `IconName` covers `Check`, `Close`, `Plus`, `Minus`, the four chevrons, the
+  four arrows, `Search`, `Menu`, `Info`, `Warning`, `Error`, and `Dot`;
+  `IconName::ALL` lists them for galleries. `Check` and `ChevronDown` are
+  byte-identical to the checkbox tick and dropdown arrow.
+- The icon lays out as a square of `with_size` logical pixels (default 16),
+  constrained like any fixed-size widget. The stroke defaults to 12% of the
+  box (at least one pixel); `with_stroke` overrides it and never paints wider
+  than half the box. Non-positive sizes and strokes normalize away.
+- Icons are hit-test transparent and carry no signals: make them interactive
+  by appending them to a `Button` or handling events on a parent.
+- After mounting, `set_name`, `set_size`, `set_color`, and `set_stroke` through
+  `UiRuntime::widget_mut_as::<Icon>(id)` invalidate layout and paint.
+- The style target is `icon`.

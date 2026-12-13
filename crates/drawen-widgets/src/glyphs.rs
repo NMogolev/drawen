@@ -77,7 +77,12 @@ pub(crate) fn paint_chevron(
     );
 }
 
-fn segment(
+/// Paints one rounded capsule centered on `center`, rotated by `angle`.
+///
+/// The capsule is the shared stroke primitive of the procedural glyphs: a
+/// filled rounded rect of `length` × `thickness` with fully rounded ends,
+/// recorded under a single composed transform.
+pub(crate) fn segment(
     context: &mut PaintContext<'_>,
     center: Point,
     length: f32,

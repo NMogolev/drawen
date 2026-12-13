@@ -12,7 +12,8 @@
 //! `LogView`/`ConsoleView`, `DiffView`, `MarkdownView`, `CodeView`), analytics
 //! charts (`Plot`, `Sparkline`, `BarChart`,
 //! `Histogram`, `PieChart`, `Legend`, `Gauge`, `RadialProgress`, `Heatmap`,
-//! `CalendarHeatmap`), custom paint (`Canvas`/`CustomPaint`), decorative backgrounds
+//! `CalendarHeatmap`), custom paint (`Canvas`/`CustomPaint`), vector icons
+//! (`Icon`), decorative backgrounds
 //! (`Background`), forms (`Form`, `FormField`), floating menus
 //! (`ContextMenu`), edge-anchored overlays (`Drawer`, `BottomSheet`), docking,
 //! a bottom status line (`StatusBar`), and semantic status widgets
@@ -80,6 +81,7 @@ mod glyphs;
 mod grid;
 mod heatmap;
 mod histogram;
+mod icon;
 mod image;
 mod image_viewer;
 mod legend;
@@ -196,6 +198,7 @@ pub use gauge::{Gauge, GaugeCacheStats};
 pub use grid::Grid;
 pub use heatmap::{Heatmap, HeatmapHandle};
 pub use histogram::{Histogram, HistogramBin, HistogramHandle};
+pub use icon::{Icon, IconName};
 pub use image::{Image, ImageFit};
 pub use image_viewer::ImageViewer;
 pub use legend::{Legend, LegendHandle, LegendItem};
