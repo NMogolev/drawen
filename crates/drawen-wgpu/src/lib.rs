@@ -17,7 +17,7 @@ use bytemuck::{Pod, Zeroable};
 use drawen_core::{Affine, Color, CornerRadii, Point, Rect, ShapeCorners};
 use drawen_render::{
     DisplayCommand, DisplayList, FrameDamage, Gradient, GradientKind, RasterImage, TextLayout,
-    TextureId, quantize_subpixel,
+    TextureId, backdrop_passes, quantize_subpixel,
 };
 
 /// The `wgpu` version Drawen is built against.
@@ -256,6 +256,67 @@ fn fragment(input: VertexOutput) -> @location(0) vec4<f32> {
     }
     let sample = textureSample(layer_texture, layer_sampler, input.uv);
     return sample * (coverage * input.opacity);
+}
+";
+
+// Kawase backdrop blur: a capture blit plus the down/up pass pair. Every
+// pass samples an sRGB target, so the hardware decodes to premultiplied
+// linear light, filters, and re-encodes on store — the same round trip the
+// software reference performs per pass. `texel_size` is one texel of the
+// sampled source in uv units; the half-texel offsets derive from it.
+const BACKDROP_SHADER: &str = r"
+struct VertexInput {
+    @location(0) position: vec2<f32>,
+    @location(1) uv: vec2<f32>,
+    @location(2) texel_size: vec2<f32>,
+};
+
+struct VertexOutput {
+    @builtin(position) position: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) texel_size: vec2<f32>,
+};
+
+@vertex
+fn vertex(input: VertexInput) -> VertexOutput {
+    var output: VertexOutput;
+    output.position = vec4(input.position, 0.0, 1.0);
+    output.uv = input.uv;
+    output.texel_size = input.texel_size;
+    return output;
+}
+
+@group(0) @binding(0) var source_texture: texture_2d<f32>;
+@group(0) @binding(1) var source_sampler: sampler;
+
+@fragment
+fn blit(input: VertexOutput) -> @location(0) vec4<f32> {
+    return textureSample(source_texture, source_sampler, input.uv);
+}
+
+@fragment
+fn down(input: VertexOutput) -> @location(0) vec4<f32> {
+    let hp = input.texel_size * 0.5;
+    var sum = textureSample(source_texture, source_sampler, input.uv) * 4.0;
+    sum += textureSample(source_texture, source_sampler, input.uv + vec2(-hp.x, -hp.y));
+    sum += textureSample(source_texture, source_sampler, input.uv + vec2(hp.x, hp.y));
+    sum += textureSample(source_texture, source_sampler, input.uv + vec2(hp.x, -hp.y));
+    sum += textureSample(source_texture, source_sampler, input.uv + vec2(-hp.x, hp.y));
+    return sum / 8.0;
+}
+
+@fragment
+fn up(input: VertexOutput) -> @location(0) vec4<f32> {
+    let hp = input.texel_size * 0.5;
+    var sum = textureSample(source_texture, source_sampler, input.uv + vec2(-2.0 * hp.x, 0.0));
+    sum += textureSample(source_texture, source_sampler, input.uv + vec2(-hp.x, hp.y)) * 2.0;
+    sum += textureSample(source_texture, source_sampler, input.uv + vec2(0.0, 2.0 * hp.y));
+    sum += textureSample(source_texture, source_sampler, input.uv + vec2(hp.x, hp.y)) * 2.0;
+    sum += textureSample(source_texture, source_sampler, input.uv + vec2(2.0 * hp.x, 0.0));
+    sum += textureSample(source_texture, source_sampler, input.uv + vec2(hp.x, -hp.y)) * 2.0;
+    sum += textureSample(source_texture, source_sampler, input.uv + vec2(0.0, -2.0 * hp.y));
+    sum += textureSample(source_texture, source_sampler, input.uv + vec2(-hp.x, -hp.y)) * 2.0;
+    return sum / 12.0;
 }
 ";
 
@@ -840,7 +901,8 @@ pub struct GpuCacheStats {
     pub text_bitmap_bytes: usize,
     /// Pixel bytes held by the recycled texture pool, ready for reuse.
     pub texture_pool_bytes: usize,
-    /// GPU bytes held by the offscreen layer target pool.
+    /// GPU bytes held by the offscreen target pool shared by layers and
+    /// backdrop blurs.
     pub layer_target_bytes: usize,
     /// Pixel bytes of the single oversized image kept outside the LRU.
     pub oversized_image_bytes: usize,
@@ -881,6 +943,9 @@ pub struct GpuRenderer {
     gradient_pipeline: wgpu::RenderPipeline,
     texture_pipeline: wgpu::RenderPipeline,
     layer_pipeline: wgpu::RenderPipeline,
+    backdrop_blit_pipeline: wgpu::RenderPipeline,
+    backdrop_down_pipeline: wgpu::RenderPipeline,
+    backdrop_up_pipeline: wgpu::RenderPipeline,
     layer_sampler: wgpu::Sampler,
     layer_targets: LayerTargetPool,
     #[cfg(feature = "cubex")]
@@ -930,6 +995,7 @@ pub struct GpuRenderer {
     gradient_vertex_buffer: Option<VertexUpload>,
     texture_vertex_buffer: Option<VertexUpload>,
     layer_vertex_buffer: Option<VertexUpload>,
+    backdrop_vertex_buffer: Option<VertexUpload>,
     #[cfg(feature = "cubex")]
     scene_vertex_buffer: Option<VertexUpload>,
     damage_clear_buffer: Option<VertexUpload>,
@@ -1060,6 +1126,31 @@ impl GpuRenderer {
             config.format,
             &texture_bind_group_layout,
         );
+        let backdrop_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("Drawen backdrop shader"),
+            source: wgpu::ShaderSource::Wgsl(BACKDROP_SHADER.into()),
+        });
+        let backdrop_blit_pipeline = create_backdrop_pipeline(
+            &device,
+            &backdrop_shader,
+            config.format,
+            &texture_bind_group_layout,
+            "blit",
+        );
+        let backdrop_down_pipeline = create_backdrop_pipeline(
+            &device,
+            &backdrop_shader,
+            config.format,
+            &texture_bind_group_layout,
+            "down",
+        );
+        let backdrop_up_pipeline = create_backdrop_pipeline(
+            &device,
+            &backdrop_shader,
+            config.format,
+            &texture_bind_group_layout,
+            "up",
+        );
         // Layers sample like the software renderer composites: bilinear in
         // premultiplied linear light, clamped at the layer's edge texels.
         let layer_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -1131,6 +1222,9 @@ impl GpuRenderer {
             gradient_pipeline,
             texture_pipeline,
             layer_pipeline,
+            backdrop_blit_pipeline,
+            backdrop_down_pipeline,
+            backdrop_up_pipeline,
             layer_sampler,
             layer_targets: LayerTargetPool::new(LAYER_TARGET_BUDGET_BYTES),
             #[cfg(feature = "cubex")]
@@ -1172,6 +1266,7 @@ impl GpuRenderer {
             gradient_vertex_buffer: None,
             texture_vertex_buffer: None,
             layer_vertex_buffer: None,
+            backdrop_vertex_buffer: None,
             #[cfg(feature = "cubex")]
             scene_vertex_buffer: None,
             damage_clear_buffer: None,
@@ -1380,6 +1475,14 @@ impl GpuRenderer {
             match damage {
                 FrameDamage::Unchanged => skip_raster = true,
                 FrameDamage::Region(rect) => {
+                    // A backdrop blur samples the target beneath its bounds,
+                    // so the repaint must cover them: outside the region the
+                    // retained texture holds the previous frame's finished
+                    // blur, and sampling that would accumulate feedback.
+                    let rect = match display_list.backdrop_damage_bounds() {
+                        Some(backdrop) => rect.union(backdrop),
+                        None => rect,
+                    };
                     let scissor =
                         Scissor::from_rect(rect, Affine::IDENTITY, scale_factor, width, height);
                     if scissor.is_empty() {
@@ -1448,9 +1551,10 @@ impl GpuRenderer {
                 damage_scissor,
             );
         }
-        // Layer targets are acquired in record order, so nested layers never
-        // share one target; the pool recycles them by exact size across frames.
-        if !prepared.layers.is_empty() {
+        // Layer and backdrop targets are acquired in record order, so nested
+        // effects never share one target; the pool recycles them by exact
+        // size across frames.
+        if !prepared.layers.is_empty() || !prepared.backdrops.is_empty() {
             self.layer_targets.begin_frame();
             for layer in &mut prepared.layers {
                 if layer.offscreen && !layer.culled {
@@ -1462,6 +1566,20 @@ impl GpuRenderer {
                         layer.width,
                         layer.height,
                     );
+                }
+            }
+            for backdrop in &mut prepared.backdrops {
+                if !backdrop.culled {
+                    for &(width, height) in &backdrop.sizes {
+                        backdrop.targets.push(self.layer_targets.acquire(
+                            &self.device,
+                            &self.layer_sampler,
+                            &self.texture_bind_group_layout,
+                            self.config.format,
+                            width,
+                            height,
+                        ));
+                    }
                 }
             }
         }
@@ -1524,6 +1642,15 @@ impl GpuRenderer {
                 &prepared.layer_vertices,
             );
         }
+        if !prepared.backdrop_vertices.is_empty() {
+            upload_vertices(
+                &self.device,
+                &self.queue,
+                &mut self.backdrop_vertex_buffer,
+                "Drawen backdrop vertices",
+                &prepared.backdrop_vertices,
+            );
+        }
         #[cfg(feature = "cubex")]
         if !prepared.scene_vertices.is_empty() {
             upload_vertices(
@@ -1578,6 +1705,10 @@ impl GpuRenderer {
             .map(|upload| &upload.buffer);
         let layer_buffer = self
             .layer_vertex_buffer
+            .as_ref()
+            .map(|upload| &upload.buffer);
+        let backdrop_buffer = self
+            .backdrop_vertex_buffer
             .as_ref()
             .map(|upload| &upload.buffer);
         #[cfg(feature = "cubex")]
@@ -1693,6 +1824,32 @@ impl GpuRenderer {
                         current_pipeline = Some(PaintPipeline::Layer);
                         current_vertex_buffer = Some(VertexBuffer::Layer);
                         current_bind_group = Some(BindGroupId::Layer(target_index));
+                    }
+                    PreparedOperation::Backdrop(index) => {
+                        let backdrop = &prepared.backdrops[*index];
+                        let parent_view = open_layers.last().map_or(&retained_view, |&parent| {
+                            &self.layer_targets.targets[parent].view
+                        });
+                        let parent_bind_group =
+                            open_layers.last().map_or(&retained_bind_group, |&parent| {
+                                &self.layer_targets.targets[parent].bind_group
+                            });
+                        drop(pass);
+                        pass = self.encode_backdrop(
+                            &mut encoder,
+                            backdrop,
+                            backdrop_buffer.expect("backdrop operation has a backdrop buffer"),
+                            layer_buffer.expect("backdrop operation has a layer vertex buffer"),
+                            parent_view,
+                            parent_bind_group,
+                        );
+                        // The composite rode the layer pipeline into the
+                        // parent; the pass stays open for the next draws.
+                        current_pipeline = Some(PaintPipeline::Layer);
+                        current_vertex_buffer = Some(VertexBuffer::Layer);
+                        current_bind_group = Some(BindGroupId::Layer(backdrop.targets[0]));
+                        current_scissor = None;
+                        last_text_draw = None;
                     }
                     PreparedOperation::Shape(draw) => {
                         let buffer =
@@ -2059,6 +2216,66 @@ impl GpuRenderer {
     }
 
     /// Allocates the offscreen texture that retains the last complete frame.
+    /// Encodes one backdrop blur: capture the parent's pixels beneath the
+    /// bounds, run the Kawase down/up chain through pooled targets, and
+    /// composite the result back through the layer pipeline. Returns the
+    /// resumed parent pass, its pixels intact.
+    fn encode_backdrop<'a>(
+        &'a self,
+        encoder: &'a mut wgpu::CommandEncoder,
+        backdrop: &PreparedBackdrop,
+        backdrop_buffer: &wgpu::Buffer,
+        layer_buffer: &wgpu::Buffer,
+        parent_view: &wgpu::TextureView,
+        parent_bind_group: &wgpu::BindGroup,
+    ) -> wgpu::RenderPass<'a> {
+        let targets = &self.layer_targets.targets;
+        let mut pass = begin_backdrop_pass(
+            encoder,
+            &targets[backdrop.targets[0]].view,
+            "Drawen backdrop capture pass",
+        );
+        pass.set_pipeline(&self.backdrop_blit_pipeline);
+        pass.set_vertex_buffer(0, backdrop_buffer.slice(..));
+        pass.set_bind_group(0, parent_bind_group, &[]);
+        pass.draw(backdrop.quads[0].clone(), 0..1);
+        for step in 0..backdrop.passes {
+            drop(pass);
+            pass = begin_backdrop_pass(
+                encoder,
+                &targets[backdrop.targets[step + 1]].view,
+                "Drawen backdrop downsample pass",
+            );
+            pass.set_pipeline(&self.backdrop_down_pipeline);
+            pass.set_vertex_buffer(0, backdrop_buffer.slice(..));
+            pass.set_bind_group(0, &targets[backdrop.targets[step]].bind_group, &[]);
+            pass.draw(backdrop.quads[1 + step].clone(), 0..1);
+        }
+        // The up chain overwrites the down chain's targets: step `step`
+        // samples `targets[step]` and renders into `targets[step - 1]`.
+        for (index, step) in (1..=backdrop.passes).rev().enumerate() {
+            drop(pass);
+            pass = begin_backdrop_pass(
+                encoder,
+                &targets[backdrop.targets[step - 1]].view,
+                "Drawen backdrop upsample pass",
+            );
+            pass.set_pipeline(&self.backdrop_up_pipeline);
+            pass.set_vertex_buffer(0, backdrop_buffer.slice(..));
+            pass.set_bind_group(0, &targets[backdrop.targets[step]].bind_group, &[]);
+            pass.draw(backdrop.quads[1 + backdrop.passes + index].clone(), 0..1);
+        }
+        drop(pass);
+        let mut pass = begin_backdrop_pass(encoder, parent_view, "Drawen backdrop composite pass");
+        pass.set_pipeline(&self.layer_pipeline);
+        pass.set_vertex_buffer(0, layer_buffer.slice(..));
+        pass.set_bind_group(0, &targets[backdrop.targets[0]].bind_group, &[]);
+        let mut current_scissor = None;
+        set_scissor(&mut pass, &mut current_scissor, backdrop.composite_scissor);
+        pass.draw(backdrop.composite_vertices.clone(), 0..1);
+        pass
+    }
+
     fn create_retained_frame(&self) -> RetainedFrame {
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("Drawen retained frame"),
@@ -2453,6 +2670,17 @@ struct LayerVertex {
     opacity: f32,
 }
 
+/// One full-screen quad of a backdrop blur chain: the capture blit or a
+/// Kawase down/up pass. `texel_size` is one texel of the sampled source in
+/// uv units, constant across the quad.
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+#[repr(C)]
+struct BackdropVertex {
+    position: [f32; 2],
+    uv: [f32; 2],
+    texel_size: [f32; 2],
+}
+
 #[derive(Clone)]
 struct RenderState {
     transform: Affine,
@@ -2602,6 +2830,9 @@ enum PreparedOperation {
     BeginLayer(usize),
     /// Composites `layers[index]` and resumes its parent target.
     EndLayer(usize),
+    /// Captures, blurs, and composites `backdrops[index]` in place, then
+    /// resumes the same target with its pixels intact.
+    Backdrop(usize),
     #[cfg(feature = "cubex")]
     Scene(usize),
 }
@@ -3822,6 +4053,29 @@ struct PreparedLayer {
     outer_target: (u32, u32),
 }
 
+/// One recorded `BackdropBlur`: everything the encoder needs to capture the
+/// parent's pixels, run the Kawase chain, and composite the result back.
+/// Unlike a layer this isolates no state, so nothing is saved or restored.
+struct PreparedBackdrop {
+    /// Kawase iterations; the chain holds `passes + 1` targets.
+    passes: usize,
+    /// Capture size first, then each halved size. The up chain renders back
+    /// into these same targets, overwriting buffers the down chain consumed.
+    sizes: Vec<(u32, u32)>,
+    /// Pool indices, one per size, assigned before encoding.
+    targets: Vec<usize>,
+    /// Full-screen quads in the backdrop vertex buffer: the capture first,
+    /// then `passes` downsamples and `passes` upsamples.
+    quads: Vec<Range<u32>>,
+    /// The composite quad lives in the layer vertex buffer and rides the
+    /// layer pipeline, exactly like a finished layer.
+    composite_vertices: Range<u32>,
+    composite_scissor: Scissor,
+    /// True when nothing can paint: an empty device rectangle, zero opacity,
+    /// or a culled ancestor. No operation reaches the stream.
+    culled: bool,
+}
+
 struct PreparedFrame {
     width: u32,
     height: u32,
@@ -3853,6 +4107,8 @@ struct PreparedFrame {
     layers: Vec<PreparedLayer>,
     layer_stack: Vec<usize>,
     layer_vertices: Vec<LayerVertex>,
+    backdrops: Vec<PreparedBackdrop>,
+    backdrop_vertices: Vec<BackdropVertex>,
     max_texture_dimension_2d: u32,
 }
 
@@ -3904,6 +4160,8 @@ impl PreparedFrame {
             layers: Vec::new(),
             layer_stack: Vec::new(),
             layer_vertices: Vec::new(),
+            backdrops: Vec::new(),
+            backdrop_vertices: Vec::new(),
             max_texture_dimension_2d: u32::MAX,
         }
     }
@@ -3938,6 +4196,8 @@ impl PreparedFrame {
         self.layers.clear();
         self.layer_stack.clear();
         self.layer_vertices.clear();
+        self.backdrops.clear();
+        self.backdrop_vertices.clear();
     }
 
     #[allow(clippy::too_many_lines)]
@@ -3977,6 +4237,7 @@ impl PreparedFrame {
                         | DisplayCommand::PopOpacity
                         | DisplayCommand::PushLayer { .. }
                         | DisplayCommand::PopLayer
+                        | DisplayCommand::BackdropBlur { .. }
                 )
             {
                 continue;
@@ -4003,6 +4264,11 @@ impl PreparedFrame {
                     opacity,
                 } => self.push_layer(*bounds, *corners, *opacity)?,
                 DisplayCommand::PopLayer => self.pop_layer()?,
+                DisplayCommand::BackdropBlur {
+                    bounds,
+                    corners,
+                    radius,
+                } => self.backdrop_blur(*bounds, *corners, *radius)?,
                 DisplayCommand::Transform { transform } => {
                     if !transform.is_finite() {
                         return Err(GpuRendererError::NonFiniteGeometry);
@@ -4244,6 +4510,28 @@ impl PreparedFrame {
         if !offscreen || culled {
             return Ok(());
         }
+        let composite_vertices =
+            self.push_composite_quad(bounds, corners, origin, (layer_width, layer_height), fade)?;
+        let scissor = self.scissor();
+        let layer = &mut self.layers[index];
+        layer.composite_vertices = composite_vertices;
+        layer.composite_scissor = scissor;
+        self.operations.push(PreparedOperation::EndLayer(index));
+        Ok(())
+    }
+
+    /// Bakes one composite quad into the layer vertex buffer: the destination
+    /// in the current target's NDC space, the uv mapping onto the finished
+    /// buffer's texel grid, and the rounded clip the layer shader measures
+    /// its coverage against. Layers and backdrop blurs share the pipeline.
+    fn push_composite_quad(
+        &mut self,
+        bounds: Rect,
+        corners: ShapeCorners,
+        origin: (u32, u32),
+        dims: (u32, u32),
+        fade: f32,
+    ) -> Result<Range<u32>, GpuRendererError> {
         let start = u32::try_from(self.layer_vertices.len()).unwrap_or(u32::MAX);
         if start == u32::MAX {
             return Err(GpuRendererError::NonFiniteGeometry);
@@ -4256,7 +4544,7 @@ impl PreparedFrame {
             radii.bottom_right,
             radii.bottom_left,
         ];
-        let dims = [u32_to_f32(layer_width), u32_to_f32(layer_height)];
+        let dims = [u32_to_f32(dims.0), u32_to_f32(dims.1)];
         let origin = [u32_to_f32(origin.0), u32_to_f32(origin.1)];
         for (x, y) in [
             (0.0, 0.0),
@@ -4271,8 +4559,8 @@ impl PreparedFrame {
                 bounds.origin.x + local.x,
                 bounds.origin.y + local.y,
             ));
-            // The uv maps parent physical pixels onto the layer's texel grid
-            // one-to-one, so an unscaled layer samples texel centres exactly.
+            // The uv maps parent physical pixels onto the buffer's texel grid
+            // one-to-one, so an unscaled composite samples texel centres exactly.
             let physical = [point.x * self.scale_factor, point.y * self.scale_factor];
             self.layer_vertices.push(LayerVertex {
                 position: self.ndc(point),
@@ -4290,11 +4578,111 @@ impl PreparedFrame {
         let end = start
             .checked_add(6)
             .ok_or(GpuRendererError::NonFiniteGeometry)?;
-        let scissor = self.scissor();
-        let layer = &mut self.layers[index];
-        layer.composite_vertices = start..end;
-        layer.composite_scissor = scissor;
-        self.operations.push(PreparedOperation::EndLayer(index));
+        Ok(start..end)
+    }
+
+    /// Records a Kawase backdrop blur: the capture blit, the down/up chain,
+    /// and the composite quad, all baked against the current target. The
+    /// effect isolates no state, so nothing is saved or restored.
+    fn backdrop_blur(
+        &mut self,
+        bounds: Rect,
+        corners: ShapeCorners,
+        radius: f32,
+    ) -> Result<(), GpuRendererError> {
+        validate_rect(bounds)?;
+        validate_corners(corners)?;
+        if !radius.is_finite() {
+            return Err(GpuRendererError::NonFiniteGeometry);
+        }
+        let parent_culled = self
+            .layer_stack
+            .last()
+            .is_some_and(|&index| self.layers[index].culled);
+        let bbox = Scissor::from_rect(
+            bounds,
+            self.state.transform,
+            self.scale_factor,
+            self.target_width,
+            self.target_height,
+        );
+        let passes = backdrop_passes(radius, self.scale_factor, bbox.width, bbox.height);
+        let index = self.backdrops.len();
+        let mut backdrop = PreparedBackdrop {
+            passes,
+            sizes: Vec::new(),
+            targets: Vec::new(),
+            quads: Vec::new(),
+            composite_vertices: 0..0,
+            composite_scissor: Scissor::full(0, 0),
+            culled: true,
+        };
+        if parent_culled || passes == 0 || self.state.opacity <= 0.0 {
+            self.backdrops.push(backdrop);
+            return Ok(());
+        }
+        if bbox.width > self.max_texture_dimension_2d || bbox.height > self.max_texture_dimension_2d
+        {
+            return Err(GpuRendererError::LayerTooLarge);
+        }
+        backdrop.culled = false;
+        backdrop.sizes.push((bbox.width, bbox.height));
+        for _ in 0..passes {
+            let (w, h) = *backdrop
+                .sizes
+                .last()
+                .expect("the chain starts at the capture size");
+            backdrop.sizes.push((1.max(w / 2), 1.max(h / 2)));
+        }
+        // The capture maps the parent's subregion onto the buffer one-to-one;
+        // the fragment centres land on exact texel centres, so the parent's
+        // nearest sampler copies verbatim.
+        let parent = [
+            u32_to_f32(self.target_width),
+            u32_to_f32(self.target_height),
+        ];
+        backdrop.quads.push(push_backdrop_quad(
+            &mut self.backdrop_vertices,
+            (
+                u32_to_f32(bbox.x) / parent[0],
+                u32_to_f32(bbox.y) / parent[1],
+            ),
+            (
+                u32_to_f32(bbox.width) / parent[0],
+                u32_to_f32(bbox.height) / parent[1],
+            ),
+            [0.0, 0.0],
+        ));
+        for step in 0..passes {
+            let source = backdrop.sizes[step];
+            backdrop.quads.push(push_backdrop_quad(
+                &mut self.backdrop_vertices,
+                (0.0, 0.0),
+                (1.0, 1.0),
+                [1.0 / u32_to_f32(source.0), 1.0 / u32_to_f32(source.1)],
+            ));
+        }
+        // The up chain renders back into the down chain's targets: step
+        // `step` samples `sizes[step]` and overwrites `sizes[step - 1]`.
+        for step in (1..=passes).rev() {
+            let source = backdrop.sizes[step];
+            backdrop.quads.push(push_backdrop_quad(
+                &mut self.backdrop_vertices,
+                (0.0, 0.0),
+                (1.0, 1.0),
+                [1.0 / u32_to_f32(source.0), 1.0 / u32_to_f32(source.1)],
+            ));
+        }
+        backdrop.composite_vertices = self.push_composite_quad(
+            bounds,
+            corners,
+            (bbox.x, bbox.y),
+            (bbox.width, bbox.height),
+            self.state.opacity,
+        )?;
+        backdrop.composite_scissor = self.scissor();
+        self.backdrops.push(backdrop);
+        self.operations.push(PreparedOperation::Backdrop(index));
         Ok(())
     }
 
@@ -4876,6 +5264,14 @@ fn restrict_to_damage(
                     layer.composite_scissor = layer.composite_scissor.intersect(damage);
                 }
             }
+            PreparedOperation::Backdrop(index) => {
+                // The blur chain renders into its own targets; only the
+                // composite meets the frame's damage.
+                if depth == 0 {
+                    let backdrop = &mut prepared.backdrops[*index];
+                    backdrop.composite_scissor = backdrop.composite_scissor.intersect(damage);
+                }
+            }
             PreparedOperation::Shape(draw) => {
                 if depth == 0 {
                     draw.scissor = draw.scissor.intersect(damage);
@@ -5000,6 +5396,33 @@ fn create_shape_pipeline(
 
 /// The layer composite pipeline draws one rounded-clip quad sampling a
 /// finished offscreen layer, with premultiplied source-over blending.
+/// Appends one full-screen backdrop quad: NDC covers the destination target,
+/// uv spans `uv_origin..uv_origin + uv_span` of the sampled source, and
+/// `texel_size` carries one source texel in uv units for the Kawase offsets.
+fn push_backdrop_quad(
+    vertices: &mut Vec<BackdropVertex>,
+    uv_origin: (f32, f32),
+    uv_span: (f32, f32),
+    texel_size: [f32; 2],
+) -> Range<u32> {
+    let start = u32::try_from(vertices.len()).unwrap_or(u32::MAX);
+    for (x, y) in [
+        (0.0, 0.0),
+        (1.0, 0.0),
+        (0.0, 1.0),
+        (0.0, 1.0),
+        (1.0, 0.0),
+        (1.0, 1.0),
+    ] {
+        vertices.push(BackdropVertex {
+            position: [x * 2.0 - 1.0, 1.0 - y * 2.0],
+            uv: [uv_origin.0 + x * uv_span.0, uv_origin.1 + y * uv_span.1],
+            texel_size,
+        });
+    }
+    start..start.saturating_add(6)
+}
+
 fn create_layer_pipeline(
     device: &wgpu::Device,
     shader: &wgpu::ShaderModule,
@@ -5042,6 +5465,57 @@ fn create_layer_pipeline(
             targets: &[Some(wgpu::ColorTargetState {
                 format,
                 blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+/// One backdrop pass pipeline: the shared full-screen vertex layout and a
+/// fragment entry point (`blit`, `down`, or `up`). No blending — every pass
+/// overwrites its whole target, storing premultiplied linear light through
+/// the sRGB transfer exactly as the software reference round-trips it.
+fn create_backdrop_pipeline(
+    device: &wgpu::Device,
+    shader: &wgpu::ShaderModule,
+    format: wgpu::TextureFormat,
+    bind_group_layout: &wgpu::BindGroupLayout,
+    entry_point: &str,
+) -> wgpu::RenderPipeline {
+    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("Drawen backdrop pipeline layout"),
+        bind_group_layouts: &[Some(bind_group_layout)],
+        immediate_size: 0,
+    });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("Drawen backdrop pipeline"),
+        layout: Some(&pipeline_layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vertex"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            buffers: &[Some(wgpu::VertexBufferLayout {
+                array_stride: std::mem::size_of::<BackdropVertex>() as u64,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &wgpu::vertex_attr_array![
+                    0 => Float32x2,
+                    1 => Float32x2,
+                    2 => Float32x2,
+                ],
+            })],
+        },
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some(entry_point),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: None,
                 write_mask: wgpu::ColorWrites::ALL,
             })],
         }),
@@ -5496,6 +5970,29 @@ fn align_up(value: u32, alignment: u32) -> u32 {
         return value;
     }
     value.div_ceil(alignment) * alignment
+}
+
+/// Opens a backdrop pass over `view`. Every backdrop pass draws a full-screen
+/// quad that overwrites each texel before it is read, so the target loads
+/// instead of clearing — a fresh target's undefined contents never survive.
+fn begin_backdrop_pass<'a>(
+    encoder: &'a mut wgpu::CommandEncoder,
+    view: &wgpu::TextureView,
+    label: &'static str,
+) -> wgpu::RenderPass<'a> {
+    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some(label),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Load,
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        ..Default::default()
+    })
 }
 
 fn set_scissor(pass: &mut wgpu::RenderPass<'_>, current: &mut Option<Scissor>, scissor: Scissor) {
@@ -7547,5 +8044,435 @@ mod tests {
         small.begin_frame();
         assert_eq!(small.targets.len(), 1);
         assert_eq!(small.targets[0].width, 64);
+    }
+
+    #[test]
+    fn backdrop_blur_records_a_kawase_chain() {
+        let mut list = DisplayList::new();
+        {
+            let mut paint = PaintContext::new(&mut list);
+            paint.fill_rect(
+                Rect::new(Point::ZERO, Size::new(8.0, 16.0).expect("valid size")),
+                Color::BLACK,
+            );
+            paint.fill_rect(
+                Rect::new(
+                    Point::new(8.0, 0.0),
+                    Size::new(8.0, 16.0).expect("valid size"),
+                ),
+                Color::WHITE,
+            );
+            paint.backdrop_blur(
+                Rect::new(
+                    Point::new(4.0, 0.0),
+                    Size::new(8.0, 16.0).expect("valid size"),
+                ),
+                0.0,
+                4.0,
+            );
+        }
+        let mut frame = PreparedFrame::new(16, 16, 1.0);
+        frame
+            .record(&list, None, &mut TextBitmapCache::default())
+            .expect("valid display list");
+
+        assert_eq!(frame.backdrops.len(), 1);
+        let backdrop = &frame.backdrops[0];
+        assert!(!backdrop.culled);
+        assert_eq!(backdrop.passes, 2);
+        assert_eq!(backdrop.sizes, [(8, 16), (4, 8), (2, 4)]);
+        // One capture blit, two downsamples, two upsamples.
+        assert_eq!(backdrop.quads.len(), 5);
+        assert!(backdrop.quads.iter().all(|quad| quad.len() == 6));
+        assert_eq!(backdrop.composite_vertices.len(), 6);
+        assert_eq!(frame.backdrop_vertices.len(), 30);
+        // Targets are assigned at render time, not record time.
+        assert_eq!(backdrop.targets, [] as [usize; 0]);
+        assert!(
+            frame
+                .operations
+                .iter()
+                .any(|operation| matches!(operation, PreparedOperation::Backdrop(0)))
+        );
+
+        // A NaN radius reaches the backend, which reports it.
+        let mut invalid = DisplayList::new();
+        PaintContext::new(&mut invalid).backdrop_blur(
+            Rect::new(Point::ZERO, Size::new(8.0, 8.0).expect("valid size")),
+            0.0,
+            f32::NAN,
+        );
+        let mut frame = PreparedFrame::new(16, 16, 1.0);
+        assert_eq!(
+            frame.record(&invalid, None, &mut TextBitmapCache::default()),
+            Err(GpuRendererError::NonFiniteGeometry)
+        );
+
+        // Zero opacity culls the effect: no chain, no operation. The explicit
+        // push reaches the recorder (`with_opacity` would discard the scope).
+        let mut faded = DisplayList::new();
+        {
+            let mut paint = PaintContext::new(&mut faded);
+            paint.push_opacity(0.0);
+            paint.backdrop_blur(
+                Rect::new(Point::ZERO, Size::new(8.0, 8.0).expect("valid size")),
+                0.0,
+                4.0,
+            );
+            paint.pop_opacity();
+        }
+        let mut frame = PreparedFrame::new(16, 16, 1.0);
+        frame
+            .record(&faded, None, &mut TextBitmapCache::default())
+            .expect("valid display list");
+        assert!(frame.backdrops[0].culled);
+        assert!(
+            frame
+                .operations
+                .iter()
+                .all(|operation| !matches!(operation, PreparedOperation::Backdrop(_)))
+        );
+
+        // A backdrop inside a culled layer is culled with it. The explicit
+        // push reaches the recorder (`with_layer` would discard the scope).
+        let bounds = Rect::new(Point::ZERO, Size::new(8.0, 8.0).expect("valid size"));
+        let mut nested = DisplayList::new();
+        {
+            let mut paint = PaintContext::new(&mut nested);
+            paint.push_layer(bounds, 0.0, 0.0);
+            paint.backdrop_blur(bounds, 0.0, 4.0);
+            paint.pop_layer();
+        }
+        let mut frame = PreparedFrame::new(16, 16, 1.0);
+        frame
+            .record(&nested, None, &mut TextBitmapCache::default())
+            .expect("valid display list");
+        assert!(frame.backdrops[0].culled);
+        assert!(
+            frame
+                .operations
+                .iter()
+                .all(|operation| !matches!(operation, PreparedOperation::Backdrop(_)))
+        );
+    }
+
+    /// Renders a split black/white frame through a real Kawase chain and reads
+    /// the result back. Skips itself when no adapter is available.
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn headless_backdrop_blur_spreads_a_hard_edge() {
+        let instance = wgpu::Instance::default();
+        let Ok(adapter) =
+            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+        else {
+            return;
+        };
+        let Ok((device, queue)) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
+        else {
+            return;
+        };
+        let error_scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+
+        let half = Rect::new(Point::ZERO, Size::new(32.0, 64.0).expect("valid size"));
+        let bounds = Rect::new(
+            Point::new(16.0, 16.0),
+            Size::new(32.0, 32.0).expect("valid size"),
+        );
+        let mut list = DisplayList::new();
+        {
+            let mut paint = PaintContext::new(&mut list);
+            paint.fill_rect(half, Color::BLACK);
+            paint.fill_rect(
+                Rect::new(
+                    Point::new(32.0, 0.0),
+                    Size::new(32.0, 64.0).expect("valid size"),
+                ),
+                Color::WHITE,
+            );
+            paint.backdrop_blur(bounds, 0.0, 8.0);
+        }
+        let mut frame = PreparedFrame::new(64, 64, 1.0);
+        frame
+            .record(&list, None, &mut TextBitmapCache::default())
+            .expect("valid display list");
+        assert_eq!(frame.backdrops[0].passes, 3);
+
+        let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+        let shape_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("test backdrop shape shader"),
+            source: wgpu::ShaderSource::Wgsl(super::SHAPE_SHADER.into()),
+        });
+        let shape_pipeline = super::create_shape_pipeline(
+            &device,
+            &shape_shader,
+            format,
+            Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+            "test backdrop shape pipeline",
+        );
+        let layer_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("test backdrop layer shader"),
+            source: wgpu::ShaderSource::Wgsl(super::LAYER_SHADER.into()),
+        });
+        let texture_layout = super::create_texture_bind_group_layout(&device);
+        let layer_pipeline =
+            super::create_layer_pipeline(&device, &layer_shader, format, &texture_layout);
+        let backdrop_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("test backdrop shader"),
+            source: wgpu::ShaderSource::Wgsl(super::BACKDROP_SHADER.into()),
+        });
+        let blit_pipeline = super::create_backdrop_pipeline(
+            &device,
+            &backdrop_shader,
+            format,
+            &texture_layout,
+            "blit",
+        );
+        let down_pipeline = super::create_backdrop_pipeline(
+            &device,
+            &backdrop_shader,
+            format,
+            &texture_layout,
+            "down",
+        );
+        let up_pipeline = super::create_backdrop_pipeline(
+            &device,
+            &backdrop_shader,
+            format,
+            &texture_layout,
+            "up",
+        );
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let mut pool = super::LayerTargetPool::new(super::LAYER_TARGET_BUDGET_BYTES);
+        pool.begin_frame();
+        for backdrop in &mut frame.backdrops {
+            for &(width, height) in &backdrop.sizes {
+                backdrop.targets.push(pool.acquire(
+                    &device,
+                    &sampler,
+                    &texture_layout,
+                    format,
+                    width,
+                    height,
+                ));
+            }
+        }
+        let mut shape_buffer = None;
+        super::upload_vertices(
+            &device,
+            &queue,
+            &mut shape_buffer,
+            "test backdrop shape vertices",
+            &frame.shape_vertices,
+        );
+        let mut layer_buffer = None;
+        super::upload_vertices(
+            &device,
+            &queue,
+            &mut layer_buffer,
+            "test backdrop composite vertices",
+            &frame.layer_vertices,
+        );
+        let mut backdrop_buffer = None;
+        super::upload_vertices(
+            &device,
+            &queue,
+            &mut backdrop_buffer,
+            "test backdrop chain vertices",
+            &frame.backdrop_vertices,
+        );
+        let shape_buffer = shape_buffer.expect("shape vertices uploaded");
+        let layer_buffer = layer_buffer.expect("layer vertices uploaded");
+        let backdrop_buffer = backdrop_buffer.expect("backdrop vertices uploaded");
+
+        let target_texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("test backdrop frame target"),
+            size: wgpu::Extent3d {
+                width: 64,
+                height: 64,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::COPY_SRC
+                | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let target_view = target_texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let frame_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("test backdrop frame bind group"),
+            layout: &texture_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&target_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&sampler),
+                },
+            ],
+        });
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("test backdrop encoder"),
+        });
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("test backdrop frame pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &target_view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            ..Default::default()
+        });
+        let mut current_scissor = None;
+        for operation in &frame.operations {
+            match operation {
+                PreparedOperation::Shape(draw) => {
+                    pass.set_pipeline(&shape_pipeline);
+                    pass.set_vertex_buffer(0, shape_buffer.buffer.slice(..));
+                    super::set_scissor(&mut pass, &mut current_scissor, draw.scissor);
+                    pass.draw(draw.vertices.clone(), 0..1);
+                }
+                PreparedOperation::Backdrop(index) => {
+                    let backdrop = &frame.backdrops[*index];
+                    let targets = &pool.targets;
+                    drop(pass);
+                    let mut chain = super::begin_backdrop_pass(
+                        &mut encoder,
+                        &targets[backdrop.targets[0]].view,
+                        "test backdrop capture pass",
+                    );
+                    chain.set_pipeline(&blit_pipeline);
+                    chain.set_vertex_buffer(0, backdrop_buffer.buffer.slice(..));
+                    chain.set_bind_group(0, &frame_bind_group, &[]);
+                    chain.draw(backdrop.quads[0].clone(), 0..1);
+                    for step in 0..backdrop.passes {
+                        drop(chain);
+                        chain = super::begin_backdrop_pass(
+                            &mut encoder,
+                            &targets[backdrop.targets[step + 1]].view,
+                            "test backdrop downsample pass",
+                        );
+                        chain.set_pipeline(&down_pipeline);
+                        chain.set_vertex_buffer(0, backdrop_buffer.buffer.slice(..));
+                        chain.set_bind_group(0, &targets[backdrop.targets[step]].bind_group, &[]);
+                        chain.draw(backdrop.quads[1 + step].clone(), 0..1);
+                    }
+                    for (index, step) in (1..=backdrop.passes).rev().enumerate() {
+                        drop(chain);
+                        chain = super::begin_backdrop_pass(
+                            &mut encoder,
+                            &targets[backdrop.targets[step - 1]].view,
+                            "test backdrop upsample pass",
+                        );
+                        chain.set_pipeline(&up_pipeline);
+                        chain.set_vertex_buffer(0, backdrop_buffer.buffer.slice(..));
+                        chain.set_bind_group(0, &targets[backdrop.targets[step]].bind_group, &[]);
+                        chain.draw(backdrop.quads[1 + backdrop.passes + index].clone(), 0..1);
+                    }
+                    drop(chain);
+                    pass = super::begin_backdrop_pass(
+                        &mut encoder,
+                        &target_view,
+                        "test backdrop composite pass",
+                    );
+                    current_scissor = None;
+                    pass.set_pipeline(&layer_pipeline);
+                    pass.set_vertex_buffer(0, layer_buffer.buffer.slice(..));
+                    pass.set_bind_group(0, &targets[backdrop.targets[0]].bind_group, &[]);
+                    super::set_scissor(&mut pass, &mut current_scissor, backdrop.composite_scissor);
+                    pass.draw(backdrop.composite_vertices.clone(), 0..1);
+                }
+                _ => panic!("unexpected operation in a backdrop scene"),
+            }
+        }
+        drop(pass);
+        let readback = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("test backdrop readback"),
+            size: 64 * 64 * 4,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &target_texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &readback,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(64 * 4),
+                    rows_per_image: Some(64),
+                },
+            },
+            wgpu::Extent3d {
+                width: 64,
+                height: 64,
+                depth_or_array_layers: 1,
+            },
+        );
+        queue.submit([encoder.finish()]);
+        readback.slice(..).map_async(wgpu::MapMode::Read, |result| {
+            result.expect("backdrop readback maps");
+        });
+        device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .expect("device poll");
+        let data = readback
+            .slice(..)
+            .get_mapped_range()
+            .expect("backdrop readback is mapped");
+        let pixel = |x: usize, y: usize| &data[(y * 64 + x) * 4..][..4];
+        // Outside the bounds the split stays hard.
+        assert_eq!(pixel(4, 4), [0, 0, 0, 255].as_slice());
+        assert_eq!(pixel(60, 60), [255, 255, 255, 255].as_slice());
+        // The bounds sit symmetrically over the split, so its centre mixes
+        // black and white into mid grey, darker on the black side. The two
+        // fills' antialiased seam leaves a hair of transparency in the
+        // capture, which the blur spreads but never amplifies.
+        let center = pixel(32, 32);
+        assert!(
+            (150..=225).contains(&center[0])
+                && center[0] == center[1]
+                && center[1] == center[2]
+                && center[3] >= 250,
+            "the centre should blur to mid grey: {center:?}"
+        );
+        assert!(pixel(28, 32)[0] < pixel(36, 32)[0]);
+        // The bounds' top-left corner stays deep in the black half.
+        assert!(pixel(16, 16)[0] <= 16, "corner: {:?}", pixel(16, 16));
+        drop(data);
+        readback.unmap();
+        let error = pollster::block_on(error_scope.pop());
+        assert!(
+            error.is_none(),
+            "backdrop pipeline validation failed: {error:?}"
+        );
+
+        // The chain's targets recycle by exact size across frames.
+        let bytes = pool.bytes;
+        pool.begin_frame();
+        for (index, &(width, height)) in frame.backdrops[0].sizes.iter().enumerate() {
+            assert_eq!(
+                pool.acquire(&device, &sampler, &texture_layout, format, width, height),
+                index
+            );
+        }
+        assert_eq!(pool.bytes, bytes);
     }
 }

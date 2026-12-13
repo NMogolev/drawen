@@ -1,8 +1,43 @@
 use std::sync::Arc;
 
-use drawen_core::{Affine, Color, Point, Rect, ShapeCorners};
+use drawen_core::{Affine, Color, CornerRadii, Point, Rect, ShapeCorners};
 
 use crate::{Gradient, RasterImage, TextLayout};
+
+/// The maximum number of Kawase down/up iterations a backdrop blur runs.
+///
+/// Each iteration doubles the blur's reach, so eight cover a physical radius
+/// of 256 pixels — far past any scrim — while bounding the pass count and the
+/// pooled targets a single blur can hold.
+pub const BACKDROP_MAX_PASSES: usize = 8;
+
+/// Returns the Kawase iteration count for a backdrop blur of `radius` logical
+/// pixels at `scale_factor`, captured into a `width` by `height` physical
+/// buffer.
+///
+/// Every backend derives its pass count here so the software reference and
+/// the GPU executors blur identically: one iteration per doubling of the
+/// physical radius, clamped to `1..=`[`BACKDROP_MAX_PASSES`] and to the number
+/// of times the buffer can halve before a dimension would reach zero. A
+/// non-positive radius or an empty buffer returns zero.
+#[must_use]
+pub fn backdrop_passes(radius: f32, scale_factor: f32, width: u32, height: u32) -> usize {
+    let physical = radius * scale_factor;
+    if physical.is_nan() || physical <= 0.0 || width == 0 || height == 0 {
+        return 0;
+    }
+    let mut passes = 1;
+    let mut reach = 2.0;
+    while reach < physical && passes < BACKDROP_MAX_PASSES {
+        reach *= 2.0;
+        passes += 1;
+    }
+    let smaller = width.min(height);
+    while passes > 1 && (smaller >> (passes - 1)) == 0 {
+        passes -= 1;
+    }
+    passes
+}
 
 /// Per-command counters for one [`DisplayList`].
 ///
@@ -35,6 +70,8 @@ pub struct DisplayListStats {
     pub clips: usize,
     /// Number of offscreen layers pushed.
     pub layers: usize,
+    /// Number of backdrop blurs recorded.
+    pub backdrops: usize,
     /// Number of save/restore and transform state operations.
     pub state_changes: usize,
 }
@@ -54,6 +91,7 @@ impl DisplayListStats {
         scenes: 0,
         clips: 0,
         layers: 0,
+        backdrops: 0,
         state_changes: 0,
     };
 
@@ -72,6 +110,7 @@ impl DisplayListStats {
             + self.scenes
             + self.clips
             + self.layers
+            + self.backdrops
             + self.state_changes
     }
 }
@@ -222,6 +261,67 @@ impl DisplayList {
         self.bounds
     }
 
+    /// Returns the union of logical bounds of every backdrop blur that samples
+    /// the frame target, or `None` when the list records none.
+    ///
+    /// A backdrop blur samples pixels painted earlier in the same frame, so
+    /// backends union these bounds into the frame's repaint region: outside it
+    /// the target retains the previous frame's finished output — including the
+    /// previous blur and scrim — and sampling that would accumulate feedback.
+    /// Backdrops inside offscreen layers sample the layer buffer, which is
+    /// repainted in full every frame, so they do not expand frame damage.
+    /// Bounds map through the recorded transforms; clips are ignored, so the
+    /// result is conservative.
+    #[must_use]
+    pub fn backdrop_damage_bounds(&self) -> Option<Rect> {
+        if self.stats.backdrops == 0 {
+            return None;
+        }
+        let mut transform = Affine::IDENTITY;
+        let mut saved = Vec::new();
+        // One entry per open layer: whether it isolates draws offscreen.
+        let mut layers: Vec<bool> = Vec::new();
+        let mut union: Option<Rect> = None;
+        for command in self.commands() {
+            match command {
+                DisplayCommand::Save => saved.push(transform),
+                DisplayCommand::Restore => {
+                    if let Some(previous) = saved.pop() {
+                        transform = previous;
+                    }
+                }
+                DisplayCommand::Transform { transform: next } => {
+                    transform = transform.then(*next);
+                }
+                DisplayCommand::PushLayer {
+                    corners, opacity, ..
+                } => {
+                    saved.push(transform);
+                    layers.push(!(*opacity >= 1.0 && corners.radii == CornerRadii::ZERO));
+                }
+                DisplayCommand::PopLayer => {
+                    if let Some(previous) = saved.pop() {
+                        transform = previous;
+                    }
+                    layers.pop();
+                }
+                DisplayCommand::BackdropBlur { .. } => {
+                    if layers.iter().any(|offscreen| *offscreen) || !transform.is_finite() {
+                        continue;
+                    }
+                    if let Some(rect) = command.conservative_bounds(transform) {
+                        union = Some(match union {
+                            Some(existing) => existing.union(rect),
+                            None => rect,
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+        union
+    }
+
     /// Appends all commands from `other` in recording order.
     ///
     /// When this list is empty and `other` is frozen, the commands are shared
@@ -301,6 +401,7 @@ fn count_command(stats: &mut DisplayListStats, command: &DisplayCommand) {
         DisplayCommand::DrawScene { .. } => stats.scenes += 1,
         DisplayCommand::PushClip { .. } => stats.clips += 1,
         DisplayCommand::PushLayer { .. } => stats.layers += 1,
+        DisplayCommand::BackdropBlur { .. } => stats.backdrops += 1,
         DisplayCommand::Save
         | DisplayCommand::Restore
         | DisplayCommand::Transform { .. }
@@ -325,6 +426,7 @@ fn merge_stats(a: DisplayListStats, b: DisplayListStats) -> DisplayListStats {
         scenes: a.scenes + b.scenes,
         clips: a.clips + b.clips,
         layers: a.layers + b.layers,
+        backdrops: a.backdrops + b.backdrops,
         state_changes: a.state_changes + b.state_changes,
     }
 }
@@ -335,6 +437,7 @@ fn command_bounds(command: &DisplayCommand) -> Option<Rect> {
         | DisplayCommand::FillRoundedRect { rect, .. }
         | DisplayCommand::FillGradient { rect, .. }
         | DisplayCommand::PushClip { rect }
+        | DisplayCommand::BackdropBlur { bounds: rect, .. }
         | DisplayCommand::DrawImage {
             destination: rect, ..
         }
@@ -509,6 +612,30 @@ pub enum DisplayCommand {
     /// Composites the most recently pushed layer and restores the state in
     /// effect before its [`DisplayCommand::PushLayer`].
     PopLayer,
+    /// Blurs the content painted so far beneath `bounds`, in place.
+    ///
+    /// The backend samples the current target within `bounds`, runs a Kawase
+    /// blur of `radius` logical pixels over the captured pixels, and composites
+    /// the result back through the rounded shape `corners` describes — a
+    /// backdrop blur for scrims and floating surfaces. Commands recorded after
+    /// it paint over the blurred content. Unlike a layer this is a single
+    /// self-contained effect: it isolates no state and nests nothing.
+    ///
+    /// Because the effect samples its own target, backends expand the frame's
+    /// repaint region to `bounds` (see [`DisplayList::backdrop_damage_bounds`])
+    /// so every sampled pixel is fresh this frame instead of retained output
+    /// from the previous one. A non-positive radius records nothing through
+    /// [`PaintContext::backdrop_blur`](crate::PaintContext::backdrop_blur);
+    /// backends clamp the radius and report non-finite geometry as an error.
+    BackdropBlur {
+        /// Bounds of the blurred region in logical pixels.
+        bounds: Rect,
+        /// Corner radii and curve of the clip shape; a plain radius converts
+        /// into uniform circular corners.
+        corners: ShapeCorners,
+        /// Blur radius in logical pixels; the pass count derives from it.
+        radius: f32,
+    },
     /// Draws pre-laid-out text at the supplied top-left origin.
     DrawText {
         /// Pre-laid-out text data, shared with the caller so repainting an
@@ -572,6 +699,7 @@ impl DisplayCommand {
             Self::FillRect { rect, .. }
             | Self::FillRoundedRect { rect, .. }
             | Self::FillGradient { rect, .. } => (*rect, SHAPE_CULL_MARGIN),
+            Self::BackdropBlur { bounds, .. } => (*bounds, SHAPE_CULL_MARGIN),
             Self::StrokeRect { rect, width, .. } | Self::StrokeRoundedRect { rect, width, .. } => {
                 (*rect, width * 0.5 + SHAPE_CULL_MARGIN)
             }
@@ -915,5 +1043,94 @@ mod tests {
         assert_eq!(FrameDamage::from(None), FrameDamage::Unchanged);
         assert_eq!(FrameDamage::from(Some(Rect::ZERO)), FrameDamage::Unchanged);
         assert_eq!(FrameDamage::from(Some(rect())), FrameDamage::Region(rect()));
+    }
+
+    fn backdrop(bounds: Rect, radius: f32) -> DisplayCommand {
+        DisplayCommand::BackdropBlur {
+            bounds,
+            corners: 0.0.into(),
+            radius,
+        }
+    }
+
+    #[test]
+    fn backdrop_blur_counts_and_bounds_like_a_draw() {
+        let mut list = DisplayList::new();
+        list.push(backdrop(rect(), 8.0));
+        assert_eq!(list.stats().backdrops, 1);
+        assert_eq!(list.stats().commands(), 1);
+        assert_eq!(list.bounds(), Some(rect()));
+        let bounds = backdrop(rect(), 8.0)
+            .conservative_bounds(drawen_core::Affine::translate(10.0, 20.0))
+            .expect("a backdrop has bounds");
+        assert!(bounds.origin.x <= 8.0 && bounds.origin.y <= 18.0);
+        assert!(bounds.right() >= 13.0 && bounds.bottom() >= 23.0);
+    }
+
+    #[test]
+    fn backdrop_passes_double_with_radius_and_cap() {
+        use super::{BACKDROP_MAX_PASSES, backdrop_passes};
+        assert_eq!(backdrop_passes(0.0, 1.0, 64, 64), 0);
+        assert_eq!(backdrop_passes(8.0, 1.0, 0, 64), 0);
+        assert_eq!(backdrop_passes(1.0, 1.0, 64, 64), 1);
+        assert_eq!(backdrop_passes(2.0, 1.0, 64, 64), 1);
+        assert_eq!(backdrop_passes(3.0, 1.0, 64, 64), 2);
+        assert_eq!(backdrop_passes(8.0, 1.0, 64, 64), 3);
+        assert_eq!(backdrop_passes(8.0, 2.0, 64, 64), 4);
+        assert_eq!(
+            backdrop_passes(1000.0, 1.0, 4096, 4096),
+            BACKDROP_MAX_PASSES
+        );
+        // A small buffer caps the chain before a dimension halves to zero.
+        assert_eq!(backdrop_passes(64.0, 1.0, 3, 64), 2);
+        assert_eq!(backdrop_passes(64.0, 1.0, 1, 64), 1);
+    }
+
+    #[test]
+    fn backdrop_damage_bounds_unions_transformed_blurs() {
+        let area = Rect::new(Point::ZERO, Size::new(10.0, 10.0).expect("valid size"));
+        let mut list = DisplayList::new();
+        list.push(backdrop(area, 8.0));
+        list.push(DisplayCommand::Save);
+        list.push(DisplayCommand::Transform {
+            transform: drawen_core::Affine::translate(50.0, 0.0),
+        });
+        list.push(backdrop(area, 8.0));
+        list.push(DisplayCommand::Restore);
+        let union = list.backdrop_damage_bounds().expect("two frame backdrops");
+        assert!(union.origin.x <= 0.0);
+        assert!(union.right() >= 60.0, "the translated blur joins the union");
+        // Without backdrops the scan is free.
+        assert!(DisplayList::new().backdrop_damage_bounds().is_none());
+    }
+
+    #[test]
+    fn backdrop_damage_bounds_skips_offscreen_layers() {
+        let area = Rect::new(Point::ZERO, Size::new(10.0, 10.0).expect("valid size"));
+        let mut isolated = DisplayList::new();
+        isolated.push(DisplayCommand::PushLayer {
+            bounds: area,
+            corners: 0.0.into(),
+            opacity: 0.5,
+        });
+        isolated.push(backdrop(area, 8.0));
+        isolated.push(DisplayCommand::PopLayer);
+        assert!(
+            isolated.backdrop_damage_bounds().is_none(),
+            "a layer backdrop samples the layer buffer, repainted in full"
+        );
+
+        let mut clipped = DisplayList::new();
+        clipped.push(DisplayCommand::PushLayer {
+            bounds: area,
+            corners: 0.0.into(),
+            opacity: 1.0,
+        });
+        clipped.push(backdrop(area, 8.0));
+        clipped.push(DisplayCommand::PopLayer);
+        assert!(
+            clipped.backdrop_damage_bounds().is_some(),
+            "a square opaque layer is a plain clip over the frame target"
+        );
     }
 }

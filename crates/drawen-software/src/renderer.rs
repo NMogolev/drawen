@@ -12,11 +12,11 @@ use crate::{Pixel, PixelBuffer};
 pub struct SoftwareRenderer;
 
 impl SoftwareRenderer {
-    /// Counters for the pool of reusable offscreen layer buffers.
+    /// Counters for the pool of reusable offscreen buffers.
     ///
-    /// Layers (rounded clips and group opacity) render into pooled buffers
-    /// with a byte budget and LRU eviction; these counters show how much is
-    /// resident and how often a frame reuses it.
+    /// Layers (rounded clips and group opacity) and backdrop blurs render
+    /// into pooled buffers with a byte budget and LRU eviction; these
+    /// counters show how much is resident and how often a frame reuses it.
     #[must_use]
     pub fn layer_cache_stats() -> LayerPoolStats {
         layer::stats()
@@ -59,7 +59,8 @@ impl SoftwareRenderer {
     /// Renders `display_list`, touching only the pixels reported by `damage`.
     ///
     /// The target must already hold the previous frame. [`FrameDamage::Region`]
-    /// resets the region to transparency and repaints it;
+    /// resets the region to transparency and repaints it; the region grows to
+    /// cover any backdrop blur's bounds, whose sampled pixels must be fresh.
     /// [`FrameDamage::Unchanged`] leaves the target untouched;
     /// [`FrameDamage::Full`] repaints everything without clearing, matching
     /// [`Self::render_with_scale_factor`].
@@ -82,7 +83,14 @@ impl SoftwareRenderer {
                 return Self::render_commands(display_list, target, scale_factor, None);
             }
             FrameDamage::Unchanged => return Ok(()),
-            FrameDamage::Region(rect) => rect,
+            FrameDamage::Region(rect) => match display_list.backdrop_damage_bounds() {
+                // A backdrop blur samples the target beneath its bounds, so
+                // the repaint must cover them: outside the region the target
+                // retains the previous frame's finished blur, and sampling
+                // that would accumulate feedback.
+                Some(backdrop) => rect.union(backdrop),
+                None => rect,
+            },
         };
         if region.is_empty() {
             return Ok(());
@@ -124,7 +132,7 @@ impl SoftwareRenderer {
         let mut opacities = Vec::new();
         let mut layers: Vec<LayerFrame> = Vec::new();
         let mut scratch = Scratch::default();
-        if display_list.stats().layers > 0 {
+        if display_list.stats().layers > 0 || display_list.stats().backdrops > 0 {
             layer::begin_frame();
         }
         // The damage scissor as a logical rectangle with a pixel of margin.
@@ -162,6 +170,7 @@ impl SoftwareRenderer {
                         | DisplayCommand::PopOpacity
                         | DisplayCommand::PushLayer { .. }
                         | DisplayCommand::PopLayer
+                        | DisplayCommand::BackdropBlur { .. }
                 )
             {
                 continue;
@@ -281,7 +290,20 @@ impl SoftwareRenderer {
                     if let Some((slot, buffer)) = frame.surface.take() {
                         {
                             let parent = current_target_mut(&mut layers, &mut *target);
-                            layer::composite(parent, &frame, scale_factor, &buffer, &mut scratch)?;
+                            layer::composite(
+                                parent,
+                                &layer::Composite {
+                                    state: &frame.outer_state,
+                                    bounds: frame.bounds,
+                                    corners: frame.corners,
+                                    origin: frame.origin,
+                                    fade: frame.opacity,
+                                    buffer: &buffer,
+                                    premultiplied: false,
+                                },
+                                scale_factor,
+                                &mut scratch,
+                            )?;
                         }
                         layer::release(slot, buffer);
                     }
@@ -433,6 +455,21 @@ impl SoftwareRenderer {
                     destination,
                 } => {
                     Self::draw_scene(target, scene, *camera, *destination, &state, scale_factor)?;
+                }
+                DisplayCommand::BackdropBlur {
+                    bounds,
+                    corners,
+                    radius,
+                } => {
+                    backdrop::apply(
+                        target,
+                        &state,
+                        *bounds,
+                        *corners,
+                        *radius,
+                        scale_factor,
+                        &mut scratch,
+                    )?;
                 }
                 // The layer commands are handled by the match above, which
                 // always continues; they never reach the draw executor.
@@ -1069,6 +1106,7 @@ fn coordinate_to_pixel(coordinate: f32, limit: u32) -> u32 {
     }
 }
 
+mod backdrop;
 mod layer;
 mod quad;
 mod scissor;

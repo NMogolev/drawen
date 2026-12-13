@@ -20,6 +20,8 @@
 
 use std::cell::RefCell;
 
+use drawen_core::{Rect, ShapeCorners};
+
 use crate::linear::{Tables, tables};
 use crate::{Pixel, PixelBuffer};
 
@@ -107,6 +109,25 @@ impl LayerPool {
 
     /// Takes a transparent buffer of exactly `width` by `height` pixels.
     fn acquire(&mut self, width: u32, height: u32) -> Result<(usize, PixelBuffer), RenderError> {
+        self.acquire_inner(width, height, true)
+    }
+
+    /// Takes a buffer of exactly `width` by `height` pixels without clearing
+    /// it, for passes that overwrite every pixel before reading any.
+    fn acquire_dirty(
+        &mut self,
+        width: u32,
+        height: u32,
+    ) -> Result<(usize, PixelBuffer), RenderError> {
+        self.acquire_inner(width, height, false)
+    }
+
+    fn acquire_inner(
+        &mut self,
+        width: u32,
+        height: u32,
+        clear: bool,
+    ) -> Result<(usize, PixelBuffer), RenderError> {
         self.next_access = self.next_access.wrapping_add(1);
         let access = self.next_access;
         if let Some(index) = self
@@ -116,8 +137,10 @@ impl LayerPool {
         {
             let slot = &mut self.slots[index];
             let mut buffer = slot.buffer.take().expect("slot holds a buffer");
-            for pixel in buffer.pixels_mut() {
-                *pixel = Pixel::TRANSPARENT;
+            if clear {
+                for pixel in buffer.pixels_mut() {
+                    *pixel = Pixel::TRANSPARENT;
+                }
             }
             slot.last_used = access;
             self.hits += 1;
@@ -170,6 +193,12 @@ pub(super) fn acquire(width: u32, height: u32) -> Result<(usize, PixelBuffer), R
     POOL.with(|pool| pool.borrow_mut().acquire(width, height))
 }
 
+/// Takes a layer buffer without clearing it, for passes that overwrite every
+/// pixel before reading any.
+pub(super) fn acquire_dirty(width: u32, height: u32) -> Result<(usize, PixelBuffer), RenderError> {
+    POOL.with(|pool| pool.borrow_mut().acquire_dirty(width, height))
+}
+
 /// Returns a finished layer buffer to the pool.
 pub(super) fn release(index: usize, buffer: PixelBuffer) {
     POOL.with(|pool| pool.borrow_mut().release(index, buffer));
@@ -180,41 +209,59 @@ pub(super) fn stats() -> LayerPoolStats {
     POOL.with(|pool| pool.borrow().stats())
 }
 
-/// Composites a finished layer over `target` through its rounded clip.
+/// One finished buffer composited over a target through a rounded clip.
+pub(super) struct Composite<'a> {
+    /// The outer state — transform, clips, and opacity — positioning the
+    /// composite.
+    pub state: &'a super::RenderState,
+    pub bounds: Rect,
+    pub corners: ShapeCorners,
+    /// The buffer's top-left in the target's physical pixels.
+    pub origin: (u32, u32),
+    /// Alpha multiplier applied once over the composed pixels.
+    pub fade: f32,
+    pub buffer: &'a PixelBuffer,
+    /// True when the buffer's RGB bytes are premultiplied-encoded — the
+    /// backdrop blur chain's space, matching an sRGB GPU target. False for
+    /// straight-alpha layer pixels.
+    pub premultiplied: bool,
+}
+
+/// Composites a finished buffer over `target` through its rounded clip.
 ///
-/// The frame's outer state — the transform, clips, and opacity in effect at
-/// the push — positions the composite; the layer's own `opacity` multiplies
-/// with it once, over the composed pixels. The buffer's top-left sits at the
-/// frame's `origin` in the target's physical pixels.
+/// The outer state — the transform, clips, and opacity in effect at the push —
+/// positions the composite; `fade` multiplies with it once, over the composed
+/// pixels. The buffer's top-left sits at `origin` in the target's physical
+/// pixels.
 pub(super) fn composite(
     target: &mut PixelBuffer,
-    frame: &super::LayerFrame,
+    composite: &Composite<'_>,
     scale_factor: f32,
-    buffer: &PixelBuffer,
     scratch: &mut Scratch,
 ) -> Result<(), RenderError> {
-    let bounds = frame.bounds;
-    let corners = frame.corners;
+    let bounds = composite.bounds;
+    let corners = composite.corners;
     validate_rect(bounds)?;
     validate_corners(corners)?;
-    let fade = frame.opacity * frame.outer_state.opacity;
+    let fade = composite.fade * composite.state.opacity;
     if fade <= 0.0 || bounds.size.width() <= 0.0 || bounds.size.height() <= 0.0 {
         return Ok(());
     }
-    let inverse = frame
-        .outer_state
+    let inverse = composite
+        .state
         .transform
         .inverse()
         .ok_or(RenderError::SingularTransform)?;
     let field = DistanceField::new(Shape::fill(bounds, corners), inverse, scale_factor);
     let sampler = LayerSampler {
-        buffer,
-        origin: frame.origin,
+        buffer: composite.buffer,
+        origin: composite.origin,
         linear: tables(),
+        premultiplied: composite.premultiplied,
     };
     paint_shape(
         target,
-        &frame.outer_state,
+        composite.state,
         &field,
         scale_factor,
         scratch,
@@ -236,6 +283,8 @@ struct LayerSampler<'a> {
     buffer: &'a PixelBuffer,
     origin: (u32, u32),
     linear: &'static Tables,
+    /// True when the buffer's RGB bytes are already premultiplied-encoded.
+    premultiplied: bool,
 }
 
 impl LayerSampler<'_> {
@@ -290,6 +339,14 @@ impl LayerSampler<'_> {
     fn texel(&self, x: u32, y: u32) -> [f32; 4] {
         let pixel = self.buffer.get(x, y).unwrap_or(Pixel::TRANSPARENT);
         let alpha = f32::from(pixel.alpha) / 255.0;
+        if self.premultiplied {
+            return [
+                self.linear.decode_byte(pixel.red),
+                self.linear.decode_byte(pixel.green),
+                self.linear.decode_byte(pixel.blue),
+                alpha,
+            ];
+        }
         [
             self.linear.decode_byte(pixel.red) * alpha,
             self.linear.decode_byte(pixel.green) * alpha,
@@ -300,7 +357,7 @@ impl LayerSampler<'_> {
 }
 
 /// Clamps a texel coordinate to the buffer, the GPU's clamp-to-edge sampler.
-fn clamp_texel(coordinate: f32, limit: u32) -> u32 {
+pub(super) fn clamp_texel(coordinate: f32, limit: u32) -> u32 {
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     {
         coordinate.clamp(0.0, as_logical_coordinate(limit.saturating_sub(1))) as u32

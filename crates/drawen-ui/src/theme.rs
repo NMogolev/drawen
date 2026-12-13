@@ -164,6 +164,17 @@ pub trait Theme {
         Color::rgba(0.0, 0.0, 0.0, 0.4)
     }
 
+    /// Kawase blur radius (logical pixels) applied to the content beneath a
+    /// modal overlay before the [`Self::scrim`] tint.
+    ///
+    /// The default `0.0` records no blur, so the scrim paints byte-identically
+    /// to a plain fill. A positive radius frosts the backdrop: the runtime
+    /// captures the pixels behind the overlay, blurs them, and composites the
+    /// result through the scrim. Non-finite values are treated as `0.0`.
+    fn backdrop_blur(&self) -> f32 {
+        0.0
+    }
+
     /// Text and icon color placed on top of an [`Self::accent`] fill.
     fn accent_foreground(&self) -> Color {
         Color::WHITE

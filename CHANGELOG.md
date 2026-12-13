@@ -327,6 +327,50 @@ in the headings because the version itself must stay valid semver; see
   through `UiRuntime::widget_mut_as::<Icon>(id)`. The style target is `icon`.
   See `docs/RECIPES.md` recipe 43.
 
+### Optics: a Kawase backdrop blur for modal overlays
+
+- `drawen-render` gains a self-contained backdrop effect.
+  `DisplayCommand::BackdropBlur { bounds, corners, radius }` samples the pixels
+  already painted beneath its bounds, blurs them, and composites the result back
+  through a rounded distance field — it isolates no state, so nothing is saved
+  or restored. `PaintContext::backdrop_blur(bounds, corners, radius)` records it
+  only for a positive radius (a NaN radius still reaches the executor, which
+  reports it as `NonFiniteGeometry`). The shared pass rule
+  `drawen_render::backdrop_passes(radius, scale_factor, width, height)` runs one
+  Kawase iteration per doubling of the physical radius, clamped to
+  `BACKDROP_MAX_PASSES` (8) and capped so no mip collapses to zero;
+  `DisplayList::backdrop_damage_bounds()` reports the transform-aware union of
+  every frame-level blur (blurs inside offscreen layers are excluded, since the
+  layer buffer repaints in full).
+- `drawen-software` implements the reference Kawase chain in
+  `renderer/backdrop.rs`: a one-to-one capture, a down chain (center ×4 plus four
+  half-texel diagonals /8) and an up chain (the eight-tap /12 kernel), bilinear
+  clamp-to-edge sampling in premultiplied linear light, and a composite through
+  the same rounded coverage the layer path uses. The up chain overwrites the down
+  chain's consumed buffers, so a blur holds only `passes + 1` targets.
+- `drawen-wgpu` and `drawen-vulkan` mirror the chain with one shared WGSL shader
+  (`blit`/`down`/`up` fragment entries over a position + uv + texel-size vertex).
+  Every pass overwrites its whole target, so blending is off and the sRGB
+  attachment stores premultiplied linear light exactly as the software reference
+  round-trips it; the composite rides the layer pipeline with the current opacity
+  as its fade, the rounded corners, and the damage scissor. Chain targets come
+  from the shared layer pool in record order (layers first, then backdrops), so
+  nested effects never alias one buffer. The Vulkan executor's retained frame
+  target now carries `SAMPLED` image usage so the capture can read it back; its
+  first-write passes clear from an undefined layout like a layer push, and the up
+  chain loads the finished buffers.
+- Backends union `backdrop_damage_bounds()` into a `FrameDamage::Region` before
+  clearing and culling: outside the region the retained target holds the previous
+  frame's finished blur, and sampling that would accumulate feedback. An
+  `Unchanged` frame still skips rasterization entirely.
+- `Theme::backdrop_blur()` (default `0.0`) is the application knob. At the modal
+  scrim site the runtime records the blur over the viewport before the scrim fill
+  when the radius is positive and the overlay's fade is non-zero, wrapping it in
+  the overlay opacity so enter and exit transitions frost in and out with the
+  scrim; the DSS theme delegates the knob to its fallback. The default records no
+  command, so an ordinary modal paints byte-identically to before. See
+  `docs/RECIPES.md` recipe 44 and the pool note in `docs/PERFORMANCE.md`.
+
 ### Fixed
 
 - The software renderer no longer lets one shape draw answer for another's

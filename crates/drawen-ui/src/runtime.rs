@@ -2648,10 +2648,22 @@ impl UiRuntime {
                 && let Some(viewport) = self.viewport
             {
                 let scrim = self.environment.theme().scrim();
-                paint.fill_rect(
-                    viewport,
-                    scrim.with_alpha(scrim.alpha * opacity.clamp(0.0, 1.0)),
-                );
+                let fade = opacity.clamp(0.0, 1.0);
+                // Frost the content beneath the overlay before tinting it. The
+                // blur composites with the overlay's fade so enter and exit
+                // transitions match the scrim; the default radius records
+                // nothing, leaving the plain fill byte-identical.
+                let radius = self.environment.theme().backdrop_blur();
+                if radius > 0.0 && fade > 0.0 {
+                    if fade < 1.0 {
+                        paint.with_opacity(fade, |paint| {
+                            paint.backdrop_blur(viewport, 0.0, radius);
+                        });
+                    } else {
+                        paint.backdrop_blur(viewport, 0.0, radius);
+                    }
+                }
+                paint.fill_rect(viewport, scrim.with_alpha(scrim.alpha * fade));
             }
             if opacity >= 1.0 && transform == Affine::IDENTITY {
                 self.paint_node(id, paint);
@@ -9738,6 +9750,86 @@ mod tests {
         let scrim_index = scrim_index.expect("scrim is painted");
         let panel_index = panel_index.expect("panel is painted");
         assert!(scrim_index < panel_index, "scrim must be painted first");
+    }
+
+    #[test]
+    fn modal_backdrop_blur_defaults_to_a_plain_scrim() {
+        let open = Rc::new(Cell::new(true));
+        let dismissed = Rc::new(Cell::new(0));
+        let hits = Rc::new(RefCell::new(Vec::new()));
+        let (mut runtime, _, _) = modal_runtime(&open, DismissPolicy::None, &dismissed, &hits);
+        let list = painted_commands(&mut runtime);
+        assert!(
+            !list
+                .commands()
+                .iter()
+                .any(|command| matches!(command, DisplayCommand::BackdropBlur { .. })),
+            "the default theme records no backdrop blur"
+        );
+        // The scrim still paints, byte-identical to the unblurred default.
+        let scrim = LightTheme.scrim();
+        assert!(list.commands().iter().any(
+            |command| matches!(command, DisplayCommand::FillRect { color, .. } if *color == scrim)
+        ));
+    }
+
+    #[test]
+    fn modal_backdrop_blur_records_before_the_scrim() {
+        struct FrostedTheme;
+        impl Theme for FrostedTheme {
+            fn background(&self) -> Color {
+                LightTheme.background()
+            }
+            fn foreground(&self) -> Color {
+                LightTheme.foreground()
+            }
+            fn accent(&self) -> Color {
+                LightTheme.accent()
+            }
+            fn spacing(&self) -> f32 {
+                LightTheme.spacing()
+            }
+            fn font_size(&self) -> f32 {
+                LightTheme.font_size()
+            }
+            fn corner_radius(&self) -> f32 {
+                LightTheme.corner_radius()
+            }
+            fn scrim(&self) -> Color {
+                LightTheme.scrim()
+            }
+            fn backdrop_blur(&self) -> f32 {
+                12.0
+            }
+        }
+        let open = Rc::new(Cell::new(true));
+        let dismissed = Rc::new(Cell::new(0));
+        let hits = Rc::new(RefCell::new(Vec::new()));
+        let (mut runtime, _, _) = modal_runtime(&open, DismissPolicy::None, &dismissed, &hits);
+        runtime.environment_mut().set_theme(FrostedTheme);
+        let list = painted_commands(&mut runtime);
+        let commands = list.commands();
+        let blur_index = commands
+            .iter()
+            .position(|command| matches!(command, DisplayCommand::BackdropBlur { .. }))
+            .expect("the frosted theme records a backdrop blur");
+        let Some(DisplayCommand::BackdropBlur { bounds, radius, .. }) = commands.get(blur_index)
+        else {
+            panic!("backdrop blur command");
+        };
+        assert_eq!(*bounds, Rect::new(Point::ZERO, size(100.0, 100.0)));
+        assert!((*radius - 12.0).abs() < f32::EPSILON);
+        let scrim = LightTheme.scrim();
+        let scrim_index = commands
+            .iter()
+            .position(
+                |command| matches!(command, DisplayCommand::FillRect { color, .. } if *color == scrim),
+            )
+            .expect("scrim is painted");
+        assert!(
+            blur_index < scrim_index,
+            "the blur must precede the scrim tint"
+        );
     }
 
     #[test]

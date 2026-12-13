@@ -47,7 +47,10 @@ pub use ember;
 
 use image_cache::ImageCache;
 use pipeline::Pipelines;
-use prepare::{GradientVertex, LayerVertex, PreparedFrame, PreparedOperation, QuadVertex, Scissor};
+use prepare::{
+    BackdropVertex, GradientVertex, LayerVertex, PreparedBackdrop, PreparedFrame,
+    PreparedOperation, QuadVertex, Scissor,
+};
 use text_atlas::TextAtlasCache;
 use text_bitmap::TextBitmapCache;
 
@@ -126,7 +129,9 @@ impl Target {
             format,
             width,
             height,
-            TextureUsage::RENDER_TARGET | TextureUsage::TRANSFER_SRC,
+            // SAMPLED lets a backdrop blur capture the retained frame's pixels;
+            // TRANSFER_SRC feeds readback and presentation copies.
+            TextureUsage::RENDER_TARGET | TextureUsage::SAMPLED | TextureUsage::TRANSFER_SRC,
         )
     }
 
@@ -308,6 +313,16 @@ impl LayerTargetPool {
     }
 }
 
+/// The target a backdrop blur captures from and composites back into: the
+/// frame's retained target or an open layer target.
+struct BackdropParent {
+    framebuffer: vk::Framebuffer,
+    load_pass: vk::RenderPass,
+    width: u32,
+    height: u32,
+    set: vk::DescriptorSet,
+}
+
 /// Executes Drawen display lists on Vulkan through ember.
 ///
 /// Rasterization lands in a retained offscreen frame; [`Self::present`] copies
@@ -334,6 +349,7 @@ pub struct VulkanRenderer {
     quad_buffer: Option<Buffer>,
     gradient_buffer: Option<Buffer>,
     layer_buffer: Option<Buffer>,
+    backdrop_buffer: Option<Buffer>,
     readback_buffer: Option<Buffer>,
     upload_ring: Option<StagingRing>,
     images: ImageCache,
@@ -490,6 +506,7 @@ impl VulkanRenderer {
             quad_buffer: None,
             gradient_buffer: None,
             layer_buffer: None,
+            backdrop_buffer: None,
             readback_buffer: None,
             upload_ring: None,
             images,
@@ -725,6 +742,14 @@ impl VulkanRenderer {
                     return Ok(());
                 }
                 FrameDamage::Region(rect) => {
+                    // A backdrop blur samples the target beneath its bounds,
+                    // so the repaint must cover them: outside the region the
+                    // retained target holds the previous frame's finished
+                    // blur, and sampling that would accumulate feedback.
+                    let rect = match display_list.backdrop_damage_bounds() {
+                        Some(backdrop) => rect.union(backdrop),
+                        None => rect,
+                    };
                     let scissor = Scissor::from_rect(
                         rect,
                         Affine::IDENTITY,
@@ -766,7 +791,9 @@ impl VulkanRenderer {
             self.prepared.restrict_to_damage(damage);
         }
         // Acquire offscreen targets in record order. The previous frame was
-        // drained above, so trimming cold targets is safe.
+        // drained above, so trimming cold targets is safe. Layers and
+        // backdrop chains share the pool; nested effects never share one
+        // target because every acquire marks its target used.
         self.layer_targets.begin_frame();
         for layer in &mut self.prepared.layers {
             if layer.offscreen && !layer.culled {
@@ -776,6 +803,18 @@ impl VulkanRenderer {
                     layer.width,
                     layer.height,
                 )?;
+            }
+        }
+        for backdrop in &mut self.prepared.backdrops {
+            if !backdrop.culled {
+                for &(width, height) in &backdrop.sizes {
+                    backdrop.targets.push(self.layer_targets.acquire(
+                        &self.context,
+                        self.target.format,
+                        width,
+                        height,
+                    )?);
+                }
             }
         }
         // Upload shape vertices.
@@ -797,6 +836,16 @@ impl VulkanRenderer {
                 .expect("layer buffer was just ensured")
                 .write(0, bytemuck::cast_slice(&self.prepared.layer_vertices))?;
         }
+        // Upload the backdrop chain's full-screen quads.
+        let backdrop_bytes =
+            self.prepared.backdrop_vertices.len() * core::mem::size_of::<BackdropVertex>();
+        self.ensure_backdrop_buffer(backdrop_bytes)?;
+        if backdrop_bytes != 0 {
+            self.backdrop_buffer
+                .as_mut()
+                .expect("backdrop buffer was just ensured")
+                .write(0, bytemuck::cast_slice(&self.prepared.backdrop_vertices))?;
+        }
         // Ensure every drawn image has a GPU texture and every text run has an
         // atlas placement, then assemble the shared quad vertex buffer and one
         // descriptor set per distinct image, one for the glyph atlas, and one
@@ -810,15 +859,39 @@ impl VulkanRenderer {
             .iter()
             .filter(|layer| layer.offscreen && !layer.culled)
             .count();
+        let backdrop_target_count: usize = self
+            .prepared
+            .backdrops
+            .iter()
+            .filter(|backdrop| !backdrop.culled)
+            .map(|backdrop| backdrop.sizes.len())
+            .sum();
+        // A frame-level backdrop captures the retained target itself, which
+        // needs its own descriptor set; one inside a layer reuses the
+        // layer's set.
+        let mut depth = 0_usize;
+        let mut needs_frame_set = false;
+        for operation in &self.prepared.operations {
+            match operation {
+                PreparedOperation::BeginLayer(_) => depth += 1,
+                PreparedOperation::EndLayer(_) => depth -= 1,
+                PreparedOperation::Backdrop(_) if depth == 0 => needs_frame_set = true,
+                _ => {}
+            }
+        }
         let mut set_by_key: HashMap<usize, vk::DescriptorSet> = HashMap::new();
         let mut texture_sets: HashMap<TextureId, vk::DescriptorSet> = HashMap::new();
         let mut layer_sets: HashMap<usize, vk::DescriptorSet> = HashMap::new();
+        // Pool index → set, shared by layer composites and backdrop chains.
+        let mut pool_sets: HashMap<usize, vk::DescriptorSet> = HashMap::new();
+        let mut frame_set = vk::DescriptorSet::null();
         let mut atlas_set = vk::DescriptorSet::null();
         if !self.prepared.images.is_empty()
             || has_text
             || has_external
             || has_gradients
             || layer_count != 0
+            || backdrop_target_count != 0
         {
             let mut views: Vec<(usize, vk::ImageView)> = Vec::new();
             let mut placements = Vec::new();
@@ -932,8 +1005,12 @@ impl VulkanRenderer {
                     .expect("gradient buffer was just ensured")
                     .write(0, bytemuck::cast_slice(&self.prepared.gradient_vertices))?;
             }
-            let total_sets =
-                views.len() + usize::from(has_text) + external_views.len() + layer_count;
+            let total_sets = views.len()
+                + usize::from(has_text)
+                + external_views.len()
+                + layer_count
+                + backdrop_target_count
+                + usize::from(needs_frame_set);
             self.prepare_descriptor_pool(u32::try_from(total_sets).unwrap_or(u32::MAX))?;
             let sets = allocate_descriptor_sets(
                 self.context.device(),
@@ -972,7 +1049,30 @@ impl VulkanRenderer {
                         .view();
                     write_descriptor_set(self.context.device(), set, view, self.image_sampler);
                     layer_sets.insert(index, set);
+                    pool_sets.insert(layer.target, set);
                 }
+            }
+            // One set per backdrop chain target: the Kawase passes sample
+            // each finished buffer with the same bilinear clamp sampler.
+            for backdrop in &self.prepared.backdrops {
+                if backdrop.culled {
+                    continue;
+                }
+                for &target_index in &backdrop.targets {
+                    let set = sets[next_set];
+                    next_set += 1;
+                    let view = self.layer_targets.targets[target_index]
+                        .target
+                        .texture
+                        .view();
+                    write_descriptor_set(self.context.device(), set, view, self.image_sampler);
+                    pool_sets.insert(target_index, set);
+                }
+            }
+            if needs_frame_set {
+                frame_set = sets[next_set];
+                let view = self.target.texture.view();
+                write_descriptor_set(self.context.device(), frame_set, view, self.image_sampler);
             }
         }
         let device = self.context.device();
@@ -990,6 +1090,10 @@ impl VulkanRenderer {
             .map_or(vk::Buffer::null(), Buffer::handle);
         let layer_buffer = self
             .layer_buffer
+            .as_ref()
+            .map_or(vk::Buffer::null(), Buffer::handle);
+        let backdrop_buffer = self
+            .backdrop_buffer
             .as_ref()
             .map_or(vk::Buffer::null(), Buffer::handle);
         // SAFETY: the fence wait above made the recorder idle; every handle
@@ -1191,6 +1295,50 @@ impl VulkanRenderer {
                         current_set = set;
                         device.cmd_set_scissor(self.buffer, 0, &[scissor_rect(composite_scissor)]);
                         device.cmd_draw(self.buffer, 6, 1, composite_vertices.start, 0);
+                    }
+                    PreparedOperation::Backdrop(index) => {
+                        op_index += 1;
+                        let backdrop = &self.prepared.backdrops[*index];
+                        let parent = match open_layers.last() {
+                            Some(&pool_index) => {
+                                let pooled = &self.layer_targets.targets[pool_index];
+                                BackdropParent {
+                                    framebuffer: pooled.target.framebuffer,
+                                    load_pass: pooled.target.load_pass,
+                                    width: pooled.width,
+                                    height: pooled.height,
+                                    set: pool_sets
+                                        .get(&pool_index)
+                                        .copied()
+                                        .expect("open layer target has a descriptor set"),
+                                }
+                            }
+                            None => BackdropParent {
+                                framebuffer: self.target.framebuffer,
+                                load_pass: self.target.load_pass,
+                                width: self.width,
+                                height: self.height,
+                                set: frame_set,
+                            },
+                        };
+                        // Ending the pass transitions the parent to
+                        // shader-readable for the capture blit.
+                        device.cmd_end_render_pass(self.buffer);
+                        self.encode_backdrop(
+                            backdrop,
+                            &parent,
+                            backdrop_buffer,
+                            layer_buffer,
+                            &pool_sets,
+                        );
+                        // The composite rode the layer pipeline into the
+                        // parent; the pass stays open for the next draws.
+                        current_pipeline = self.pipelines.layer;
+                        current_buffer = layer_buffer;
+                        current_set = pool_sets
+                            .get(&backdrop.targets[0])
+                            .copied()
+                            .expect("backdrop capture target has a descriptor set");
                     }
                     PreparedOperation::Shape(draw) => {
                         op_index += 1;
@@ -1714,6 +1862,209 @@ impl VulkanRenderer {
         )?;
         self.layer_buffer = Some(buffer);
         Ok(())
+    }
+
+    /// Grows the persistent backdrop-chain vertex buffer to hold `bytes`,
+    /// doubling capacity so a steady UI never reallocates.
+    fn ensure_backdrop_buffer(&mut self, bytes: usize) -> Result<()> {
+        if bytes == 0 {
+            return Ok(());
+        }
+        let needed = bytes as u64;
+        let previous = self.backdrop_buffer.as_ref().map_or(0, Buffer::size);
+        if previous >= needed {
+            return Ok(());
+        }
+        let buffer = Buffer::new(
+            &self.context,
+            needed.max(previous * 2),
+            BufferUsage::VERTEX,
+            Memory::Upload,
+        )?;
+        self.backdrop_buffer = Some(buffer);
+        Ok(())
+    }
+
+    /// Encodes one backdrop blur: capture the parent's pixels beneath the
+    /// bounds, run the Kawase down/up chain through pooled targets, and
+    /// composite the result back through the layer pipeline. Leaves the
+    /// parent pass open with its pixels intact.
+    fn encode_backdrop(
+        &self,
+        backdrop: &PreparedBackdrop,
+        parent: &BackdropParent,
+        backdrop_buffer: vk::Buffer,
+        layer_buffer: vk::Buffer,
+        pool_sets: &HashMap<usize, vk::DescriptorSet>,
+    ) {
+        let targets = &self.layer_targets.targets;
+        let set_of = |index: usize| {
+            pool_sets
+                .get(&index)
+                .copied()
+                .expect("backdrop target has a descriptor set")
+        };
+        // The capture samples the parent one-to-one. Capture and downsample
+        // are each target's first write, so they clear from an undefined
+        // layout like a layer push; the quad overwrites every texel anyway.
+        // Each pass ends shader-readable so the next samples it barrier-free.
+        self.backdrop_pass(
+            &targets[backdrop.targets[0]],
+            self.pipelines.backdrop_blit,
+            backdrop_buffer,
+            parent.set,
+            &backdrop.quads[0],
+            true,
+        );
+        for step in 0..backdrop.passes {
+            self.backdrop_pass(
+                &targets[backdrop.targets[step + 1]],
+                self.pipelines.backdrop_down,
+                backdrop_buffer,
+                set_of(backdrop.targets[step]),
+                &backdrop.quads[1 + step],
+                true,
+            );
+        }
+        // The up chain overwrites the down chain's targets: step `step`
+        // samples `targets[step]` and renders into `targets[step - 1]`,
+        // which the down chain left shader-readable.
+        for (index, step) in (1..=backdrop.passes).rev().enumerate() {
+            self.backdrop_pass(
+                &targets[backdrop.targets[step - 1]],
+                self.pipelines.backdrop_up,
+                backdrop_buffer,
+                set_of(backdrop.targets[step]),
+                &backdrop.quads[1 + backdrop.passes + index],
+                false,
+            );
+        }
+        let device = self.context.device();
+        let clear_values = [vk::ClearValue {
+            color: vk::ClearColorValue {
+                float32: [0.0, 0.0, 0.0, 0.0],
+            },
+        }];
+        // SAFETY: the recorder is idle between frames; every handle belongs
+        // to this device and the framebuffer matches the pass. The composite
+        // loads the parent so its pixels survive beneath the blurred result.
+        unsafe {
+            let begin = vk::RenderPassBeginInfo::default()
+                .render_pass(parent.load_pass)
+                .framebuffer(parent.framebuffer)
+                .render_area(vk::Rect2D {
+                    offset: vk::Offset2D::default(),
+                    extent: vk::Extent2D {
+                        width: parent.width,
+                        height: parent.height,
+                    },
+                })
+                .clear_values(&clear_values);
+            device.cmd_begin_render_pass(self.buffer, &begin, vk::SubpassContents::INLINE);
+            let viewport = vk::Viewport {
+                x: 0.0,
+                y: 0.0,
+                width: u32_to_f32(parent.width),
+                height: u32_to_f32(parent.height),
+                min_depth: 0.0,
+                max_depth: 1.0,
+            };
+            device.cmd_set_viewport(self.buffer, 0, &[viewport]);
+            device.cmd_set_scissor(
+                self.buffer,
+                0,
+                &[scissor_rect(Scissor::full(parent.width, parent.height))],
+            );
+            device.cmd_bind_pipeline(
+                self.buffer,
+                vk::PipelineBindPoint::GRAPHICS,
+                self.pipelines.layer,
+            );
+            let bindings = [layer_buffer];
+            let offsets = [0u64];
+            device.cmd_bind_vertex_buffers(self.buffer, 0, &bindings, &offsets);
+            let sets = [set_of(backdrop.targets[0])];
+            device.cmd_bind_descriptor_sets(
+                self.buffer,
+                vk::PipelineBindPoint::GRAPHICS,
+                self.pipelines.quad_layout,
+                0,
+                &sets,
+                &[],
+            );
+            device.cmd_set_scissor(self.buffer, 0, &[scissor_rect(backdrop.composite_scissor)]);
+            device.cmd_draw(self.buffer, 6, 1, backdrop.composite_vertices.start, 0);
+        }
+    }
+
+    /// One full-screen backdrop pass: bind the pass pipeline and source set,
+    /// draw the quad over every texel, and end shader-readable. `clear`
+    /// selects the pass for a target's first write (its layout may be
+    /// undefined); an overwrite of a finished buffer loads instead.
+    fn backdrop_pass(
+        &self,
+        pooled: &PooledLayerTarget,
+        pipeline: vk::Pipeline,
+        vertex_buffer: vk::Buffer,
+        set: vk::DescriptorSet,
+        quad: &std::ops::Range<u32>,
+        clear: bool,
+    ) {
+        let device = self.context.device();
+        let clear_values = [vk::ClearValue {
+            color: vk::ClearColorValue {
+                float32: [0.0, 0.0, 0.0, 0.0],
+            },
+        }];
+        // SAFETY: the recorder is idle between frames; every handle belongs
+        // to this device and the framebuffer matches the pass.
+        unsafe {
+            let begin = vk::RenderPassBeginInfo::default()
+                .render_pass(if clear {
+                    pooled.target.clear_pass
+                } else {
+                    pooled.target.load_pass
+                })
+                .framebuffer(pooled.target.framebuffer)
+                .render_area(vk::Rect2D {
+                    offset: vk::Offset2D::default(),
+                    extent: vk::Extent2D {
+                        width: pooled.width,
+                        height: pooled.height,
+                    },
+                })
+                .clear_values(&clear_values);
+            device.cmd_begin_render_pass(self.buffer, &begin, vk::SubpassContents::INLINE);
+            let viewport = vk::Viewport {
+                x: 0.0,
+                y: 0.0,
+                width: u32_to_f32(pooled.width),
+                height: u32_to_f32(pooled.height),
+                min_depth: 0.0,
+                max_depth: 1.0,
+            };
+            device.cmd_set_viewport(self.buffer, 0, &[viewport]);
+            device.cmd_set_scissor(
+                self.buffer,
+                0,
+                &[scissor_rect(Scissor::full(pooled.width, pooled.height))],
+            );
+            device.cmd_bind_pipeline(self.buffer, vk::PipelineBindPoint::GRAPHICS, pipeline);
+            let bindings = [vertex_buffer];
+            let offsets = [0u64];
+            device.cmd_bind_vertex_buffers(self.buffer, 0, &bindings, &offsets);
+            let sets = [set];
+            device.cmd_bind_descriptor_sets(
+                self.buffer,
+                vk::PipelineBindPoint::GRAPHICS,
+                self.pipelines.quad_layout,
+                0,
+                &sets,
+                &[],
+            );
+            device.cmd_draw(self.buffer, quad.end - quad.start, 1, quad.start, 0);
+            device.cmd_end_render_pass(self.buffer);
+        }
     }
 
     /// Resets the descriptor pool for a new frame, growing it first if the frame

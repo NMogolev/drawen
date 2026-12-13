@@ -422,6 +422,27 @@ impl<'a> PaintContext<'a> {
         self.pop_layer();
     }
 
+    /// Blurs the content painted so far beneath `bounds`, in place.
+    ///
+    /// Records a Kawase backdrop blur: the backend samples the current target
+    /// within `bounds`, blurs the captured pixels with `radius` logical pixels,
+    /// and composites the result back through the rounded shape `corners`
+    /// describes. Commands recorded afterwards paint over the blurred content,
+    /// which is how a scrim sits on a blurred backdrop. The effect isolates no
+    /// state; backends expand the frame's repaint region to `bounds` so the
+    /// sampled pixels are fresh. A radius of zero or less records nothing; a
+    /// non-finite radius is recorded and reported by the backend as an error.
+    pub fn backdrop_blur(&mut self, bounds: Rect, corners: impl Into<ShapeCorners>, radius: f32) {
+        if radius <= 0.0 {
+            return;
+        }
+        self.display_list.push(DisplayCommand::BackdropBlur {
+            bounds,
+            corners: corners.into(),
+            radius,
+        });
+    }
+
     /// Records a draw operation for already shaped and measured text.
     ///
     /// Accepts either an owned [`TextLayout`] or an [`Arc<TextLayout>`]; pass a
@@ -749,6 +770,24 @@ mod tests {
                     ..
                 },
             ]
+        ));
+    }
+
+    #[test]
+    fn backdrop_blur_records_only_positive_radii() {
+        let rect = Rect::new(Point::ZERO, size(10.0, 10.0));
+        let mut display_list = DisplayList::new();
+        {
+            let mut paint = PaintContext::new(&mut display_list);
+            paint.backdrop_blur(rect, 0.0, 0.0);
+            paint.backdrop_blur(rect, 0.0, -4.0);
+            paint.backdrop_blur(rect, 2.0, 8.0);
+        }
+        assert_eq!(display_list.len(), 1, "a non-positive radius is a no-op");
+        assert_eq!(display_list.stats().backdrops, 1);
+        assert!(matches!(
+            display_list.commands(),
+            [DisplayCommand::BackdropBlur { radius, .. }] if (*radius - 8.0).abs() < f32::EPSILON
         ));
     }
 

@@ -13,7 +13,7 @@ use std::sync::Arc;
 use drawen_core::{Affine, Color, CornerRadii, Point, Rect, ShapeCorners};
 use drawen_render::{
     DisplayCommand, DisplayList, Gradient, GradientKind, RasterImage, TextLayout, TextureId,
-    compose_text_bitmap,
+    backdrop_passes, compose_text_bitmap,
 };
 
 use crate::error::{Error, Result};
@@ -96,6 +96,18 @@ pub(crate) struct LayerVertex {
     pub opacity: f32,
 }
 
+/// One full-screen quad of a backdrop blur chain: the capture blit or a
+/// Kawase down/up pass. Laid out exactly like the wgpu executor's
+/// `BackdropVertex`; `texel_size` is one texel of the sampled source in uv
+/// units, constant across the quad.
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+pub(crate) struct BackdropVertex {
+    pub position: [f32; 2],
+    pub uv: [f32; 2],
+    pub texel_size: [f32; 2],
+}
+
 /// A raster image drawn as a textured quad, kept shared so repainting an
 /// unchanged image does not copy its pixels.
 #[derive(Clone)]
@@ -167,12 +179,37 @@ pub(crate) struct PreparedLayer {
     outer_target: (u32, u32),
 }
 
+/// One recorded `BackdropBlur`: everything the encoder needs to capture the
+/// parent's pixels, run the Kawase chain, and composite the result back.
+/// Unlike a layer this isolates no state, so nothing is saved or restored.
+#[derive(Clone)]
+pub(crate) struct PreparedBackdrop {
+    /// Kawase iterations; the chain holds `passes + 1` targets.
+    pub passes: usize,
+    /// Capture size first, then each halved size. The up chain renders back
+    /// into these same targets, overwriting buffers the down chain consumed.
+    pub sizes: Vec<(u32, u32)>,
+    /// Pool indices, one per size, assigned before encoding.
+    pub targets: Vec<usize>,
+    /// Full-screen quads in the backdrop vertex buffer: the capture first,
+    /// then `passes` downsamples and `passes` upsamples.
+    pub quads: Vec<Range<u32>>,
+    /// The composite quad lives in the layer vertex buffer and rides the
+    /// layer pipeline, exactly like a finished layer.
+    pub composite_vertices: Range<u32>,
+    pub composite_scissor: Scissor,
+    /// True when nothing can paint: an empty device rectangle, zero opacity,
+    /// or a culled ancestor. No operation reaches the stream.
+    pub culled: bool,
+}
+
 /// One paint operation in display-list order. Shapes reference the shape
 /// vertex buffer; text, images, and external textures index
 /// [`PreparedFrame::texts`] / [`PreparedFrame::images`] /
 /// [`PreparedFrame::textures`] and reference the shared quad vertex buffer.
 /// `BeginLayer`/`EndLayer` index [`PreparedFrame::layers`] and switch the
 /// render target; the composite quad references the layer vertex buffer.
+/// `Backdrop` indexes [`PreparedFrame::backdrops`] and blurs in place.
 #[derive(Clone)]
 pub(crate) enum PreparedOperation {
     Shape(ShapeDraw),
@@ -182,6 +219,9 @@ pub(crate) enum PreparedOperation {
     Texture(usize),
     BeginLayer(usize),
     EndLayer(usize),
+    /// Captures, blurs, and composites `backdrops[index]` in place, then
+    /// resumes the same target with its pixels intact.
+    Backdrop(usize),
 }
 
 #[derive(Clone)]
@@ -363,6 +403,8 @@ pub(crate) struct PreparedFrame {
     pub layers: Vec<PreparedLayer>,
     layer_stack: Vec<usize>,
     pub layer_vertices: Vec<LayerVertex>,
+    pub backdrops: Vec<PreparedBackdrop>,
+    pub backdrop_vertices: Vec<BackdropVertex>,
     pub max_texture_dimension_2d: u32,
 }
 
@@ -389,6 +431,8 @@ impl PreparedFrame {
             layers: Vec::new(),
             layer_stack: Vec::new(),
             layer_vertices: Vec::new(),
+            backdrops: Vec::new(),
+            backdrop_vertices: Vec::new(),
             max_texture_dimension_2d: u32::MAX,
         }
     }
@@ -414,6 +458,8 @@ impl PreparedFrame {
         self.layers.clear();
         self.layer_stack.clear();
         self.layer_vertices.clear();
+        self.backdrops.clear();
+        self.backdrop_vertices.clear();
     }
 
     /// Records the display list, culling draws outside `damage` when given.
@@ -454,6 +500,7 @@ impl PreparedFrame {
                         | DisplayCommand::PopOpacity
                         | DisplayCommand::PushLayer { .. }
                         | DisplayCommand::PopLayer
+                        | DisplayCommand::BackdropBlur { .. }
                 )
             {
                 continue;
@@ -482,6 +529,11 @@ impl PreparedFrame {
                     opacity,
                 } => self.push_layer(*bounds, *corners, *opacity)?,
                 DisplayCommand::PopLayer => self.pop_layer()?,
+                DisplayCommand::BackdropBlur {
+                    bounds,
+                    corners,
+                    radius,
+                } => self.backdrop_blur(*bounds, *corners, *radius)?,
                 DisplayCommand::Transform { transform } => {
                     if !transform.is_finite() {
                         return Err(Error::NonFiniteGeometry);
@@ -687,6 +739,28 @@ impl PreparedFrame {
         if !offscreen || culled {
             return Ok(());
         }
+        let composite_vertices =
+            self.push_composite_quad(bounds, corners, origin, (layer_width, layer_height), fade)?;
+        let scissor = self.scissor();
+        let layer = &mut self.layers[index];
+        layer.composite_vertices = composite_vertices;
+        layer.composite_scissor = scissor;
+        self.operations.push(PreparedOperation::EndLayer(index));
+        Ok(())
+    }
+
+    /// Bakes one composite quad into the layer vertex buffer: the destination
+    /// in the current target's NDC space, the uv mapping onto the finished
+    /// buffer's texel grid, and the rounded clip the layer shader measures
+    /// its coverage against. Layers and backdrop blurs share the pipeline.
+    fn push_composite_quad(
+        &mut self,
+        bounds: Rect,
+        corners: ShapeCorners,
+        origin: (u32, u32),
+        dims: (u32, u32),
+        fade: f32,
+    ) -> Result<Range<u32>> {
         let start =
             u32::try_from(self.layer_vertices.len()).map_err(|_| Error::NonFiniteGeometry)?;
         let size = [bounds.size.width(), bounds.size.height()];
@@ -697,7 +771,7 @@ impl PreparedFrame {
             radii.bottom_right,
             radii.bottom_left,
         ];
-        let dims = [u32_to_f32(layer_width), u32_to_f32(layer_height)];
+        let dims = [u32_to_f32(dims.0), u32_to_f32(dims.1)];
         let origin = [u32_to_f32(origin.0), u32_to_f32(origin.1)];
         for (x, y) in [
             (0.0, 0.0),
@@ -712,8 +786,8 @@ impl PreparedFrame {
                 bounds.origin.x + local.x,
                 bounds.origin.y + local.y,
             ));
-            // The uv maps parent physical pixels onto the layer's texel grid
-            // one-to-one, so an unscaled layer samples texel centres exactly.
+            // The uv maps parent physical pixels onto the buffer's texel grid
+            // one-to-one, so an unscaled composite samples texel centres exactly.
             let physical = [point.x * self.scale_factor, point.y * self.scale_factor];
             self.layer_vertices.push(LayerVertex {
                 position: self.ndc(point),
@@ -729,11 +803,106 @@ impl PreparedFrame {
             });
         }
         let end = start.checked_add(6).ok_or(Error::NonFiniteGeometry)?;
-        let scissor = self.scissor();
-        let layer = &mut self.layers[index];
-        layer.composite_vertices = start..end;
-        layer.composite_scissor = scissor;
-        self.operations.push(PreparedOperation::EndLayer(index));
+        Ok(start..end)
+    }
+
+    /// Records a Kawase backdrop blur: the capture blit, the down/up chain,
+    /// and the composite quad, all baked against the current target. The
+    /// effect isolates no state, so nothing is saved or restored.
+    fn backdrop_blur(&mut self, bounds: Rect, corners: ShapeCorners, radius: f32) -> Result<()> {
+        validate_rect(bounds)?;
+        validate_corners(corners)?;
+        if !radius.is_finite() {
+            return Err(Error::NonFiniteGeometry);
+        }
+        let parent_culled = self
+            .layer_stack
+            .last()
+            .is_some_and(|&index| self.layers[index].culled);
+        let bbox = Scissor::from_rect(
+            bounds,
+            self.state.transform,
+            self.scale_factor,
+            self.target_width,
+            self.target_height,
+        );
+        let passes = backdrop_passes(radius, self.scale_factor, bbox.width, bbox.height);
+        let index = self.backdrops.len();
+        let mut backdrop = PreparedBackdrop {
+            passes,
+            sizes: Vec::new(),
+            targets: Vec::new(),
+            quads: Vec::new(),
+            composite_vertices: 0..0,
+            composite_scissor: Scissor::full(0, 0),
+            culled: true,
+        };
+        if parent_culled || passes == 0 || self.state.opacity <= 0.0 {
+            self.backdrops.push(backdrop);
+            return Ok(());
+        }
+        if bbox.width > self.max_texture_dimension_2d || bbox.height > self.max_texture_dimension_2d
+        {
+            return Err(Error::LayerTooLarge);
+        }
+        backdrop.culled = false;
+        backdrop.sizes.push((bbox.width, bbox.height));
+        for _ in 0..passes {
+            let (w, h) = *backdrop
+                .sizes
+                .last()
+                .expect("the chain starts at the capture size");
+            backdrop.sizes.push((1.max(w / 2), 1.max(h / 2)));
+        }
+        // The capture maps the parent's subregion onto the buffer one-to-one;
+        // the fragment centres land on exact texel centres, so the parent's
+        // sampler copies verbatim.
+        let parent = [
+            u32_to_f32(self.target_width),
+            u32_to_f32(self.target_height),
+        ];
+        backdrop.quads.push(push_backdrop_quad(
+            &mut self.backdrop_vertices,
+            (
+                u32_to_f32(bbox.x) / parent[0],
+                u32_to_f32(bbox.y) / parent[1],
+            ),
+            (
+                u32_to_f32(bbox.width) / parent[0],
+                u32_to_f32(bbox.height) / parent[1],
+            ),
+            [0.0, 0.0],
+        ));
+        for step in 0..passes {
+            let source = backdrop.sizes[step];
+            backdrop.quads.push(push_backdrop_quad(
+                &mut self.backdrop_vertices,
+                (0.0, 0.0),
+                (1.0, 1.0),
+                [1.0 / u32_to_f32(source.0), 1.0 / u32_to_f32(source.1)],
+            ));
+        }
+        // The up chain renders back into the down chain's targets: step
+        // `step` samples `sizes[step]` and overwrites `sizes[step - 1]`.
+        for step in (1..=passes).rev() {
+            let source = backdrop.sizes[step];
+            backdrop.quads.push(push_backdrop_quad(
+                &mut self.backdrop_vertices,
+                (0.0, 0.0),
+                (1.0, 1.0),
+                [1.0 / u32_to_f32(source.0), 1.0 / u32_to_f32(source.1)],
+            ));
+        }
+        backdrop.composite_vertices = self.push_composite_quad(
+            bounds,
+            corners,
+            (bbox.x, bbox.y),
+            (bbox.width, bbox.height),
+            self.state.opacity,
+        )?;
+        backdrop.composite_scissor = self.scissor();
+        self.backdrops.push(backdrop);
+        self.operations.push(PreparedOperation::Backdrop(index));
         Ok(())
     }
 
@@ -752,6 +921,14 @@ impl PreparedFrame {
                     if depth == 0 {
                         let layer = &mut self.layers[*index];
                         layer.composite_scissor = layer.composite_scissor.intersect(damage);
+                    }
+                }
+                PreparedOperation::Backdrop(index) => {
+                    // The blur chain renders into its own targets; only the
+                    // composite meets the frame's damage.
+                    if depth == 0 {
+                        let backdrop = &mut self.backdrops[*index];
+                        backdrop.composite_scissor = backdrop.composite_scissor.intersect(damage);
                     }
                 }
                 PreparedOperation::Shape(draw) => {
@@ -1394,6 +1571,33 @@ fn logical_to_pixel(value: f32, scale_factor: f32) -> Result<u32> {
     Ok(value as u32)
 }
 
+/// Appends one full-screen backdrop quad: NDC covers the destination target,
+/// uv spans `uv_origin..uv_origin + uv_span` of the sampled source, and
+/// `texel_size` carries one source texel in uv units for the Kawase offsets.
+fn push_backdrop_quad(
+    vertices: &mut Vec<BackdropVertex>,
+    uv_origin: (f32, f32),
+    uv_span: (f32, f32),
+    texel_size: [f32; 2],
+) -> Range<u32> {
+    let start = u32::try_from(vertices.len()).unwrap_or(u32::MAX);
+    for (x, y) in [
+        (0.0, 0.0),
+        (1.0, 0.0),
+        (0.0, 1.0),
+        (0.0, 1.0),
+        (1.0, 0.0),
+        (1.0, 1.0),
+    ] {
+        vertices.push(BackdropVertex {
+            position: [x * 2.0 - 1.0, 1.0 - y * 2.0],
+            uv: [uv_origin.0 + x * uv_span.0, uv_origin.1 + y * uv_span.1],
+            texel_size,
+        });
+    }
+    start..start.saturating_add(6)
+}
+
 #[cfg(test)]
 mod tests {
     use drawen_core::{Affine, Color, Point, Rect, Size};
@@ -2007,5 +2211,145 @@ mod tests {
         assert_eq!(frame.layer_vertices[0].uv, [0.0, 0.0]);
         assert_eq!(frame.layer_vertices[5].uv, [1.0, 1.0]);
         assert_eq!(frame.layer_vertices[0].position, [-0.6, 0.6]);
+    }
+
+    #[test]
+    fn backdrop_blur_records_a_kawase_chain() {
+        let mut list = DisplayList::new();
+        {
+            let mut paint = PaintContext::new(&mut list);
+            paint.fill_rect(test_rect(8.0, 16.0), Color::BLACK);
+            paint.fill_rect(
+                Rect::new(
+                    Point::new(8.0, 0.0),
+                    Size::new(8.0, 16.0).expect("valid size"),
+                ),
+                Color::WHITE,
+            );
+            paint.backdrop_blur(
+                Rect::new(
+                    Point::new(4.0, 0.0),
+                    Size::new(8.0, 16.0).expect("valid size"),
+                ),
+                0.0,
+                4.0,
+            );
+        }
+        let mut frame = PreparedFrame::new();
+        frame.reset(16, 16, 1.0);
+        frame
+            .record(&list, None, &mut TextBitmapCache::default())
+            .expect("valid display list");
+
+        assert_eq!(frame.backdrops.len(), 1);
+        let backdrop = &frame.backdrops[0];
+        assert!(!backdrop.culled);
+        assert_eq!(backdrop.passes, 2);
+        assert_eq!(backdrop.sizes, [(8, 16), (4, 8), (2, 4)]);
+        // One capture blit, two downsamples, two upsamples.
+        assert_eq!(backdrop.quads.len(), 5);
+        assert!(backdrop.quads.iter().all(|quad| quad.len() == 6));
+        assert_eq!(backdrop.composite_vertices.len(), 6);
+        assert_eq!(frame.backdrop_vertices.len(), 30);
+        // Targets are assigned at render time, not record time.
+        assert_eq!(backdrop.targets, [] as [usize; 0]);
+        assert!(matches!(
+            frame.operations.last(),
+            Some(PreparedOperation::Backdrop(0))
+        ));
+        // The capture quad samples the parent's subregion one-to-one.
+        assert_eq!(frame.backdrop_vertices[0].uv, [0.25, 0.0]);
+        assert_eq!(frame.backdrop_vertices[5].uv, [0.75, 1.0]);
+        // The composite fades with the opacity in effect, like a layer.
+        assert_eq!(frame.layer_vertices[0].opacity, 1.0);
+    }
+
+    #[test]
+    fn backdrop_blur_reports_invalid_geometry_and_culls() {
+        let bounds = test_rect(8.0, 8.0);
+        // A NaN radius reaches the executor, which reports it.
+        let mut invalid = DisplayList::new();
+        PaintContext::new(&mut invalid).backdrop_blur(bounds, 0.0, f32::NAN);
+        let mut frame = PreparedFrame::new();
+        frame.reset(16, 16, 1.0);
+        assert!(matches!(
+            frame.record(&invalid, None, &mut TextBitmapCache::default()),
+            Err(Error::NonFiniteGeometry)
+        ));
+
+        // Zero opacity culls the effect: no chain, no operation. The explicit
+        // push reaches the recorder (`with_opacity` would discard the scope).
+        let mut faded = DisplayList::new();
+        {
+            let mut paint = PaintContext::new(&mut faded);
+            paint.push_opacity(0.0);
+            paint.backdrop_blur(bounds, 0.0, 4.0);
+            paint.pop_opacity();
+        }
+        let mut frame = PreparedFrame::new();
+        frame.reset(16, 16, 1.0);
+        frame
+            .record(&faded, None, &mut TextBitmapCache::default())
+            .expect("valid display list");
+        assert!(frame.backdrops[0].culled);
+        assert!(
+            frame
+                .operations
+                .iter()
+                .all(|operation| !matches!(operation, PreparedOperation::Backdrop(_)))
+        );
+
+        // A backdrop inside a culled layer is culled with it.
+        let mut nested = DisplayList::new();
+        {
+            let mut paint = PaintContext::new(&mut nested);
+            paint.push_layer(bounds, 0.0, 0.0);
+            paint.backdrop_blur(bounds, 0.0, 4.0);
+            paint.pop_layer();
+        }
+        let mut frame = PreparedFrame::new();
+        frame.reset(16, 16, 1.0);
+        frame
+            .record(&nested, None, &mut TextBitmapCache::default())
+            .expect("valid display list");
+        assert!(frame.backdrops[0].culled);
+        assert!(
+            frame
+                .operations
+                .iter()
+                .all(|operation| !matches!(operation, PreparedOperation::Backdrop(_)))
+        );
+    }
+
+    #[test]
+    fn damage_clips_the_backdrop_composite_not_the_chain() {
+        let mut list = DisplayList::new();
+        PaintContext::new(&mut list).backdrop_blur(test_rect(16.0, 16.0), 0.0, 4.0);
+        let mut frame = PreparedFrame::new();
+        frame.reset(16, 16, 1.0);
+        frame
+            .record(&list, None, &mut TextBitmapCache::default())
+            .expect("valid display list");
+        let quads = frame.backdrops[0].quads.clone();
+
+        frame.restrict_to_damage(Scissor {
+            x: 0,
+            y: 0,
+            width: 4,
+            height: 16,
+        });
+
+        // The chain renders into its own targets and stays whole; only the
+        // composite meets the frame's damage.
+        assert_eq!(frame.backdrops[0].quads, quads);
+        assert_eq!(
+            frame.backdrops[0].composite_scissor,
+            Scissor {
+                x: 0,
+                y: 0,
+                width: 4,
+                height: 16,
+            }
+        );
     }
 }

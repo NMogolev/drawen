@@ -115,6 +115,10 @@ impl<T: Theme> Theme for DssTheme<T> {
             .unwrap_or_else(|| self.fallback.scrim())
     }
 
+    fn backdrop_blur(&self) -> f32 {
+        self.fallback.backdrop_blur()
+    }
+
     fn accent_foreground(&self) -> Color {
         self.tokens()
             .and_then(|tokens| tokens.accent_foreground)

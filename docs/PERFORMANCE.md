@@ -105,6 +105,18 @@ Command culling is conservative: bounds include stroke width, shadow falloff,
 antialiasing slack, glyph overhang proportional to line height, and the active
 transform. A command is skipped only when its bounds cannot touch the region.
 
+Rounded or faded layers and backdrop blurs render into offscreen targets drawn
+from one shared pool: exact-size reuse, a 32 MiB byte budget with
+least-recently-used eviction (the last target always stays resident), and
+`cache_stats()` reporting occupancy. A backdrop blur's Kawase chain reuses the
+down chain's buffers for the up chain, so a blur of any radius holds only
+`passes + 1` targets. Targets are acquired in record order — layers first, then
+backdrops — so nested effects never alias one buffer, and a retired target is
+reused only after the frame boundary. Because a backdrop samples the pixels
+beneath it, backends union its bounds into the repaint region; a damaged frame
+that skipped the backdrop would sample the previous frame's finished blur and
+accumulate feedback.
+
 Per-frame UI work is kept proportional to what actually changes: the floating
 paint pass iterates a registry of widgets that opt in through
 `Widget::paints_floating` rather than every node, and unchanged frames reuse

@@ -1733,3 +1733,267 @@ fn layer_pool_reuses_buffers_across_frames() {
     assert!(second.bytes > 0);
     assert!(second.bytes <= second.budget);
 }
+
+/// A black/white split at `edge`, the backdrop blur's test pattern.
+fn split_scene(edge: f32, width: f32, height: f32, blur: Option<Rect>) -> DisplayList {
+    let mut list = DisplayList::new();
+    let mut paint = PaintContext::new(&mut list);
+    paint.fill_rect(rect(0.0, 0.0, edge, height), Color::rgba8(0, 0, 0, 255));
+    paint.fill_rect(
+        rect(edge, 0.0, width - edge, height),
+        Color::rgba8(255, 255, 255, 255),
+    );
+    if let Some(bounds) = blur {
+        paint.backdrop_blur(bounds, 0.0, 4.0);
+    }
+    list
+}
+
+#[test]
+fn backdrop_blur_spreads_a_hard_edge_inside_its_bounds() {
+    let list = split_scene(8.0, 16.0, 16.0, Some(rect(4.0, 0.0, 8.0, 16.0)));
+    let pixels = render(&list, 16, 16);
+    let plain = render(&split_scene(8.0, 16.0, 16.0, None), 16, 16);
+
+    // Outside the bounds the content is untouched, antialiased edges included.
+    assert_eq!(pixels.get(0, 8), plain.get(0, 8));
+    assert_eq!(pixels.get(15, 8), plain.get(15, 8));
+    // Across the edge the blur mixes black and white into grey, darker on
+    // the black side, and stays grey (equal channels).
+    let left = pixels.get(7, 8).expect("blurred pixel");
+    let right = pixels.get(8, 8).expect("blurred pixel");
+    assert!(left.red > 10 && left.red < 245, "left of edge: {left:?}");
+    assert!(
+        right.red > 10 && right.red < 245,
+        "right of edge: {right:?}"
+    );
+    assert!(left.red < right.red);
+    assert_eq!(left.red, left.green);
+    assert_eq!(left.red, left.blue);
+}
+
+#[test]
+fn backdrop_blur_of_a_uniform_color_is_the_identity() {
+    let color = Color::rgba8(40, 120, 200, 255);
+    let mut list = DisplayList::new();
+    let mut paint = PaintContext::new(&mut list);
+    paint.fill_rect(rect(0.0, 0.0, 16.0, 16.0), color);
+    // The capture stays inside the fill's opaque interior, clear of the
+    // frame's antialiased outer ring.
+    paint.backdrop_blur(rect(2.0, 2.0, 12.0, 12.0), 0.0, 8.0);
+    let mut plain = DisplayList::new();
+    PaintContext::new(&mut plain).fill_rect(rect(0.0, 0.0, 16.0, 16.0), color);
+
+    // The Kawase weights sum to one and clamp-to-edge keeps a uniform field
+    // uniform, so every pass round-trips the same bytes.
+    assert_eq!(render(&list, 16, 16), render(&plain, 16, 16));
+}
+
+#[test]
+fn backdrop_blur_respects_rounded_corners() {
+    let bounds = rect(0.0, 0.0, 16.0, 16.0);
+    let mut list = split_scene(8.0, 16.0, 16.0, None);
+    PaintContext::new(&mut list).backdrop_blur(bounds, 6.0, 4.0);
+    let pixels = render(&list, 16, 16);
+
+    // The corner lies outside the rounded mask, so the blur is suppressed
+    // there — only the mask's antialiased feather and the blur's far tail
+    // touch it — while the centre is fully blurred.
+    for (x, y) in [(0, 0), (1, 1)] {
+        let got = pixels.get(x, y).expect("corner pixel");
+        assert!(got.red <= 16, "corner ({x}, {y}) stays near black: {got:?}");
+    }
+    let centre = pixels.get(8, 8).expect("blurred pixel");
+    assert!(centre.red > 100 && centre.red < 245);
+}
+
+#[test]
+fn backdrop_blur_fades_with_the_current_opacity() {
+    let bounds = rect(0.0, 0.0, 16.0, 16.0);
+    let full = split_scene(8.0, 16.0, 16.0, Some(bounds));
+    let mut faded = split_scene(8.0, 16.0, 16.0, None);
+    PaintContext::new(&mut faded).with_opacity(0.5, |paint| {
+        paint.backdrop_blur(bounds, 0.0, 4.0);
+    });
+    let plain = render(&split_scene(8.0, 16.0, 16.0, None), 16, 16);
+    let blurred = render(&full, 16, 16);
+    let faded = render(&faded, 16, 16);
+
+    // A half-opacity backdrop cross-fades the blurred pixels with the
+    // content beneath, in linear light.
+    let mix = |under: Pixel, over: Pixel| {
+        let channel = |a: u8, b: u8| {
+            encoded(to_linear(f32::from(a) / 255.0) * 0.5 + to_linear(f32::from(b) / 255.0) * 0.5)
+        };
+        Pixel::rgba(
+            channel(under.red, over.red),
+            channel(under.green, over.green),
+            channel(under.blue, over.blue),
+            255,
+        )
+    };
+    for (x, y) in [(5, 8), (6, 8), (9, 8), (10, 8)] {
+        let got = faded.get(x, y).expect("faded pixel");
+        let want = mix(
+            plain.get(x, y).expect("plain pixel"),
+            blurred.get(x, y).expect("blurred pixel"),
+        );
+        assert!(
+            got.red.abs_diff(want.red) <= 1
+                && got.green.abs_diff(want.green) <= 1
+                && got.blue.abs_diff(want.blue) <= 1,
+            "pixel ({x}, {y}): got {got:?}, want {want:?}"
+        );
+    }
+}
+
+#[test]
+fn backdrop_blur_inside_a_layer_samples_the_layer_buffer() {
+    let green = Color::rgba8(0, 180, 0, 255);
+    let mut list = DisplayList::new();
+    let mut paint = PaintContext::new(&mut list);
+    paint.fill_rect(rect(0.0, 0.0, 8.0, 8.0), green);
+    paint.with_layer(rect(0.0, 0.0, 8.0, 8.0), 0.0, 0.5, |paint| {
+        paint.fill_rect(rect(0.0, 0.0, 4.0, 8.0), Color::rgba8(0, 0, 0, 255));
+        paint.fill_rect(rect(4.0, 0.0, 4.0, 8.0), Color::rgba8(255, 255, 255, 255));
+        paint.backdrop_blur(rect(0.0, 0.0, 8.0, 8.0), 0.0, 4.0);
+    });
+    let pixels = render(&list, 8, 8);
+
+    // The blur mixes the layer's own black/white split, not the green frame
+    // beneath; the finished group then fades over the green once.
+    let mut isolated = DisplayList::new();
+    let mut paint = PaintContext::new(&mut isolated);
+    paint.fill_rect(rect(0.0, 0.0, 4.0, 8.0), Color::rgba8(0, 0, 0, 255));
+    paint.fill_rect(rect(4.0, 0.0, 4.0, 8.0), Color::rgba8(255, 255, 255, 255));
+    paint.backdrop_blur(rect(0.0, 0.0, 8.0, 8.0), 0.0, 4.0);
+    let grey = render(&isolated, 8, 8).get(4, 4).expect("blurred pixel");
+    // The layer's finished pixels fade over the opaque green once; the grey
+    // sample carries its own alpha, so the mix is premultiplied.
+    let fade = 0.5 * f32::from(grey.alpha) / 255.0;
+    let channel = |under: u8, over: u8| {
+        encoded(
+            to_linear(f32::from(under) / 255.0) * (1.0 - fade)
+                + to_linear(f32::from(over) / 255.0) * fade,
+        )
+    };
+    let want = Pixel::rgba(
+        channel(0, grey.red),
+        channel(180, grey.green),
+        channel(0, grey.blue),
+        255,
+    );
+    let got = pixels.get(4, 4).expect("composited pixel");
+    assert!(
+        got.red.abs_diff(want.red) <= 1
+            && got.green.abs_diff(want.green) <= 1
+            && got.blue.abs_diff(want.blue) <= 1,
+        "got {got:?}, want {want:?}"
+    );
+    assert_eq!(got.alpha, 255);
+}
+
+#[test]
+fn damaged_backdrop_render_matches_a_full_render() {
+    let bounds = rect(0.0, 0.0, 16.0, 16.0);
+    let mut first = split_scene(8.0, 16.0, 16.0, Some(bounds));
+    PaintContext::new(&mut first).fill_rect(bounds, Color::rgba8(0, 0, 0, 100));
+    let mut second = DisplayList::new();
+    let mut paint = PaintContext::new(&mut second);
+    paint.fill_rect(rect(0.0, 0.0, 8.0, 16.0), Color::rgba8(0, 200, 40, 255));
+    paint.fill_rect(rect(8.0, 0.0, 8.0, 16.0), Color::rgba8(240, 200, 0, 255));
+    paint.backdrop_blur(bounds, 0.0, 4.0);
+    paint.fill_rect(bounds, Color::rgba8(0, 0, 0, 100));
+
+    let mut pixels = PixelBuffer::new(16, 16).expect("test buffer");
+    SoftwareRenderer
+        .render(&first, &mut pixels)
+        .expect("valid display list");
+    // The damage region covers only a corner of the backdrop bounds; the
+    // repaint must grow to cover them all, or the blur samples the previous
+    // frame's finished output and accumulates feedback.
+    SoftwareRenderer
+        .render_with_damage(
+            &second,
+            &mut pixels,
+            1.0,
+            FrameDamage::Region(rect(0.0, 0.0, 2.0, 2.0)),
+        )
+        .expect("valid display list");
+    assert_eq!(pixels, render(&second, 16, 16));
+}
+
+#[test]
+fn backdrop_blur_under_translation_lands_on_the_right_pixels() {
+    let mut shifted = split_scene(8.0, 16.0, 16.0, None);
+    PaintContext::new(&mut shifted).with_transform(Affine::translate(4.0, 0.0), |paint| {
+        paint.backdrop_blur(rect(0.0, 0.0, 8.0, 16.0), 0.0, 4.0);
+    });
+    let direct = split_scene(8.0, 16.0, 16.0, Some(rect(4.0, 0.0, 8.0, 16.0)));
+    assert_eq!(render(&shifted, 16, 16), render(&direct, 16, 16));
+}
+
+#[test]
+fn backdrop_blur_at_scale_factor_two_spreads_the_physical_edge() {
+    let list = split_scene(8.0, 16.0, 16.0, Some(rect(0.0, 0.0, 16.0, 16.0)));
+    let mut pixels = PixelBuffer::new(32, 32).expect("test buffer");
+    SoftwareRenderer
+        .render_with_scale_factor(&list, &mut pixels, 2.0)
+        .expect("valid display list");
+
+    // Far from the split the colour mostly holds — only the blur's far tail
+    // reaches the frame edge — while the physical edge itself is mixed.
+    let left_edge = pixels.get(0, 16).expect("pixel");
+    let right_edge = pixels.get(31, 16).expect("pixel");
+    assert!(left_edge.red <= 16, "black side holds: {left_edge:?}");
+    assert!(right_edge.red >= 239, "white side holds: {right_edge:?}");
+    let left = pixels.get(15, 16).expect("blurred pixel");
+    let right = pixels.get(16, 16).expect("blurred pixel");
+    assert!(left.red > 10 && left.red < 245);
+    assert!(right.red > 10 && right.red < 245);
+    assert!(left.red < right.red);
+}
+
+#[test]
+fn backdrop_blur_reports_non_finite_geometry() {
+    let mut list = DisplayList::new();
+    // A NaN radius is not `<= 0.0`, so the recorder keeps it for the backend
+    // to report.
+    PaintContext::new(&mut list).backdrop_blur(rect(0.0, 0.0, 8.0, 8.0), 0.0, f32::NAN);
+    let mut pixels = PixelBuffer::new(8, 8).expect("test buffer");
+    assert_eq!(
+        SoftwareRenderer.render(&list, &mut pixels),
+        Err(RenderError::NonFiniteGeometry)
+    );
+
+    // A singular transform collapses the capture to nothing: a quiet no-op,
+    // like a zero-sized layer.
+    let mut singular = DisplayList::new();
+    let mut paint = PaintContext::new(&mut singular);
+    paint.fill_rect(rect(0.0, 0.0, 8.0, 8.0), Color::rgba8(20, 40, 60, 255));
+    paint.with_transform(Affine::scale(0.0, 1.0), |paint| {
+        paint.backdrop_blur(rect(0.0, 0.0, 8.0, 8.0), 0.0, 4.0);
+    });
+    SoftwareRenderer
+        .render(&singular, &mut pixels)
+        .expect("a collapsed capture is a no-op");
+}
+
+#[test]
+fn backdrop_pool_reuses_buffers_across_frames() {
+    let list = split_scene(8.0, 16.0, 16.0, Some(rect(0.0, 0.0, 16.0, 16.0)));
+    let before = SoftwareRenderer::layer_cache_stats();
+    render(&list, 16, 16);
+    let first = SoftwareRenderer::layer_cache_stats();
+    render(&list, 16, 16);
+    let second = SoftwareRenderer::layer_cache_stats();
+
+    // Radius four runs two passes: the capture plus two halved buffers, the
+    // up chain overwriting the down chain's own buffers.
+    assert_eq!(first.misses, before.misses + 3);
+    assert_eq!(second.misses, first.misses);
+    assert_eq!(second.hits, first.hits + 3);
+    assert_eq!(second.slots, 3);
+    assert!(second.bytes > 0);
+    assert!(second.bytes <= second.budget);
+}

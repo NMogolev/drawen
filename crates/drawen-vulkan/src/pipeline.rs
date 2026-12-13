@@ -8,7 +8,7 @@
 use ash::vk;
 
 use crate::error::{Error, Result};
-use crate::prepare::{GradientVertex, LayerVertex, QuadVertex, ShapeVertex};
+use crate::prepare::{BackdropVertex, GradientVertex, LayerVertex, QuadVertex, ShapeVertex};
 use ember::Context;
 
 /// The embedded shape shader, compiled with naga's Vulkan coordinate adjust.
@@ -21,6 +21,9 @@ const EXTERNAL_SPIRV: &[u8] = include_bytes!("../shaders/external.spv");
 const GRADIENT_SPIRV: &[u8] = include_bytes!("../shaders/gradient.spv");
 /// The embedded layer-composite shader (rounded-box SDF × layer texture).
 const LAYER_SPIRV: &[u8] = include_bytes!("../shaders/layer.spv");
+/// The embedded Kawase backdrop shader: one vertex stage plus the `blit`,
+/// `down`, and `up` fragment passes of the blur chain.
+const BACKDROP_SPIRV: &[u8] = include_bytes!("../shaders/backdrop.spv");
 
 /// The executor's pipelines: premultiplied source-over shape paint, an unblended
 /// shape variant that resets damaged regions, a textured-quad pipeline for text
@@ -36,12 +39,16 @@ pub(crate) struct Pipelines {
     external_module: vk::ShaderModule,
     gradient_module: vk::ShaderModule,
     layer_module: vk::ShaderModule,
+    backdrop_module: vk::ShaderModule,
     pub descriptor_set_layout: vk::DescriptorSetLayout,
     pub quad_layout: vk::PipelineLayout,
     pub quad: vk::Pipeline,
     pub external: vk::Pipeline,
     pub gradient: vk::Pipeline,
     pub layer: vk::Pipeline,
+    pub backdrop_blit: vk::Pipeline,
+    pub backdrop_down: vk::Pipeline,
+    pub backdrop_up: vk::Pipeline,
 }
 
 impl Pipelines {
@@ -300,6 +307,32 @@ impl Pipelines {
                     return Err(error);
                 }
             };
+        // The backdrop chain shares the quad pipeline layout (one sampled
+        // texture plus sampler); three fragment entries ride one module.
+        let (backdrop_module, backdrop_blit, backdrop_down, backdrop_up) =
+            match create_backdrop_pipelines(device, quad_layout, render_pass, cache) {
+                Ok(pipelines) => pipelines,
+                Err(error) => {
+                    // SAFETY: every object below is idle.
+                    unsafe {
+                        device.destroy_pipeline(layer, None);
+                        device.destroy_shader_module(layer_module, None);
+                        device.destroy_pipeline(gradient, None);
+                        device.destroy_shader_module(gradient_module, None);
+                        device.destroy_pipeline(external, None);
+                        device.destroy_shader_module(external_module, None);
+                        device.destroy_pipeline(quad, None);
+                        device.destroy_pipeline_layout(quad_layout, None);
+                        device.destroy_descriptor_set_layout(descriptor_set_layout, None);
+                        device.destroy_shader_module(quad_module, None);
+                        device.destroy_pipeline(clear, None);
+                        device.destroy_pipeline(shape, None);
+                        device.destroy_pipeline_layout(shape_layout, None);
+                        device.destroy_shader_module(shape_module, None);
+                    }
+                    return Err(error);
+                }
+            };
         Ok(Self {
             context: context.clone(),
             shape_module,
@@ -310,12 +343,16 @@ impl Pipelines {
             external_module,
             gradient_module,
             layer_module,
+            backdrop_module,
             descriptor_set_layout,
             quad_layout,
             quad,
             external,
             gradient,
             layer,
+            backdrop_blit,
+            backdrop_down,
+            backdrop_up,
         })
     }
 }
@@ -326,6 +363,10 @@ impl Drop for Pipelines {
         // in-flight work before dropping its pipelines.
         unsafe {
             let device = self.context.device();
+            device.destroy_pipeline(self.backdrop_up, None);
+            device.destroy_pipeline(self.backdrop_down, None);
+            device.destroy_pipeline(self.backdrop_blit, None);
+            device.destroy_shader_module(self.backdrop_module, None);
             device.destroy_pipeline(self.layer, None);
             device.destroy_shader_module(self.layer_module, None);
             device.destroy_pipeline(self.gradient, None);
@@ -444,6 +485,7 @@ fn create_shape_pipeline(
         &binding,
         &attributes,
         cache,
+        c"fragment",
     )
 }
 
@@ -486,6 +528,7 @@ fn create_quad_pipeline(
         &binding,
         &attributes,
         cache,
+        c"fragment",
     )
 }
 
@@ -553,6 +596,7 @@ fn create_gradient_pipeline(
         &binding,
         &attributes,
         cache,
+        c"fragment",
     )
 }
 
@@ -616,11 +660,105 @@ fn create_layer_pipeline(
         &binding,
         &attributes,
         cache,
+        c"fragment",
+    )
+}
+
+/// Builds the three backdrop-chain pipelines from one module: the capture
+/// blit and the Kawase down/up passes. Every pass overwrites its whole
+/// target, so blending is off; the sRGB attachment stores premultiplied
+/// linear light exactly as the software reference round-trips it.
+fn create_backdrop_pipelines(
+    device: &ash::Device,
+    layout: vk::PipelineLayout,
+    render_pass: vk::RenderPass,
+    cache: vk::PipelineCache,
+) -> Result<(vk::ShaderModule, vk::Pipeline, vk::Pipeline, vk::Pipeline)> {
+    let words = shader_words(BACKDROP_SPIRV);
+    let module = create_module(device, &words)?;
+    let blit = match create_backdrop_pipeline(device, module, layout, render_pass, cache, c"blit") {
+        Ok(pipeline) => pipeline,
+        Err(error) => {
+            // SAFETY: the module is idle.
+            unsafe { device.destroy_shader_module(module, None) };
+            return Err(error);
+        }
+    };
+    let down = match create_backdrop_pipeline(device, module, layout, render_pass, cache, c"down") {
+        Ok(pipeline) => pipeline,
+        Err(error) => {
+            // SAFETY: the module and blit pipeline are idle.
+            unsafe {
+                device.destroy_pipeline(blit, None);
+                device.destroy_shader_module(module, None);
+            }
+            return Err(error);
+        }
+    };
+    let up = match create_backdrop_pipeline(device, module, layout, render_pass, cache, c"up") {
+        Ok(pipeline) => pipeline,
+        Err(error) => {
+            // SAFETY: the module and both finished pipelines are idle.
+            unsafe {
+                device.destroy_pipeline(down, None);
+                device.destroy_pipeline(blit, None);
+                device.destroy_shader_module(module, None);
+            }
+            return Err(error);
+        }
+    };
+    Ok((module, blit, down, up))
+}
+
+/// One backdrop pass pipeline: the shared three-attribute full-screen vertex
+/// input and the named fragment entry, sharing the textured-quad descriptor
+/// set layout.
+fn create_backdrop_pipeline(
+    device: &ash::Device,
+    module: vk::ShaderModule,
+    layout: vk::PipelineLayout,
+    render_pass: vk::RenderPass,
+    cache: vk::PipelineCache,
+    fragment_entry: &core::ffi::CStr,
+) -> Result<vk::Pipeline> {
+    let binding = vk::VertexInputBindingDescription::default()
+        .binding(0)
+        .stride(u32::try_from(core::mem::size_of::<BackdropVertex>()).unwrap_or(u32::MAX))
+        .input_rate(vk::VertexInputRate::VERTEX);
+    let attributes = [
+        attribute(
+            0,
+            vk::Format::R32G32_SFLOAT,
+            core::mem::offset_of!(BackdropVertex, position),
+        ),
+        attribute(
+            1,
+            vk::Format::R32G32_SFLOAT,
+            core::mem::offset_of!(BackdropVertex, uv),
+        ),
+        attribute(
+            2,
+            vk::Format::R32G32_SFLOAT,
+            core::mem::offset_of!(BackdropVertex, texel_size),
+        ),
+    ];
+    create_pipeline(
+        device,
+        module,
+        layout,
+        render_pass,
+        false,
+        &binding,
+        &attributes,
+        cache,
+        fragment_entry,
     )
 }
 
 /// Shared graphics-pipeline state: triangle list, no culling, dynamic viewport
 /// and scissor, and premultiplied source-over blending into the sRGB target.
+/// The fragment entry point selects the shader's pass (`fragment` for paint,
+/// `blit`/`down`/`up` for the backdrop chain).
 #[allow(clippy::too_many_arguments)]
 fn create_pipeline(
     device: &ash::Device,
@@ -631,9 +769,9 @@ fn create_pipeline(
     binding: &vk::VertexInputBindingDescription,
     attributes: &[vk::VertexInputAttributeDescription],
     cache: vk::PipelineCache,
+    fragment_entry: &core::ffi::CStr,
 ) -> Result<vk::Pipeline> {
     let vertex_entry = c"vertex";
-    let fragment_entry = c"fragment";
     let stages = [
         vk::PipelineShaderStageCreateInfo::default()
             .stage(vk::ShaderStageFlags::VERTEX)

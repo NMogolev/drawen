@@ -2730,3 +2730,53 @@ Notes:
 - After mounting, `set_name`, `set_size`, `set_color`, and `set_stroke` through
   `UiRuntime::widget_mut_as::<Icon>(id)` invalidate layout and paint.
 - The style target is `icon`.
+
+## 44. A frosted modal backdrop
+
+A modal can frost the content behind it instead of just dimming it. Override
+`Theme::backdrop_blur` with a radius in logical pixels; the runtime captures the
+pixels beneath the overlay, runs a Kawase blur, and composites the result back
+before painting the `scrim` tint. The default `0.0` records no blur, so an
+ordinary modal paints byte-identically to before.
+
+```rust
+use drawen::{Color, Theme};
+
+struct FrostedTheme;
+impl Theme for FrostedTheme {
+    fn background(&self) -> Color { Color::rgb(0.07, 0.08, 0.10) }
+    fn foreground(&self) -> Color { Color::rgb(0.92, 0.93, 0.95) }
+    fn accent(&self) -> Color { Color::rgb(0.35, 0.55, 0.95) }
+    fn spacing(&self) -> f32 { 8.0 }
+    fn font_size(&self) -> f32 { 14.0 }
+    fn corner_radius(&self) -> f32 { 10.0 }
+
+    // Frost the backdrop behind every modal; the scrim still tints it.
+    fn backdrop_blur(&self) -> f32 { 16.0 }
+    fn scrim(&self) -> Color { Color::rgba(0.0, 0.0, 0.0, 0.25) }
+}
+
+runtime.environment_mut().set_theme(FrostedTheme);
+// Open a Modal as usual — the blur applies to its scrim automatically.
+```
+
+Notes:
+
+- The blur is a display-list effect (`PaintContext::backdrop_blur`), not a
+  widget: it samples whatever was painted earlier in the same frame beneath its
+  bounds, so it works under any modal host (`Modal`, `Drawer`, `BottomSheet`)
+  without a second widget tree or a game loop.
+- The radius drives a Kawase down/up chain — one pass per doubling of the
+  physical radius, clamped to eight — rendered into pooled offscreen targets
+  shared with the layer pool. The composite fades with the overlay's opacity, so
+  enter and exit transitions frost in and out with the scrim.
+- Backends union the blur's bounds into the frame's repaint region: a damaged
+  frame must repaint the backdrop too, or it would sample the previous frame's
+  finished blur and accumulate feedback. An unchanged frame still skips painting.
+- Every backend (software, wgpu, Vulkan) runs the same Kawase math in
+  premultiplied linear light, so the frosted result agrees within rounding. The
+  targets are frugal: exact-size reuse, a byte budget with LRU eviction, and
+  `cache_stats()` reporting occupancy.
+- Non-finite or non-positive radii record nothing. Keep the radius modest: the
+  chain cost grows with the blurred area, not the radius, once the pass count
+  saturates.

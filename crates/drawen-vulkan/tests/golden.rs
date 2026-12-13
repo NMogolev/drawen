@@ -258,6 +258,40 @@ fn layer_scene(card_x: f32) -> DisplayList {
     list
 }
 
+/// A scene of backdrop blurs: a rounded Kawase blur over two hard color
+/// edges with a translucent scrim painted over it (the modal pattern), a
+/// faded square blur sampling the finished result, and a blur inside a
+/// rounded faded layer sampling the layer's own buffer. `card_x` moves the
+/// red fill, which the damage test uses to change one region.
+fn backdrop_scene(card_x: f32) -> DisplayList {
+    let mut list = DisplayList::new();
+    let mut paint = PaintContext::new(&mut list);
+    paint.fill_rect(rect(0.0, 0.0, 256.0, 192.0), Color::rgba8(24, 28, 36, 255));
+    paint.fill_rect(
+        rect(card_x, 20.0, 60.0, 150.0),
+        Color::rgba8(220, 60, 50, 255),
+    );
+    paint.fill_rect(
+        rect(150.0, 40.0, 70.0, 110.0),
+        Color::rgba8(60, 160, 220, 255),
+    );
+    paint.backdrop_blur(rect(60.0, 30.0, 130.0, 130.0), 18.0, 10.0);
+    paint.fill_rect(rect(60.0, 30.0, 130.0, 130.0), Color::rgba8(24, 28, 36, 90));
+    // A faded blur samples the scrimmed result, cross-fading back over it.
+    paint.push_opacity(0.5);
+    paint.backdrop_blur(rect(140.0, 100.0, 90.0, 70.0), 0.0, 6.0);
+    paint.pop_opacity();
+    // Inside a layer the blur samples the layer's own buffer, not the frame.
+    paint.with_layer(rect(16.0, 120.0, 80.0, 60.0), 10.0, 0.8, |paint| {
+        paint.fill_rect(
+            rect(16.0, 120.0, 80.0, 60.0),
+            Color::rgba8(120, 220, 140, 255),
+        );
+        paint.backdrop_blur(rect(24.0, 128.0, 64.0, 44.0), 6.0, 4.0);
+    });
+    list
+}
+
 /// A 64x48 opaque test image: four colored quadrants with a white diagonal.
 /// A 1:1 destination puts every texel center on a pixel center, so both
 /// renderers' linear sampling reads exact texels.
@@ -741,6 +775,117 @@ fn layer_bounds_outside_the_frame_clamp_identically() {
     let mut reference = PixelBuffer::new(WIDTH, HEIGHT).unwrap();
     SoftwareRenderer.render(&list, &mut reference).unwrap();
     assert_parity(&reference, &actual, WIDTH, HEIGHT, "out-of-frame layer");
+}
+
+#[test]
+fn backdrops_match_software_reference() {
+    let _gpu = gpu_lock();
+    let Some(context) = context() else { return };
+    let mut renderer = VulkanRenderer::new(&context, WIDTH, HEIGHT).unwrap();
+    let mut ring = StagingRing::new(&context).unwrap();
+    let list = backdrop_scene(8.0);
+    for scale in [1.0, 1.5, 2.0] {
+        renderer.render(&list, scale, FrameDamage::Full).unwrap();
+        let actual = renderer.read_pixels(&mut ring).unwrap();
+        let mut reference = PixelBuffer::new(WIDTH, HEIGHT).unwrap();
+        SoftwareRenderer
+            .render_with_scale_factor(&list, &mut reference, scale)
+            .unwrap();
+        assert_parity(
+            &reference,
+            &actual,
+            WIDTH,
+            HEIGHT,
+            &format!("backdrops at {scale}x"),
+        );
+    }
+}
+
+#[test]
+fn backdrop_damage_repaint_matches_full_render() {
+    let _gpu = gpu_lock();
+    let Some(context) = context() else { return };
+    let mut renderer = VulkanRenderer::new(&context, WIDTH, HEIGHT).unwrap();
+    let mut ring = StagingRing::new(&context).unwrap();
+    let before = backdrop_scene(8.0);
+    renderer.render(&before, 1.0, FrameDamage::Full).unwrap();
+    let retained = renderer.read_pixels(&mut ring).unwrap();
+    let after = backdrop_scene(40.0);
+    // Covers the red fill's old (8..68) and new (40..100) placement and the
+    // whole layer whose content samples it. The executor must additionally
+    // repaint every frame-level backdrop's bounds: outside them the retained
+    // target holds the previous frame's finished blur, and sampling that
+    // would accumulate feedback.
+    let damage = rect(4.0, 16.0, 100.0, 168.0);
+    let extended = damage.union(
+        after
+            .backdrop_damage_bounds()
+            .expect("the scene records backdrops"),
+    );
+    // Both frame-level blurs inflate by the shape cull margin (2 logical px).
+    assert_eq!(extended, rect(4.0, 16.0, 228.0, 168.0));
+    renderer
+        .render(&after, 1.0, FrameDamage::Region(damage))
+        .unwrap();
+    let actual = renderer.read_pixels(&mut ring).unwrap();
+    let mut reference = PixelBuffer::new(WIDTH, HEIGHT).unwrap();
+    SoftwareRenderer.render(&after, &mut reference).unwrap();
+    assert_parity(
+        &reference,
+        &actual,
+        WIDTH,
+        HEIGHT,
+        "backdrop damage repaint",
+    );
+    // Outside the extended region the retained pixels must be bit-identical.
+    for y in 0..HEIGHT as usize {
+        for x in 0..WIDTH as usize {
+            let inside = (4..232).contains(&x) && (16..184).contains(&y);
+            if !inside {
+                let index = (y * WIDTH as usize + x) * 4;
+                assert_eq!(
+                    actual[index..index + 4],
+                    retained[index..index + 4],
+                    "pixel ({x},{y}) outside damage changed"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn backdrop_targets_reuse_across_frames() {
+    let _gpu = gpu_lock();
+    let Some(context) = context() else { return };
+    let mut renderer = VulkanRenderer::new(&context, WIDTH, HEIGHT).unwrap();
+    let mut ring = StagingRing::new(&context).unwrap();
+    let list = backdrop_scene(8.0);
+    renderer.render(&list, 1.0, FrameDamage::Full).unwrap();
+    let first = renderer.stats();
+    assert!(first.layer_target_bytes > 0, "blur chains were drawn");
+    assert!(
+        first.layer_buffer_bytes > 0,
+        "composite quads were uploaded"
+    );
+    renderer.read_pixels(&mut ring).unwrap();
+    // An unchanged scene reuses every pooled target by exact size; layers
+    // and backdrop chains share one pool.
+    renderer.render(&list, 1.0, FrameDamage::Full).unwrap();
+    let second = renderer.stats();
+    assert_eq!(second.layer_target_bytes, first.layer_target_bytes);
+    assert_eq!(second.layer_buffer_bytes, first.layer_buffer_bytes);
+    // A blur-free frame keeps the pool resident but records no composites.
+    renderer
+        .render(&scene(12.0), 1.0, FrameDamage::Full)
+        .unwrap();
+    let third = renderer.stats();
+    assert_eq!(third.layer_target_bytes, first.layer_target_bytes);
+    let pixels = renderer.read_pixels(&mut ring).unwrap();
+    let mut reference = PixelBuffer::new(WIDTH, HEIGHT).unwrap();
+    SoftwareRenderer
+        .render(&scene(12.0), &mut reference)
+        .unwrap();
+    assert_parity(&reference, &pixels, WIDTH, HEIGHT, "after backdrops");
 }
 
 #[test]
