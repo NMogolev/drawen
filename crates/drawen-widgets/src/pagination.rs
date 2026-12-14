@@ -176,32 +176,61 @@ impl Pagination {
             return Vec::new();
         }
         let current = self.current.get().min(count - 1);
-        let mut kinds = vec![SlotKind::Prev];
         if count <= MAX_VISIBLE {
-            kinds.extend((0..count).map(SlotKind::Page));
-        } else {
-            let last = count - 1;
-            let mut pages = [
-                0,
-                last,
-                current.saturating_sub(1),
-                current,
-                (current + 1).min(last),
-            ];
-            pages.sort_unstable();
-            let mut previous: Option<usize> = None;
-            for page in pages {
-                if previous == Some(page) {
-                    continue;
-                }
-                if let Some(previous) = previous
-                    && page > previous + 1
-                {
-                    kinds.push(SlotKind::Ellipsis);
-                }
-                kinds.push(SlotKind::Page(page));
-                previous = Some(page);
+            let mut pages: Vec<usize> = (0..count).collect();
+            return Self::pages_to_kinds(&mut pages);
+        }
+        let last = count - 1;
+        let mut pages = [
+            0,
+            last,
+            current.saturating_sub(1),
+            current,
+            (current + 1).min(last),
+        ];
+        Self::pages_to_kinds(&mut pages)
+    }
+
+    /// A narrower window for tight containers: first, last, and the current
+    /// page, with ellipses for the gaps.
+    fn compact_kinds(&self) -> Vec<SlotKind> {
+        let count = self.page_count();
+        if count == 0 {
+            return Vec::new();
+        }
+        let current = self.current.get().min(count - 1);
+        let mut pages = [0, count - 1, current];
+        Self::pages_to_kinds(&mut pages)
+    }
+
+    /// The smallest window: the edge buttons around the current page only.
+    fn minimal_kinds(&self) -> Vec<SlotKind> {
+        let count = self.page_count();
+        if count == 0 {
+            return Vec::new();
+        }
+        let current = self.current.get().min(count - 1);
+        let mut pages = [current];
+        Self::pages_to_kinds(&mut pages)
+    }
+
+    /// Wraps a sorted, deduplicated page set in edge buttons, inserting an
+    /// ellipsis wherever consecutive pages skip a gap.
+    fn pages_to_kinds(pages: &mut [usize]) -> Vec<SlotKind> {
+        pages.sort_unstable();
+        let mut kinds = vec![SlotKind::Prev];
+        let mut previous: Option<usize> = None;
+        for &page in pages.iter() {
+            if previous == Some(page) {
+                continue;
             }
+            if let Some(previous) = previous
+                && page > previous + 1
+            {
+                kinds.push(SlotKind::Ellipsis);
+            }
+            kinds.push(SlotKind::Page(page));
+            previous = Some(page);
         }
         kinds.push(SlotKind::Next);
         kinds
@@ -309,25 +338,69 @@ impl Widget for Pagination {
         let muted_style = TextStyle::new_with_font(font, muted);
         let shaper = environment.text_shaper();
 
-        let kinds = self.page_kinds();
-        self.texts = kinds
-            .iter()
-            .map(|kind| match kind {
-                SlotKind::Prev => shaper.layout(PREV_GLYPH, &muted_style, None),
-                SlotKind::Next => shaper.layout(NEXT_GLYPH, &muted_style, None),
-                SlotKind::Ellipsis => shaper.layout(ELLIPSIS, &muted_style, None),
-                SlotKind::Page(page) => shaper.layout(&(page + 1).to_string(), &text_style, None),
-            })
-            .collect();
-        let widths: Vec<f32> = self
-            .texts
-            .iter()
-            .map(|text| (text.size().width() + 2.0 * BUTTON_PADDING).max(MIN_BUTTON))
-            .collect();
-        let natural = widths.iter().sum::<f32>() + GAP * kinds.len().saturating_sub(1) as f32;
         let max = constraints.max();
-        let width = if max.width().is_finite() {
-            natural.min(max.width())
+        let available = max.width();
+        let measure = |kinds: &[SlotKind]| -> (Vec<TextLayout>, Vec<f32>, f32) {
+            let texts: Vec<TextLayout> = kinds
+                .iter()
+                .map(|kind| match kind {
+                    SlotKind::Prev => shaper.layout(PREV_GLYPH, &muted_style, None),
+                    SlotKind::Next => shaper.layout(NEXT_GLYPH, &muted_style, None),
+                    SlotKind::Ellipsis => shaper.layout(ELLIPSIS, &muted_style, None),
+                    SlotKind::Page(page) => {
+                        shaper.layout(&(page + 1).to_string(), &text_style, None)
+                    }
+                })
+                .collect();
+            let widths: Vec<f32> = texts
+                .iter()
+                .map(|text| (text.size().width() + 2.0 * BUTTON_PADDING).max(MIN_BUTTON))
+                .collect();
+            let natural = widths.iter().sum::<f32>() + GAP * kinds.len().saturating_sub(1) as f32;
+            (texts, widths, natural)
+        };
+
+        // Prefer the full page window. In a narrow container fall back to a
+        // compact window and then to just the current page, so every painted
+        // slot stays inside the bounds and reachable instead of being clipped.
+        let mut kinds = self.page_kinds();
+        let (mut texts, mut widths, mut natural) = measure(&kinds);
+        let mut gap = GAP;
+        if available.is_finite() && natural > available {
+            for candidate in [self.compact_kinds(), self.minimal_kinds()] {
+                (texts, widths, natural) = measure(&candidate);
+                kinds = candidate;
+                if natural <= available {
+                    break;
+                }
+            }
+            if natural > available {
+                // Even the smallest window overflows: give up padding and gap
+                // before touching the labels, and only scale the labels when
+                // the container is narrower than the text itself.
+                let base: Vec<f32> = texts.iter().map(|text| text.size().width()).collect();
+                let base_sum: f32 = base.iter().sum();
+                if base_sum <= available {
+                    let flexible = (natural - base_sum).max(f32::EPSILON);
+                    let factor = ((available - base_sum) / flexible).clamp(0.0, 1.0);
+                    for (width, base) in widths.iter_mut().zip(&base) {
+                        *width = base + (*width - base) * factor;
+                    }
+                    gap *= factor;
+                } else {
+                    let factor = (available / natural).clamp(0.0, 1.0);
+                    for width in &mut widths {
+                        *width *= factor;
+                    }
+                    gap *= factor;
+                }
+                natural = widths.iter().sum::<f32>() + gap * kinds.len().saturating_sub(1) as f32;
+            }
+        }
+        self.texts = texts;
+
+        let width = if available.is_finite() {
+            natural.min(available)
         } else {
             natural
         };
@@ -346,7 +419,7 @@ impl Widget for Pagination {
                 kind,
                 bounds: Rect::new(Point::new(x, 0.0), size(widths[index], self.size.height())),
             });
-            x += widths[index] + GAP;
+            x += widths[index] + gap;
         }
         if self.hovered.is_some_and(|hovered| {
             !self
@@ -799,5 +872,71 @@ mod tests {
             .expect("layout succeeds");
         state.set(3);
         assert_eq!(current.get(), 3);
+    }
+
+    #[test]
+    fn narrow_container_keeps_every_slot_inside_the_bounds() {
+        let pager = Pagination::new()
+            .with_total_items(1000)
+            .with_page_size(10)
+            .with_current(50);
+        let current = pager.current();
+        let (observed, _subscription) = observe(&pager);
+        let mut runtime = UiRuntime::new(pager);
+        let available = 120.0;
+        let width = runtime
+            .layout(Constraints::loose(size(available, 40.0)))
+            .expect("layout succeeds")
+            .size()
+            .width();
+        assert!(width <= available);
+        let pager = runtime
+            .widget_as::<Pagination>(runtime.root())
+            .expect("root is the pager");
+        assert!(!pager.slots.is_empty());
+        for slot in &pager.slots {
+            assert!(slot.bounds.origin.x >= 0.0);
+            assert!(slot.bounds.right() <= width + 0.01);
+        }
+        // The Next edge button survives the narrow layout and stays clickable.
+        let next = pager
+            .slots
+            .iter()
+            .find(|slot| slot.kind == SlotKind::Next)
+            .expect("Next stays visible");
+        let center = next.bounds.origin.x + next.bounds.size.width() / 2.0;
+        assert!(
+            runtime
+                .dispatch_event(&pointer_down(center, 16.0))
+                .is_handled()
+        );
+        assert_eq!(current.get(), 51);
+        assert_eq!(*observed.borrow(), vec![51]);
+    }
+
+    #[test]
+    fn very_narrow_container_compresses_but_stays_reachable() {
+        let pager = Pagination::new()
+            .with_total_items(1000)
+            .with_page_size(10)
+            .with_current(50);
+        let mut runtime = UiRuntime::new(pager);
+        // Narrower than the minimal window's natural width.
+        let available = 40.0;
+        let width = runtime
+            .layout(Constraints::loose(size(available, 40.0)))
+            .expect("layout succeeds")
+            .size()
+            .width();
+        assert!(width <= available + 0.01);
+        let pager = runtime
+            .widget_as::<Pagination>(runtime.root())
+            .expect("root is the pager");
+        // Prev, current, Next all remain, each inside the bounds.
+        assert_eq!(pager.slots.len(), 3);
+        for slot in &pager.slots {
+            assert!(slot.bounds.origin.x >= 0.0);
+            assert!(slot.bounds.right() <= width + 0.01);
+        }
     }
 }
