@@ -2357,6 +2357,15 @@ impl<D: VirtualTableSource + 'static> Widget for VirtualTable<D> {
                     }
                     return EventStatus::Ignored;
                 };
+                if !pointer.buttons.contains_button(PointerButton::Primary) {
+                    // The primary button went up without a PointerUp reaching
+                    // us (for example after a window switch); stop resizing
+                    // instead of following a button-less pointer.
+                    self.resizing = None;
+                    context.release_pointer(pointer.pointer_id);
+                    context.request_redraw();
+                    return EventStatus::Ignored;
+                }
                 self.columns[column].width =
                     (start_width + (pointer.position.x - start_x)).max(MIN_COLUMN_WIDTH);
                 context.request_layout();
@@ -2371,6 +2380,12 @@ impl<D: VirtualTableSource + 'static> Widget for VirtualTable<D> {
             InputEvent::PointerUp(pointer) => {
                 self.resizing = None;
                 context.release_pointer(pointer.pointer_id);
+                EventStatus::Handled
+            }
+            InputEvent::PointerCancel(pointer) => {
+                self.resizing = None;
+                context.release_pointer(pointer.pointer_id);
+                context.request_redraw();
                 EventStatus::Handled
             }
             InputEvent::Wheel(wheel) => {
@@ -3454,6 +3469,26 @@ mod tests {
         })
     }
 
+    fn pointer_move_without_button(x: f32, y: f32) -> InputEvent {
+        InputEvent::PointerMove(PointerEvent {
+            pointer_id: PointerId(1),
+            position: Point::new(x, y),
+            button: None,
+            buttons: PointerButtons::NONE,
+            modifiers: Modifiers::NONE,
+        })
+    }
+
+    fn pointer_cancel() -> InputEvent {
+        InputEvent::PointerCancel(PointerEvent {
+            pointer_id: PointerId(1),
+            position: Point::ZERO,
+            button: None,
+            buttons: PointerButtons::NONE,
+            modifiers: Modifiers::NONE,
+        })
+    }
+
     fn wheel(dx: f32, dy: f32, modifiers: Modifiers) -> InputEvent {
         InputEvent::Wheel(drawen_core::WheelEvent {
             position: Point::new(10.0, 40.0),
@@ -3517,6 +3552,107 @@ mod tests {
                 .is_handled()
         );
         assert_eq!(h_offset.get(), 22.0);
+    }
+
+    #[test]
+    fn resize_stops_on_pointer_cancel() {
+        let table = VirtualTable::new(
+            Rows(100),
+            vec![
+                Column::new("A", 60.0),
+                Column::new("B", 60.0),
+                Column::new("C", 60.0),
+            ],
+        );
+        let mut runtime = UiRuntime::new(table);
+        runtime
+            .layout(viewport(180.0, 120.0))
+            .expect("layout succeeds");
+        assert!(
+            runtime
+                .dispatch_event(&pointer_down(58.0, 10.0))
+                .is_handled()
+        );
+        assert!(
+            runtime
+                .dispatch_event(&pointer_move(80.0, 10.0))
+                .is_handled()
+        );
+        // Losing the capture (a window switch) delivers PointerCancel.
+        assert!(runtime.dispatch_event(&pointer_cancel()).is_handled());
+        let width = runtime
+            .widget_as::<VirtualTable<Rows>>(runtime.root())
+            .expect("root is the table")
+            .columns()[0]
+            .width();
+        // A later move must not keep resizing the column.
+        assert!(
+            !runtime
+                .dispatch_event(&pointer_move(140.0, 10.0))
+                .is_handled()
+        );
+        let width_after = runtime
+            .widget_as::<VirtualTable<Rows>>(runtime.root())
+            .expect("root is the table")
+            .columns()[0]
+            .width();
+        assert_eq!(width, width_after);
+    }
+
+    #[test]
+    fn resize_stops_when_the_primary_button_is_no_longer_held() {
+        let table = VirtualTable::new(
+            Rows(100),
+            vec![
+                Column::new("A", 60.0),
+                Column::new("B", 60.0),
+                Column::new("C", 60.0),
+            ],
+        );
+        let mut runtime = UiRuntime::new(table);
+        runtime
+            .layout(viewport(180.0, 120.0))
+            .expect("layout succeeds");
+        assert!(
+            runtime
+                .dispatch_event(&pointer_down(58.0, 10.0))
+                .is_handled()
+        );
+        assert!(
+            runtime
+                .dispatch_event(&pointer_move(80.0, 10.0))
+                .is_handled()
+        );
+        let width = runtime
+            .widget_as::<VirtualTable<Rows>>(runtime.root())
+            .expect("root is the table")
+            .columns()[0]
+            .width();
+        // A button-less move (the button went up outside our view) ends the
+        // resize instead of dragging the column further.
+        assert!(
+            !runtime
+                .dispatch_event(&pointer_move_without_button(140.0, 10.0))
+                .is_handled()
+        );
+        let width_after = runtime
+            .widget_as::<VirtualTable<Rows>>(runtime.root())
+            .expect("root is the table")
+            .columns()[0]
+            .width();
+        assert_eq!(width, width_after);
+        // Even a later primary-button move does not resume the stale resize.
+        assert!(
+            !runtime
+                .dispatch_event(&pointer_move(160.0, 10.0))
+                .is_handled()
+        );
+        let width_final = runtime
+            .widget_as::<VirtualTable<Rows>>(runtime.root())
+            .expect("root is the table")
+            .columns()[0]
+            .width();
+        assert_eq!(width, width_final);
     }
 
     #[test]
