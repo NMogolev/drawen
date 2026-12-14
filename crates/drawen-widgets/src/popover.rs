@@ -326,8 +326,12 @@ impl Widget for Popover {
             }
             InputEvent::KeyDown(key)
                 if !key.repeat
-                    && matches!(key.key, Key::Named(NamedKey::Enter | NamedKey::Space)) =>
+                    && matches!(key.key, Key::Named(NamedKey::Enter | NamedKey::Space))
+                    && context.phase() == EventPhase::Target =>
             {
+                // Only the popover's own focus toggles it. A bubbled Enter or
+                // Space belongs to a focused descendant (the anchor button or a
+                // control inside the content) and must not close the popover.
                 self.toggle(context);
                 EventStatus::Handled
             }
@@ -533,5 +537,126 @@ mod tests {
             .expect("open layout succeeds");
         let _ = runtime.dispatch_event(&pointer(Point::new(310.0, 230.0), PointerButton::Primary));
         assert_eq!(*closed.borrow(), 1);
+    }
+
+    fn key(key: NamedKey) -> InputEvent {
+        InputEvent::KeyDown(drawen_core::KeyEvent {
+            key: Key::Named(key),
+            code: drawen_core::KeyCode::Unidentified,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        })
+    }
+
+    #[test]
+    fn enter_on_a_content_control_activates_it_without_closing() {
+        let popover = Popover::new();
+        let closed = Rc::new(RefCell::new(0));
+        let _closed = popover.closed().subscribe({
+            let closed = Rc::clone(&closed);
+            move |()| *closed.borrow_mut() += 1
+        });
+        let mut runtime = UiRuntime::new(popover);
+        let root = runtime.root();
+        runtime
+            .append_child(
+                root,
+                Button::new().with_padding(drawen_core::Insets::all(12.0)),
+            )
+            .expect("anchor");
+        let content = runtime
+            .append_child(root, crate::Box::new())
+            .expect("content");
+        let action = Button::new();
+        let activated = Rc::new(RefCell::new(0));
+        let _activated = action.activated().subscribe({
+            let activated = Rc::clone(&activated);
+            move |()| *activated.borrow_mut() += 1
+        });
+        let action = runtime.append_child(content, action).expect("action");
+        let constraints = Constraints::tight(size(320.0, 240.0)).expect("valid constraints");
+        runtime.layout(constraints).expect("layout succeeds");
+        runtime
+            .widget_mut_as::<Popover>(root)
+            .expect("popover root")
+            .set_open(true);
+        runtime.layout(constraints).expect("open layout succeeds");
+        runtime.focus_widget(action).expect("content control focuses");
+
+        // Enter confirms the focused control; the bubbled key must not close
+        // the popover around it.
+        assert!(runtime.dispatch_event(&key(NamedKey::Enter)).is_handled());
+        assert_eq!(*activated.borrow(), 1);
+        assert_eq!(*closed.borrow(), 0);
+        assert!(runtime.widget_as::<Popover>(root).expect("popover root").open);
+        // Space activates the control the same way.
+        assert!(runtime.dispatch_event(&key(NamedKey::Space)).is_handled());
+        assert_eq!(*activated.borrow(), 2);
+        assert_eq!(*closed.borrow(), 0);
+        assert!(runtime.widget_as::<Popover>(root).expect("popover root").open);
+    }
+
+    #[test]
+    fn enter_on_the_focused_popover_toggles_it() {
+        let popover = Popover::new();
+        let opened = Rc::new(RefCell::new(0));
+        let closed = Rc::new(RefCell::new(0));
+        let _opened = popover.opened().subscribe({
+            let opened = Rc::clone(&opened);
+            move |()| *opened.borrow_mut() += 1
+        });
+        let _closed = popover.closed().subscribe({
+            let closed = Rc::clone(&closed);
+            move |()| *closed.borrow_mut() += 1
+        });
+        let mut runtime = UiRuntime::new(popover);
+        let root = runtime.root();
+        runtime
+            .append_child(
+                root,
+                Button::new().with_padding(drawen_core::Insets::all(12.0)),
+            )
+            .expect("anchor");
+        runtime
+            .append_child(root, crate::Box::new())
+            .expect("content");
+        let constraints = Constraints::tight(size(320.0, 240.0)).expect("valid constraints");
+        runtime.layout(constraints).expect("layout succeeds");
+        runtime.focus_widget(root).expect("popover focuses");
+
+        assert!(runtime.dispatch_event(&key(NamedKey::Enter)).is_handled());
+        assert_eq!(*opened.borrow(), 1);
+        assert!(runtime.widget_as::<Popover>(root).expect("popover root").open);
+        runtime.layout(constraints).expect("open layout succeeds");
+        assert!(runtime.dispatch_event(&key(NamedKey::Space)).is_handled());
+        assert_eq!(*closed.borrow(), 1);
+        assert!(!runtime.widget_as::<Popover>(root).expect("popover root").open);
+    }
+
+    #[test]
+    fn enter_on_the_anchor_button_does_not_double_toggle() {
+        let popover = Popover::new();
+        let mut runtime = UiRuntime::new(popover);
+        let root = runtime.root();
+        let anchor = Button::new().with_padding(drawen_core::Insets::all(12.0));
+        let activated = Rc::new(RefCell::new(0));
+        let _activated = anchor.activated().subscribe({
+            let activated = Rc::clone(&activated);
+            move |()| *activated.borrow_mut() += 1
+        });
+        let anchor = runtime.append_child(root, anchor).expect("anchor");
+        runtime
+            .append_child(root, crate::Box::new())
+            .expect("content");
+        runtime
+            .layout(Constraints::tight(size(320.0, 240.0)).expect("valid constraints"))
+            .expect("layout succeeds");
+        runtime.focus_widget(anchor).expect("anchor focuses");
+
+        // The anchor's activation is the application's cue to open or close;
+        // the popover itself must not also toggle on the bubbled key.
+        assert!(runtime.dispatch_event(&key(NamedKey::Enter)).is_handled());
+        assert_eq!(*activated.borrow(), 1);
+        assert!(!runtime.widget_as::<Popover>(root).expect("popover root").open);
     }
 }
