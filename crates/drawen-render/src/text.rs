@@ -870,20 +870,36 @@ impl TextLayout {
     }
 
     /// Returns the visual line containing `byte`.
+    ///
+    /// A caret at the end of a hard-broken line (the byte just before `\n` or
+    /// `\r`) stays on that line; only a soft-wrap boundary advances to the next
+    /// line. Hard breaks leave a gap in [`Self::line_ranges`] (the newline bytes
+    /// belong to no line), while soft wraps keep adjacent ranges contiguous, so
+    /// contiguity alone distinguishes the two. This is the single source of
+    /// truth for the caret's line, shared with [`Self::caret_x`].
     #[must_use]
     pub fn line_at(&self, byte: usize) -> usize {
         let byte = byte.min(self.text.len());
         for (index, range) in self.line_ranges.iter().enumerate() {
+            if byte < range.start {
+                // `byte` sits in the gap before this line (a hard line break);
+                // it belongs to the end of the previous line.
+                return index.saturating_sub(1);
+            }
             if byte < range.end {
                 return index;
             }
-            if byte == range.end
-                && self
+            if byte == range.end {
+                // A contiguous next range is a soft wrap: the caret continues
+                // on the next line. A gap is a hard break: stay on this line.
+                if self
                     .line_ranges
                     .get(index + 1)
                     .is_some_and(|next| next.start == byte)
-            {
-                return index + 1;
+                {
+                    return index + 1;
+                }
+                return index;
             }
         }
         self.lines.len().saturating_sub(1)
@@ -899,47 +915,87 @@ impl TextLayout {
     }
 
     /// Returns the caret x coordinate for a UTF-8 byte offset.
+    ///
+    /// The line is resolved by [`Self::line_at`] and only that line's clusters
+    /// are consulted, so the x coordinate always belongs to the caret's line.
     #[must_use]
     pub fn caret_x(&self, byte: usize) -> f32 {
-        if self.clusters.is_empty() {
-            return 0.0;
-        }
-        let byte = byte.min(self.text.len());
-        let first = &self.clusters[0];
-        if byte <= first.source.start {
-            return caret_edge(first, true);
-        }
-        for (index, cluster) in self.clusters.iter().enumerate() {
-            if byte < cluster.source.end {
-                return caret_edge(cluster, true);
-            }
-            if byte == cluster.source.end {
-                if let Some(next) = self
-                    .clusters
-                    .get(index + 1)
-                    .filter(|next| next.source.start == byte && next.line == cluster.line)
-                {
-                    return caret_edge(next, true);
-                }
-                return caret_edge(cluster, false);
-            }
-        }
-        self.clusters
-            .last()
-            .map_or(0.0, |cluster| caret_edge(cluster, false))
+        self.caret_line_x(byte).1
     }
 
     /// Returns the caret rectangle for a UTF-8 byte offset using `width`.
+    ///
+    /// The line and x come from one resolution ([`Self::caret_line_x`]) so they
+    /// can never disagree at a line boundary.
     #[must_use]
     pub fn caret_rect(&self, byte: usize, width: f32) -> Rect {
-        let line_index = self.line_at(byte);
+        let (line_index, x) = self.caret_line_x(byte);
         let Some(line) = self.lines.get(line_index) else {
             return Rect::new(Point::ZERO, Size::ZERO);
         };
         Rect::new(
-            Point::new(self.caret_x(byte), line.top()),
+            Point::new(x, line.top()),
             size(width.max(0.0), line.height()),
         )
+    }
+
+    /// Resolves the caret's visual line and x coordinate together.
+    ///
+    /// This is the single source of truth behind [`Self::caret_x`] and
+    /// [`Self::caret_rect`]. The line comes from [`Self::line_at`]; the x is
+    /// searched only among that line's clusters. A soft-wrap boundary lands on
+    /// the next line's first cluster, a hard-break end stays on the current
+    /// line's last cluster, and an empty line reports x = 0.
+    fn caret_line_x(&self, byte: usize) -> (usize, f32) {
+        let byte = byte.min(self.text.len());
+        let line = self.line_at(byte);
+        let clusters = self.line_clusters(line);
+        let Some(first) = clusters.first() else {
+            // An empty line has no clusters; the caret sits at its left edge.
+            return (line, 0.0);
+        };
+        if byte <= first.source.start {
+            return (line, caret_edge(first, true));
+        }
+        for (index, cluster) in clusters.iter().enumerate() {
+            if byte < cluster.source.end {
+                return (line, caret_edge(cluster, true));
+            }
+            if byte == cluster.source.end {
+                if let Some(next) = clusters
+                    .get(index + 1)
+                    .filter(|next| next.source.start == byte)
+                {
+                    return (line, caret_edge(next, true));
+                }
+                return (line, caret_edge(cluster, false));
+            }
+        }
+        (
+            line,
+            clusters
+                .last()
+                .map_or(0.0, |cluster| caret_edge(cluster, false)),
+        )
+    }
+
+    /// Returns the contiguous run of clusters belonging to `line`.
+    ///
+    /// Clusters are emitted line by line, so a line's clusters form one
+    /// contiguous slice; an empty line yields an empty slice.
+    fn line_clusters(&self, line: usize) -> &[TextCluster] {
+        let Some(start) = self
+            .clusters
+            .iter()
+            .position(|cluster| cluster.line == line)
+        else {
+            return &[];
+        };
+        let len = self.clusters[start..]
+            .iter()
+            .take_while(|cluster| cluster.line == line)
+            .count();
+        &self.clusters[start..start + len]
     }
 
     /// Returns the closest source byte for a layout-local point.
@@ -3381,6 +3437,125 @@ mod tests {
             layout.byte_at_point(drawen_core::Point::new(-100.0, 1.0)),
             0
         );
+    }
+
+    #[test]
+    fn caret_at_end_of_hard_broken_line_stays_on_that_line() {
+        let layout = FontdueTextShaper::ubuntu_light().layout(
+            "abc\ndef\nghi",
+            &TextStyle::new(16.0, Color::BLACK),
+            None,
+        );
+        // Byte 3 is just after 'c', immediately before the first '\n'.
+        let end_of_line0 = 3;
+        assert_eq!(layout.line_at(end_of_line0), 0);
+        let caret = layout.caret_rect(end_of_line0, 1.0);
+        assert_eq!(caret.origin.y, layout.lines()[0].top());
+        // The x is the trailing edge of line 0's last cluster, not a coordinate
+        // borrowed from line 1.
+        let last0 = layout
+            .clusters()
+            .iter()
+            .filter(|cluster| cluster.line() == 0)
+            .last()
+            .expect("line 0 has clusters");
+        let expected_x = if last0.is_rtl() {
+            last0.bounds().origin.x
+        } else {
+            last0.bounds().right()
+        };
+        assert!((caret.origin.x - expected_x).abs() < 0.01);
+        // The byte after the newline starts line 1, a distinct position.
+        assert_eq!(layout.line_at(4), 1);
+        assert_eq!(layout.caret_rect(4, 1.0).origin.y, layout.lines()[1].top());
+    }
+
+    #[test]
+    fn caret_on_empty_middle_line_sits_at_its_own_left_edge() {
+        let layout = FontdueTextShaper::ubuntu_light().layout(
+            "abc\n\ndef",
+            &TextStyle::new(16.0, Color::BLACK),
+            None,
+        );
+        assert_eq!(layout.lines().len(), 3);
+        // Byte 4 is the second '\n', i.e. the empty middle line.
+        assert_eq!(layout.line_at(4), 1);
+        let caret = layout.caret_rect(4, 1.0);
+        assert_eq!(caret.origin.y, layout.lines()[1].top());
+        assert_eq!(caret.origin.x, 0.0);
+    }
+
+    #[test]
+    fn caret_after_trailing_newline_sits_on_the_empty_last_line() {
+        let layout = FontdueTextShaper::ubuntu_light().layout(
+            "abc\n",
+            &TextStyle::new(16.0, Color::BLACK),
+            None,
+        );
+        assert_eq!(layout.lines().len(), 2);
+        let end = layout.text().len();
+        assert_eq!(layout.line_at(end), 1);
+        let caret = layout.caret_rect(end, 1.0);
+        assert_eq!(caret.origin.y, layout.lines()[1].top());
+        assert_eq!(caret.origin.x, 0.0);
+        // Just before the trailing newline the caret stays on line 0.
+        assert_eq!(layout.line_at(3), 0);
+        assert_eq!(layout.caret_rect(3, 1.0).origin.y, layout.lines()[0].top());
+    }
+
+    #[test]
+    fn caret_at_soft_wrap_boundary_moves_to_the_next_line_start() {
+        let layout = FontdueTextShaper::ubuntu_light().layout(
+            "aaa bbb ccc",
+            &TextStyle::new(16.0, Color::BLACK),
+            Some(20.0),
+        );
+        assert!(layout.lines().len() >= 2, "the sample must wrap");
+        let ranges = layout.line_ranges();
+        let wrap = (0..ranges.len() - 1)
+            .find(|&index| ranges[index].end == ranges[index + 1].start)
+            .expect("a soft-wrap boundary is contiguous");
+        let boundary = ranges[wrap].end;
+        assert_eq!(layout.line_at(boundary), wrap + 1);
+        let caret = layout.caret_rect(boundary, 1.0);
+        assert_eq!(caret.origin.y, layout.lines()[wrap + 1].top());
+        // The x is the leading edge of the next line's first cluster, not the
+        // right edge of the wrapped line.
+        let first_next = layout
+            .clusters()
+            .iter()
+            .find(|cluster| cluster.line() == wrap + 1)
+            .expect("the next line has clusters");
+        let expected_x = if first_next.is_rtl() {
+            first_next.bounds().right()
+        } else {
+            first_next.bounds().origin.x
+        };
+        assert!((caret.origin.x - expected_x).abs() < 0.01);
+    }
+
+    #[test]
+    fn caret_at_hard_break_after_rtl_cluster_stays_on_that_line() {
+        let text = "abc العربية\ndef";
+        let layout = FontdueTextShaper::ubuntu_light().layout(
+            text,
+            &TextStyle::new(18.0, Color::BLACK),
+            None,
+        );
+        let newline = text.find('\n').expect("the sample has a hard break");
+        assert_eq!(layout.line_at(newline), 0);
+        let caret = layout.caret_rect(newline, 1.0);
+        assert_eq!(caret.origin.y, layout.lines()[0].top());
+        // Line 0 ends in an RTL run; its logical end is the trailing edge of the
+        // last logical cluster, which for RTL is the cluster's left edge.
+        let last0 = layout
+            .clusters()
+            .iter()
+            .filter(|cluster| cluster.line() == 0)
+            .last()
+            .expect("line 0 has clusters");
+        assert!(last0.is_rtl(), "line 0 ends in an RTL cluster");
+        assert!((caret.origin.x - last0.bounds().origin.x).abs() < 0.01);
     }
 
     #[test]
