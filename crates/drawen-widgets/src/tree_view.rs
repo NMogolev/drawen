@@ -111,6 +111,10 @@ pub struct TreeView {
     activated: Signal<String>,
     toggled: Signal<(String, bool)>,
     cursor: Option<usize>,
+    /// The selection value the cursor was last aligned to. Lets layout tell an
+    /// external property write (which must move the cursor) from a twisty
+    /// toggle (which moves the cursor without changing the selection).
+    last_selected: Option<String>,
     row_height: f32,
     scroll_y: f32,
     size: Size,
@@ -133,6 +137,7 @@ impl TreeView {
             activated: Signal::new(),
             toggled: Signal::new(),
             cursor: None,
+            last_selected: None,
             row_height: 22.0,
             scroll_y: 0.0,
             size: Size::ZERO,
@@ -198,6 +203,7 @@ impl TreeView {
         let id = id.filter(|id| self.rows.iter().any(|row| row.id == *id));
         self.selected.set(id.map(str::to_owned));
         self.cursor = id.and_then(|id| self.rows.iter().position(|row| row.id == id));
+        self.last_selected = self.selected.get();
         self.ensure_cursor_visible();
     }
 
@@ -238,6 +244,12 @@ impl TreeView {
     }
 
     fn rebuild_rows(&mut self) {
+        // Remember the cursor's node by id so a rebuild (reorder, expand,
+        // collapse) can restore it by identity instead of a stale index.
+        let previous_id = self
+            .cursor
+            .and_then(|cursor| self.rows.get(cursor))
+            .map(|row| row.id.clone());
         let mut rows = Vec::new();
         let mut stack: Vec<(&TreeNode, usize, Option<usize>)> = self
             .roots
@@ -267,16 +279,84 @@ impl TreeView {
         }
         self.rows = rows;
         self.layouts.clear();
-        if self.cursor.is_some_and(|cursor| cursor >= self.rows.len()) {
-            self.cursor = self.rows.len().checked_sub(1);
-        }
+        // Restore the cursor by id: the selected node's new row first, then the
+        // previous cursor's node, then the nearest visible ancestor of either
+        // (a node hidden inside a collapsed branch keeps its id). Only an empty
+        // tree leaves the cursor unset.
         let selected = self.selected.get();
-        if selected.is_some_and(|id| !self.rows.iter().any(|row| row.id == id)) {
-            // A selected node hidden inside a collapsed branch keeps its id;
-            // the cursor falls back to the nearest visible ancestor row.
-            self.cursor = self.cursor.or_else(|| (!self.rows.is_empty()).then_some(0));
-        }
+        let selected_pos = selected
+            .as_deref()
+            .and_then(|id| self.rows.iter().position(|row| row.id == id));
+        let previous_pos = previous_id
+            .as_deref()
+            .and_then(|id| self.rows.iter().position(|row| row.id == id));
+        self.cursor = selected_pos
+            .or(previous_pos)
+            .or_else(|| {
+                selected
+                    .as_deref()
+                    .and_then(|id| self.nearest_visible_ancestor(id))
+            })
+            .or_else(|| {
+                previous_id
+                    .as_deref()
+                    .and_then(|id| self.nearest_visible_ancestor(id))
+            })
+            .or_else(|| (!self.rows.is_empty()).then_some(0));
+        self.last_selected = selected;
         self.scroll_y = self.scroll_y.min(self.max_scroll());
+    }
+
+    /// Returns the row of the deepest visible ancestor of `id`, used when the
+    /// node itself is hidden inside a collapsed branch.
+    fn nearest_visible_ancestor(&self, id: &str) -> Option<usize> {
+        fn visit<'a>(
+            node: &'a TreeNode,
+            id: &str,
+            path: &mut Vec<&'a str>,
+            rows: &[Row],
+        ) -> Option<usize> {
+            if node.id == id {
+                return path
+                    .iter()
+                    .rev()
+                    .find_map(|ancestor| rows.iter().position(|row| row.id == *ancestor));
+            }
+            path.push(node.id.as_str());
+            for child in &node.children {
+                if let Some(found) = visit(child, id, path, rows) {
+                    return Some(found);
+                }
+            }
+            path.pop();
+            None
+        }
+        let mut path = Vec::new();
+        self.roots
+            .iter()
+            .find_map(|root| visit(root, id, &mut path, &self.rows))
+    }
+
+    /// Moves the cursor to the selected node when the selection property was
+    /// written externally (a bind copy or programmatic set), so keyboard
+    /// navigation continues from the bound choice. Paths that already place the
+    /// cursor refresh `last_selected`, making this a no-op for them and keeping
+    /// it from overriding a twisty toggle's cursor.
+    fn sync_cursor_to_selection(&mut self) {
+        let selected = self.selected.get();
+        if selected == self.last_selected {
+            return;
+        }
+        self.cursor = match selected.as_deref() {
+            Some(id) => self
+                .rows
+                .iter()
+                .position(|row| row.id == id)
+                .or_else(|| self.nearest_visible_ancestor(id)),
+            None => None,
+        };
+        self.last_selected = selected;
+        self.ensure_cursor_visible();
     }
 
     fn max_scroll(&self) -> f32 {
@@ -331,6 +411,7 @@ impl TreeView {
                 self.changed.emit(&self.selected.get());
             }
         }
+        self.last_selected = self.selected.get();
         self.ensure_cursor_visible();
         context.request_redraw();
     }
@@ -377,7 +458,9 @@ impl Widget for TreeView {
     }
 
     fn register_properties(&self, properties: &PropertyRegistration<'_>) {
-        properties.paint(&self.selected);
+        // Layout, not paint: a write to the selection must re-run layout so the
+        // cursor can follow the bound id (see `sync_cursor_to_selection`).
+        properties.layout(&self.selected);
     }
 
     fn layout(
@@ -414,6 +497,9 @@ impl Widget for TreeView {
             natural_height
         };
         self.size = constraints.constrain(size(width, height));
+        // A bind copy or programmatic write to `selected` moves the cursor so
+        // the next arrow key starts from the bound node.
+        self.sync_cursor_to_selection();
         self.scroll_y = self.scroll_y.min(self.max_scroll());
         LayoutResult::new(self.size)
     }
@@ -590,6 +676,7 @@ impl Widget for TreeView {
             AccessibilityAction::Select => {
                 let id = self.rows[cursor].id.clone();
                 self.selected.set(Some(id));
+                self.last_selected = self.selected.get();
                 true
             }
             AccessibilityAction::Expand => {
@@ -906,5 +993,95 @@ mod tests {
         let _ = runtime.dispatch_event(&key(NamedKey::End));
         let bounds = runtime.bounds(runtime.root()).expect("bounds");
         assert_eq!(bounds.size.height(), 30.0);
+    }
+
+    fn observe_activated(tree: &TreeView) -> (Rc<RefCell<Vec<String>>>, drawen_ui::Subscription) {
+        let activated = Rc::new(RefCell::new(Vec::new()));
+        let subscription = tree.activated().subscribe({
+            let activated = Rc::clone(&activated);
+            move |id| activated.borrow_mut().push(id.clone())
+        });
+        (activated, subscription)
+    }
+
+    #[test]
+    fn set_roots_keeps_the_cursor_on_the_selected_id() {
+        let tree = sample_tree();
+        let (activated, _subscription) = observe_activated(&tree);
+        let mut runtime = UiRuntime::new(tree);
+        runtime.layout(viewport(400.0)).expect("layout succeeds");
+        runtime.focus_widget(runtime.root()).expect("tree focuses");
+        {
+            let tree = runtime
+                .widget_mut_as::<TreeView>(runtime.root())
+                .expect("root is the tree");
+            tree.expand("src");
+            tree.set_selected(Some("lib"));
+        }
+        runtime.layout(viewport(400.0)).expect("relayout succeeds");
+        // Reorder the roots so `lib` moves from row 2 to row 3.
+        let reordered = vec![
+            TreeNode::new("docs", "Docs"),
+            TreeNode::new("src", "Source")
+                .child(TreeNode::new("main", "main.rs"))
+                .child(TreeNode::new("lib", "lib.rs")),
+        ];
+        runtime
+            .widget_mut_as::<TreeView>(runtime.root())
+            .expect("root is the tree")
+            .set_roots(reordered);
+        runtime.layout(viewport(400.0)).expect("relayout succeeds");
+        // Enter activates the selected node, not whatever landed at the old index.
+        let _ = runtime.dispatch_event(&key(NamedKey::Enter));
+        assert_eq!(*activated.borrow(), vec!["lib".to_owned()]);
+    }
+
+    #[test]
+    fn binding_selected_moves_the_keyboard_cursor() {
+        let tree = sample_tree();
+        let selected = tree.selected();
+        let state = Property::new(None::<String>);
+        let mut runtime = UiRuntime::new(tree);
+        let _binding = runtime.bind(&selected, &state);
+        runtime.layout(viewport(400.0)).expect("layout succeeds");
+        runtime.focus_widget(runtime.root()).expect("tree focuses");
+        runtime
+            .widget_mut_as::<TreeView>(runtime.root())
+            .expect("root is the tree")
+            .expand("src");
+        runtime.layout(viewport(400.0)).expect("relayout succeeds");
+        // A bind copy selects `lib` (row 2); the cursor must follow it. The
+        // frame drains the property damage and relays out, running the sync.
+        state.set(Some("lib".to_owned()));
+        runtime
+            .paint(&mut PaintContext::new(&mut drawen_render::DisplayList::new()))
+            .expect("bound paint succeeds");
+        let _ = runtime.dispatch_event(&key(NamedKey::ArrowDown));
+        assert_eq!(selected.get().as_deref(), Some("docs"));
+    }
+
+    #[test]
+    fn collapse_moves_the_cursor_to_the_visible_ancestor() {
+        let tree = sample_tree();
+        let (activated, _subscription) = observe_activated(&tree);
+        let mut runtime = UiRuntime::new(tree);
+        runtime.layout(viewport(400.0)).expect("layout succeeds");
+        runtime.focus_widget(runtime.root()).expect("tree focuses");
+        {
+            let tree = runtime
+                .widget_mut_as::<TreeView>(runtime.root())
+                .expect("root is the tree");
+            tree.expand("src");
+            tree.set_selected(Some("lib"));
+        }
+        runtime.layout(viewport(400.0)).expect("relayout succeeds");
+        // Collapsing `src` hides `lib`; the cursor lands on the visible branch.
+        runtime
+            .widget_mut_as::<TreeView>(runtime.root())
+            .expect("root is the tree")
+            .collapse("src");
+        runtime.layout(viewport(400.0)).expect("relayout succeeds");
+        let _ = runtime.dispatch_event(&key(NamedKey::Enter));
+        assert_eq!(*activated.borrow(), vec!["src".to_owned()]);
     }
 }
