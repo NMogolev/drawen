@@ -2441,7 +2441,7 @@ impl UiRuntime {
         let mut cache = self.semantics.borrow_mut();
         if cache.is_none() {
             let mut builder = SemanticsBuilder::new(self.focused);
-            self.collect_semantics(self.root, None, &mut builder);
+            self.collect_semantics(self.root, None, None, &mut builder);
             let tree = builder.finish(Some(self.root));
             let accesskit = tree.to_accesskit();
             *cache = Some(SemanticCache { tree, accesskit });
@@ -2495,6 +2495,7 @@ impl UiRuntime {
         &self,
         id: WidgetId,
         parent: Option<WidgetId>,
+        description_hint: Option<&str>,
         builder: &mut SemanticsBuilder,
     ) {
         let Some(node) = self.node(id) else {
@@ -2507,6 +2508,11 @@ impl UiRuntime {
             return;
         };
         let mut accessibility = widget.accessibility();
+        if accessibility.description.is_none()
+            && let Some(hint) = description_hint
+        {
+            accessibility.description = Some(hint.to_owned());
+        }
         if accessibility.role == AccessibilityRole::GenericContainer
             && accessibility.label.is_none()
             && accessibility.value.is_none()
@@ -2515,7 +2521,20 @@ impl UiRuntime {
             // Empty structural leaves add noise to platform trees.
             return;
         }
+        // A Tooltip wrapper describes its anchor: the hint becomes the
+        // anchor's accessible description whether or not the bubble shows.
+        let tooltip_hint = if accessibility.role == AccessibilityRole::Tooltip {
+            accessibility.label.clone()
+        } else {
+            None
+        };
+        let hint = tooltip_hint.as_deref().or(description_hint);
         if accessibility.hidden {
+            // A hidden wrapper (a decorative surface, an idle tooltip bubble)
+            // still owns real children: keep them under the wrapper's parent.
+            for child in &node.children {
+                self.collect_semantics(*child, parent, hint, builder);
+            }
             return;
         }
         if node.accepts_focus {
@@ -2531,7 +2550,7 @@ impl UiRuntime {
         }
         builder.push(id, parent, node.bounds, accessibility);
         for child in &node.children {
-            self.collect_semantics(*child, Some(id), builder);
+            self.collect_semantics(*child, Some(id), hint, builder);
         }
     }
 
@@ -4381,6 +4400,7 @@ impl UiRuntime {
             }
             self.invalidate_paint();
         }
+        let event = InputEvent::FocusChanged(FocusChanged { focused: requested });
         for target in previous.into_iter().chain(requested) {
             let mut focus_effects = EventEffects {
                 propagation_stopped: false,
@@ -4393,13 +4413,26 @@ impl UiRuntime {
                 redraw_rects: Vec::new(),
                 window_commands: Vec::new(),
             };
-            let _ = self.dispatch_to(
-                target,
-                target,
-                EventPhase::Target,
-                &InputEvent::FocusChanged(FocusChanged { focused: requested }),
-                &mut focus_effects,
-            );
+            let _ = self.dispatch_to(target, target, EventPhase::Target, &event, &mut focus_effects);
+            // Ancestors observe the transition too: a wrapper such as a
+            // Tooltip shows its hint when the anchor gains focus without
+            // owning focus itself.
+            if !focus_effects.propagation_stopped {
+                let mut route = Vec::new();
+                self.route_into(target, &mut route);
+                for id in route.iter().rev().skip(1) {
+                    let _ = self.dispatch_to(
+                        *id,
+                        target,
+                        EventPhase::Bubble,
+                        &event,
+                        &mut focus_effects,
+                    );
+                    if focus_effects.propagation_stopped {
+                        break;
+                    }
+                }
+            }
             self.pointer_capture = focus_effects.pointer_capture;
             if focus_effects.redraw_requested {
                 self.invalidate_paint();
@@ -4635,10 +4668,10 @@ mod tests {
     use drawen_render::{DisplayCommand, DisplayList, Easing, FrameDamage, PaintContext};
 
     use crate::{
-        ChildLayout, DismissPolicy, EventContext, EventPhase, EventStatus, FocusStyle,
-        LayoutContext, LayoutResult, LightTheme, Property, PropertyRegistration, PseudoClass, Row,
-        Signal, StyleTarget, Styled, Theme, TransitionStyle, UiEnvironment, UiRuntime,
-        UiRuntimeError, Widget, event,
+        Accessibility, AccessibilityRole, ChildLayout, DismissPolicy, EventContext, EventPhase,
+        EventStatus, FocusStyle, LayoutContext, LayoutResult, LightTheme, Property,
+        PropertyRegistration, PseudoClass, Row, Signal, StyleTarget, Styled, Theme, TransitionStyle,
+        UiEnvironment, UiRuntime, UiRuntimeError, Widget, event,
     };
 
     type EventRecord = (&'static str, EventPhase, Point);
@@ -4806,6 +4839,228 @@ mod tests {
             assert_eq!(node.pos_in_set(), Some(index + 1));
             assert_eq!(node.set_size(), Some(3));
         }
+    }
+
+    /// Records focus transitions with the phase they arrived in and whether
+    /// the event target is the widget that gained focus.
+    type FocusRecord = (&'static str, EventPhase, bool);
+    type FocusEvents = Rc<RefCell<Vec<FocusRecord>>>;
+
+    struct FocusWatcher {
+        name: &'static str,
+        focusable: bool,
+        stop: bool,
+        observed: FocusEvents,
+    }
+
+    impl Widget for FocusWatcher {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+
+        fn layout(
+            &mut self,
+            context: &mut LayoutContext<'_>,
+            constraints: Constraints,
+        ) -> LayoutResult {
+            let mut children = Vec::with_capacity(context.child_count());
+            for index in 0..context.child_count() {
+                let (child, _) = context
+                    .layout_child(index, Constraints::loose(constraints.max()))
+                    .expect("valid child");
+                children.push(ChildLayout::new(child, Point::ZERO));
+            }
+            LayoutResult::with_children(constraints.constrain(size(10.0, 10.0)), children)
+        }
+
+        fn handle_event(
+            &mut self,
+            context: &mut EventContext<'_>,
+            event: &InputEvent,
+        ) -> EventStatus {
+            if let InputEvent::FocusChanged(focus) = event {
+                self.observed.borrow_mut().push((
+                    self.name,
+                    context.phase(),
+                    focus.focused == Some(context.target()),
+                ));
+                if self.stop && context.phase() == EventPhase::Target {
+                    context.stop_propagation();
+                }
+            }
+            EventStatus::Ignored
+        }
+
+        fn accepts_focus(&self) -> bool {
+            self.focusable
+        }
+    }
+
+    fn focus_watcher_runtime(stop: bool) -> (UiRuntime, WidgetId, FocusEvents) {
+        let observed = Rc::new(RefCell::new(Vec::new()));
+        let mut runtime = UiRuntime::new(FocusWatcher {
+            name: "root",
+            focusable: false,
+            stop: false,
+            observed: Rc::clone(&observed),
+        });
+        let anchor = runtime
+            .append_child(
+                runtime.root(),
+                FocusWatcher {
+                    name: "anchor",
+                    focusable: true,
+                    stop,
+                    observed: Rc::clone(&observed),
+                },
+            )
+            .expect("add anchor");
+        runtime
+            .layout(Constraints::UNBOUNDED)
+            .expect("layout succeeds");
+        (runtime, anchor, observed)
+    }
+
+    #[test]
+    fn focus_changed_bubbles_to_ancestors() {
+        let (mut runtime, anchor, observed) = focus_watcher_runtime(false);
+        runtime.focus_widget(anchor).expect("anchor accepts focus");
+        assert_eq!(
+            *observed.borrow(),
+            vec![
+                ("anchor", EventPhase::Target, true),
+                ("root", EventPhase::Bubble, true),
+            ]
+        );
+        observed.borrow_mut().clear();
+        runtime.clear_focus();
+        assert_eq!(
+            *observed.borrow(),
+            vec![
+                ("anchor", EventPhase::Target, false),
+                ("root", EventPhase::Bubble, false),
+            ]
+        );
+    }
+
+    #[test]
+    fn stopped_focus_change_does_not_bubble() {
+        let (mut runtime, anchor, observed) = focus_watcher_runtime(true);
+        runtime.focus_widget(anchor).expect("anchor accepts focus");
+        assert_eq!(
+            *observed.borrow(),
+            vec![("anchor", EventPhase::Target, true)]
+        );
+    }
+
+    /// A semantic node with a configurable role, label, and hidden flag.
+    struct SemanticMock {
+        role: AccessibilityRole,
+        label: Option<&'static str>,
+        hidden: bool,
+    }
+
+    impl Widget for SemanticMock {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+
+        fn layout(
+            &mut self,
+            context: &mut LayoutContext<'_>,
+            constraints: Constraints,
+        ) -> LayoutResult {
+            let mut children = Vec::with_capacity(context.child_count());
+            for index in 0..context.child_count() {
+                let (child, _) = context
+                    .layout_child(index, Constraints::loose(constraints.max()))
+                    .expect("valid child");
+                children.push(ChildLayout::new(child, Point::ZERO));
+            }
+            LayoutResult::with_children(constraints.constrain(size(10.0, 10.0)), children)
+        }
+
+        fn accepts_focus(&self) -> bool {
+            self.role == AccessibilityRole::Button
+        }
+
+        fn accessibility(&self) -> Accessibility {
+            let mut accessibility = Accessibility::new(self.role);
+            if let Some(label) = self.label {
+                accessibility = accessibility.with_label(label);
+            }
+            accessibility.hidden = self.hidden;
+            accessibility
+        }
+    }
+
+    #[test]
+    fn hidden_tooltip_wrapper_keeps_and_describes_its_anchor() {
+        let mut runtime = UiRuntime::new(SemanticMock {
+            role: AccessibilityRole::GenericContainer,
+            label: None,
+            hidden: false,
+        });
+        let root = runtime.root();
+        let wrapper = runtime
+            .append_child(
+                root,
+                SemanticMock {
+                    role: AccessibilityRole::Tooltip,
+                    label: Some("Refresh the list"),
+                    hidden: true,
+                },
+            )
+            .expect("add wrapper");
+        let anchor = runtime
+            .append_child(
+                wrapper,
+                SemanticMock {
+                    role: AccessibilityRole::Button,
+                    label: Some("Refresh"),
+                    hidden: false,
+                },
+            )
+            .expect("add anchor");
+        runtime
+            .layout(Constraints::UNBOUNDED)
+            .expect("layout succeeds");
+        let tree = runtime.semantic_tree();
+        assert!(
+            tree.node(wrapper).is_none(),
+            "the idle bubble stays out of the tree"
+        );
+        let node = tree.node(anchor).expect("the anchor stays semantic");
+        assert_eq!(node.description(), Some("Refresh the list"));
+        assert_eq!(node.parent(), Some(root));
+        assert_eq!(
+            tree.node(root).expect("root is semantic").children(),
+            &[anchor]
+        );
+        // A showing bubble joins the tree; the anchor keeps its description.
+        runtime
+            .widget_mut_as::<SemanticMock>(wrapper)
+            .expect("wrapper is a mock")
+            .hidden = false;
+        runtime
+            .layout(Constraints::UNBOUNDED)
+            .expect("relayout succeeds");
+        let tree = runtime.semantic_tree();
+        assert!(tree.node(wrapper).is_some());
+        assert_eq!(
+            tree.node(anchor)
+                .expect("anchor is semantic")
+                .description(),
+            Some("Refresh the list")
+        );
     }
 
     /// On any key press, forwards focus to a target handle supplied later.
