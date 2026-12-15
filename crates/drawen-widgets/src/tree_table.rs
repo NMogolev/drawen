@@ -593,6 +593,18 @@ impl TreeTable {
                 self.select_row(self.flat.len() - 1, context, true);
                 EventStatus::Handled
             }
+            Key::Named(NamedKey::PageUp | NamedKey::PageDown) => {
+                let page = (self.body_height() / self.row_height).floor().max(1.0);
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                let page = page as usize;
+                let row = if matches!(key.key, Key::Named(NamedKey::PageUp)) {
+                    cursor.saturating_sub(page)
+                } else {
+                    (cursor + page).min(self.flat.len() - 1)
+                };
+                self.select_row(row, context, true);
+                EventStatus::Handled
+            }
             Key::Named(NamedKey::ArrowRight) => {
                 let row = &self.flat[cursor];
                 if row.has_children && !row.expanded {
@@ -1152,6 +1164,34 @@ mod tests {
         runtime.dispatch_event(&down);
         runtime.dispatch_event(&down);
         assert_eq!(*observed.borrow(), vec!["docs".to_string()]);
+    }
+
+    #[test]
+    fn page_keys_step_through_the_flat_rows() {
+        let rows: Vec<TreeTableRow> = (0..20)
+            .map(|index| {
+                TreeTableRow::new(format!("r{index}"), vec![format!("Row {index}"), "—".into()])
+            })
+            .collect();
+        let table = TreeTable::new(columns(), rows);
+        let selected = table.selected();
+        let (mut runtime, _) = painted(table, 320.0, 240.0);
+        runtime
+            .focus_widget(runtime.root())
+            .expect("tree table accepts focus");
+        // A 210-pixel body with 28-pixel rows pages seven rows at a time.
+        runtime.dispatch_event(&key_event(NamedKey::PageDown));
+        assert_eq!(selected.get().as_deref(), Some("r7"));
+        runtime.dispatch_event(&key_event(NamedKey::PageDown));
+        assert_eq!(selected.get().as_deref(), Some("r14"));
+        runtime.dispatch_event(&key_event(NamedKey::PageUp));
+        assert_eq!(selected.get().as_deref(), Some("r7"));
+        runtime.dispatch_event(&key_event(NamedKey::End));
+        assert_eq!(selected.get().as_deref(), Some("r19"));
+        runtime.dispatch_event(&key_event(NamedKey::PageUp));
+        assert_eq!(selected.get().as_deref(), Some("r12"));
+        runtime.dispatch_event(&key_event(NamedKey::Home));
+        assert_eq!(selected.get().as_deref(), Some("r0"));
     }
 
     #[test]

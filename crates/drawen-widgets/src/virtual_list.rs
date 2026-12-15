@@ -1904,6 +1904,18 @@ impl<D: VirtualTableSource> VirtualTable<D> {
                 self.move_focus(context, count.saturating_sub(1), extend);
                 EventStatus::Handled
             }
+            Key::Named(NamedKey::PageUp | NamedKey::PageDown) => {
+                let page = (self.body_height() / self.row_height).floor().max(1.0);
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                let page = page as usize;
+                let row = if matches!(key.key, Key::Named(NamedKey::PageUp)) {
+                    focused.saturating_sub(page)
+                } else {
+                    (focused + page).min(count.saturating_sub(1))
+                };
+                self.move_focus(context, row, extend);
+                EventStatus::Handled
+            }
             Key::Named(NamedKey::Space) => {
                 if count > 0 {
                     let changed = self.selection.toggle(focused.min(count - 1));
@@ -3246,6 +3258,42 @@ mod tests {
         );
         drop(subscription);
         drop(selection);
+    }
+
+    #[test]
+    fn page_keys_step_the_table_by_a_viewport() {
+        let table = VirtualTable::new(Rows(100), vec![Column::new("A", 60.0)]);
+        let selection = table.selection_changed();
+        let observed = Rc::new(RefCell::new(Vec::new()));
+        let _subscription = selection.subscribe({
+            let observed = Rc::clone(&observed);
+            move |rows| observed.borrow_mut().push(rows.clone())
+        });
+        let mut runtime = UiRuntime::new(table);
+        // A 90-pixel body with 28-pixel rows pages three rows at a time.
+        runtime
+            .layout(viewport(180.0, 120.0))
+            .expect("layout succeeds");
+        runtime
+            .focus_widget(runtime.root())
+            .expect("table accepts focus");
+        assert!(runtime.dispatch_event(&key(NamedKey::PageDown)).is_handled());
+        assert!(runtime.dispatch_event(&key(NamedKey::PageDown)).is_handled());
+        assert!(runtime.dispatch_event(&key(NamedKey::PageUp)).is_handled());
+        assert!(runtime.dispatch_event(&key(NamedKey::End)).is_handled());
+        assert!(runtime.dispatch_event(&key(NamedKey::PageUp)).is_handled());
+        assert!(runtime.dispatch_event(&key(NamedKey::Home)).is_handled());
+        assert_eq!(
+            *observed.borrow(),
+            vec![
+                BTreeSet::from([3]),
+                BTreeSet::from([6]),
+                BTreeSet::from([3]),
+                BTreeSet::from([99]),
+                BTreeSet::from([96]),
+                BTreeSet::from([0]),
+            ]
+        );
     }
 
     #[test]

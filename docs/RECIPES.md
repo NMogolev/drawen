@@ -1426,7 +1426,8 @@ Interaction:
   expands or collapses the branch and emits `toggled()` with `(id, expanded)`.
 - `ArrowUp`/`ArrowDown` move the selection through visible rows; `ArrowRight`
   expands a closed branch or enters an open one; `ArrowLeft` collapses an open
-  branch or climbs to its parent; `Home`/`End` jump to the ends.
+  branch or climbs to its parent; `PageUp`/`PageDown` page by a viewport and
+  `Home`/`End` jump to the ends.
 - Double-click or `Enter` emits `activated()` with the row id; the tree never
   opens anything itself.
 - Content taller than the control scrolls with the wheel; keyboard navigation
@@ -2002,8 +2003,9 @@ Interaction:
   (or keyboard-focused) row; clicking one emits `row_action()` with the row and
   the action index without disturbing selection.
 - Selection, keyboard navigation, and the pinned header work as before:
-  `selection_changed()` emits the selected row set, `activated()` emits
-  `(row, column)` on Enter on a non-editable cell.
+  arrows step rows (Shift extends), `PageUp`/`PageDown` page by a viewport,
+  `Home`/`End` jump to the ends; `selection_changed()` emits the selected row
+  set, `activated()` emits `(row, column)` on Enter on a non-editable cell.
 
 Rules for data tables:
 
@@ -2748,14 +2750,17 @@ Notes:
   `Property<Option<String>>`, `changed()` fires on user picks only,
   `activated()` on Enter or double-click, `toggled()` on twisty clicks.
   Rows replace through `TreeTableHandle::set_rows`, then
-  `runtime.invalidate_layout()`.
+  `runtime.invalidate_layout()`. Keyboard navigation walks the visible rows:
+  arrows step, Left/Right collapse/expand, `PageUp`/`PageDown` page by a
+  viewport, `Home`/`End` jump to the ends.
 - `PropertyGrid` (alias `Inspector`) edits typed `PropertyValue`s: `Text` and
   `Number` open an inline editor (double-click or Enter; unparseable numbers
   revert), `Bool` toggles on click or Space, `Choice` cycles options. Values
   normalize on every write including handle copies. `changed()` emits
   `(id, PropertyValue)` on user edits only — the application owns the model
   and writes normalized values back through `PropertyGridHandle::set_value`.
-  `with_read_only` entries never edit.
+  `with_read_only` entries never edit. Arrow keys move the cursor,
+  `PageUp`/`PageDown` page by a viewport, `Home`/`End` jump to the ends.
 - `LogView` (alias `ConsoleView`) stores `LogEntry { level, message,
   timestamp }` with a capacity (default 10 000) that trims the oldest entries.
   `min_level()` and `query()` are bindable filter properties applied at

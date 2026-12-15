@@ -807,6 +807,18 @@ impl PropertyGrid {
                 self.select_row(self.row_count() - 1, context, true);
                 EventStatus::Handled
             }
+            Key::Named(NamedKey::PageUp | NamedKey::PageDown) => {
+                let page = (self.viewport.height() / self.row_height).floor().max(1.0);
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                let page = page as usize;
+                let row = if matches!(key.key, Key::Named(NamedKey::PageUp)) {
+                    cursor.saturating_sub(page)
+                } else {
+                    (cursor + page).min(self.row_count() - 1)
+                };
+                self.select_row(row, context, true);
+                EventStatus::Handled
+            }
             Key::Named(NamedKey::Enter) if !key.repeat => {
                 let id = self.data.borrow().entries[cursor].id.clone();
                 self.begin_edit(&id);
@@ -1558,6 +1570,38 @@ mod tests {
             .expect("property grid accepts focus");
         runtime.dispatch_event(&key_event(NamedKey::Space));
         assert!(observed.borrow().is_empty());
+    }
+
+    #[test]
+    fn page_keys_step_through_the_entries() {
+        let entries: Vec<PropertyEntry> = (0..20)
+            .map(|index| {
+                PropertyEntry::new(
+                    format!("p{index}"),
+                    format!("Prop {index}"),
+                    PropertyValue::Bool(false),
+                )
+            })
+            .collect();
+        let grid = PropertyGrid::new(entries);
+        let selected = grid.selected();
+        let (mut runtime, _) = painted(grid, 280.0, 240.0);
+        runtime
+            .focus_widget(runtime.root())
+            .expect("property grid accepts focus");
+        // A 240-pixel viewport with 28-pixel rows pages eight rows at a time.
+        runtime.dispatch_event(&key_event(NamedKey::PageDown));
+        assert_eq!(selected.get().as_deref(), Some("p8"));
+        runtime.dispatch_event(&key_event(NamedKey::PageDown));
+        assert_eq!(selected.get().as_deref(), Some("p16"));
+        runtime.dispatch_event(&key_event(NamedKey::PageUp));
+        assert_eq!(selected.get().as_deref(), Some("p8"));
+        runtime.dispatch_event(&key_event(NamedKey::End));
+        assert_eq!(selected.get().as_deref(), Some("p19"));
+        runtime.dispatch_event(&key_event(NamedKey::PageUp));
+        assert_eq!(selected.get().as_deref(), Some("p11"));
+        runtime.dispatch_event(&key_event(NamedKey::Home));
+        assert_eq!(selected.get().as_deref(), Some("p0"));
     }
 
     #[test]

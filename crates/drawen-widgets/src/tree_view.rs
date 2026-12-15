@@ -739,6 +739,18 @@ impl TreeView {
                 self.move_cursor(self.rows.len() - 1, context);
                 EventStatus::Handled
             }
+            Key::Named(NamedKey::PageUp | NamedKey::PageDown) => {
+                let page = (self.size.height() / self.row_height).floor().max(1.0);
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                let page = page as usize;
+                let row = if matches!(key.key, Key::Named(NamedKey::PageUp)) {
+                    cursor.saturating_sub(page)
+                } else {
+                    (cursor + page).min(self.rows.len() - 1)
+                };
+                self.move_cursor(row, context);
+                EventStatus::Handled
+            }
             Key::Named(NamedKey::Enter) => {
                 let id = self.rows[cursor].id.clone();
                 self.activated.emit(&id);
@@ -879,6 +891,68 @@ mod tests {
             *toggled.borrow(),
             vec![("src".to_owned(), true), ("src".to_owned(), false)]
         );
+    }
+
+    #[test]
+    fn page_keys_step_through_the_visible_rows() {
+        let roots: Vec<TreeNode> = (0..30)
+            .map(|index| TreeNode::new(format!("r{index}"), format!("Row {index}")))
+            .collect();
+        let tree = TreeView::new().with_roots(roots);
+        let selected = tree.selected();
+        let mut runtime = UiRuntime::new(tree);
+        runtime.layout(viewport(100.0)).expect("layout succeeds");
+        runtime.focus_widget(runtime.root()).expect("tree focuses");
+        // Measure the themed row height from the painted labels so the page
+        // size follows the font instead of a hard-coded metric.
+        let mut list = drawen_render::DisplayList::new();
+        runtime
+            .paint(&mut PaintContext::new(&mut list))
+            .expect("paint succeeds");
+        let text_y = |label: &str| {
+            list.commands()
+                .iter()
+                .find_map(|command| match command {
+                    drawen_render::DisplayCommand::DrawText { layout, origin }
+                        if layout.text() == label =>
+                    {
+                        Some(origin.y)
+                    }
+                    _ => None,
+                })
+                .expect("row label is painted")
+        };
+        let row_height = text_y("Row 1") - text_y("Row 0");
+        let height = runtime
+            .bounds(runtime.root())
+            .expect("bounds")
+            .size
+            .height();
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let page = (height / row_height).floor() as usize;
+        assert!(page >= 1);
+
+        let _ = runtime.dispatch_event(&key(NamedKey::PageDown));
+        assert_eq!(selected.get().as_deref(), Some(format!("r{page}").as_str()));
+        let _ = runtime.dispatch_event(&key(NamedKey::PageDown));
+        assert_eq!(
+            selected.get().as_deref(),
+            Some(format!("r{}", (2 * page).min(29)).as_str())
+        );
+        let _ = runtime.dispatch_event(&key(NamedKey::PageUp));
+        assert_eq!(
+            selected.get().as_deref(),
+            Some(format!("r{}", (2 * page).min(29) - page).as_str())
+        );
+        let _ = runtime.dispatch_event(&key(NamedKey::End));
+        assert_eq!(selected.get().as_deref(), Some("r29"));
+        let _ = runtime.dispatch_event(&key(NamedKey::PageUp));
+        assert_eq!(
+            selected.get().as_deref(),
+            Some(format!("r{}", 29 - page).as_str())
+        );
+        let _ = runtime.dispatch_event(&key(NamedKey::Home));
+        assert_eq!(selected.get().as_deref(), Some("r0"));
     }
 
     #[test]
