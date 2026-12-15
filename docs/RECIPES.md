@@ -2751,8 +2751,10 @@ Notes:
   `activated()` on Enter or double-click, `toggled()` on twisty clicks.
   Rows replace through `TreeTableHandle::set_rows`, then
   `runtime.invalidate_layout()`. Keyboard navigation walks the visible rows:
-  arrows step, Left/Right collapse/expand, `PageUp`/`PageDown` page by a
-  viewport, `Home`/`End` jump to the ends.
+  arrows step (auto-repeat keeps stepping), Left/Right collapse/expand,
+  `PageUp`/`PageDown` page by a viewport, `Home`/`End` jump to the ends;
+  Enter/Space ignore auto-repeat, and keys the table does not handle leave
+  the selection untouched.
 - `PropertyGrid` (alias `Inspector`) edits typed `PropertyValue`s: `Text` and
   `Number` open an inline editor (double-click or Enter; unparseable numbers
   revert), `Bool` toggles on click or Space, `Choice` cycles options. Values

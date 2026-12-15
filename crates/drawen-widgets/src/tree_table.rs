@@ -573,9 +573,6 @@ impl TreeTable {
             .cursor
             .filter(|&cursor| cursor < self.flat.len())
             .unwrap_or(0);
-        // Keyboard navigation implies selection of the cursor row, so
-        // expand/collapse keys keep the branch selected while toggling it.
-        self.select_row(cursor, context, true);
         match key.key {
             Key::Named(NamedKey::ArrowUp) => {
                 self.select_row(cursor.saturating_sub(1), context, true);
@@ -606,6 +603,9 @@ impl TreeTable {
                 EventStatus::Handled
             }
             Key::Named(NamedKey::ArrowRight) => {
+                // Keyboard navigation implies selection of the cursor row, so
+                // expand/collapse keys keep the branch selected while toggling it.
+                self.select_row(cursor, context, true);
                 let row = &self.flat[cursor];
                 if row.has_children && !row.expanded {
                     self.toggle_row(cursor, context, true);
@@ -620,6 +620,7 @@ impl TreeTable {
                 EventStatus::Handled
             }
             Key::Named(NamedKey::ArrowLeft) => {
+                self.select_row(cursor, context, true);
                 let row = &self.flat[cursor];
                 if row.has_children && row.expanded {
                     self.toggle_row(cursor, context, true);
@@ -628,11 +629,13 @@ impl TreeTable {
                 }
                 EventStatus::Handled
             }
-            Key::Named(NamedKey::Space) => {
+            Key::Named(NamedKey::Space) if !key.repeat => {
+                self.select_row(cursor, context, true);
                 self.toggle_row(cursor, context, true);
                 EventStatus::Handled
             }
-            Key::Named(NamedKey::Enter) => {
+            Key::Named(NamedKey::Enter) if !key.repeat => {
+                self.select_row(cursor, context, true);
                 self.activated.emit(&self.flat[cursor].id.clone());
                 EventStatus::Handled
             }
@@ -908,7 +911,7 @@ impl Widget for TreeTable {
                 context.stop_propagation();
                 EventStatus::Handled
             }
-            InputEvent::KeyDown(key) if !key.repeat => self.handle_key(key, context),
+            InputEvent::KeyDown(key) => self.handle_key(key, context),
             InputEvent::FocusChanged(focus) => {
                 self.keyboard_focus = focus.focused == Some(context.current_target());
                 context.request_redraw();
@@ -1049,6 +1052,15 @@ mod tests {
         })
     }
 
+    fn repeat_key_event(key: NamedKey) -> InputEvent {
+        InputEvent::KeyDown(drawen_core::KeyEvent {
+            key: Key::Named(key),
+            code: KeyCode::Unidentified,
+            repeat: true,
+            modifiers: Modifiers::NONE,
+        })
+    }
+
     fn columns() -> Vec<Column> {
         vec![Column::new("Name", 200.0), Column::new("Size", 80.0)]
     }
@@ -1164,6 +1176,75 @@ mod tests {
         runtime.dispatch_event(&down);
         runtime.dispatch_event(&down);
         assert_eq!(*observed.borrow(), vec!["docs".to_string()]);
+    }
+
+    #[test]
+    fn unhandled_keys_leave_the_selection_alone() {
+        let table = sample_table();
+        let selected = table.selected();
+        let observed = Rc::new(RefCell::new(Vec::new()));
+        let _subscription = table.changed().subscribe({
+            let observed = Rc::clone(&observed);
+            move |id| observed.borrow_mut().push(id.clone())
+        });
+        let (mut runtime, _) = painted(table, 320.0, 240.0);
+        runtime
+            .focus_widget(runtime.root())
+            .expect("tree table accepts focus");
+        let character = InputEvent::KeyDown(drawen_core::KeyEvent {
+            key: Key::Character("x".to_owned()),
+            code: KeyCode::Unidentified,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        });
+        assert!(!runtime.dispatch_event(&character).is_handled());
+        assert_eq!(selected.get(), None);
+        assert!(observed.borrow().is_empty());
+        // A navigation key still selects the row it lands on.
+        runtime.dispatch_event(&key_event(NamedKey::ArrowDown));
+        assert_eq!(selected.get().as_deref(), Some("docs"));
+        assert_eq!(*observed.borrow(), vec![Some("docs".to_string())]);
+    }
+
+    #[test]
+    fn arrow_repeat_keeps_stepping_while_activation_ignores_repeat() {
+        let mut rows: Vec<TreeTableRow> = (0..5)
+            .map(|index| {
+                TreeTableRow::new(format!("r{index}"), vec![format!("Row {index}"), "—".into()])
+            })
+            .collect();
+        rows.push(
+            TreeTableRow::new("child", vec!["Child".into(), "—".into()]).with_parent("r0"),
+        );
+        let table = TreeTable::new(columns(), rows);
+        let selected = table.selected();
+        let activated = table.activated();
+        let entered = Rc::new(RefCell::new(Vec::new()));
+        let _subscription = activated.subscribe({
+            let entered = Rc::clone(&entered);
+            move |id| entered.borrow_mut().push(id.clone())
+        });
+        let toggled = table.toggled();
+        let expansions = Rc::new(RefCell::new(Vec::new()));
+        let _subscription = toggled.subscribe({
+            let expansions = Rc::clone(&expansions);
+            move |event| expansions.borrow_mut().push(event.clone())
+        });
+        let (mut runtime, _) = painted(table, 320.0, 240.0);
+        runtime
+            .focus_widget(runtime.root())
+            .expect("tree table accepts focus");
+        runtime.dispatch_event(&key_event(NamedKey::ArrowDown));
+        runtime.dispatch_event(&repeat_key_event(NamedKey::ArrowDown));
+        assert_eq!(selected.get().as_deref(), Some("r2"));
+        runtime.dispatch_event(&key_event(NamedKey::Enter));
+        runtime.dispatch_event(&repeat_key_event(NamedKey::Enter));
+        assert_eq!(*entered.borrow(), vec!["r2".to_string()]);
+        // Space expands the branch once; auto-repeat must not collapse it.
+        runtime.dispatch_event(&key_event(NamedKey::Home));
+        runtime.dispatch_event(&key_event(NamedKey::Space));
+        runtime.dispatch_event(&repeat_key_event(NamedKey::Space));
+        assert_eq!(*expansions.borrow(), vec![("r0".to_string(), true)]);
     }
 
     #[test]

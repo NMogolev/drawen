@@ -789,7 +789,6 @@ impl PropertyGrid {
             .cursor
             .filter(|&cursor| cursor < self.row_count())
             .unwrap_or(0);
-        self.select_row(cursor, context, true);
         match key.key {
             Key::Named(NamedKey::ArrowUp) => {
                 self.select_row(cursor.saturating_sub(1), context, true);
@@ -820,22 +819,27 @@ impl PropertyGrid {
                 EventStatus::Handled
             }
             Key::Named(NamedKey::Enter) if !key.repeat => {
+                // Keyboard activation implies selection of the cursor row.
+                self.select_row(cursor, context, true);
                 let id = self.data.borrow().entries[cursor].id.clone();
                 self.begin_edit(&id);
                 context.request_layout();
                 EventStatus::Handled
             }
             Key::Named(NamedKey::Space) if !key.repeat => {
+                self.select_row(cursor, context, true);
                 self.activate_value(cursor, true);
                 context.request_layout();
                 EventStatus::Handled
             }
             Key::Named(NamedKey::ArrowRight) => {
+                self.select_row(cursor, context, true);
                 self.activate_value(cursor, true);
                 context.request_layout();
                 EventStatus::Handled
             }
             Key::Named(NamedKey::ArrowLeft) => {
+                self.select_row(cursor, context, true);
                 self.activate_value(cursor, false);
                 context.request_layout();
                 EventStatus::Handled
@@ -1374,6 +1378,15 @@ mod tests {
         })
     }
 
+    fn repeat_key_event(key: NamedKey) -> InputEvent {
+        InputEvent::KeyDown(drawen_core::KeyEvent {
+            key: Key::Named(key),
+            code: KeyCode::Unidentified,
+            repeat: true,
+            modifiers: Modifiers::NONE,
+        })
+    }
+
     fn sample_entries() -> Vec<PropertyEntry> {
         vec![
             PropertyEntry::new("name", "Name", PropertyValue::Text("Alice".into())),
@@ -1570,6 +1583,56 @@ mod tests {
             .expect("property grid accepts focus");
         runtime.dispatch_event(&key_event(NamedKey::Space));
         assert!(observed.borrow().is_empty());
+    }
+
+    #[test]
+    fn unhandled_keys_leave_the_selection_alone() {
+        let grid = PropertyGrid::new(sample_entries());
+        let selected = grid.selected();
+        let observed = Rc::new(RefCell::new(Vec::new()));
+        let _subscription = grid.selection_changed().subscribe({
+            let observed = Rc::clone(&observed);
+            move |id| observed.borrow_mut().push(id.clone())
+        });
+        let (mut runtime, _) = painted(grid, 280.0, 240.0);
+        runtime
+            .focus_widget(runtime.root())
+            .expect("property grid accepts focus");
+        let character = InputEvent::KeyDown(drawen_core::KeyEvent {
+            key: Key::Character("x".to_owned()),
+            code: KeyCode::Unidentified,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        });
+        assert!(!runtime.dispatch_event(&character).is_handled());
+        assert_eq!(selected.get(), None);
+        assert!(observed.borrow().is_empty());
+        // An activation key still selects the cursor row before acting.
+        runtime.dispatch_event(&key_event(NamedKey::Space));
+        assert_eq!(selected.get().as_deref(), Some("name"));
+        assert_eq!(*observed.borrow(), vec![Some("name".to_string())]);
+    }
+
+    #[test]
+    fn activation_ignores_auto_repeat() {
+        let grid = PropertyGrid::new(sample_entries());
+        let observed = Rc::new(RefCell::new(Vec::new()));
+        let _subscription = grid.changed().subscribe({
+            let observed = Rc::clone(&observed);
+            move |event| observed.borrow_mut().push(event.clone())
+        });
+        let (mut runtime, _) = painted(grid, 280.0, 240.0);
+        runtime
+            .focus_widget(runtime.root())
+            .expect("property grid accepts focus");
+        runtime.dispatch_event(&key_event(NamedKey::ArrowDown));
+        runtime.dispatch_event(&key_event(NamedKey::ArrowDown));
+        runtime.dispatch_event(&key_event(NamedKey::Space));
+        runtime.dispatch_event(&repeat_key_event(NamedKey::Space));
+        assert_eq!(
+            *observed.borrow(),
+            vec![("visible".to_string(), PropertyValue::Bool(false))]
+        );
     }
 
     #[test]
