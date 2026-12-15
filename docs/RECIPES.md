@@ -82,6 +82,12 @@ The window adapter translates keyboard layout and input methods into
 and key events to the focused widget. Clipboard operations use the runtime
 clipboard, which `drawen-platform-winit` fills with the OS clipboard.
 
+`TextField` (and `TextEdit`) also accept a `with_placeholder` hint shown while
+the value is empty and a `with_read_only` mode that keeps selection and copy
+working while blocking edits; a secondary press reports
+`context_menu_requested(Point)` for an application-owned Cut/Copy/Paste menu.
+See recipe 25 for the full wiring.
+
 If the form also needs validation, keep the value in the same application state
 struct as the rest of the screen (recipe 3) instead of a separate `String`.
 
@@ -1854,6 +1860,70 @@ Rules for context menus:
   any other floating surface; `with_placement` overrides the default placement.
 - The style target is `context-menu`. For a custom trigger keep using `Popover`
   with `PopoverTrigger::Secondary` directly.
+
+For a text input, wrap the `TextField`/`TextEdit` as the target child and drive
+the edit commands from the menu's `selected()`. The input's secondary press
+places the caret and bubbles up to the wrapper, so no extra trigger wiring is
+needed:
+
+```rust
+use drawen::{ContextMenu, Menu, MenuEntry, Subscription, TextField, UiRuntime};
+
+const CUT: usize = 0;
+const COPY: usize = 1;
+const PASTE: usize = 2;
+const SELECT_ALL: usize = 3;
+
+let wrapper = ContextMenu::new();
+let wrapper = runtime.append_child(parent, wrapper)?;
+let field = runtime.append_child(wrapper, TextField::new().with_placeholder("Notes"))?;
+
+let entries = Menu::new([
+    MenuEntry::item("Cut").with_shortcut("Ctrl+X"),
+    MenuEntry::item("Copy").with_shortcut("Ctrl+C"),
+    MenuEntry::item("Paste").with_shortcut("Ctrl+V"),
+    MenuEntry::item("Select All").with_shortcut("Ctrl+A"),
+]);
+let selected = entries.selected();
+runtime.append_child(wrapper, entries)?;
+let _menu: Subscription = selected.subscribe(move |index| {
+    let Some(field) = runtime.widget_mut_as::<TextField>(field) else { return };
+    match *index {
+        CUT => {
+            if let Some(text) = field.delete_selection() {
+                runtime.write_clipboard(&text);
+            }
+        }
+        COPY => {
+            if let Some(text) = field.selected_text() {
+                runtime.write_clipboard(&text);
+            }
+        }
+        PASTE => {
+            if let Some(text) = runtime.read_clipboard() {
+                field.insert_text(&text);
+            }
+        }
+        SELECT_ALL => field.select_all(),
+        _ => {}
+    }
+});
+```
+
+Rules for text-input menus:
+
+- `selected_text()`, `select_all()`, `insert_text()`, and `delete_selection()`
+  are the public editing API on both `TextField` and `TextEdit`. The mutating
+  pair emits `changed()` like user edits, respects read-only, and must run
+  through `widget_mut_as` so the runtime invalidates layout.
+- `UiRuntime::read_clipboard()`/`write_clipboard()` share the clipboard the
+  widgets use, so menu commands and Ctrl+C/Ctrl+V stay consistent.
+- A read-only input still offers Copy and Select All; `insert_text` and
+  `delete_selection` are no-ops there, so the same menu works for both modes.
+- For a custom overlay instead of the wrapper, subscribe to the input's
+  user-only `context_menu_requested(Point)` (local coordinates) and open your
+  own `Menu`/`Popover`. Use the wrapper or the signal, not both — the press
+  bubbles, so both would open a menu.
 
 ## 26. A data table
 

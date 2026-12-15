@@ -675,6 +675,61 @@ labels reshape instead of serving geometry cached under the previous locale; an
 equal write is silent. `zh`/`ja`/`ko` select the Han fallback flavor; other
 scripts ignore the tag. See [FONTS.md](FONTS.md#locale-aware-shaping).
 
+### "Add a placeholder, read-only mode, or a context menu to a text input."
+
+`TextField` and `TextEdit` share three input affordances:
+
+```rust
+let field = TextField::new()
+    .with_placeholder("Search…")
+    .with_read_only(false);
+let read_only = field.read_only();
+let menu_requested = field.context_menu_requested();
+let field = runtime.append_child(parent, field)?;
+let _binding = runtime.bind_layout(&read_only, &state.locked);
+```
+
+- `placeholder()` is a `Property<String>` shown in the theme's muted foreground
+  while the value is empty; bind it with `bind_layout`. It never affects the
+  control's size.
+- `read_only()` is a `Property<bool>` distinct from `enabled`: the control stays
+  focusable and selectable (caret, selection, Ctrl+C all work) while typing,
+  deletion, paste, cut, and undo are blocked. DSS sees `text-field:read-only` /
+  `text-edit:read-only`, and accessibility reports the read-only state.
+- A secondary press places the caret (keeping a selection it lands inside) and
+  emits the user-only `context_menu_requested(Point)` in local coordinates. The
+  press also bubbles, so wrapping the control in `ContextMenu` opens a menu
+  without extra wiring — use the wrapper or the signal, not both.
+
+For an application-owned menu, drive the edit through the public editing API
+after mounting (`widget_mut_as` invalidates layout). `UiRuntime::read_clipboard`
+/ `write_clipboard` use the same clipboard the widgets use:
+
+```rust
+let field = runtime.widget_mut_as::<TextField>(field_id).expect("a TextField");
+match action {
+    Action::Cut => {
+        if let Some(text) = field.delete_selection() {
+            runtime.write_clipboard(&text);
+        }
+    }
+    Action::Copy => {
+        if let Some(text) = field.selected_text() {
+            runtime.write_clipboard(&text);
+        }
+    }
+    Action::Paste => {
+        if let Some(text) = runtime.read_clipboard() {
+            field.insert_text(&text);
+        }
+    }
+    Action::SelectAll => field.select_all(),
+}
+```
+
+`insert_text` and `delete_selection` emit `changed()` like user edits and are
+no-ops while read-only. See [RECIPES.md](RECIPES.md#25-context-menus).
+
 ### "Add a numeric input with up/down steppers."
 
 `NumberInput` edits a number, not free text. Give it a range and a step, then

@@ -2,13 +2,14 @@ use std::time::{Duration, Instant};
 
 use drawen_core::{
     Color, Constraints, FocusChanged, InputEvent, Insets, Key, Modifiers, NamedKey, Point,
-    PointerButton, Rect, Size, TextPreedit, WheelDelta,
+    PointerButton, PointerEvent, Rect, Size, TextPreedit, WheelDelta,
 };
 use drawen_render::{PaintContext, TextLayout, TextStyle};
 use drawen_ui::{
     Accessibility, AccessibilityAction, AccessibilityActions, AccessibilityRole,
     AccessibilityState, DssStyle, EventContext, EventPhase, EventStatus, FocusStyle, LayoutContext,
-    LayoutResult, Property, PropertyRegistration, Signal, StyleTarget, UiEnvironment, Widget,
+    LayoutResult, Property, PropertyRegistration, PseudoClass, Signal, StyleTarget, UiEnvironment,
+    Widget,
 };
 
 use crate::text_editor::{TextEditor, normalize};
@@ -37,15 +38,26 @@ const BLINK_INTERVAL: Duration = Duration::from_millis(530);
 /// the caret and undo history; user edits keep the caret and update the
 /// property, and the two-way cycle deduplicates the equal copy back, so the
 /// caret survives. Read the scalar with `field.text().get()`.
+///
+/// A [`Self::placeholder`] hint paints in muted colors while the value is
+/// empty. [`Self::read_only`] keeps the field focusable, selectable, and
+/// copyable while blocking edits — distinct from [`Self::enabled`], which
+/// stops all interaction. A secondary press places the caret and reports
+/// [`Self::context_menu_requested`]; the press also bubbles, so wrapping the
+/// field in [`crate::ContextMenu`] opens a menu without extra wiring.
 pub struct TextField {
     editor: TextEditor,
     text: Property<String>,
     enabled: Property<bool>,
+    read_only: Property<bool>,
+    placeholder: Property<String>,
     changed: Signal<String>,
+    context_menu_requested: Signal<Point>,
     focused: bool,
     preedit: Option<TextPreedit>,
     preedit_display: Option<PreeditDisplay>,
     text_layout: TextLayout,
+    placeholder_layout: TextLayout,
     text_style: TextStyle,
     padding: Insets,
     viewport: Size,
@@ -87,11 +99,15 @@ impl TextField {
             editor,
             text: text_property,
             enabled: Property::new(true),
+            read_only: Property::new(false),
+            placeholder: Property::new(String::new()),
             changed: Signal::new(),
+            context_menu_requested: Signal::new(),
             focused: false,
             preedit: None,
             preedit_display: None,
             text_layout: empty_layout(),
+            placeholder_layout: empty_layout(),
             text_style: TextStyle::new(1.0, Color::BLACK),
             padding: default_padding(),
             viewport: Size::ZERO,
@@ -197,6 +213,122 @@ impl TextField {
     pub fn with_enabled(mut self, enabled: bool) -> Self {
         self.set_enabled(enabled);
         self
+    }
+
+    /// Returns the placeholder property shared with this field.
+    ///
+    /// The hint paints in the theme's muted foreground while the value is
+    /// empty and never affects the field's size. Bind application state with
+    /// `runtime.bind_layout(&field.placeholder(), &state.hint)`.
+    pub fn placeholder(&self) -> Property<String> {
+        self.placeholder.clone()
+    }
+
+    /// Sets the hint shown while the value is empty.
+    pub fn set_placeholder(&mut self, placeholder: impl Into<String>) {
+        self.placeholder.set(placeholder.into());
+    }
+
+    /// Returns this field with a hint shown while the value is empty.
+    #[must_use]
+    pub fn with_placeholder(mut self, placeholder: impl Into<String>) -> Self {
+        self.set_placeholder(placeholder);
+        self
+    }
+
+    /// Returns the read-only property shared with this field.
+    ///
+    /// A read-only field stays focusable and selectable: caret movement,
+    /// selection, and copy keep working while typing, deletion, paste, cut,
+    /// and undo are blocked. Unlike [`Self::enabled`], it does not mute the
+    /// colors or skip sequential focus; DSS sees `text-field:read-only` and
+    /// accessibility reports the read-only state.
+    pub fn read_only(&self) -> Property<bool> {
+        self.read_only.clone()
+    }
+
+    /// Returns whether user edits are blocked.
+    #[must_use]
+    pub fn is_read_only(&self) -> bool {
+        self.read_only.get()
+    }
+
+    /// Sets whether user edits are blocked, ending any input-method
+    /// composition when read-only turns on.
+    pub fn set_read_only(&mut self, read_only: bool) {
+        if self.read_only.set(read_only) && read_only {
+            self.preedit = None;
+            self.refresh_display();
+        }
+    }
+
+    /// Returns this field with the supplied read-only state.
+    #[must_use]
+    pub fn with_read_only(mut self, read_only: bool) -> Self {
+        self.set_read_only(read_only);
+        self
+    }
+
+    /// Returns a signal emitted when a secondary press requests a context
+    /// menu, with the press position in the field's local coordinates.
+    ///
+    /// The caret moves to the press unless it lands inside the selection.
+    /// The event keeps bubbling, so a [`crate::ContextMenu`] wrapper opens
+    /// its own menu; subscribe to this signal only for a custom overlay.
+    #[must_use]
+    pub fn context_menu_requested(&self) -> Signal<Point> {
+        self.context_menu_requested.clone()
+    }
+
+    /// Returns the selected text, if any, for application-driven Copy.
+    #[must_use]
+    pub fn selected_text(&self) -> Option<String> {
+        self.editor.selected_text().map(str::to_owned)
+    }
+
+    /// Selects the whole value.
+    pub fn select_all(&mut self) {
+        self.editor.select_all();
+        self.refresh_display();
+    }
+
+    /// Inserts `text` at the caret, replacing the selection, for
+    /// application-driven Paste. Emits [`Self::changed`] like a user edit.
+    /// A no-op while read-only; returns whether the text changed.
+    ///
+    /// Call through `UiRuntime::widget_mut_as` after mounting so the runtime
+    /// invalidates layout.
+    pub fn insert_text(&mut self, text: &str) -> bool {
+        if self.is_read_only() || !self.editor.insert(text) {
+            return false;
+        }
+        self.publish_edit();
+        true
+    }
+
+    /// Removes the selection and returns its text for application-driven
+    /// Cut. Emits [`Self::changed`] like a user edit. A no-op while read-only
+    /// or without a selection.
+    ///
+    /// Call through `UiRuntime::widget_mut_as` after mounting so the runtime
+    /// invalidates layout.
+    pub fn delete_selection(&mut self) -> Option<String> {
+        if self.is_read_only() {
+            return None;
+        }
+        let removed = self.editor.selected_text().map(str::to_owned)?;
+        self.editor.delete_selection();
+        self.publish_edit();
+        Some(removed)
+    }
+
+    /// Syncs the text property and the user signal after an editor mutation
+    /// applied outside an event (the public editing API).
+    fn publish_edit(&mut self) {
+        let text = self.editor.text().to_owned();
+        self.text.set(text.clone());
+        self.changed.emit(&text);
+        self.refresh_display();
     }
 
     /// Applies an external property write (for example a binding copy) to the
@@ -339,6 +471,9 @@ impl TextField {
         context: &mut EventContext<'_>,
         edit: impl FnOnce(&mut TextEditor) -> bool,
     ) -> bool {
+        if self.is_read_only() {
+            return false;
+        }
         // The revision counter detects text changes without cloning the buffer.
         let revision = self.editor.revision();
         if !edit(&mut self.editor) {
@@ -365,7 +500,7 @@ impl TextField {
     }
 
     fn cut(&mut self, context: &mut EventContext<'_>) -> bool {
-        if !self.copy(context) {
+        if self.is_read_only() || !self.copy(context) {
             return false;
         }
         self.apply_edit(context, TextEditor::delete_selection);
@@ -373,6 +508,9 @@ impl TextField {
     }
 
     fn paste(&mut self, context: &mut EventContext<'_>) -> bool {
+        if self.is_read_only() {
+            return false;
+        }
         let Some(text) = context.read_clipboard() else {
             return false;
         };
@@ -398,7 +536,9 @@ impl Widget for TextField {
 
     fn register_properties(&self, properties: &PropertyRegistration<'_>) {
         properties.layout(&self.text);
+        properties.layout(&self.placeholder);
         properties.paint(&self.enabled);
+        properties.paint(&self.read_only);
     }
 
     fn layout(
@@ -425,12 +565,34 @@ impl Widget for TextField {
             .max(font_size + self.padding.vertical());
         let size = constraints.constrain(size(width, height));
         self.viewport = size;
+        // The hint shapes only while the value is empty and never affects the
+        // field's size; a non-empty value releases the placeholder glyphs.
+        self.placeholder_layout = if self.display_text().is_empty() {
+            self.placeholder.with(|text| {
+                if text.is_empty() {
+                    empty_layout()
+                } else {
+                    let hint_style = TextStyle::new_with_font(
+                        font.clone(),
+                        environment.theme().muted_foreground(),
+                    );
+                    environment.text_shaper().layout(text, &hint_style, None)
+                }
+            })
+        } else {
+            empty_layout()
+        };
         self.ensure_caret_visible();
         LayoutResult::new(size)
     }
 
     fn style_target(&self) -> StyleTarget {
-        StyleTarget::new("text-field")
+        let target = StyleTarget::new("text-field");
+        if self.is_read_only() {
+            target.with_state(PseudoClass::custom("read-only"))
+        } else {
+            target
+        }
     }
 
     fn advance_animation(&mut self, delta: Duration, settle: bool) -> bool {
@@ -515,6 +677,12 @@ impl Widget for TextField {
                     );
                 }
             }
+            if self.preedit.is_none()
+                && self.editor.text().is_empty()
+                && self.placeholder_layout.size().width() > 0.0
+            {
+                context.draw_text(self.placeholder_layout.clone(), origin);
+            }
             context.draw_text(layout.clone(), origin);
             if self.focused && enabled && self.caret_visible() {
                 let caret_rect = layout.caret_rect(self.display_caret(), 1.0);
@@ -582,6 +750,9 @@ impl Widget for TextField {
                     | AccessibilityActions::SET_VALUE
                     | AccessibilityActions::SELECT,
             );
+        if self.is_read_only() {
+            accessibility = accessibility.with_states(AccessibilityState::READ_ONLY);
+        }
         if self.editor.has_selection() {
             accessibility =
                 accessibility.with_text_selection(self.editor.anchor(), self.editor.focus());
@@ -595,6 +766,9 @@ impl Widget for TextField {
         }
         match action {
             AccessibilityAction::SetValue(value) => {
+                if self.is_read_only() {
+                    return false;
+                }
                 self.set_text(value.clone());
                 true
             }
@@ -615,35 +789,13 @@ impl TextField {
     ) -> EventStatus {
         match event {
             InputEvent::PointerDown(pointer) => {
+                if pointer.button == Some(PointerButton::Secondary) {
+                    return self.request_context_menu(context, pointer);
+                }
                 if pointer.button != Some(PointerButton::Primary) {
                     return EventStatus::Ignored;
                 }
-                context.request_focus();
-                context.capture_pointer(pointer.pointer_id);
-                let now = Instant::now();
-                let repeated = self.last_click.is_some_and(|(time, last)| {
-                    now.duration_since(time) <= DOUBLE_CLICK_INTERVAL
-                        && (last.x - pointer.position.x).abs() <= 4.0
-                        && (last.y - pointer.position.y).abs() <= 4.0
-                });
-                self.click_count = if repeated {
-                    self.click_count.saturating_add(1)
-                } else {
-                    1
-                };
-                self.last_click = Some((now, pointer.position));
-                if self.click_count == 2 {
-                    self.select_word_at(pointer.position);
-                } else if self.click_count >= 3 {
-                    self.editor.select_all();
-                } else if pointer.modifiers.contains(Modifiers::SHIFT) {
-                    self.editor
-                        .move_to(self.hit_test_caret(pointer.position), true);
-                } else {
-                    self.editor.set_caret(self.hit_test_caret(pointer.position));
-                }
-                self.dragging = true;
-                context.request_redraw();
+                self.press_text(context, pointer);
                 EventStatus::Handled
             }
             InputEvent::PointerMove(pointer) => {
@@ -677,6 +829,9 @@ impl TextField {
                 EventStatus::Handled
             }
             InputEvent::TextPreedit(preedit) => {
+                if self.is_read_only() {
+                    return EventStatus::Ignored;
+                }
                 self.preedit = (!preedit.text.is_empty()).then(|| preedit.clone());
                 context.request_layout();
                 EventStatus::Handled
@@ -713,6 +868,55 @@ impl TextField {
             }
             _ => EventStatus::Ignored,
         }
+    }
+
+    /// A primary press: focus, capture the pointer for drag-selection, and
+    /// place the caret (or select a word/value on repeated presses).
+    fn press_text(&mut self, context: &mut EventContext<'_>, pointer: &PointerEvent) {
+        context.request_focus();
+        context.capture_pointer(pointer.pointer_id);
+        let now = Instant::now();
+        let repeated = self.last_click.is_some_and(|(time, last)| {
+            now.duration_since(time) <= DOUBLE_CLICK_INTERVAL
+                && (last.x - pointer.position.x).abs() <= 4.0
+                && (last.y - pointer.position.y).abs() <= 4.0
+        });
+        self.click_count = if repeated {
+            self.click_count.saturating_add(1)
+        } else {
+            1
+        };
+        self.last_click = Some((now, pointer.position));
+        if self.click_count == 2 {
+            self.select_word_at(pointer.position);
+        } else if self.click_count >= 3 {
+            self.editor.select_all();
+        } else if pointer.modifiers.contains(Modifiers::SHIFT) {
+            self.editor
+                .move_to(self.hit_test_caret(pointer.position), true);
+        } else {
+            self.editor.set_caret(self.hit_test_caret(pointer.position));
+        }
+        self.dragging = true;
+        context.request_redraw();
+    }
+
+    /// A secondary press: focus, place the caret unless the press lands inside
+    /// the selection, and report the menu request. The event keeps bubbling so
+    /// a `ContextMenu` wrapper can open its own menu.
+    fn request_context_menu(
+        &mut self,
+        context: &mut EventContext<'_>,
+        pointer: &PointerEvent,
+    ) -> EventStatus {
+        context.request_focus();
+        let byte = self.hit_test_caret(pointer.position);
+        if !self.editor.selection().contains(&byte) {
+            self.editor.set_caret(byte);
+        }
+        self.context_menu_requested.emit(&pointer.position);
+        context.request_redraw();
+        EventStatus::Handled
     }
 
     fn handle_key(
@@ -838,7 +1042,7 @@ mod tests {
 
     use drawen_core::{KeyCode, KeyEvent, PointerButtons, PointerEvent, PointerId};
     use drawen_render::{DisplayCommand, DisplayList, PaintContext};
-    use drawen_ui::{LightTheme, Theme, UiRuntime};
+    use drawen_ui::{LightTheme, StyleSheet, Theme, UiRuntime};
 
     use super::*;
 
@@ -901,6 +1105,37 @@ mod tests {
             repeat: false,
             modifiers,
         })
+    }
+
+    fn secondary_down(position: Point) -> InputEvent {
+        InputEvent::PointerDown(PointerEvent {
+            pointer_id: PointerId(1),
+            position,
+            button: Some(PointerButton::Secondary),
+            buttons: PointerButtons::SECONDARY,
+            modifiers: Modifiers::NONE,
+        })
+    }
+
+    fn command(character: &str) -> InputEvent {
+        InputEvent::KeyDown(KeyEvent {
+            key: Key::Character(character.into()),
+            code: KeyCode::Unidentified,
+            repeat: false,
+            modifiers: Modifiers::CONTROL,
+        })
+    }
+
+    fn painted_texts(list: &DisplayList) -> Vec<(String, Color)> {
+        list.commands()
+            .iter()
+            .filter_map(|command| match command {
+                DisplayCommand::DrawText { layout, .. } => {
+                    Some((layout.text().to_owned(), layout.color()))
+                }
+                _ => None,
+            })
+            .collect()
     }
 
     #[test]
@@ -1163,5 +1398,154 @@ mod tests {
         ));
         let field = runtime.widget_as::<TextField>(root).expect("field exists");
         assert_eq!(field.selection(), 11..16);
+    }
+
+    #[test]
+    fn placeholder_paints_while_empty_and_yields_to_text() {
+        let mut runtime = UiRuntime::new(TextField::new().with_placeholder("Type here"));
+        runtime.layout(viewport()).expect("field layout succeeds");
+        let root = runtime.root();
+        let texts = painted_texts(&paint_list(&mut runtime));
+        assert!(texts.iter().any(|(text, color)| text == "Type here"
+            && *color == LightTheme.muted_foreground()));
+
+        runtime
+            .widget_mut_as::<TextField>(root)
+            .expect("field exists")
+            .set_text("hello");
+        runtime.layout(viewport()).expect("field relayout succeeds");
+        let texts = painted_texts(&paint_list(&mut runtime));
+        assert!(!texts.iter().any(|(text, _)| text == "Type here"));
+    }
+
+    #[test]
+    fn read_only_blocks_edits_but_keeps_selection_and_copy() {
+        let mut runtime = UiRuntime::new(TextField::with_text("hello").with_read_only(true));
+        runtime.layout(viewport()).expect("field layout succeeds");
+        let root = runtime.root();
+        runtime.focus_widget(root).expect("read-only field still focuses");
+
+        let _ = runtime.dispatch_event(&command("a"));
+        let _ = runtime.dispatch_event(&command("c"));
+        assert_eq!(runtime.read_clipboard().as_deref(), Some("hello"));
+
+        let _ = runtime.dispatch_event(&InputEvent::TextInput("x".into()));
+        let _ = runtime.dispatch_event(&key(NamedKey::Backspace, Modifiers::NONE));
+        let _ = runtime.dispatch_event(&command("v"));
+        let _ = runtime.dispatch_event(&command("x"));
+        let _ = runtime.dispatch_event(&command("z"));
+        let field = runtime.widget_as::<TextField>(root).expect("field exists");
+        assert_eq!(field.text().get(), "hello");
+        assert_eq!(field.selection(), 0..5);
+        assert!(field.accessibility().states.contains(AccessibilityState::READ_ONLY));
+        assert_eq!(runtime.read_clipboard().as_deref(), Some("hello"));
+
+        // Caret movement still works and collapses the selection.
+        let _ = runtime.dispatch_event(&key(NamedKey::ArrowLeft, Modifiers::NONE));
+        assert!(
+            runtime
+                .widget_as::<TextField>(root)
+                .unwrap()
+                .selection()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn read_only_state_matches_the_dss_pseudo_class() {
+        let mut runtime = UiRuntime::new(TextField::with_text("hello"));
+        runtime.environment_mut().set_stylesheet(Some(
+            StyleSheet::parse("text-field:read-only { border: 2px solid #00ff00; }")
+                .expect("valid DSS"),
+        ));
+        runtime.layout(viewport()).expect("field layout succeeds");
+        let root = runtime.root();
+        runtime
+            .widget_mut_as::<TextField>(root)
+            .expect("field exists")
+            .set_read_only(true);
+        let list = paint_list(&mut runtime);
+        let border = list
+            .commands()
+            .iter()
+            .find_map(|command| match command {
+                DisplayCommand::StrokeRoundedRect { color, width, .. } => Some((*color, *width)),
+                _ => None,
+            })
+            .expect("field paints a border");
+        assert_eq!(border, (Color::rgb(0.0, 1.0, 0.0), 2.0));
+    }
+
+    #[test]
+    fn secondary_press_reports_the_menu_position() {
+        let mut runtime = UiRuntime::new(TextField::with_text("alpha beta"));
+        runtime.layout(viewport()).expect("field layout succeeds");
+        let root = runtime.root();
+        let requests = Rc::new(RefCell::new(Vec::new()));
+        let _subscription = runtime
+            .widget_as::<TextField>(root)
+            .expect("field exists")
+            .context_menu_requested()
+            .subscribe({
+                let requests = Rc::clone(&requests);
+                move |point| requests.borrow_mut().push(*point)
+            });
+        runtime
+            .widget_mut_as::<TextField>(root)
+            .expect("field exists")
+            .select(0, 5);
+        runtime.layout(viewport()).expect("field relayout succeeds");
+
+        // Inside the selection: keep it.
+        let inside = Point::new(12.0, 12.0);
+        let _ = runtime.dispatch_event(&secondary_down(inside));
+        assert_eq!(
+            runtime.widget_as::<TextField>(root).unwrap().selection(),
+            0..5
+        );
+        // Outside: the caret moves to the press.
+        let outside = Point::new(100.0, 12.0);
+        let _ = runtime.dispatch_event(&secondary_down(outside));
+        assert!(
+            runtime
+                .widget_as::<TextField>(root)
+                .unwrap()
+                .selection()
+                .is_empty()
+        );
+        assert_eq!(*requests.borrow(), vec![inside, outside]);
+    }
+
+    #[test]
+    fn public_editing_api_drives_menu_actions() {
+        let mut runtime = UiRuntime::new(TextField::with_text("hello world"));
+        runtime.layout(viewport()).expect("field layout succeeds");
+        let root = runtime.root();
+        let changes = Rc::new(RefCell::new(Vec::new()));
+        let _subscription = runtime
+            .widget_as::<TextField>(root)
+            .expect("field exists")
+            .changed()
+            .subscribe({
+                let changes = Rc::clone(&changes);
+                move |text| changes.borrow_mut().push(text.clone())
+            });
+
+        let field = runtime.widget_mut_as::<TextField>(root).expect("field exists");
+        field.select(0, 5);
+        assert_eq!(field.selected_text().as_deref(), Some("hello"));
+        assert_eq!(field.delete_selection().as_deref(), Some("hello"));
+        assert!(field.insert_text("hi"));
+        field.select_all();
+        assert_eq!(field.selected_text().as_deref(), Some("hi world"));
+        assert_eq!(field.text().get(), "hi world");
+        assert_eq!(
+            *changes.borrow(),
+            vec![" world".to_string(), "hi world".to_string()]
+        );
+
+        field.set_read_only(true);
+        assert!(!field.insert_text("!"));
+        assert_eq!(field.delete_selection(), None);
     }
 }
