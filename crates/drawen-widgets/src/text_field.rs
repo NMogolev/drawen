@@ -18,14 +18,16 @@ const HORIZONTAL_PADDING: f32 = 8.0;
 const VERTICAL_PADDING: f32 = 6.0;
 const BORDER_WIDTH: f32 = 1.0;
 const DOUBLE_CLICK_INTERVAL: Duration = Duration::from_millis(400);
+const BLINK_INTERVAL: Duration = Duration::from_millis(530);
 
 /// A single-line editable text control.
 ///
 /// The control supports grapheme-cluster caret movement, shift and pointer
 /// selection, clipboard operations, undo and redo, input-method preedit, and
-/// horizontal scrolling when the value is wider than the control. Text is
-/// committed through [`InputEvent::TextInput`], which keeps keyboard layout and
-/// input-method handling in the platform adapter.
+/// horizontal scrolling when the value is wider than the control. Double-click
+/// selects a word, triple-click selects the whole value, and the caret blinks
+/// while focused. Text is committed through [`InputEvent::TextInput`], which
+/// keeps keyboard layout and input-method handling in the platform adapter.
 ///
 /// The text is a [`Property`]: bind application state to it with
 /// `runtime.bind_layout(&field.text(), &state.text)`, or keep state and field
@@ -50,6 +52,9 @@ pub struct TextField {
     scroll_x: f32,
     dragging: bool,
     last_click: Option<(Instant, Point)>,
+    click_count: u32,
+    blink_elapsed: Duration,
+    blink_enabled: bool,
 }
 
 /// The composited preedit string, cached while an input method is composing.
@@ -93,6 +98,9 @@ impl TextField {
             scroll_x: 0.0,
             dragging: false,
             last_click: None,
+            click_count: 0,
+            blink_elapsed: Duration::ZERO,
+            blink_enabled: true,
         }
     }
 
@@ -132,15 +140,20 @@ impl TextField {
         self.refresh_display();
     }
 
-    /// Returns the current UTF-8 selection, if the user selected text.
+    /// Returns the current selection as a range of Unicode scalar values,
+    /// matching [`Self::cursor`].
     #[must_use]
     pub fn selection(&self) -> std::ops::Range<usize> {
-        self.editor.selection()
+        let selection = self.editor.selection();
+        let text = self.editor.text();
+        char_index(text, selection.start)..char_index(text, selection.end)
     }
 
-    /// Selects a UTF-8 byte range, clamped to char boundaries.
+    /// Selects a range of Unicode scalar values, clamped to the text.
     pub fn select(&mut self, anchor: usize, focus: usize) {
-        self.editor.select(anchor, focus);
+        let text = self.editor.text();
+        self.editor
+            .select(byte_index(text, anchor), byte_index(text, focus));
         self.refresh_display();
     }
 
@@ -202,6 +215,13 @@ impl TextField {
 
     fn text_origin(&self) -> Point {
         Point::new(self.padding.left, self.padding.top)
+    }
+
+    /// Whether the caret is in its visible half of the blink cycle. Interaction
+    /// resets the cycle, so the caret is always shown right after an edit.
+    fn caret_visible(&self) -> bool {
+        !self.blink_enabled
+            || (self.blink_elapsed.as_millis() / BLINK_INTERVAL.as_millis()).is_multiple_of(2)
     }
 
     /// The text to shape and paint: the editor's buffer directly, or the
@@ -390,6 +410,7 @@ impl Widget for TextField {
         self.refresh_display();
         let style = context.style();
         let environment = context.environment();
+        self.blink_enabled = environment.animations_enabled();
         let font = environment.font_for(&style);
         self.text_style = TextStyle::new_with_font(
             font.clone(),
@@ -410,6 +431,23 @@ impl Widget for TextField {
 
     fn style_target(&self) -> StyleTarget {
         StyleTarget::new("text-field")
+    }
+
+    fn advance_animation(&mut self, delta: Duration, settle: bool) -> bool {
+        if settle || !self.focused || !self.blink_enabled || !self.is_enabled() {
+            return false;
+        }
+        let before = self.caret_visible();
+        self.blink_elapsed = self.blink_elapsed.saturating_add(delta);
+        before != self.caret_visible()
+    }
+
+    fn is_animating(&self) -> bool {
+        self.focused && self.blink_enabled && self.is_enabled()
+    }
+
+    fn local_animation_damage(&self) -> bool {
+        true
     }
 
     fn paint(&self, context: &mut PaintContext<'_>, environment: &UiEnvironment, bounds: Rect) {
@@ -478,7 +516,7 @@ impl Widget for TextField {
                 }
             }
             context.draw_text(layout.clone(), origin);
-            if self.focused && enabled {
+            if self.focused && enabled && self.caret_visible() {
                 let caret_rect = layout.caret_rect(self.display_caret(), 1.0);
                 context.fill_rect(
                     Rect::new(
@@ -500,6 +538,9 @@ impl Widget for TextField {
             return EventStatus::Ignored;
         }
         let status = self.handle_event_inner(context, event);
+        if status == EventStatus::Handled {
+            self.blink_elapsed = Duration::ZERO;
+        }
         self.refresh_display();
         status
     }
@@ -580,14 +621,21 @@ impl TextField {
                 context.request_focus();
                 context.capture_pointer(pointer.pointer_id);
                 let now = Instant::now();
-                let double_click = self.last_click.is_some_and(|(time, last)| {
+                let repeated = self.last_click.is_some_and(|(time, last)| {
                     now.duration_since(time) <= DOUBLE_CLICK_INTERVAL
                         && (last.x - pointer.position.x).abs() <= 4.0
                         && (last.y - pointer.position.y).abs() <= 4.0
                 });
+                self.click_count = if repeated {
+                    self.click_count.saturating_add(1)
+                } else {
+                    1
+                };
                 self.last_click = Some((now, pointer.position));
-                if double_click {
+                if self.click_count == 2 {
                     self.select_word_at(pointer.position);
+                } else if self.click_count >= 3 {
+                    self.editor.select_all();
                 } else if pointer.modifiers.contains(Modifiers::SHIFT) {
                     self.editor
                         .move_to(self.hit_test_caret(pointer.position), true);
@@ -759,6 +807,10 @@ pub(crate) fn byte_index(text: &str, character_index: usize) -> usize {
         .map_or(text.len(), |(byte_index, _)| byte_index)
 }
 
+fn char_index(text: &str, byte_index: usize) -> usize {
+    text[..byte_index].chars().count()
+}
+
 fn default_padding() -> Insets {
     Insets::new(
         VERTICAL_PADDING,
@@ -817,6 +869,26 @@ mod tests {
             pointer_id: PointerId(1),
             position,
             button: None,
+            buttons: PointerButtons::NONE,
+            modifiers: Modifiers::NONE,
+        })
+    }
+
+    fn pointer_down(position: Point) -> InputEvent {
+        InputEvent::PointerDown(PointerEvent {
+            pointer_id: PointerId(1),
+            position,
+            button: Some(PointerButton::Primary),
+            buttons: PointerButtons::PRIMARY,
+            modifiers: Modifiers::NONE,
+        })
+    }
+
+    fn pointer_up(position: Point) -> InputEvent {
+        InputEvent::PointerUp(PointerEvent {
+            pointer_id: PointerId(1),
+            position,
+            button: Some(PointerButton::Primary),
             buttons: PointerButtons::NONE,
             modifiers: Modifiers::NONE,
         })
@@ -996,5 +1068,54 @@ mod tests {
         let _ = runtime.dispatch_event(&InputEvent::TextInput("Y".into()));
         assert_eq!(text.get(), "heXYllo");
         assert_eq!(state.get(), "heXYllo");
+    }
+
+    #[test]
+    fn triple_click_selects_the_whole_value() {
+        let mut runtime = UiRuntime::new(TextField::with_text("alpha beta"));
+        runtime.layout(viewport()).expect("field layout succeeds");
+        runtime.focus_widget(runtime.root()).expect("field focuses");
+        let position = Point::new(20.0, 12.0);
+        for _ in 0..3 {
+            let _ = runtime.dispatch_event(&pointer_down(position));
+            let _ = runtime.dispatch_event(&pointer_up(position));
+        }
+        let field = runtime
+            .widget_as::<TextField>(runtime.root())
+            .expect("field exists");
+        assert_eq!(field.selection(), 0..10);
+    }
+
+    #[test]
+    fn caret_blinks_while_focused_and_freezes_unfocused() {
+        let mut runtime = UiRuntime::new(TextField::with_text("hello"));
+        runtime.layout(viewport()).expect("field layout succeeds");
+        let root = runtime.root();
+        assert!(!runtime.widget_as::<TextField>(root).unwrap().is_animating());
+
+        runtime.focus_widget(root).expect("field focuses");
+        assert!(runtime.widget_as::<TextField>(root).unwrap().is_animating());
+        assert!(runtime.widget_as::<TextField>(root).unwrap().caret_visible());
+        runtime.advance_animations(BLINK_INTERVAL);
+        assert!(!runtime.widget_as::<TextField>(root).unwrap().caret_visible());
+        runtime.advance_animations(BLINK_INTERVAL);
+        assert!(runtime.widget_as::<TextField>(root).unwrap().caret_visible());
+
+        // Interaction resets the cycle so the caret is visible right away.
+        let _ = runtime.dispatch_event(&InputEvent::TextInput("x".into()));
+        assert!(runtime.widget_as::<TextField>(root).unwrap().caret_visible());
+
+        runtime.clear_focus();
+        assert!(!runtime.widget_as::<TextField>(root).unwrap().is_animating());
+    }
+
+    #[test]
+    fn selection_and_cursor_use_scalar_values() {
+        let mut field = TextField::with_text("héllo");
+        field.set_cursor(3);
+        assert_eq!(field.cursor(), 3);
+        field.select(1, 4);
+        assert_eq!(field.selection(), 1..4);
+        assert_eq!(field.editor.selected_text(), Some("éll"));
     }
 }

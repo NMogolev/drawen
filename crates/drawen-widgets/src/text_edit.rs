@@ -23,6 +23,7 @@ const SCROLLBAR_WIDTH: f32 = 10.0;
 const SCROLLBAR_MIN_THUMB: f32 = 24.0;
 const AUTOSCROLL_MIN_SPEED: f32 = 40.0;
 const AUTOSCROLL_MAX_SPEED: f32 = 600.0;
+const BLINK_INTERVAL: Duration = Duration::from_millis(530);
 
 /// A multi-line editable text control.
 ///
@@ -30,7 +31,8 @@ const AUTOSCROLL_MAX_SPEED: f32 = 600.0;
 /// caret visible, and shares the grapheme-aware selection, clipboard, undo, and
 /// input-method behavior of [`crate::TextField`]. Overflowing text shows a
 /// draggable scrollbar; the wheel, PageUp/PageDown, and dragging a selection
-/// past the viewport edge all scroll the content.
+/// past the viewport edge all scroll the content. Double-click selects a word,
+/// triple-click selects a line, and the caret blinks while focused.
 ///
 /// Give the editor a bounded parent: it grows with its content up to the
 /// offered maximum height and scrolls internally beyond it. An unbounded
@@ -60,10 +62,21 @@ pub struct TextEdit {
     viewport: Size,
     scroll_y: f32,
     scrollbar: bool,
-    dragging: bool,
-    thumb_drag: Option<f32>,
+    drag: Drag,
     autoscroll: Option<Autoscroll>,
     last_click: Option<(Instant, Point)>,
+    click_count: u32,
+    blink_elapsed: Duration,
+    blink_enabled: bool,
+}
+
+/// What a captured primary press is dragging: nothing, a text selection, or
+/// the scrollbar thumb (with the grab offset inside the thumb).
+#[derive(Clone, Copy)]
+enum Drag {
+    None,
+    Text,
+    Thumb(f32),
 }
 
 /// A drag-selection scroll running while the pointer rests outside the
@@ -114,10 +127,12 @@ impl TextEdit {
             viewport: Size::ZERO,
             scroll_y: 0.0,
             scrollbar: false,
-            dragging: false,
-            thumb_drag: None,
+            drag: Drag::None,
             autoscroll: None,
             last_click: None,
+            click_count: 0,
+            blink_elapsed: Duration::ZERO,
+            blink_enabled: true,
         }
     }
 
@@ -141,7 +156,7 @@ impl TextEdit {
         self.text.set(self.editor.text().to_owned());
         self.preedit = None;
         self.scroll_y = 0.0;
-        self.thumb_drag = None;
+        self.drag = Drag::None;
         self.autoscroll = None;
         self.refresh_display();
     }
@@ -159,15 +174,20 @@ impl TextEdit {
         self.refresh_display();
     }
 
-    /// Returns the current UTF-8 selection.
+    /// Returns the current selection as a range of Unicode scalar values,
+    /// matching [`Self::cursor`].
     #[must_use]
     pub fn selection(&self) -> std::ops::Range<usize> {
-        self.editor.selection()
+        let selection = self.editor.selection();
+        let text = self.editor.text();
+        char_index(text, selection.start)..char_index(text, selection.end)
     }
 
-    /// Selects a UTF-8 byte range, clamped to char boundaries.
+    /// Selects a range of Unicode scalar values, clamped to the text.
     pub fn select(&mut self, anchor: usize, focus: usize) {
-        self.editor.select(anchor, focus);
+        let text = self.editor.text();
+        self.editor
+            .select(byte_index(text, anchor), byte_index(text, focus));
         self.refresh_display();
     }
 
@@ -244,6 +264,13 @@ impl TextEdit {
             text: composed,
             caret,
         });
+    }
+
+    /// Whether the caret is in its visible half of the blink cycle. Interaction
+    /// resets the cycle, so the caret is always shown right after an edit.
+    fn caret_visible(&self) -> bool {
+        !self.blink_enabled
+            || (self.blink_elapsed.as_millis() / BLINK_INTERVAL.as_millis()).is_multiple_of(2)
     }
 
     fn wrap_width(&self) -> Option<f32> {
@@ -385,6 +412,13 @@ impl TextEdit {
         self.editor.select(start, end);
     }
 
+    fn select_line_at(&mut self, position: Point) {
+        let byte = self.hit_test_caret(position);
+        let start = self.line_start(byte);
+        let end = self.line_end(byte);
+        self.editor.select(start, end);
+    }
+
     fn apply_edit(
         &mut self,
         context: &mut EventContext<'_>,
@@ -499,6 +533,7 @@ impl Widget for TextEdit {
         self.refresh_display();
         let style = context.style();
         let environment = context.environment();
+        self.blink_enabled = environment.animations_enabled();
         let font = environment.font_for(&style);
         self.text_style = TextStyle::new_with_font(
             font.clone(),
@@ -544,33 +579,39 @@ impl Widget for TextEdit {
     }
 
     fn advance_animation(&mut self, delta: Duration, settle: bool) -> bool {
-        let Some(autoscroll) = self.autoscroll else {
-            return false;
-        };
-        if settle {
-            self.autoscroll = None;
-            return false;
+        let mut changed = false;
+        if let Some(autoscroll) = self.autoscroll {
+            if settle {
+                self.autoscroll = None;
+            } else {
+                let seconds = delta.as_secs_f32();
+                if seconds.is_finite() && seconds > 0.0 {
+                    let next = (self.scroll_y + autoscroll.velocity * seconds)
+                        .clamp(0.0, self.max_scroll_y());
+                    if (next - self.scroll_y).abs() <= f32::EPSILON {
+                        // Reached the end: stop scheduling frames until the
+                        // pointer moves again and re-arms the scroll.
+                        self.autoscroll = None;
+                    } else {
+                        self.scroll_y = next;
+                        self.editor
+                            .move_to(self.hit_test_caret(autoscroll.position), true);
+                        self.blink_elapsed = Duration::ZERO;
+                        changed = true;
+                    }
+                }
+            }
         }
-        let seconds = delta.as_secs_f32();
-        if !seconds.is_finite() || seconds <= 0.0 {
-            return false;
+        if !settle && self.focused && self.blink_enabled {
+            let before = self.caret_visible();
+            self.blink_elapsed = self.blink_elapsed.saturating_add(delta);
+            changed |= before != self.caret_visible();
         }
-        let next = (self.scroll_y + autoscroll.velocity * seconds)
-            .clamp(0.0, self.max_scroll_y());
-        if (next - self.scroll_y).abs() <= f32::EPSILON {
-            // Reached the end: stop scheduling frames until the pointer moves
-            // again and re-arms the scroll.
-            self.autoscroll = None;
-            return false;
-        }
-        self.scroll_y = next;
-        self.editor
-            .move_to(self.hit_test_caret(autoscroll.position), true);
-        true
+        changed
     }
 
     fn is_animating(&self) -> bool {
-        self.autoscroll.is_some()
+        self.autoscroll.is_some() || (self.focused && self.blink_enabled)
     }
 
     fn local_animation_damage(&self) -> bool {
@@ -621,7 +662,7 @@ impl Widget for TextEdit {
                 }
             }
             context.draw_text(layout.clone(), origin);
-            if self.focused {
+            if self.focused && self.caret_visible() {
                 let caret_rect = layout.caret_rect(self.display_caret(), 1.0);
                 context.fill_rect(
                     Rect::new(
@@ -655,7 +696,7 @@ impl Widget for TextEdit {
                 ),
                 thumb.size,
             );
-            let strength = if self.thumb_drag.is_some() { 0.6 } else { 0.3 };
+            let strength = if matches!(self.drag, Drag::Thumb(_)) { 0.6 } else { 0.3 };
             context.fill_rounded_rect(
                 thumb,
                 thumb.size.width() / 2.0,
@@ -670,6 +711,9 @@ impl Widget for TextEdit {
         }
         self.reconcile_text();
         let status = self.handle_event_inner(context, event);
+        if status == EventStatus::Handled {
+            self.blink_elapsed = Duration::ZERO;
+        }
         self.refresh_display();
         status
     }
@@ -746,7 +790,7 @@ impl TextEdit {
             .scrollbar_thumb()
             .expect("the thumb exists while the track does");
         if pointer.position.y >= thumb.origin.y && pointer.position.y <= thumb.bottom() {
-            self.thumb_drag = Some(pointer.position.y - thumb.origin.y);
+            self.drag = Drag::Thumb(pointer.position.y - thumb.origin.y);
         } else {
             // Clicking the track pages toward the pointer and grabs the thumb
             // centered under it.
@@ -758,20 +802,17 @@ impl TextEdit {
             } else {
                 0.0
             };
-            self.thumb_drag =
-                Some((pointer.position.y - track.origin.y - top).clamp(0.0, thumb.size.height()));
+            self.drag = Drag::Thumb(
+                (pointer.position.y - track.origin.y - top).clamp(0.0, thumb.size.height()),
+            );
         }
-        self.dragging = false;
         self.autoscroll = None;
         context.request_redraw();
         true
     }
 
     /// Moves the grabbed thumb so the scroll offset follows the pointer.
-    fn move_thumb(&mut self, position: Point) {
-        let Some(grab) = self.thumb_drag else {
-            return;
-        };
+    fn move_thumb(&mut self, grab: f32, position: Point) {
         let Some(track) = self.scrollbar_track() else {
             return;
         };
@@ -783,6 +824,37 @@ impl TextEdit {
             let top = (position.y - grab - track.origin.y).clamp(0.0, travel);
             self.scroll_y = top / travel * self.max_scroll_y();
         }
+    }
+
+    /// Handles a primary press in the text area: focus, click counting for
+    /// word/line selection, and the start of a selection drag.
+    fn press_text(&mut self, context: &mut EventContext<'_>, pointer: &PointerEvent) {
+        context.request_focus();
+        context.capture_pointer(pointer.pointer_id);
+        let now = Instant::now();
+        let repeated = self.last_click.is_some_and(|(time, last)| {
+            now.duration_since(time) <= DOUBLE_CLICK_INTERVAL
+                && (last.x - pointer.position.x).abs() <= 4.0
+                && (last.y - pointer.position.y).abs() <= 4.0
+        });
+        self.click_count = if repeated {
+            self.click_count.saturating_add(1)
+        } else {
+            1
+        };
+        self.last_click = Some((now, pointer.position));
+        if self.click_count == 2 {
+            self.select_word_at(pointer.position);
+        } else if self.click_count >= 3 {
+            self.select_line_at(pointer.position);
+        } else if pointer.modifiers.contains(Modifiers::SHIFT) {
+            self.editor
+                .move_to(self.hit_test_caret(pointer.position), true);
+        } else {
+            self.editor.set_caret(self.hit_test_caret(pointer.position));
+        }
+        self.drag = Drag::Text;
+        context.request_redraw();
     }
 
     fn handle_event_inner(
@@ -798,58 +870,38 @@ impl TextEdit {
                 if self.press_scrollbar(context, pointer) {
                     return EventStatus::Handled;
                 }
-                context.request_focus();
-                context.capture_pointer(pointer.pointer_id);
-                let now = Instant::now();
-                let double_click = self.last_click.is_some_and(|(time, last)| {
-                    now.duration_since(time) <= DOUBLE_CLICK_INTERVAL
-                        && (last.x - pointer.position.x).abs() <= 4.0
-                        && (last.y - pointer.position.y).abs() <= 4.0
-                });
-                self.last_click = Some((now, pointer.position));
-                if double_click {
-                    self.select_word_at(pointer.position);
-                } else if pointer.modifiers.contains(Modifiers::SHIFT) {
-                    self.editor
-                        .move_to(self.hit_test_caret(pointer.position), true);
-                } else {
-                    self.editor.set_caret(self.hit_test_caret(pointer.position));
-                }
-                self.dragging = true;
-                context.request_redraw();
+                self.press_text(context, pointer);
                 EventStatus::Handled
             }
-            InputEvent::PointerMove(pointer) => {
-                if self.thumb_drag.is_some() {
+            InputEvent::PointerMove(pointer) => match self.drag {
+                Drag::Thumb(grab) => {
                     if !pointer.buttons.contains_button(PointerButton::Primary) {
                         return EventStatus::Ignored;
                     }
-                    self.move_thumb(pointer.position);
+                    self.move_thumb(grab, pointer.position);
                     context.request_redraw();
-                    return EventStatus::Handled;
+                    EventStatus::Handled
                 }
-                if !self.dragging || !pointer.buttons.contains_button(PointerButton::Primary) {
-                    return EventStatus::Ignored;
+                Drag::Text if pointer.buttons.contains_button(PointerButton::Primary) => {
+                    self.editor
+                        .move_to(self.hit_test_caret(pointer.position), true);
+                    self.update_autoscroll(pointer.position);
+                    context.request_redraw();
+                    EventStatus::Handled
                 }
-                self.editor
-                    .move_to(self.hit_test_caret(pointer.position), true);
-                self.update_autoscroll(pointer.position);
-                context.request_redraw();
-                EventStatus::Handled
-            }
+                _ => EventStatus::Ignored,
+            },
             InputEvent::PointerUp(pointer) => {
-                if !self.dragging && self.thumb_drag.is_none() {
+                if matches!(self.drag, Drag::None) {
                     return EventStatus::Ignored;
                 }
-                self.dragging = false;
-                self.thumb_drag = None;
+                self.drag = Drag::None;
                 self.autoscroll = None;
                 context.release_pointer(pointer.pointer_id);
                 EventStatus::Handled
             }
             InputEvent::PointerCancel(pointer) => {
-                self.dragging = false;
-                self.thumb_drag = None;
+                self.drag = Drag::None;
                 self.autoscroll = None;
                 context.release_pointer(pointer.pointer_id);
                 EventStatus::Handled
@@ -872,8 +924,7 @@ impl TextEdit {
             InputEvent::FocusChanged(FocusChanged { focused }) => {
                 self.focused = *focused == Some(context.current_target());
                 if !self.focused {
-                    self.dragging = false;
-                    self.thumb_drag = None;
+                    self.drag = Drag::None;
                     self.autoscroll = None;
                     if self.preedit.take().is_some() {
                         context.request_layout();
@@ -1048,6 +1099,10 @@ fn byte_index(text: &str, character_index: usize) -> usize {
     text.char_indices()
         .nth(character_index)
         .map_or(text.len(), |(byte_index, _)| byte_index)
+}
+
+fn char_index(text: &str, byte_index: usize) -> usize {
+    text[..byte_index].chars().count()
 }
 
 fn default_padding() -> Insets {
@@ -1366,7 +1421,10 @@ mod tests {
         assert!((scroll - maximum).abs() <= 0.5);
 
         let _ = runtime.dispatch_event(&pointer_up(bottom));
-        assert!(runtime.widget_as::<TextEdit>(root).unwrap().thumb_drag.is_none());
+        assert!(matches!(
+            runtime.widget_as::<TextEdit>(root).unwrap().drag,
+            Drag::None
+        ));
     }
 
     #[test]
@@ -1394,7 +1452,7 @@ mod tests {
         let thumb_after = edit.scrollbar_thumb().unwrap();
         // The thumb is grabbed centered under the pointer.
         assert!((thumb_after.origin.y + thumb.size.height() / 2.0 - click.y).abs() <= 1.0);
-        assert!(edit.thumb_drag.is_some());
+        assert!(matches!(edit.drag, Drag::Thumb(_)));
     }
 
     #[test]
@@ -1413,8 +1471,74 @@ mod tests {
         assert!(edit.editor.has_selection());
         assert!(edit.editor.focus() > 0);
 
-        // Releasing the pointer stops the animation; no frames while idle.
+        // Releasing the pointer stops the scroll; no frames while idle.
         let _ = runtime.dispatch_event(&pointer_up(Point::new(20.0, 100.0)));
+        assert!(runtime.widget_as::<TextEdit>(root).unwrap().autoscroll.is_none());
+    }
+
+    #[test]
+    fn triple_click_selects_the_line() {
+        let mut runtime =
+            UiRuntime::new(TextEdit::with_text("alpha beta\ngamma delta\nepsilon"));
+        runtime.layout(viewport()).expect("edit layout succeeds");
+        runtime.focus_widget(runtime.root()).expect("edit focuses");
+        let position = Point::new(20.0, 30.0);
+        for _ in 0..3 {
+            let _ = runtime.dispatch_event(&pointer_down(position));
+            let _ = runtime.dispatch_event(&pointer_up(position));
+        }
+        let edit = runtime
+            .widget_as::<TextEdit>(runtime.root())
+            .expect("edit exists");
+        assert_eq!(edit.editor.selected_text(), Some("gamma delta"));
+        assert_eq!(edit.selection(), 11..22);
+    }
+
+    #[test]
+    fn caret_blinks_while_focused_and_freezes_unfocused() {
+        let mut runtime = UiRuntime::new(TextEdit::with_text("hello"));
+        runtime.layout(viewport()).expect("edit layout succeeds");
+        let root = runtime.root();
         assert!(!runtime.widget_as::<TextEdit>(root).unwrap().is_animating());
+
+        runtime.focus_widget(root).expect("edit focuses");
+        assert!(runtime.widget_as::<TextEdit>(root).unwrap().is_animating());
+        assert!(runtime.widget_as::<TextEdit>(root).unwrap().caret_visible());
+        runtime.advance_animations(BLINK_INTERVAL);
+        assert!(!runtime.widget_as::<TextEdit>(root).unwrap().caret_visible());
+        runtime.advance_animations(BLINK_INTERVAL);
+        assert!(runtime.widget_as::<TextEdit>(root).unwrap().caret_visible());
+
+        // Interaction resets the cycle so the caret is visible right away.
+        let _ = runtime.dispatch_event(&InputEvent::TextInput("x".into()));
+        assert!(runtime.widget_as::<TextEdit>(root).unwrap().caret_visible());
+
+        runtime.clear_focus();
+        assert!(!runtime.widget_as::<TextEdit>(root).unwrap().is_animating());
+    }
+
+    #[test]
+    fn disabled_animations_keep_the_caret_solid() {
+        let mut runtime = UiRuntime::new(TextEdit::with_text("hello"));
+        runtime.layout(viewport()).expect("edit layout succeeds");
+        let root = runtime.root();
+        runtime.focus_widget(root).expect("edit focuses");
+        runtime
+            .widget_mut_as::<TextEdit>(root)
+            .expect("edit exists")
+            .blink_enabled = false;
+        assert!(!runtime.widget_as::<TextEdit>(root).unwrap().is_animating());
+        runtime.advance_animations(BLINK_INTERVAL * 2);
+        assert!(runtime.widget_as::<TextEdit>(root).unwrap().caret_visible());
+    }
+
+    #[test]
+    fn selection_and_cursor_use_scalar_values() {
+        let mut edit = TextEdit::with_text("héllo wörld");
+        edit.set_cursor(3);
+        assert_eq!(edit.cursor(), 3);
+        edit.select(1, 4);
+        assert_eq!(edit.selection(), 1..4);
+        assert_eq!(edit.editor.selected_text(), Some("éll"));
     }
 }
