@@ -836,7 +836,7 @@ fn empty_layout() -> TextLayout {
 mod tests {
     use std::{cell::RefCell, rc::Rc};
 
-    use drawen_core::{PointerButtons, PointerEvent, PointerId};
+    use drawen_core::{KeyCode, KeyEvent, PointerButtons, PointerEvent, PointerId};
     use drawen_render::{DisplayCommand, DisplayList, PaintContext};
     use drawen_ui::{LightTheme, Theme, UiRuntime};
 
@@ -891,6 +891,15 @@ mod tests {
             button: Some(PointerButton::Primary),
             buttons: PointerButtons::NONE,
             modifiers: Modifiers::NONE,
+        })
+    }
+
+    fn key(named: NamedKey, modifiers: Modifiers) -> InputEvent {
+        InputEvent::KeyDown(KeyEvent {
+            key: Key::Named(named),
+            code: KeyCode::Unidentified,
+            repeat: false,
+            modifiers,
         })
     }
 
@@ -1117,5 +1126,42 @@ mod tests {
         field.select(1, 4);
         assert_eq!(field.selection(), 1..4);
         assert_eq!(field.editor.selected_text(), Some("éll"));
+    }
+
+    #[test]
+    fn ctrl_arrows_move_by_word_and_home_end_jump_the_value() {
+        let mut runtime = UiRuntime::new(TextField::with_text("alpha beta gamma"));
+        runtime.layout(viewport()).expect("field layout succeeds");
+        let root = runtime.root();
+        runtime.focus_widget(root).expect("field focuses");
+        let cursor = |runtime: &UiRuntime| {
+            runtime
+                .widget_as::<TextField>(root)
+                .expect("field exists")
+                .cursor()
+        };
+
+        // The caret starts at the end; Ctrl+Arrow walks word boundaries.
+        assert_eq!(cursor(&runtime), 16);
+        let _ = runtime.dispatch_event(&key(NamedKey::ArrowLeft, Modifiers::CONTROL));
+        assert_eq!(cursor(&runtime), 11);
+        let _ = runtime.dispatch_event(&key(NamedKey::ArrowLeft, Modifiers::CONTROL));
+        assert_eq!(cursor(&runtime), 6);
+        let _ = runtime.dispatch_event(&key(NamedKey::ArrowRight, Modifiers::CONTROL));
+        assert_eq!(cursor(&runtime), 11);
+
+        // Home/End jump the whole single-line value.
+        let _ = runtime.dispatch_event(&key(NamedKey::Home, Modifiers::NONE));
+        assert_eq!(cursor(&runtime), 0);
+        let _ = runtime.dispatch_event(&key(NamedKey::End, Modifiers::NONE));
+        assert_eq!(cursor(&runtime), 16);
+
+        // Shift extends the selection by the same word step.
+        let _ = runtime.dispatch_event(&key(
+            NamedKey::ArrowLeft,
+            Modifiers::CONTROL | Modifiers::SHIFT,
+        ));
+        let field = runtime.widget_as::<TextField>(root).expect("field exists");
+        assert_eq!(field.selection(), 11..16);
     }
 }
