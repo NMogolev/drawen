@@ -4391,6 +4391,12 @@ impl UiRuntime {
             if focus_effects.redraw_requested {
                 self.invalidate_paint();
             }
+            // A focus change can move geometry: a control that closes its
+            // floating list on focus loss requests layout here. Honor it like
+            // the normal event path does, or the dropped overlay stays painted.
+            if focus_effects.layout_requested {
+                self.invalidate_layout();
+            }
         }
     }
 
@@ -7039,6 +7045,67 @@ mod tests {
             .paint(&mut PaintContext::new(&mut DisplayList::new()))
             .expect("invalidated paint succeeds");
         assert_eq!(paints.get(), 2);
+    }
+
+    /// Requests layout when it loses focus, counting layout passes so a test
+    /// can observe whether the focus change actually re-laid out the tree.
+    struct FocusLayoutRequester {
+        layouts: Rc<Cell<usize>>,
+    }
+
+    impl Widget for FocusLayoutRequester {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+
+        fn layout(&mut self, _: &mut LayoutContext<'_>, constraints: Constraints) -> LayoutResult {
+            self.layouts.set(self.layouts.get() + 1);
+            LayoutResult::new(constraints.constrain(Size::ZERO))
+        }
+
+        fn paint(&self, _: &mut PaintContext<'_>, _: &UiEnvironment, _: Rect) {}
+
+        fn accepts_focus(&self) -> bool {
+            true
+        }
+
+        fn handle_event(
+            &mut self,
+            context: &mut EventContext<'_>,
+            event: &InputEvent,
+        ) -> EventStatus {
+            if let InputEvent::FocusChanged(change) = event
+                && change.focused != Some(context.current_target())
+            {
+                context.request_layout();
+            }
+            EventStatus::Ignored
+        }
+    }
+
+    #[test]
+    fn focus_loss_honors_a_layout_request() {
+        let layouts = Rc::new(Cell::new(0));
+        let mut runtime = UiRuntime::new(FocusLayoutRequester {
+            layouts: Rc::clone(&layouts),
+        });
+        let constraints = Constraints::tight(size(100.0, 100.0)).expect("valid constraints");
+        runtime.layout(constraints).expect("layout succeeds");
+        assert_eq!(layouts.get(), 1);
+        runtime
+            .focus_widget(runtime.root())
+            .expect("root accepts focus");
+
+        // Losing focus requests layout; the runtime must re-lay out instead of
+        // reusing the cached pass. A control that closes its floating list on
+        // focus loss relies on this to drop the overlay.
+        runtime.clear_focus();
+        runtime.layout(constraints).expect("relayout succeeds");
+        assert_eq!(layouts.get(), 2, "focus loss must honor the layout request");
     }
 
     /// Places one 20x20 child at (30, 40) inside a 200x100 panel.
