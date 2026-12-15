@@ -136,7 +136,7 @@ Who invalidates, and when:
 | An audio widget with its own timer | `AudioPlayer` + `MediaSession`; audio is part of the media session, not a second clock |
 | `drawen::MediaDirector` by default | Enable the `director` feature; `AudioPaleoSession` needs `audio` |
 | `Video` after `--no-default-features` | Enable `media`; `drawen-widgets` also gates media widgets behind `media` |
-| A dropdown that expands inside its parent | `Popover`; the runtime owns an anchored floating overlay layer |
+| A dropdown that expands inside its parent | `Dropdown` floats its list through the overlay layer; append `dropdown.popup()` as its single child |
 | `tooltip.attach(widget)` | `Tooltip` is a one-child container; append the anchor as its child |
 | `popover.set_content(...)` | `Popover` has exactly two children: anchor first, floating content second |
 | `menu.add_item(...)` | `Menu::new([MenuEntry::item("...")])`, placed in a `Popover` content slot |
@@ -173,7 +173,7 @@ Who invalidates, and when:
 | Page numbers for a long list | `Pagination::new().with_total_items(n).with_page_size(k)`; `current()` is a zero-based `Property<usize>` (`bind_layout`), `page_changed()` fires on user navigation only |
 | A bottom status line | `StatusBar`: child 0 is the left group, child 1 the right group (further children hidden); fills the width, hit-test transparent |
 | An edge-anchored modal panel | `Drawer::new(DrawerEdge::Left)` or `BottomSheet::new()`; `DrawerHandle` mirrors `ModalHandle`, with the same scrim, input blocking, and focus trap as `Modal` |
-| A dropdown with checkboxes | `MultiSelect::new([...])`; `selected()` is a `Property<Vec<usize>>` sorted, deduplicated, and pruned on every write; the list expands inline like `Dropdown`, not as an overlay |
+| A dropdown with checkboxes | `MultiSelect::new([...])`; `selected()` is a `Property<Vec<usize>>` sorted, deduplicated, and pruned on every write; the list expands inline, not as an overlay |
 | Pill tokens and a tag editor | `Chip::new(label).with_selectable(true).with_removable(true)`; `TagInput` commits tokens on Enter/comma, `tags()` is a `Property<Vec<String>>` (`bind_layout`), trimmed and deduplicated |
 | A time-of-day spinner | `TimePicker::with_time(Time::new(h, m)?)`; `time()` is a `Property<Time>`, `with_minute_step` clamps 1..59, no platform clock |
 | A start–end date calendar | `DateRangePicker`; `range()` is a `Property<Option<(Date, Date)>>` normalized so start never follows end; two picks complete a range, Escape cancels the anchor |
@@ -945,7 +945,7 @@ let input = runtime.append_child(parent, input)?;
 let _binding = runtime.bind_layout(&tags, &state.tags); // size changes with tags
 ```
 
-`MultiSelect` expands its checkbox list inline like `Dropdown`; `changed()`
+`MultiSelect` expands its checkbox list inline; `changed()`
 fires on user toggles only. `TagInput` commits the pending text on Enter or
 comma, Backspace on an empty editor removes the last tag. For standalone
 tokens use `Chip::new(label).with_selectable(true).with_removable(true)` —

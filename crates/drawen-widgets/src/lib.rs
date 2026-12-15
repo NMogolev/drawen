@@ -189,7 +189,7 @@ pub use dock_area::{
     DockArea, DockAreaError, DockChange, DockItem, DockTarget, PanelMeta, TabTextCacheStats,
 };
 pub use drawer::{BottomSheet, Drawer, DrawerEdge, DrawerHandle};
-pub use dropdown::Dropdown;
+pub use dropdown::{Dropdown, DropdownPopup};
 pub use expander::Expander;
 pub use flexible::Flexible;
 pub use floating_host::{FloatingChange, FloatingHost};

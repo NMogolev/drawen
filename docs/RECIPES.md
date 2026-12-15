@@ -909,7 +909,8 @@ Rules that keep bindings thin:
   equality to reject bad values.
 - Bindable widget properties: `Button::enabled()`, `Checkbox::checked()`,
   `Checkbox::enabled()`, `Switch::checked()`, `Switch::enabled()`,
-  `TextField::enabled()`, and `Expander::expanded()` return `Property<bool>`;
+  `TextField::enabled()`, `Dropdown::enabled()`, and `Expander::expanded()`
+  return `Property<bool>`;
   `Slider::value()`, `ProgressBar::progress()`, `ImageViewer::zoom()`,
   `Splitter::ratio()`, `ScrollView::offset()`, `ListView::offset()`,
   `VirtualList::offset()`, and `VirtualTable::offset()` return
@@ -2259,9 +2260,9 @@ Rules for drawers and sheets:
 ## 33. A multi-select
 
 `MultiSelect` is a compact control whose options carry checkboxes; several may
-be selected at once. Like `Dropdown`, the option list is part of the widget's
-normal layout when open (not a floating overlay), so it stays compatible with
-the retained tree's clipping, hit testing, and focus model.
+be selected at once. The option list is part of the widget's normal layout when
+open (not a floating overlay), so it stays compatible with the retained tree's
+clipping, hit testing, and focus model.
 
 ```rust
 use drawen::MultiSelect;

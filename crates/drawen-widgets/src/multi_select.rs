@@ -23,10 +23,10 @@ const MIN_CONTROL_HEIGHT: f32 = 24.0;
 /// A compact multi-selection control with an inline, expandable list of
 /// checkbox options.
 ///
-/// Like [`crate::Dropdown`], the list is part of the widget's normal layout
-/// when open, so options stay compatible with the retained tree's clipping,
-/// hit testing, and focus model. Unlike a dropdown, picking an option toggles
-/// its checkbox and keeps the list open for further picks.
+/// The list is part of the widget's normal layout when open, so options stay
+/// compatible with the retained tree's clipping, hit testing, and focus model.
+/// Picking an option toggles its checkbox and keeps the list open for further
+/// picks.
 ///
 /// The selection is a [`Property`]: bind application state to it with
 /// `runtime.bind(&multi_select.selected(), &state.options)`. Every write is

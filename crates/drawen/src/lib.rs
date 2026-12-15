@@ -111,7 +111,7 @@ pub use drawen_widgets::{
     ComboBox, CommandPalette, ConsoleView, Container, ContextMenu, CustomPaint, Date, DatePicker,
     DateRangePicker, Dialog, DiffKind, DiffMode, DiffStats, DiffView, DiffViewHandle, Divider,
     DividerAxis, DockArea, DockAreaError, DockChange, DockItem, DockTarget, Drawer, DrawerEdge,
-    DrawerHandle, Dropdown, EmptyState, ErrorState, Expander, Flexible, FloatingChange,
+    DrawerHandle, Dropdown, DropdownPopup, EmptyState, ErrorState, Expander, Flexible, FloatingChange,
     FloatingHost, Form, FormField, Gauge, GaugeCacheStats, GradientStop, Grid, Heatmap,
     HeatmapHandle, Histogram, HistogramBin, HistogramHandle, Icon, IconName, Image, ImageFit,
     ImageViewer, Inspector, Legend, LegendHandle, LegendItem, ListView, LogEntry, LogLevel,

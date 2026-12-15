@@ -2760,12 +2760,18 @@ fn append_components_page(
             .changed()
             .subscribe(|index| println!("Dropdown: selected option {index}")),
     );
-    append_form(
+    let dropdown_popup = dropdown.popup();
+    let dropdown = append_form(
         runtime,
         choice_card,
-        FormRow::new("Dropdown").with_description("The list opens inside the retained tree."),
+        FormRow::new("Dropdown").with_description(
+            "The list floats below the field; arrows highlight, Enter or a click commits.",
+        ),
         dropdown,
     );
+    runtime
+        .append_child(dropdown, dropdown_popup)
+        .expect("dropdown exists");
     let segments = SegmentedControl::new(["Left", "Center", "Right"]).with_selected(1);
     subscriptions.push(
         segments
@@ -5813,7 +5819,7 @@ fn append_inputs_page(
         runtime,
         stack,
         "MultiSelect",
-        "A compact control whose options carry checkboxes. The list expands inline like Dropdown, and selected() normalizes sorted, deduplicated, in-range indices on every write.",
+        "A compact control whose options carry checkboxes. The list expands inline (unlike Dropdown, whose list floats), and selected() normalizes sorted, deduplicated, in-range indices on every write.",
     );
     let multi = MultiSelect::new(["Rust", "wgpu", "Vulkan", "Software", "Servo"])
         .with_placeholder("Renderer backends");
