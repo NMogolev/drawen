@@ -1140,13 +1140,22 @@ let _binding = runtime.bind_layout(&offset, &scroll);
 scroll.set(500.0); // clamped to content - viewport on the next layout
 ```
 
-Wheel scrolling is direct by default.
+Wheel scrolling is direct by default; the wheel honors the cross-axis delta
+when the primary axis reports none, so a horizontal view also scrolls with a
+plain vertical wheel.
 `ScrollView::vertical().with_smooth_scrolling(true)` opts into an exponential
 glide (120 ms time constant, snapping within half a pixel) that writes the same
 offset property each frame, so bindings and `changed` subscriptions follow the
 motion. A programmatic `set_offset` or a bound write jumps immediately and
 retargets the glide; reduced motion scrolls directly, and a settled view
 schedules no frames.
+
+An overflowing `ScrollView` is a focus stop: arrow keys along its axis step by
+one wheel notch, Page Up/Page Down step by a viewport, and Home/End jump to the
+edges. An overlay scrollbar appears along the trailing edge (theme `overlay()`
+tints, no layout space reserved); drag its thumb to scroll or click the track
+to page. The bar press is intercepted in the capture phase, so interactive
+content underneath never steals it.
 
 `VirtualList::offset()` and `VirtualTable::offset()` are the same
 `Property<f32>` bound with `bind_layout`. The data-driven list keeps its
