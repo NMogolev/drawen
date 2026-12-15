@@ -2,7 +2,7 @@ use std::time::{Duration, Instant};
 
 use drawen_core::{
     Color, Constraints, FocusChanged, InputEvent, Insets, Key, Modifiers, NamedKey, Point,
-    PointerButton, Rect, Size, TextPreedit, WheelDelta,
+    PointerButton, PointerEvent, Rect, Size, TextPreedit, WheelDelta, WheelEvent,
 };
 use drawen_render::{PaintContext, TextLayout, TextStyle};
 use drawen_ui::{
@@ -19,12 +19,18 @@ const HORIZONTAL_PADDING: f32 = 8.0;
 const VERTICAL_PADDING: f32 = 6.0;
 const BORDER_WIDTH: f32 = 1.0;
 const DOUBLE_CLICK_INTERVAL: Duration = Duration::from_millis(400);
+const SCROLLBAR_WIDTH: f32 = 10.0;
+const SCROLLBAR_MIN_THUMB: f32 = 24.0;
+const AUTOSCROLL_MIN_SPEED: f32 = 40.0;
+const AUTOSCROLL_MAX_SPEED: f32 = 600.0;
 
 /// A multi-line editable text control.
 ///
 /// The editor wraps at the control's width, scrolls vertically to keep the
 /// caret visible, and shares the grapheme-aware selection, clipboard, undo, and
-/// input-method behavior of [`crate::TextField`].
+/// input-method behavior of [`crate::TextField`]. Overflowing text shows a
+/// draggable scrollbar; the wheel, PageUp/PageDown, and dragging a selection
+/// past the viewport edge all scroll the content.
 ///
 /// Give the editor a bounded parent: it grows with its content up to the
 /// offered maximum height and scrolls internally beyond it. An unbounded
@@ -53,8 +59,20 @@ pub struct TextEdit {
     padding: Insets,
     viewport: Size,
     scroll_y: f32,
+    scrollbar: bool,
     dragging: bool,
+    thumb_drag: Option<f32>,
+    autoscroll: Option<Autoscroll>,
     last_click: Option<(Instant, Point)>,
+}
+
+/// A drag-selection scroll running while the pointer rests outside the
+/// viewport. The velocity is pixels per second; the position is the pointer
+/// that keeps the selection extending as the content moves under it.
+#[derive(Clone, Copy)]
+struct Autoscroll {
+    velocity: f32,
+    position: Point,
 }
 
 /// The composited preedit string, cached while an input method is composing.
@@ -95,7 +113,10 @@ impl TextEdit {
             padding: default_padding(),
             viewport: Size::ZERO,
             scroll_y: 0.0,
+            scrollbar: false,
             dragging: false,
+            thumb_drag: None,
+            autoscroll: None,
             last_click: None,
         }
     }
@@ -120,6 +141,8 @@ impl TextEdit {
         self.text.set(self.editor.text().to_owned());
         self.preedit = None;
         self.scroll_y = 0.0;
+        self.thumb_drag = None;
+        self.autoscroll = None;
         self.refresh_display();
     }
 
@@ -224,7 +247,8 @@ impl TextEdit {
     }
 
     fn wrap_width(&self) -> Option<f32> {
-        let width = self.viewport.width() - self.padding.horizontal();
+        let reservation = if self.scrollbar { SCROLLBAR_WIDTH } else { 0.0 };
+        let width = self.viewport.width() - self.padding.horizontal() - reservation;
         (width > 0.0).then_some(width)
     }
 
@@ -253,6 +277,76 @@ impl TextEdit {
 
     fn max_scroll_y(&self) -> f32 {
         (self.text_layout.size().height() - self.content_viewport_height()).max(0.0)
+    }
+
+    /// The scrollbar track in widget-local coordinates, present only while the
+    /// content overflows the viewport.
+    fn scrollbar_track(&self) -> Option<Rect> {
+        (self.scrollbar && self.max_scroll_y() > 0.0).then(|| {
+            Rect::new(
+                Point::new(
+                    self.viewport.width() - SCROLLBAR_WIDTH,
+                    self.padding.top,
+                ),
+                size(SCROLLBAR_WIDTH, self.content_viewport_height()),
+            )
+        })
+    }
+
+    /// The scrollbar thumb in widget-local coordinates, sized by the visible
+    /// fraction of the content and positioned by the scroll offset.
+    fn scrollbar_thumb(&self) -> Option<Rect> {
+        let track = self.scrollbar_track()?;
+        let content = self.text_layout.size().height().max(1.0);
+        let thumb_height = (track.size.height() * self.content_viewport_height() / content)
+            .clamp(SCROLLBAR_MIN_THUMB.min(track.size.height()), track.size.height());
+        let travel = track.size.height() - thumb_height;
+        let ratio = if self.max_scroll_y() > 0.0 {
+            self.scroll_y / self.max_scroll_y()
+        } else {
+            0.0
+        };
+        Some(Rect::new(
+            Point::new(track.origin.x + 1.0, track.origin.y + travel * ratio),
+            size(SCROLLBAR_WIDTH - 2.0, thumb_height),
+        ))
+    }
+
+    /// Arms or disarms the drag-selection autoscroll from a pointer position:
+    /// resting outside the viewport scrolls toward that edge, with the speed
+    /// growing with the distance beyond it.
+    fn update_autoscroll(&mut self, position: Point) {
+        let top = self.padding.top;
+        let bottom = self.viewport.height() - self.padding.bottom;
+        let (distance, up) = if position.y < top {
+            (top - position.y, true)
+        } else if position.y > bottom {
+            (position.y - bottom, false)
+        } else {
+            (0.0, false)
+        };
+        self.autoscroll = (distance > 0.0 && self.max_scroll_y() > 0.0).then(|| {
+            let speed = (distance * 4.0).clamp(AUTOSCROLL_MIN_SPEED, AUTOSCROLL_MAX_SPEED);
+            Autoscroll {
+                velocity: if up { -speed } else { speed },
+                position,
+            }
+        });
+    }
+
+    /// Moves the caret one viewport up or down, keeping its column.
+    fn move_page(&mut self, down: bool, extend: bool) {
+        let focus = self.editor.focus();
+        let caret = self.text_layout.caret_rect(focus, 1.0);
+        let y = if down {
+            caret.bottom() + self.content_viewport_height()
+        } else {
+            caret.origin.y - self.content_viewport_height()
+        };
+        let target = self
+            .text_layout
+            .byte_at_point(Point::new(self.text_layout.caret_x(focus), y));
+        self.editor.move_vertical(target, extend);
     }
 
     fn hit_test_caret(&self, position: Point) -> usize {
@@ -415,6 +509,7 @@ impl Widget for TextEdit {
         // The proposed width is already clamped into the constraint range, so
         // the final width cannot differ and one shaping pass suffices.
         self.viewport = proposed;
+        self.scrollbar = false;
         self.relayout(environment);
         let font_size = font.pixel_size(environment.logical_dpi());
         let content_height = self.text_layout.size().height() + self.padding.vertical();
@@ -431,12 +526,55 @@ impl Widget for TextEdit {
         };
         let size = constraints.constrain(size(proposed.width(), height));
         self.viewport = size;
+        // Overflow at the final height means the height is already capped, so
+        // reserving the scrollbar and rewrapping once cannot change it again:
+        // narrower wrapping only grows the content.
+        if self.max_scroll_y() > 0.0
+            && self.viewport.width() - self.padding.horizontal() > SCROLLBAR_WIDTH
+        {
+            self.scrollbar = true;
+            self.relayout(environment);
+        }
         self.ensure_caret_visible();
         LayoutResult::new(size)
     }
 
     fn style_target(&self) -> StyleTarget {
         StyleTarget::new("text-edit")
+    }
+
+    fn advance_animation(&mut self, delta: Duration, settle: bool) -> bool {
+        let Some(autoscroll) = self.autoscroll else {
+            return false;
+        };
+        if settle {
+            self.autoscroll = None;
+            return false;
+        }
+        let seconds = delta.as_secs_f32();
+        if !seconds.is_finite() || seconds <= 0.0 {
+            return false;
+        }
+        let next = (self.scroll_y + autoscroll.velocity * seconds)
+            .clamp(0.0, self.max_scroll_y());
+        if (next - self.scroll_y).abs() <= f32::EPSILON {
+            // Reached the end: stop scheduling frames until the pointer moves
+            // again and re-arms the scroll.
+            self.autoscroll = None;
+            return false;
+        }
+        self.scroll_y = next;
+        self.editor
+            .move_to(self.hit_test_caret(autoscroll.position), true);
+        true
+    }
+
+    fn is_animating(&self) -> bool {
+        self.autoscroll.is_some()
+    }
+
+    fn local_animation_damage(&self) -> bool {
+        true
     }
 
     fn paint(&self, context: &mut PaintContext<'_>, environment: &UiEnvironment, bounds: Rect) {
@@ -497,6 +635,33 @@ impl Widget for TextEdit {
                 );
             }
         });
+        if let (Some(track), Some(thumb)) = (self.scrollbar_track(), self.scrollbar_thumb()) {
+            let track = Rect::new(
+                Point::new(
+                    bounds.origin.x + track.origin.x,
+                    bounds.origin.y + track.origin.y,
+                ),
+                track.size,
+            );
+            context.fill_rounded_rect(
+                track,
+                SCROLLBAR_WIDTH / 2.0,
+                theme.border().mix(theme.surface(), 0.5),
+            );
+            let thumb = Rect::new(
+                Point::new(
+                    bounds.origin.x + thumb.origin.x,
+                    bounds.origin.y + thumb.origin.y,
+                ),
+                thumb.size,
+            );
+            let strength = if self.thumb_drag.is_some() { 0.6 } else { 0.3 };
+            context.fill_rounded_rect(
+                thumb,
+                thumb.size.width() / 2.0,
+                theme.border().mix(theme.foreground(), strength),
+            );
+        }
     }
 
     fn handle_event(&mut self, context: &mut EventContext<'_>, event: &InputEvent) -> EventStatus {
@@ -564,6 +729,62 @@ impl Widget for TextEdit {
 }
 
 impl TextEdit {
+    /// Handles a primary press on the scrollbar: grabbing the thumb or paging
+    /// toward a track click. Returns whether the press landed on the track.
+    fn press_scrollbar(&mut self, context: &mut EventContext<'_>, pointer: &PointerEvent) -> bool {
+        let Some(track) = self.scrollbar_track() else {
+            return false;
+        };
+        if pointer.position.x < track.origin.x
+            || pointer.position.y < track.origin.y
+            || pointer.position.y > track.bottom()
+        {
+            return false;
+        }
+        context.capture_pointer(pointer.pointer_id);
+        let thumb = self
+            .scrollbar_thumb()
+            .expect("the thumb exists while the track does");
+        if pointer.position.y >= thumb.origin.y && pointer.position.y <= thumb.bottom() {
+            self.thumb_drag = Some(pointer.position.y - thumb.origin.y);
+        } else {
+            // Clicking the track pages toward the pointer and grabs the thumb
+            // centered under it.
+            let travel = track.size.height() - thumb.size.height();
+            let top =
+                (pointer.position.y - thumb.size.height() / 2.0 - track.origin.y).clamp(0.0, travel);
+            self.scroll_y = if travel > 0.0 {
+                top / travel * self.max_scroll_y()
+            } else {
+                0.0
+            };
+            self.thumb_drag =
+                Some((pointer.position.y - track.origin.y - top).clamp(0.0, thumb.size.height()));
+        }
+        self.dragging = false;
+        self.autoscroll = None;
+        context.request_redraw();
+        true
+    }
+
+    /// Moves the grabbed thumb so the scroll offset follows the pointer.
+    fn move_thumb(&mut self, position: Point) {
+        let Some(grab) = self.thumb_drag else {
+            return;
+        };
+        let Some(track) = self.scrollbar_track() else {
+            return;
+        };
+        let thumb = self
+            .scrollbar_thumb()
+            .expect("the thumb exists while the track does");
+        let travel = track.size.height() - thumb.size.height();
+        if travel > 0.0 {
+            let top = (position.y - grab - track.origin.y).clamp(0.0, travel);
+            self.scroll_y = top / travel * self.max_scroll_y();
+        }
+    }
+
     fn handle_event_inner(
         &mut self,
         context: &mut EventContext<'_>,
@@ -573,6 +794,9 @@ impl TextEdit {
             InputEvent::PointerDown(pointer) => {
                 if pointer.button != Some(PointerButton::Primary) {
                     return EventStatus::Ignored;
+                }
+                if self.press_scrollbar(context, pointer) {
+                    return EventStatus::Handled;
                 }
                 context.request_focus();
                 context.capture_pointer(pointer.pointer_id);
@@ -596,24 +820,37 @@ impl TextEdit {
                 EventStatus::Handled
             }
             InputEvent::PointerMove(pointer) => {
+                if self.thumb_drag.is_some() {
+                    if !pointer.buttons.contains_button(PointerButton::Primary) {
+                        return EventStatus::Ignored;
+                    }
+                    self.move_thumb(pointer.position);
+                    context.request_redraw();
+                    return EventStatus::Handled;
+                }
                 if !self.dragging || !pointer.buttons.contains_button(PointerButton::Primary) {
                     return EventStatus::Ignored;
                 }
                 self.editor
                     .move_to(self.hit_test_caret(pointer.position), true);
+                self.update_autoscroll(pointer.position);
                 context.request_redraw();
                 EventStatus::Handled
             }
             InputEvent::PointerUp(pointer) => {
-                if !self.dragging {
+                if !self.dragging && self.thumb_drag.is_none() {
                     return EventStatus::Ignored;
                 }
                 self.dragging = false;
+                self.thumb_drag = None;
+                self.autoscroll = None;
                 context.release_pointer(pointer.pointer_id);
                 EventStatus::Handled
             }
             InputEvent::PointerCancel(pointer) => {
                 self.dragging = false;
+                self.thumb_drag = None;
+                self.autoscroll = None;
                 context.release_pointer(pointer.pointer_id);
                 EventStatus::Handled
             }
@@ -630,29 +867,14 @@ impl TextEdit {
                 context.request_layout();
                 EventStatus::Handled
             }
-            InputEvent::Wheel(wheel) => {
-                let delta = match wheel.delta {
-                    WheelDelta::Pixels(delta) => delta,
-                    WheelDelta::Lines(delta) => Point::new(delta.x * 24.0, delta.y * 24.0),
-                };
-                let max_scroll_y = self.max_scroll_y();
-                if max_scroll_y == 0.0 {
-                    return EventStatus::Ignored;
-                }
-                let old = self.scroll_y;
-                self.scroll_y = (self.scroll_y - delta.y).clamp(0.0, max_scroll_y);
-                context.request_redraw();
-                if (self.scroll_y - old).abs() > f32::EPSILON {
-                    // Consumed the scroll; do not also scroll an ancestor.
-                    context.stop_propagation();
-                }
-                EventStatus::Handled
-            }
+            InputEvent::Wheel(wheel) => self.handle_wheel(context, wheel),
             InputEvent::KeyDown(key) => self.handle_key(context, key),
             InputEvent::FocusChanged(FocusChanged { focused }) => {
                 self.focused = *focused == Some(context.current_target());
                 if !self.focused {
                     self.dragging = false;
+                    self.thumb_drag = None;
+                    self.autoscroll = None;
                     if self.preedit.take().is_some() {
                         context.request_layout();
                     }
@@ -662,6 +884,25 @@ impl TextEdit {
             }
             _ => EventStatus::Ignored,
         }
+    }
+
+    fn handle_wheel(&mut self, context: &mut EventContext<'_>, wheel: &WheelEvent) -> EventStatus {
+        let delta = match wheel.delta {
+            WheelDelta::Pixels(delta) => delta,
+            WheelDelta::Lines(delta) => Point::new(delta.x * 24.0, delta.y * 24.0),
+        };
+        let max_scroll_y = self.max_scroll_y();
+        if max_scroll_y == 0.0 {
+            return EventStatus::Ignored;
+        }
+        let old = self.scroll_y;
+        self.scroll_y = (self.scroll_y - delta.y).clamp(0.0, max_scroll_y);
+        context.request_redraw();
+        if (self.scroll_y - old).abs() > f32::EPSILON {
+            // Consumed the scroll; do not also scroll an ancestor.
+            context.stop_propagation();
+        }
+        EventStatus::Handled
     }
 
     fn handle_key(
@@ -731,43 +972,70 @@ impl TextEdit {
                 context.request_redraw();
                 EventStatus::Handled
             }
-            Key::Named(NamedKey::Tab) => EventStatus::Ignored,
-            _ if command => {
-                let handled = match &key.key {
-                    Key::Character(character) if character.eq_ignore_ascii_case("a") => {
-                        self.editor.select_all();
-                        true
-                    }
-                    Key::Character(character) if character.eq_ignore_ascii_case("c") => {
-                        self.copy(context)
-                    }
-                    Key::Character(character) if character.eq_ignore_ascii_case("x") => {
-                        self.cut(context)
-                    }
-                    Key::Character(character) if character.eq_ignore_ascii_case("v") => {
-                        self.paste(context)
-                    }
-                    Key::Character(character) if character.eq_ignore_ascii_case("z") => {
-                        if extend {
-                            self.apply_edit(context, TextEditor::redo)
-                        } else {
-                            self.apply_edit(context, TextEditor::undo)
-                        }
-                    }
-                    Key::Character(character) if character.eq_ignore_ascii_case("y") => {
-                        self.apply_edit(context, TextEditor::redo)
-                    }
-                    _ => false,
-                };
-                if handled {
-                    self.ensure_caret_visible();
-                    context.request_redraw();
-                    EventStatus::Handled
+            Key::Named(NamedKey::PageUp) => {
+                if command {
+                    self.editor.move_to(0, extend);
                 } else {
-                    EventStatus::Ignored
+                    self.move_page(false, extend);
+                }
+                self.ensure_caret_visible();
+                context.request_redraw();
+                EventStatus::Handled
+            }
+            Key::Named(NamedKey::PageDown) => {
+                if command {
+                    self.editor.move_to(self.editor.text().len(), extend);
+                } else {
+                    self.move_page(true, extend);
+                }
+                self.ensure_caret_visible();
+                context.request_redraw();
+                EventStatus::Handled
+            }
+            Key::Named(NamedKey::Tab) => EventStatus::Ignored,
+            _ if command => self.handle_command(context, &key.key, extend),
+            _ => EventStatus::Ignored,
+        }
+    }
+
+    fn handle_command(
+        &mut self,
+        context: &mut EventContext<'_>,
+        key: &Key,
+        extend: bool,
+    ) -> EventStatus {
+        let handled = match key {
+            Key::Character(character) if character.eq_ignore_ascii_case("a") => {
+                self.editor.select_all();
+                true
+            }
+            Key::Character(character) if character.eq_ignore_ascii_case("c") => {
+                self.copy(context)
+            }
+            Key::Character(character) if character.eq_ignore_ascii_case("x") => {
+                self.cut(context)
+            }
+            Key::Character(character) if character.eq_ignore_ascii_case("v") => {
+                self.paste(context)
+            }
+            Key::Character(character) if character.eq_ignore_ascii_case("z") => {
+                if extend {
+                    self.apply_edit(context, TextEditor::redo)
+                } else {
+                    self.apply_edit(context, TextEditor::undo)
                 }
             }
-            _ => EventStatus::Ignored,
+            Key::Character(character) if character.eq_ignore_ascii_case("y") => {
+                self.apply_edit(context, TextEditor::redo)
+            }
+            _ => false,
+        };
+        if handled {
+            self.ensure_caret_visible();
+            context.request_redraw();
+            EventStatus::Handled
+        } else {
+            EventStatus::Ignored
         }
     }
 }
@@ -807,6 +1075,7 @@ fn empty_layout() -> TextLayout {
 mod tests {
     use std::{cell::RefCell, rc::Rc};
 
+    use drawen_core::{KeyCode, KeyEvent, PointerButtons, PointerEvent, PointerId};
     use drawen_render::{DisplayList, PaintContext};
     use drawen_ui::UiRuntime;
 
@@ -823,6 +1092,62 @@ mod tests {
         edit.viewport = viewport;
         edit.relayout(&environment);
         edit
+    }
+
+    fn long_text() -> String {
+        let mut text = String::new();
+        for index in 0..60 {
+            text.push_str("line ");
+            text.push_str(&index.to_string());
+            text.push('\n');
+        }
+        text
+    }
+
+    fn scrolling_runtime() -> UiRuntime {
+        let mut runtime = UiRuntime::new(TextEdit::with_text(long_text()));
+        runtime.layout(viewport()).expect("edit layout succeeds");
+        runtime.focus_widget(runtime.root()).expect("edit focuses");
+        runtime
+    }
+
+    fn key(named: NamedKey, modifiers: Modifiers) -> InputEvent {
+        InputEvent::KeyDown(KeyEvent {
+            key: Key::Named(named),
+            code: KeyCode::Unidentified,
+            repeat: false,
+            modifiers,
+        })
+    }
+
+    fn pointer_down(position: Point) -> InputEvent {
+        InputEvent::PointerDown(PointerEvent {
+            pointer_id: PointerId(1),
+            position,
+            button: Some(PointerButton::Primary),
+            buttons: PointerButtons::PRIMARY,
+            modifiers: Modifiers::NONE,
+        })
+    }
+
+    fn pointer_move(position: Point) -> InputEvent {
+        InputEvent::PointerMove(PointerEvent {
+            pointer_id: PointerId(1),
+            position,
+            button: None,
+            buttons: PointerButtons::PRIMARY,
+            modifiers: Modifiers::NONE,
+        })
+    }
+
+    fn pointer_up(position: Point) -> InputEvent {
+        InputEvent::PointerUp(PointerEvent {
+            pointer_id: PointerId(1),
+            position,
+            button: Some(PointerButton::Primary),
+            buttons: PointerButtons::NONE,
+            modifiers: Modifiers::NONE,
+        })
     }
 
     #[test]
@@ -959,5 +1284,137 @@ mod tests {
             .expect("edit layout succeeds")
             .size();
         assert_eq!(size.height(), 80.0);
+    }
+
+    #[test]
+    fn no_scrollbar_when_the_content_fits() {
+        let mut runtime = UiRuntime::new(TextEdit::with_text("short"));
+        runtime.layout(viewport()).expect("edit layout succeeds");
+        let edit = runtime
+            .widget_as::<TextEdit>(runtime.root())
+            .expect("edit exists");
+        assert!(!edit.scrollbar);
+        assert!(edit.scrollbar_track().is_none());
+        assert!(edit.scrollbar_thumb().is_none());
+    }
+
+    #[test]
+    fn page_keys_move_the_caret_by_a_viewport() {
+        let mut runtime = scrolling_runtime();
+        let root = runtime.root();
+        let _ = runtime.dispatch_event(&key(NamedKey::Home, Modifiers::CONTROL));
+        assert_eq!(runtime.widget_as::<TextEdit>(root).unwrap().scroll_y, 0.0);
+
+        let _ = runtime.dispatch_event(&key(NamedKey::PageDown, Modifiers::NONE));
+        let edit = runtime.widget_as::<TextEdit>(root).unwrap();
+        let focus = edit.editor.focus();
+        assert!(focus > 0 && focus < edit.editor.text().len());
+        assert!(edit.scroll_y > 0.0);
+
+        let _ = runtime.dispatch_event(&key(NamedKey::PageUp, Modifiers::NONE));
+        let edit = runtime.widget_as::<TextEdit>(root).unwrap();
+        assert_eq!(edit.editor.focus(), 0);
+        assert_eq!(edit.scroll_y, 0.0);
+    }
+
+    #[test]
+    fn scrollbar_thumb_tracks_the_scroll_position() {
+        let mut runtime = scrolling_runtime();
+        let root = runtime.root();
+        // The caret starts at the end, so the view is scrolled to the bottom.
+        let edit = runtime.widget_as::<TextEdit>(root).unwrap();
+        assert!(edit.scrollbar);
+        let track = edit.scrollbar_track().expect("overflow shows a track");
+        let thumb = edit.scrollbar_thumb().expect("overflow shows a thumb");
+        assert!(thumb.size.height() < track.size.height());
+        assert!(thumb.size.height() >= SCROLLBAR_MIN_THUMB);
+        assert!((thumb.bottom() - track.bottom()).abs() <= 1.0);
+
+        let _ = runtime.dispatch_event(&key(NamedKey::Home, Modifiers::CONTROL));
+        let edit = runtime.widget_as::<TextEdit>(root).unwrap();
+        let track = edit.scrollbar_track().unwrap();
+        let thumb = edit.scrollbar_thumb().unwrap();
+        assert!((thumb.origin.y - track.origin.y).abs() <= f32::EPSILON);
+    }
+
+    #[test]
+    fn thumb_drag_scrolls_proportionally() {
+        let mut runtime = scrolling_runtime();
+        let root = runtime.root();
+        let (track, thumb, maximum) = {
+            let edit = runtime.widget_as::<TextEdit>(root).unwrap();
+            (
+                edit.scrollbar_track().unwrap(),
+                edit.scrollbar_thumb().unwrap(),
+                edit.max_scroll_y(),
+            )
+        };
+        let x = thumb.origin.x + thumb.size.width() / 2.0;
+        let grab = Point::new(x, thumb.origin.y + thumb.size.height() / 2.0);
+        assert_eq!(runtime.dispatch_event(&pointer_down(grab)), EventStatus::Handled);
+
+        let top = Point::new(x, track.origin.y + thumb.size.height() / 2.0);
+        assert_eq!(runtime.dispatch_event(&pointer_move(top)), EventStatus::Handled);
+        assert!(runtime.widget_as::<TextEdit>(root).unwrap().scroll_y <= f32::EPSILON);
+
+        let bottom = Point::new(x, track.bottom() - thumb.size.height() / 2.0);
+        assert_eq!(
+            runtime.dispatch_event(&pointer_move(bottom)),
+            EventStatus::Handled
+        );
+        let scroll = runtime.widget_as::<TextEdit>(root).unwrap().scroll_y;
+        assert!((scroll - maximum).abs() <= 0.5);
+
+        let _ = runtime.dispatch_event(&pointer_up(bottom));
+        assert!(runtime.widget_as::<TextEdit>(root).unwrap().thumb_drag.is_none());
+    }
+
+    #[test]
+    fn track_click_pages_toward_the_pointer() {
+        let mut runtime = scrolling_runtime();
+        let root = runtime.root();
+        let (track, thumb, before) = {
+            let edit = runtime.widget_as::<TextEdit>(root).unwrap();
+            (
+                edit.scrollbar_track().unwrap(),
+                edit.scrollbar_thumb().unwrap(),
+                edit.scroll_y,
+            )
+        };
+        let click = Point::new(
+            track.origin.x + track.size.width() / 2.0,
+            track.origin.y + track.size.height() / 4.0,
+        );
+        assert_eq!(
+            runtime.dispatch_event(&pointer_down(click)),
+            EventStatus::Handled
+        );
+        let edit = runtime.widget_as::<TextEdit>(root).unwrap();
+        assert!(edit.scroll_y < before);
+        let thumb_after = edit.scrollbar_thumb().unwrap();
+        // The thumb is grabbed centered under the pointer.
+        assert!((thumb_after.origin.y + thumb.size.height() / 2.0 - click.y).abs() <= 1.0);
+        assert!(edit.thumb_drag.is_some());
+    }
+
+    #[test]
+    fn drag_selection_autoscrolls_past_the_viewport() {
+        let mut runtime = scrolling_runtime();
+        let root = runtime.root();
+        let _ = runtime.dispatch_event(&key(NamedKey::Home, Modifiers::CONTROL));
+        let _ = runtime.dispatch_event(&pointer_down(Point::new(20.0, 10.0)));
+        // Rest the pointer below the viewport: the selection scroll arms.
+        let _ = runtime.dispatch_event(&pointer_move(Point::new(20.0, 100.0)));
+        assert!(runtime.widget_as::<TextEdit>(root).unwrap().is_animating());
+
+        runtime.advance_animations(Duration::from_millis(100));
+        let edit = runtime.widget_as::<TextEdit>(root).unwrap();
+        assert!(edit.scroll_y > 0.0);
+        assert!(edit.editor.has_selection());
+        assert!(edit.editor.focus() > 0);
+
+        // Releasing the pointer stops the animation; no frames while idle.
+        let _ = runtime.dispatch_event(&pointer_up(Point::new(20.0, 100.0)));
+        assert!(!runtime.widget_as::<TextEdit>(root).unwrap().is_animating());
     }
 }
