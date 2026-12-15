@@ -688,11 +688,14 @@ let input = runtime.append_child(parent, input)?;
 let _binding = runtime.bind(&value, &state.amount);
 ```
 
-Only numeric characters are accepted. ArrowUp/ArrowDown and the stacked arrows
-on the right step by `step`, clamped to the range. Enter commits the typed text,
-Escape reverts, and losing focus commits; unparseable text reverts to the last
-committed number. `value()` is a `Property<f64>` (every write is clamped), while
-`changed()` fires only on user interaction. See
+Typing keeps the text structurally numeric: one leading sign and one decimal
+point, so `1.2.3` or `--5` never form. ArrowUp/ArrowDown and the stacked arrows
+on the right step by `step`, PageUp/PageDown by ten steps, and the wheel steps
+while focused — all clamped to the range. Enter commits the typed text, Escape
+reverts, and losing focus commits. Text that does not parse yet (`-`, `1.`)
+stays visible and marks the control invalid (danger border, `:invalid` DSS
+state) instead of silently reverting. `value()` is a `Property<f64>` (every
+write is clamped), while `changed()` fires only on user interaction. See
 [RECIPES.md](RECIPES.md#15-a-number-input).
 
 ### "Let the user pick a range with two thumbs."

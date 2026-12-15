@@ -1,4 +1,7 @@
-use std::time::{Duration, Instant};
+use std::{
+    ops::Range,
+    time::{Duration, Instant},
+};
 
 use drawen_core::{
     Color, Constraints, FocusChanged, InputEvent, Insets, Key, Modifiers, NamedKey, Point,
@@ -8,7 +11,8 @@ use drawen_render::{PaintContext, TextLayout, TextStyle};
 use drawen_ui::{
     Accessibility, AccessibilityAction, AccessibilityActions, AccessibilityRole,
     AccessibilityState, DssStyle, EventContext, EventPhase, EventStatus, FocusStyle, LayoutContext,
-    LayoutResult, Property, PropertyRegistration, Signal, StyleTarget, UiEnvironment, Widget,
+    LayoutResult, Property, PropertyRegistration, PseudoClass, Signal, StyleTarget, Theme,
+    UiEnvironment, Widget,
 };
 
 use crate::text_editor::TextEditor;
@@ -19,6 +23,8 @@ const VERTICAL_PADDING: f32 = 6.0;
 const BORDER_WIDTH: f32 = 1.0;
 const STEPPER_WIDTH: f32 = 20.0;
 const DOUBLE_CLICK_INTERVAL: Duration = Duration::from_millis(400);
+/// PageUp/PageDown step this many times the ordinary step.
+const PAGE_STEP_FACTOR: f64 = 10.0;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Stepper {
@@ -29,16 +35,22 @@ pub(crate) enum Stepper {
 /// A single-line numeric entry control with increment and decrement steppers.
 ///
 /// The control edits text through the same grapheme-aware editor as
-/// [`crate::TextField`], but only accepts numeric characters and commits a
-/// parsed, clamped number. The value is a [`Property<f64>`]: bind application
-/// state with `runtime.bind(&input.value(), &state.value)` and read the scalar
-/// with `input.value().get()`. [`Self::changed`] fires only when a user edit,
-/// step, or commit changes the committed number.
+/// [`crate::TextField`], but keeps the text structurally numeric while typing:
+/// at most one leading sign and one decimal point, so entries like `1.2.3` or
+/// `--5` never form. The value is a [`Property<f64>`]: bind application state
+/// with `runtime.bind(&input.value(), &state.value)` and read the scalar with
+/// `input.value().get()`. [`Self::changed`] fires only when a user edit, step,
+/// or commit changes the committed number.
 ///
-/// `ArrowUp` and `ArrowDown` step by [`Self::step`]; the stacked arrows on the right
-/// do the same with the pointer. Enter commits the typed text, Escape reverts to
-/// the last committed value, and losing focus commits. Invalid or out-of-range
-/// text is clamped to `[minimum, maximum]` on commit; unparseable text reverts.
+/// `ArrowUp` and `ArrowDown` step by [`Self::step`], PageUp/PageDown by ten
+/// steps, and the wheel steps while the control is focused; the stacked arrows
+/// on the right do the same with the pointer. Enter commits the typed text,
+/// Escape reverts to the last committed value, and losing focus commits.
+/// Out-of-range text is clamped to `[minimum, maximum]` on commit. Text that
+/// is a valid prefix but not yet a number (`-`, `1.`, empty) stays visible and
+/// marks the control invalid — a danger-colored border, the `:invalid` DSS
+/// state, and [`AccessibilityState::INVALID`] — instead of silently reverting;
+/// the committed value is unchanged until the text parses or Escape reverts.
 pub struct NumberInput {
     editor: TextEditor,
     value: Property<f64>,
@@ -57,6 +69,8 @@ pub struct NumberInput {
     pressed_stepper: Option<Stepper>,
     pressed_pointer: Option<PointerId>,
     last_click: Option<(Instant, Point)>,
+    /// The in-progress text does not parse as a finite number.
+    invalid: bool,
 }
 
 impl NumberInput {
@@ -111,6 +125,7 @@ impl NumberInput {
             pressed_stepper: None,
             pressed_pointer: None,
             last_click: None,
+            invalid: false,
         }
     }
 
@@ -185,6 +200,7 @@ impl NumberInput {
         self.editor.set_text(format_number(value));
         self.value.set(value);
         self.scroll_x = 0.0;
+        self.invalid = false;
     }
 
     /// Applies an external property write (a binding copy or direct `set`) to the
@@ -196,6 +212,7 @@ impl NumberInput {
             self.committed = stored;
             self.editor.set_text(format_number(stored));
             self.scroll_x = 0.0;
+            self.invalid = false;
         }
     }
 
@@ -255,16 +272,27 @@ impl NumberInput {
         context: &mut EventContext<'_>,
         edit: impl FnOnce(&mut TextEditor) -> bool,
     ) -> bool {
-        let before = self.editor.text().to_owned();
+        let revision = self.editor.revision();
         if !edit(&mut self.editor) {
             return false;
         }
-        if before == self.editor.text() {
+        self.invalid = self.parsed_text().is_none();
+        if self.editor.revision() == revision {
             context.request_redraw();
         } else {
             context.request_layout();
         }
         true
+    }
+
+    /// The in-progress text parsed as a finite number, if it is one.
+    fn parsed_text(&self) -> Option<f64> {
+        self.editor
+            .text()
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|value| value.is_finite())
     }
 
     /// Commits `value` as the new number, reformatting the text and notifying
@@ -276,37 +304,29 @@ impl NumberInput {
         self.editor.set_text(format_number(value));
         self.value.set(value);
         self.scroll_x = 0.0;
+        self.invalid = false;
         if user && (value - before).abs() > f64::EPSILON {
             self.changed.emit(&value);
         }
         context.request_layout();
     }
 
-    /// Parses the in-progress text and commits it, reverting to the last
-    /// committed number when the text is not a finite number.
+    /// Commits the in-progress text. Text that does not parse stays visible and
+    /// keeps the invalid mark instead of silently reverting; the committed
+    /// number is unchanged until the text parses or Escape reverts.
     fn commit(&mut self, context: &mut EventContext<'_>) {
-        let parsed = self
-            .editor
-            .text()
-            .trim()
-            .parse::<f64>()
-            .ok()
-            .filter(|value| value.is_finite());
-        let value = parsed.unwrap_or(self.committed);
-        self.apply_value(value, context, true);
+        if let Some(value) = self.parsed_text() {
+            self.apply_value(value, context, true);
+        } else {
+            self.invalid = true;
+            context.request_redraw();
+        }
     }
 
     /// Steps from the parsed in-progress text (or the committed number) by
     /// `direction * step`, clamped to the range.
     fn step_by(&mut self, direction: f64, context: &mut EventContext<'_>) {
-        let base = self
-            .editor
-            .text()
-            .trim()
-            .parse::<f64>()
-            .ok()
-            .filter(|value| value.is_finite())
-            .unwrap_or(self.committed);
+        let base = self.parsed_text().unwrap_or(self.committed);
         self.apply_value(base + direction * self.step, context, true);
     }
 
@@ -329,8 +349,15 @@ impl NumberInput {
         let Some(text) = context.read_clipboard() else {
             return false;
         };
-        let filtered = filter_numeric(&text);
+        let filtered = filter_insertion(self.editor.text(), &self.editor.selection(), &text);
         self.apply_text_edit(context, |editor| editor.insert(&filtered))
+    }
+
+    /// Whether the in-progress text parses as a finite number. While false,
+    /// the control shows the invalid border and the `:invalid` DSS state.
+    #[must_use]
+    pub const fn is_valid(&self) -> bool {
+        !self.invalid
     }
 }
 
@@ -380,7 +407,12 @@ impl Widget for NumberInput {
     }
 
     fn style_target(&self) -> StyleTarget {
-        StyleTarget::new("number-input")
+        let target = StyleTarget::new("number-input");
+        if self.invalid {
+            target.with_state(PseudoClass::custom("invalid"))
+        } else {
+            target
+        }
     }
 
     fn paint(&self, context: &mut PaintContext<'_>, environment: &UiEnvironment, bounds: Rect) {
@@ -401,7 +433,13 @@ impl Widget for NumberInput {
         let transition = context.transition();
         context.fill_rounded_rect(bounds, radius, style.background_or(theme.surface()));
         let border = style.border.map_or_else(
-            || transition.focus_color(theme.border(), accent),
+            || {
+                if self.invalid {
+                    theme.danger()
+                } else {
+                    transition.focus_color(theme.border(), accent)
+                }
+            },
             |border| border.color,
         );
         let border_width = style.border.map_or(BORDER_WIDTH, |border| border.width);
@@ -449,54 +487,7 @@ impl Widget for NumberInput {
         });
 
         // Stepper column: a divider, two stacked buttons, and their arrows.
-        let stepper_x = bounds.origin.x + self.viewport.width() - STEPPER_WIDTH;
-        let mid_y = bounds.origin.y + self.viewport.height() / 2.0;
-        context.fill_rect(
-            Rect::new(
-                Point::new(stepper_x, bounds.origin.y),
-                size(BORDER_WIDTH, self.viewport.height()),
-            ),
-            border,
-        );
-        let up = Rect::new(
-            Point::new(stepper_x + BORDER_WIDTH, bounds.origin.y),
-            size(STEPPER_WIDTH - BORDER_WIDTH, self.viewport.height() / 2.0),
-        );
-        let down = Rect::new(
-            Point::new(stepper_x + BORDER_WIDTH, mid_y),
-            size(STEPPER_WIDTH - BORDER_WIDTH, self.viewport.height() / 2.0),
-        );
-        if self.pressed_stepper == Some(Stepper::Up) {
-            context.fill_rect(up, theme.control_pressed_background());
-        }
-        if self.pressed_stepper == Some(Stepper::Down) {
-            context.fill_rect(down, theme.control_pressed_background());
-        }
-        context.fill_rect(
-            Rect::new(
-                Point::new(stepper_x, mid_y),
-                size(STEPPER_WIDTH, BORDER_WIDTH),
-            ),
-            border,
-        );
-        paint_arrow(
-            context,
-            Point::new(
-                up.origin.x + (up.size.width() - 8.0) / 2.0,
-                up.origin.y + (up.size.height() - 4.0) / 2.0,
-            ),
-            true,
-            foreground,
-        );
-        paint_arrow(
-            context,
-            Point::new(
-                down.origin.x + (down.size.width() - 8.0) / 2.0,
-                down.origin.y + (down.size.height() - 4.0) / 2.0,
-            ),
-            false,
-            foreground,
-        );
+        self.paint_steppers(context, bounds, theme, border, foreground);
     }
 
     #[allow(clippy::too_many_lines)]
@@ -572,7 +563,7 @@ impl Widget for NumberInput {
                 EventStatus::Handled
             }
             InputEvent::TextInput(text) => {
-                let filtered = filter_numeric(text);
+                let filtered = filter_insertion(self.editor.text(), &self.editor.selection(), text);
                 self.apply_text_edit(context, |editor| editor.insert(&filtered));
                 EventStatus::Handled
             }
@@ -581,6 +572,13 @@ impl Widget for NumberInput {
                     WheelDelta::Pixels(delta) => delta,
                     WheelDelta::Lines(delta) => Point::new(delta.x * 24.0, delta.y * 24.0),
                 };
+                if self.focused && delta.y != 0.0 {
+                    // A focused input steps its value; an unfocused one leaves
+                    // the wheel to ancestors unless the text needs scrolling.
+                    self.step_by(if delta.y > 0.0 { 1.0 } else { -1.0 }, context);
+                    context.stop_propagation();
+                    return EventStatus::Handled;
+                }
                 let total_width = self.text_layout.size().width() + self.padding.horizontal();
                 if total_width <= self.text_width() {
                     return EventStatus::Ignored;
@@ -630,6 +628,9 @@ impl Widget for NumberInput {
             accessibility =
                 accessibility.with_text_selection(self.editor.anchor(), self.editor.focus());
         }
+        if self.invalid {
+            accessibility = accessibility.with_states(AccessibilityState::INVALID);
+        }
         accessibility
     }
 
@@ -651,6 +652,64 @@ impl Widget for NumberInput {
 }
 
 impl NumberInput {
+    fn paint_steppers(
+        &self,
+        context: &mut PaintContext<'_>,
+        bounds: Rect,
+        theme: &dyn Theme,
+        border: Color,
+        foreground: Color,
+    ) {
+        let stepper_x = bounds.origin.x + self.viewport.width() - STEPPER_WIDTH;
+        let mid_y = bounds.origin.y + self.viewport.height() / 2.0;
+        context.fill_rect(
+            Rect::new(
+                Point::new(stepper_x, bounds.origin.y),
+                size(BORDER_WIDTH, self.viewport.height()),
+            ),
+            border,
+        );
+        let up = Rect::new(
+            Point::new(stepper_x + BORDER_WIDTH, bounds.origin.y),
+            size(STEPPER_WIDTH - BORDER_WIDTH, self.viewport.height() / 2.0),
+        );
+        let down = Rect::new(
+            Point::new(stepper_x + BORDER_WIDTH, mid_y),
+            size(STEPPER_WIDTH - BORDER_WIDTH, self.viewport.height() / 2.0),
+        );
+        if self.pressed_stepper == Some(Stepper::Up) {
+            context.fill_rect(up, theme.control_pressed_background());
+        }
+        if self.pressed_stepper == Some(Stepper::Down) {
+            context.fill_rect(down, theme.control_pressed_background());
+        }
+        context.fill_rect(
+            Rect::new(
+                Point::new(stepper_x, mid_y),
+                size(STEPPER_WIDTH, BORDER_WIDTH),
+            ),
+            border,
+        );
+        paint_arrow(
+            context,
+            Point::new(
+                up.origin.x + (up.size.width() - 8.0) / 2.0,
+                up.origin.y + (up.size.height() - 4.0) / 2.0,
+            ),
+            true,
+            foreground,
+        );
+        paint_arrow(
+            context,
+            Point::new(
+                down.origin.x + (down.size.width() - 8.0) / 2.0,
+                down.origin.y + (down.size.height() - 4.0) / 2.0,
+            ),
+            false,
+            foreground,
+        );
+    }
+
     fn handle_key(
         &mut self,
         context: &mut EventContext<'_>,
@@ -666,6 +725,14 @@ impl NumberInput {
             }
             Key::Named(NamedKey::ArrowDown) => {
                 self.step_by(-1.0, context);
+                EventStatus::Handled
+            }
+            Key::Named(NamedKey::PageUp) => {
+                self.step_by(PAGE_STEP_FACTOR, context);
+                EventStatus::Handled
+            }
+            Key::Named(NamedKey::PageDown) => {
+                self.step_by(-PAGE_STEP_FACTOR, context);
                 EventStatus::Handled
             }
             Key::Named(NamedKey::Enter) => {
@@ -711,33 +778,7 @@ impl NumberInput {
             }
             Key::Named(NamedKey::Tab) => EventStatus::Ignored,
             _ if command => {
-                let handled = match &key.key {
-                    Key::Character(character) if character.eq_ignore_ascii_case("a") => {
-                        self.editor.select_all();
-                        true
-                    }
-                    Key::Character(character) if character.eq_ignore_ascii_case("c") => {
-                        self.copy(context)
-                    }
-                    Key::Character(character) if character.eq_ignore_ascii_case("x") => {
-                        self.cut(context)
-                    }
-                    Key::Character(character) if character.eq_ignore_ascii_case("v") => {
-                        self.paste(context)
-                    }
-                    Key::Character(character) if character.eq_ignore_ascii_case("z") => {
-                        if extend {
-                            self.apply_text_edit(context, TextEditor::redo)
-                        } else {
-                            self.apply_text_edit(context, TextEditor::undo)
-                        }
-                    }
-                    Key::Character(character) if character.eq_ignore_ascii_case("y") => {
-                        self.apply_text_edit(context, TextEditor::redo)
-                    }
-                    _ => false,
-                };
-                if handled {
+                if self.handle_command_key(context, &key.key, extend) {
                     self.ensure_caret_visible();
                     context.request_redraw();
                     EventStatus::Handled
@@ -746,6 +787,41 @@ impl NumberInput {
                 }
             }
             _ => EventStatus::Ignored,
+        }
+    }
+
+    /// Clipboard and history shortcuts; returns whether the key was consumed.
+    fn handle_command_key(
+        &mut self,
+        context: &mut EventContext<'_>,
+        key: &Key,
+        extend: bool,
+    ) -> bool {
+        match key {
+            Key::Character(character) if character.eq_ignore_ascii_case("a") => {
+                self.editor.select_all();
+                true
+            }
+            Key::Character(character) if character.eq_ignore_ascii_case("c") => {
+                self.copy(context)
+            }
+            Key::Character(character) if character.eq_ignore_ascii_case("x") => {
+                self.cut(context)
+            }
+            Key::Character(character) if character.eq_ignore_ascii_case("v") => {
+                self.paste(context)
+            }
+            Key::Character(character) if character.eq_ignore_ascii_case("z") => {
+                if extend {
+                    self.apply_text_edit(context, TextEditor::redo)
+                } else {
+                    self.apply_text_edit(context, TextEditor::undo)
+                }
+            }
+            Key::Character(character) if character.eq_ignore_ascii_case("y") => {
+                self.apply_text_edit(context, TextEditor::redo)
+            }
+            _ => false,
         }
     }
 }
@@ -760,11 +836,36 @@ fn format_number(value: f64) -> String {
     format!("{value}")
 }
 
-fn filter_numeric(input: &str) -> String {
-    input
-        .chars()
-        .filter(|character| character.is_ascii_digit() || matches!(character, '-' | '.' | '+'))
-        .collect()
+/// Filters `input` down to the characters that keep the text structurally
+/// numeric when inserted at `selection`: digits, one leading sign, and one
+/// decimal point. Characters that would form `1.2.3`, `--5`, or `+.-` are
+/// dropped individually, so a paste keeps its valid prefix.
+fn filter_insertion(text: &str, selection: &Range<usize>, input: &str) -> String {
+    let base = format!("{}{}", &text[..selection.start], &text[selection.end..]);
+    let mut at = selection.start;
+    let mut has_sign = base.starts_with(['+', '-']);
+    let mut has_dot = base.contains('.');
+    let mut accepted = String::new();
+    for character in input.chars() {
+        // Nothing may land before an existing sign: `3-5` is not a number.
+        let before_sign = at == 0 && has_sign;
+        let ok = match character {
+            '0'..='9' => !before_sign,
+            '+' | '-' => at == 0 && !has_sign,
+            '.' => !has_dot && !before_sign,
+            _ => false,
+        };
+        if ok {
+            match character {
+                '+' | '-' => has_sign = true,
+                '.' => has_dot = true,
+                _ => {}
+            }
+            at += character.len_utf8();
+            accepted.push(character);
+        }
+    }
+    accepted
 }
 
 pub(crate) fn paint_arrow(context: &mut PaintContext<'_>, origin: Point, up: bool, color: Color) {
@@ -811,10 +912,11 @@ mod tests {
     use std::{cell::RefCell, rc::Rc};
 
     use drawen_core::{
-        Constraints, InputEvent, Key, KeyCode, Modifiers, NamedKey, Point, PointerButton,
-        PointerButtons, PointerEvent, PointerId, Size,
+        Color, Constraints, InputEvent, Key, KeyCode, Modifiers, NamedKey, Point, PointerButton,
+        PointerButtons, PointerEvent, PointerId, Size, WheelDelta, WheelEvent,
     };
-    use drawen_ui::{Property, UiRuntime};
+    use drawen_render::{DisplayCommand, DisplayList, PaintContext};
+    use drawen_ui::{AccessibilityState, Property, StyleSheet, UiRuntime, Widget};
 
     use super::NumberInput;
 
@@ -827,6 +929,23 @@ mod tests {
             key: Key::Named(key),
             code: KeyCode::Unidentified,
             repeat: false,
+            modifiers: Modifiers::NONE,
+        })
+    }
+
+    fn select_all() -> InputEvent {
+        InputEvent::KeyDown(drawen_core::KeyEvent {
+            key: Key::Character("a".into()),
+            code: KeyCode::Unidentified,
+            repeat: false,
+            modifiers: Modifiers::CONTROL,
+        })
+    }
+
+    fn wheel(dy: f32) -> InputEvent {
+        InputEvent::Wheel(WheelEvent {
+            position: Point::new(5.0, 5.0),
+            delta: WheelDelta::Pixels(Point::new(0.0, dy)),
             modifiers: Modifiers::NONE,
         })
     }
@@ -916,16 +1035,135 @@ mod tests {
     }
 
     #[test]
-    fn invalid_text_reverts_on_commit() {
+    fn invalid_text_stays_visible_and_flags_invalid() {
         let input = NumberInput::new().with_value(7.0);
+        let value = input.value();
+        let mut runtime = UiRuntime::new(input);
+        runtime.layout(viewport()).expect("layout succeeds");
+        let root = runtime.root();
+        runtime.focus_widget(root).expect("input focuses");
+
+        let _ = runtime.dispatch_event(&select_all());
+        let _ = runtime.dispatch_event(&InputEvent::TextInput("-".into()));
+        let _ = runtime.dispatch_event(&key(NamedKey::Enter));
+        // The invalid text stays visible instead of silently reverting; the
+        // committed value is unchanged and the invalid mark is raised.
+        assert_eq!(value.get(), 7.0);
+        let input = runtime.widget_as::<NumberInput>(root).expect("input exists");
+        assert_eq!(input.editor.text(), "-");
+        assert!(!input.is_valid());
+        assert!(input.accessibility().states.contains(AccessibilityState::INVALID));
+
+        // Escape reverts to the committed number and clears the invalid mark.
+        let _ = runtime.dispatch_event(&key(NamedKey::Escape));
+        let input = runtime.widget_as::<NumberInput>(root).expect("input exists");
+        assert_eq!(input.editor.text(), "7");
+        assert!(input.is_valid());
+    }
+
+    #[test]
+    fn structural_filter_rejects_extra_signs_and_dots() {
+        let mut runtime = UiRuntime::new(NumberInput::new());
+        runtime.layout(viewport()).expect("layout succeeds");
+        let root = runtime.root();
+        runtime.focus_widget(root).expect("input focuses");
+        let text = |runtime: &UiRuntime| {
+            runtime
+                .widget_as::<NumberInput>(root)
+                .expect("input exists")
+                .editor
+                .text()
+                .to_owned()
+        };
+
+        let _ = runtime.dispatch_event(&select_all());
+        let _ = runtime.dispatch_event(&InputEvent::TextInput("1.2.3".into()));
+        assert_eq!(text(&runtime), "1.23");
+        let _ = runtime.dispatch_event(&select_all());
+        let _ = runtime.dispatch_event(&InputEvent::TextInput("--5".into()));
+        assert_eq!(text(&runtime), "-5");
+        let _ = runtime.dispatch_event(&select_all());
+        let _ = runtime.dispatch_event(&InputEvent::TextInput("+.-".into()));
+        assert_eq!(text(&runtime), "+.");
+        assert!(!runtime.widget_as::<NumberInput>(root).unwrap().is_valid());
+    }
+
+    #[test]
+    fn nothing_inserts_before_an_existing_sign() {
+        let mut runtime = UiRuntime::new(NumberInput::new().with_value(12.0));
+        runtime.layout(viewport()).expect("layout succeeds");
+        let root = runtime.root();
+        runtime.focus_widget(root).expect("input focuses");
+
+        let _ = runtime.dispatch_event(&key(NamedKey::Home));
+        let _ = runtime.dispatch_event(&InputEvent::TextInput("-".into()));
+        let _ = runtime.dispatch_event(&key(NamedKey::Home));
+        let _ = runtime.dispatch_event(&InputEvent::TextInput("3".into()));
+        let _ = runtime.dispatch_event(&InputEvent::TextInput("+".into()));
+        let input = runtime.widget_as::<NumberInput>(root).expect("input exists");
+        assert_eq!(input.editor.text(), "-12");
+    }
+
+    #[test]
+    fn page_keys_step_ten_times_the_step() {
+        let input = NumberInput::new().with_step(0.5).with_value(1.0);
         let value = input.value();
         let mut runtime = UiRuntime::new(input);
         runtime.layout(viewport()).expect("layout succeeds");
         runtime.focus_widget(runtime.root()).expect("input focuses");
 
+        let _ = runtime.dispatch_event(&key(NamedKey::PageUp));
+        assert_eq!(value.get(), 6.0);
+        let _ = runtime.dispatch_event(&key(NamedKey::PageDown));
+        assert_eq!(value.get(), 1.0);
+    }
+
+    #[test]
+    fn wheel_steps_while_focused_and_passes_through_otherwise() {
+        let input = NumberInput::new().with_value(1.0);
+        let value = input.value();
+        let mut runtime = UiRuntime::new(input);
+        runtime.layout(viewport()).expect("layout succeeds");
+        let root = runtime.root();
+
+        // Unfocused with fitting text: the wheel belongs to an ancestor.
+        assert_eq!(runtime.dispatch_event(&wheel(24.0)), drawen_ui::EventStatus::Ignored);
+        assert_eq!(value.get(), 1.0);
+
+        runtime.focus_widget(root).expect("input focuses");
+        let _ = runtime.dispatch_event(&wheel(24.0));
+        assert_eq!(value.get(), 2.0);
+        runtime.layout(viewport()).expect("relayout after step");
+        let _ = runtime.dispatch_event(&wheel(-24.0));
+        assert_eq!(value.get(), 1.0);
+    }
+
+    #[test]
+    fn invalid_state_matches_the_dss_pseudo_class() {
+        let mut runtime = UiRuntime::new(NumberInput::new().with_value(7.0));
+        runtime.environment_mut().set_stylesheet(Some(
+            StyleSheet::parse("number-input:invalid { border: 2px solid #ff0000; }")
+                .expect("valid DSS"),
+        ));
+        runtime.layout(viewport()).expect("layout succeeds");
+        let root = runtime.root();
+        runtime.focus_widget(root).expect("input focuses");
+        let _ = runtime.dispatch_event(&select_all());
         let _ = runtime.dispatch_event(&InputEvent::TextInput("-".into()));
-        let _ = runtime.dispatch_event(&key(NamedKey::Enter));
-        assert_eq!(value.get(), 7.0);
+
+        let mut list = DisplayList::new();
+        runtime
+            .paint(&mut PaintContext::new(&mut list))
+            .expect("input paint succeeds");
+        let border = list
+            .commands()
+            .iter()
+            .find_map(|command| match command {
+                DisplayCommand::StrokeRoundedRect { color, width, .. } => Some((*color, *width)),
+                _ => None,
+            })
+            .expect("input paints a border");
+        assert_eq!(border, (Color::rgb(1.0, 0.0, 0.0), 2.0));
     }
 
     #[test]

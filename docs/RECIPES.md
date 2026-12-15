@@ -1288,12 +1288,18 @@ and a non-positive step falls back to one.
 
 Interaction:
 
-- ArrowUp / ArrowDown step by `step`; the stacked arrows on the right do the
-  same with the pointer. Every step is clamped to `[minimum, maximum]`.
+- ArrowUp / ArrowDown step by `step`; PageUp / PageDown step by ten times
+  `step`, and the wheel steps while the control is focused. The stacked arrows
+  on the right do the same with the pointer. Every step is clamped to
+  `[minimum, maximum]`.
 - Type a number and press Enter to commit, or just move focus away — losing
   focus commits. Escape reverts to the last committed number.
-- Non-numeric characters are dropped as you type. Text that does not parse to a
-  finite number reverts on commit; a valid number is clamped into the range.
+- Typing keeps the text structurally numeric: one leading sign and one decimal
+  point, so `1.2.3` or `--5` never form. A valid number is clamped into the
+  range on commit. Text that is a valid prefix but not yet a number (`-`,
+  `1.`, empty) stays visible and marks the control invalid instead of silently
+  reverting; the committed value is unchanged until the text parses or Escape
+  reverts.
 - Caret movement, selection, clipboard, and undo work like `TextField`.
 
 ```rust
@@ -1312,8 +1318,11 @@ Rules for number inputs:
   change `value()` until a commit or step, so a half-typed `-` or `1.` never
   pushes an invalid number into bound state.
 - Style it through the `number-input` style target; padding, background, border,
-  corner radius, and foreground resolve from DSS or the theme. The stepper
-  column shares the surface and is separated by a one-pixel divider.
+  corner radius, and foreground resolve from DSS or the theme. While the text
+  does not parse, the border defaults to the theme's danger color and the
+  target carries the custom `:invalid` state (`number-input:invalid { … }`);
+  `is_valid()` reports the same flag. The stepper column shares the surface
+  and is separated by a one-pixel divider.
 
 ## 16. A range slider
 
