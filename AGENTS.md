@@ -60,11 +60,62 @@ Non-negotiables:
   no two-way magic. See the AI guide's "State, intent, and builders" section.
 - DSS is a typed subset: type/id/class/state selectors, descendant and child
   combinators, structural pseudo-classes, custom application states
-  (`PseudoClass::custom`, any unrecognized `:name`), `var()`/`calc()`, and
-  `!important`. No sibling combinators, animations, or full browser CSS.
-  State-driven styling uses runtime setters (`add_class`/`remove_class`/
-  `set_classes`, `set_style_id`, `set_state`, `set_style_target`) — additive
-  over `Styled`, silent on equal writes, never node recreation.
+  (`PseudoClass::custom`, any unrecognized `:name`), `var()`/`calc()`,
+  `!important`, per-corner `border-radius`, and the node properties
+  `transition`, `elevation`, and `opacity`. No sibling combinators, keyframes,
+  or full browser CSS. State-driven styling uses runtime setters
+  (`add_class`/`remove_class`/`set_classes`, `set_style_id`, `set_state`,
+  `set_style_target`) — additive over `Styled`, silent on equal writes, never
+  node recreation.
+- Visual defaults are theme tokens, not literals. One base value per family
+  derives the rest (`spacing_xs..xl`, `font_size_sm..xxl`,
+  `corner_radius_sm..xl`/`pill`, `letter_spacing_tight..wide`,
+  `motion_fast..slow`, `shadow_subtle`/`shadow_strong`), and
+  `overlay(alpha)`/`elevation_tint(elevation)`/`selection()` cover interaction
+  and depth tints. A widget that needs a new number adds a token step, not a
+  constant. See `docs/VISUAL_SYSTEM.md`.
+- Depth is three analytic shadow layers: `draw_elevation` (DSS `elevation`)
+  paints ambient, penumbra, and umbra from `elevation_layers`, tinted by
+  `shadow_color()`, and a raised surface adds `elevation_tint` through
+  `tint_surface`. Never fake depth with an offset rectangle. `ShapeCorners`
+  carries per-corner `CornerRadii` plus a squircle exponent (`with_squircle`,
+  clamped to `2.0..=8.0`); shadows and focus rings follow the same corners.
+- Group opacity and rounded clips composite through offscreen layers from a
+  byte-budgeted, LRU-evicted pool (the software renderer reports
+  `layer_cache_stats()`, the GPU renderers report layer byte counters); a node
+  at opacity 1, or a clip without a declared radius, records no layer. Modal
+  frosting is opt-in: `Theme::backdrop_blur()` (default `0.0`) runs a Kawase
+  blur through the same pool before the `scrim()` tint. See
+  `docs/PERFORMANCE.md`.
+- Color compositing is linear light in every backend. `Color::mix` stays sRGB
+  (the historical default); `mix_linear`/`mix_oklab` interpolate in linear
+  light and OKLab, and `Gradient::with_space(GradientSpace::Oklab)` applies
+  OKLab to gradient stops. `relative_luminance`/`contrast_ratio` answer WCAG
+  contrast. Do not hand-roll gamma math or interpolate gradients per pixel.
+- Typography ships the Ubuntu family: Regular (the default), Medium, Bold, and
+  the legacy Light face — no synthetic bold or oblique.
+  `TextStyle::with_tracking(Tracking::…)` is the size-relative tracking scale,
+  `with_cap_height_centering(true)` centers uppercase ink in a fixed line box,
+  and `with_grid_snap(true)` rounds line boxes to the 4-point grid. All three
+  are opt-in and keep the default measurement byte-identical. See
+  `docs/FONTS.md`.
+- Motion is plain data plus one contract: `Easing` (`SMOOTH`/`MICRO` default,
+  the CSS presets, `cubic_bezier`), `Spring`/`SpringMotion` (`SOFT`,
+  `STANDARD`, `BOUNCY`), `Progress`, and `PaintTransition::with_curve` for
+  hover/press/focus colors. `Theme::motion_curve()` and `motion_fast..slow`
+  come from the theme; a node may override them with DSS `transition`.
+  Geometry only the widget can drive advances in `advance_animation(delta,
+  settle)`, never in `paint`, and `is_animating()` reports it only while it
+  moves, so a settled widget schedules no frames. Turning animations off
+  through `set_animations_enabled(false)` and settling with
+  `settle_animations()` — fed by `motion_preference_changed` — snaps
+  transitions and stops decorative loops, so respect the OS preference.
+- Icons are procedural: `Icon::new(IconName::…)` paints a named glyph from
+  capsules, rings, and dots with no font, raster, or cache; color cascades from
+  `with_color`, DSS `color`, then the theme foreground. Do not ship an icon
+  font for UI glyphs or draw one as a filled rectangle; a glyph inline in a
+  sentence is a `TextIcon` at a U+FFFC placeholder. See `docs/RECIPES.md`
+  recipe 43.
 - Media backends are explicit: `Video::open_paleo` (pure Rust: H.264, HEVC,
   VP9, AV1; no audio), `Video::open_paleo_audio` (feature `audio`),
   `Video::open` (external FFmpeg, no audio). Background playback after the
@@ -192,6 +243,7 @@ Canonical files:
 - `crates/drawen/examples/analytics.rs`
 - `crates/drawen/examples/cubex_showcase.rs`
 - `docs/RECIPES.md`
+- `docs/VISUAL_SYSTEM.md`
 - `docs/STRATAGEM.md`
 - `docs/MEDIA.md`
 - `docs/CUBEX.md`

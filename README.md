@@ -545,6 +545,7 @@ file import controls.
 - [Tutorial: build, lay out, paint, and test a Drawen UI](https://github.com/NMogolev/drawen/blob/main/docs/TUTORIAL.md)
 - [Fonts and text shaping](https://github.com/NMogolev/drawen/blob/main/docs/FONTS.md)
 - [Drawen Style Sheets (DSS)](https://github.com/NMogolev/drawen/blob/main/docs/DSS.md)
+- [The visual system: tokens, depth, and motion](https://github.com/NMogolev/drawen/blob/main/docs/VISUAL_SYSTEM.md)
 - [Docking, MDI, and persisted workspaces](https://github.com/NMogolev/drawen/blob/main/docs/DOCKING.md)
 - [Custom window chrome](https://github.com/NMogolev/drawen/blob/main/docs/WINDOW_CHROME.md)
 - [Media pipeline and backends](https://github.com/NMogolev/drawen/blob/main/docs/MEDIA.md)

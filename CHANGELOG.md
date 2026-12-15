@@ -371,6 +371,32 @@ in the headings because the version itself must stay valid semver; see
   command, so an ordinary modal paints byte-identically to before. See
   `docs/RECIPES.md` recipe 44 and the pool note in `docs/PERFORMANCE.md`.
 
+### Documentation: the visual system
+
+- `docs/VISUAL_SYSTEM.md` is the single reference for the vocabulary the recent
+  renderer and widget work added: the token scales and their base values,
+  semantic color roles plus `overlay`/`elevation_tint`, linear-light and OKLab
+  interpolation, typography defaults (bundled faces, tracking, cap-height
+  centering, the 4-point grid), the elevation ladder and the heights surfaces
+  use, per-corner radii and squircle corners, offscreen layers for clips and
+  group opacity, the scrim and backdrop-blur material, the motion contract
+  (durations, `Easing`, springs, `PaintTransition`, self-animating widgets,
+  reduced motion), focus styles, and procedural icons. It closes with a
+  ten-point review rubric for new widgets and an index into the deeper guides.
+- `AGENTS.md` gains the same contract as non-negotiables: token scales over
+  literals, `draw_elevation` over offset rectangles, budgeted layers with an
+  opt-in backdrop blur, linear-light color helpers, the typography options, the
+  motion contract with reduced motion, and procedural icons. The DSS bullet now
+  lists `transition`, `elevation`, `opacity`, and per-corner `border-radius`
+  instead of claiming DSS has no animation.
+- The AI guide gains a corrected fact-table row, new "wrong guess" rows for
+  tokens, depth, motion, gradients, icons, and frosting, and five Q&A entries:
+  animating hover and press, making a card float, putting an icon on a button,
+  frosting a modal backdrop, and rescaling the design system from one token.
+  Its prompt template now states the token and depth rules instead of implying
+  DSS has no styling vocabulary.
+- The README documentation list links the new guide.
+
 ### Fixed
 
 - The software renderer no longer lets one shape draw answer for another's

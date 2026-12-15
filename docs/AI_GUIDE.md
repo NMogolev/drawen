@@ -112,7 +112,7 @@ Who invalidates, and when:
 | `label.text = state.label` | `runtime.bind_layout(&label.text().expect("styled text"), &state.label)` — text changes the label's size; capture the property before appending |
 | React hooks, `use_state`, virtual DOM | Plain Rust state; retained widgets are updated explicitly |
 | `Widget::new().build()` | Widgets are values appended with `UiRuntime::append_child` |
-| CSS sibling selectors, animations | DSS combinators, structural states, and typed properties only |
+| CSS sibling selectors, keyframes, media queries | DSS has descendant and child combinators, structural and custom states, and the node properties `transition`, `elevation`, and `opacity`; no keyframes or sibling combinators |
 | `signal.connect` from any thread | `Signal::subscribe` on the UI thread, returns `drop`-based `Subscription` |
 | A `Signal<T>` that stores a value | `Signal` is value-less; `Property<T>` stores a value and emits `changed` |
 | `button.enabled = state.is_valid` | `runtime.bind(&button.enabled(), &state.is_valid)`, keep the `Binding` |
@@ -188,6 +188,15 @@ Who invalidates, and when:
 | Rendered Markdown | `MarkdownView::new(source)`; a modest subset, links emit user-only `link_activated(url)` — the application navigates; no text selection |
 | Syntax-highlighted code | `CodeView::new(source).with_language(CodeLanguage::Rust)`; virtualized rows with line numbers, `language()` is bindable, Ctrl+C copies the selected line |
 | Emitting a signal from `advance_animation` | Forbidden — animation ticks must not run application code. Queue the delivery and flush it from `Widget::deliver_deferred` at a frame boundary (the `SearchField` debounce idiom) |
+| `padding: 12.0` and `gap: 16.0` in layouts | `theme.spacing_md()` / `theme.spacing_lg()`; `spacing_xs..xl` derive from `spacing()`, so one token rescales the family |
+| A hand-tuned `Color::rgba(0, 0, 0, 0.4)` shadow at +2 px | `context.draw_elevation(bounds, corners, elevation, theme.shadow_color())` — three analytic layers, per-corner, tinted |
+| `card.shadow = true` or a hand-tuned box shadow | `Card::with_elevation(6.0)`, DSS `elevation: 6px`, or `elevation_tint` + `draw_elevation` in custom paint |
+| A per-widget `Instant` for hover or animation | `context.transition()` (advanced by the runtime) and `Widget::advance_animation(delta, settle)` + `is_animating()`; `Easing`/`Spring`/`Progress` are clock-free data |
+| An `ease-in-out` polynomial written by hand | `Easing::EASE_IN_OUT` or `Easing::cubic_bezier(...)`; the default is `SMOOTH` (`MICRO`) |
+| A grey-to-white gradient interpolated in sRGB | `Gradient::with_space(GradientSpace::Oklab)`; sRGB stays the byte-identical default |
+| An icon font or bundled PNG toolbar glyphs | `Icon::new(IconName::Plus)` — procedural, no font, raster, or cache; color follows DSS `color` |
+| `backdrop-filter: blur(...)` in a stylesheet | DSS has no backdrop property; override `Theme::backdrop_blur()` (default `0.0` disables it) |
+| `text.set_letter_spacing(1.2)` on headings | `TextStyle::with_tracking(Tracking::Wide)` scales with the label; cap-height centering and the 4-point grid are opt-in too |
 
 ## The flex layout contract
 
@@ -1210,6 +1219,124 @@ freeze and schedule no frames; media clocks and toast lifetimes are
 unaffected. Applications can also set the switch manually for an in-app
 "reduce motion" toggle.
 
+### "Make a hover and press change animate."
+
+Standard controls already do this: the runtime advances each node's transition
+and hands the progress to paint. A custom widget reads that progress instead of
+keeping its own clock:
+
+```rust
+fn paint(&self, context: &mut PaintContext<'_>, environment: &UiEnvironment, bounds: Rect) {
+    let theme = environment.theme();
+    let color = context.transition().control_color(
+        theme.control_background(),
+        theme.control_hover_background(),
+        theme.control_pressed_background(),
+    );
+    context.fill_rounded_rect(bounds, theme.corner_radius(), color);
+}
+```
+
+Retime the whole app through the theme, or one node through DSS:
+
+```rust
+impl Theme for Quiet {
+    // ...
+    fn animation_duration(&self) -> Duration { Duration::from_millis(90) }
+    fn motion_curve(&self) -> Easing { Easing::EASE_OUT }
+}
+```
+
+```dss
+.card { transition: 120ms ease-out; }  /* this node's hover, press, and focus */
+.card:hover { background: #eef2f8; }
+```
+
+Geometry is not a paint transition: a height, offset, or scale change belongs in
+`Widget::advance_animation` (`Easing`, `Spring`, and `Progress` are clock-free
+data), and the widget schedules frames only while it moves. Forward the OS
+reduced-motion preference as in the previous entry.
+
+### "Make a card float above the page."
+
+```rust
+let card = Card::new().with_elevation(6.0); // three-layer shadow, tinted surface
+```
+
+In custom paint, cast the shadow before the surface and tint it for depth:
+
+```rust
+let theme = environment.theme();
+let corners = ShapeCorners::new(CornerRadii::all(theme.corner_radius_lg()))
+    .with_squircle(4.0);
+context.draw_elevation(bounds, corners, 6.0, theme.shadow_color());
+let surface = tint_surface(theme.raised_surface(), theme.elevation_tint(6.0));
+context.fill_rounded_rect(bounds, corners, surface);
+```
+
+```dss
+.card { elevation: 6px; border-radius: 12px; }
+```
+
+Never fake the shadow with an offset rectangle: the elevation table is what
+makes the falloff read. `elevation` and `opacity` apply at once when a rule
+matches — `transition` covers hover, press, and focus colors only.
+
+### "Put an icon on a toolbar button."
+
+```rust
+let button = Button::new();
+let button = runtime.append_child(toolbar, button)?;
+runtime.append_child(button, Icon::new(IconName::Plus).with_size(18.0))?;
+```
+
+`Icon` paints a named procedural glyph from capsules, rings, and dots — no font
+glyph, raster, or cache, crisp at any size and DPI. It is hit-test transparent,
+so the `Button` owns the click; color resolves from `with_color`, then DSS
+`color`, then the theme foreground. A glyph inline in a sentence is a
+`TextIcon` registered at a U+FFFC placeholder instead. See
+[RECIPES.md](RECIPES.md#43-vector-icons).
+
+### "Frost the content behind a modal."
+
+```rust
+impl Theme for Frosted {
+    // ... background, foreground, accent, spacing, font_size, corner_radius ...
+
+    fn backdrop_blur(&self) -> f32 { 16.0 }
+    fn scrim(&self) -> Color { Color::rgba(0.0, 0.0, 0.0, 0.25) }
+}
+```
+
+The runtime captures the pixels beneath the overlay, blurs them through pooled
+offscreen targets, and composites the result before the scrim tint. The default
+`0.0` records nothing, so an ordinary modal stays byte-identical — frosting is
+opt-in because it costs a pass over the backdrop. Recipe 44 in
+[RECIPES.md](RECIPES.md#44-a-frosted-modal-backdrop) has the full theme.
+
+### "Scale the design system with one token."
+
+```rust
+impl Theme for Brand {
+    // ... colors ...
+    fn spacing(&self) -> f32 { 10.0 }
+    fn font_size(&self) -> f32 { 15.0 }
+    fn corner_radius(&self) -> f32 { 10.0 }
+    fn animation_duration(&self) -> Duration { Duration::from_millis(110) }
+}
+```
+
+The derived steps follow automatically: `spacing_xs..xl`, `font_size_sm..xxl`,
+`corner_radius_sm..xl`/`pill`, `letter_spacing_tight..wide`, `motion_fast..slow`,
+and the shadow tints. A stylesheet does the same from the root:
+
+```dss
+:root { gap: 10px; font-size: 15px; border-radius: 10px; animation-duration: 110ms; }
+```
+
+Read [VISUAL_SYSTEM.md](VISUAL_SYSTEM.md) for the full vocabulary and the review
+rubric a new widget should satisfy.
+
 ### "Why is my window frozen or my audio stopped?"
 
 Common causes:
@@ -1255,7 +1382,14 @@ plain Rust (`Rc<RefCell<_>>`); after a state change call `invalidate_paint()` an
 return `WindowAction::RequestRedraw`. `Property<T>` stores state with a change
 signal; `runtime.bind(&target, &source)` copies source changes into a widget
 property and wakes redraws, and the returned `Binding` must be kept alive. DSS
-has no sibling combinators, animations, or full browser CSS.
+has no sibling combinators, keyframes, or media queries, but it does have the
+node properties `transition`, `elevation`, and `opacity`.
+
+Lengths, type sizes, radii, and durations come from the theme token scales
+(`spacing_xs..xl`, `font_size_sm..xxl`, `corner_radius_sm..xl`, `motion_fast..slow`).
+Depth is `context.draw_elevation(...)` with the theme's shadow color, not an
+offset rectangle; hover, press, and focus animate through
+`context.transition()`. Icons are `Icon::new(IconName::…)`, not an icon font.
 
 Copy the event loop and media policy from:
 - crates/drawen/examples/minimal_window.rs
@@ -1285,6 +1419,8 @@ Copy the event loop and media policy from:
   bar charts, histograms, a donut with a legend, handles, and a crosshair
   readout.
 - [`RECIPES.md`](RECIPES.md) — the canonical application patterns.
+- [`VISUAL_SYSTEM.md`](VISUAL_SYSTEM.md) — token scales, typography, depth,
+  materials, motion, and the review rubric for new widgets.
 - [`MEDIA.md`](MEDIA.md) — sessions, clocks, backends, lifecycle policy.
 - [`SQL.md`](SQL.md) — driver contract, prepared queries, snapshots, and the
   worker boundary.
