@@ -99,8 +99,9 @@ struct Row {
 /// Clicking a row selects it; clicking its twisty expands or collapses the
 /// branch. `ArrowUp`/`ArrowDown` move the selection, `ArrowRight` expands or
 /// enters a branch, `ArrowLeft` collapses or leaves it, `Home`/`End` jump to the
-/// ends, and `Enter` activates the selected row. Content taller than the
-/// control scrolls with the wheel.
+/// ends, and `Enter` activates the selected row. `Space` expands or collapses
+/// a branch and activates a leaf. Content taller than the control scrolls with
+/// the wheel.
 pub struct TreeView {
     roots: Vec<TreeNode>,
     expanded_ids: BTreeSet<String>,
@@ -757,7 +758,12 @@ impl TreeView {
                 EventStatus::Handled
             }
             Key::Named(NamedKey::Space) => {
-                self.toggle_row(cursor, context, true);
+                if self.rows[cursor].has_children {
+                    self.toggle_row(cursor, context, true);
+                } else {
+                    let id = self.rows[cursor].id.clone();
+                    self.activated.emit(&id);
+                }
                 EventStatus::Handled
             }
             _ => EventStatus::Ignored,
@@ -1027,6 +1033,49 @@ mod tests {
         assert_eq!(
             *activated.borrow(),
             vec!["src".to_owned(), "src".to_owned()]
+        );
+    }
+
+    #[test]
+    fn space_toggles_a_branch_and_activates_a_leaf() {
+        let tree = sample_tree();
+        let activated = Rc::new(RefCell::new(Vec::new()));
+        let toggled = Rc::new(RefCell::new(Vec::new()));
+        let _activation = tree.activated().subscribe({
+            let activated = Rc::clone(&activated);
+            move |id| activated.borrow_mut().push(id.clone())
+        });
+        let _toggle = tree.toggled().subscribe({
+            let toggled = Rc::clone(&toggled);
+            move |event| toggled.borrow_mut().push(event.clone())
+        });
+        let selected = tree.selected();
+        let mut runtime = UiRuntime::new(tree);
+        runtime.layout(viewport(400.0)).expect("layout succeeds");
+        runtime
+            .focus_widget(runtime.root())
+            .expect("tree accepts focus");
+        // The cursor starts on the src branch: Space expands it.
+        assert!(runtime.dispatch_event(&key(NamedKey::Space)).is_handled());
+        assert_eq!(*toggled.borrow(), vec![("src".to_owned(), true)]);
+        assert!(activated.borrow().is_empty());
+        runtime.layout(viewport(400.0)).expect("relayout succeeds");
+        // The first child is a leaf: Space activates it instead of toggling.
+        assert!(
+            runtime
+                .dispatch_event(&key(NamedKey::ArrowDown))
+                .is_handled()
+        );
+        assert_eq!(selected.get().as_deref(), Some("main"));
+        assert!(runtime.dispatch_event(&key(NamedKey::Space)).is_handled());
+        assert_eq!(*activated.borrow(), vec!["main".to_owned()]);
+        assert_eq!(toggled.borrow().len(), 1);
+        // Back on the branch, Space collapses it again.
+        assert!(runtime.dispatch_event(&key(NamedKey::ArrowUp)).is_handled());
+        assert!(runtime.dispatch_event(&key(NamedKey::Space)).is_handled());
+        assert_eq!(
+            *toggled.borrow(),
+            vec![("src".to_owned(), true), ("src".to_owned(), false)]
         );
     }
 

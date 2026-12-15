@@ -1428,8 +1428,9 @@ Interaction:
   expands a closed branch or enters an open one; `ArrowLeft` collapses an open
   branch or climbs to its parent; `PageUp`/`PageDown` page by a viewport and
   `Home`/`End` jump to the ends.
-- Double-click or `Enter` emits `activated()` with the row id; the tree never
-  opens anything itself.
+- Double-click or `Enter` emits `activated()` with the row id; `Space` expands
+  or collapses a branch and activates a leaf. The tree never opens anything
+  itself.
 - Content taller than the control scrolls with the wheel; keyboard navigation
   keeps the cursor inside the viewport.
 
