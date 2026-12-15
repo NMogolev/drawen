@@ -2175,6 +2175,20 @@ impl UiRuntime {
         self.clipboard = Rc::new(RefCell::new(Box::new(clipboard)));
     }
 
+    /// Returns the clipboard's current plain text, if any.
+    ///
+    /// This is the same clipboard editable widgets use, so application code
+    /// can drive Cut/Copy/Paste commands (for example from a context menu)
+    /// without an [`crate::EventContext`].
+    pub fn read_clipboard(&self) -> Option<String> {
+        self.clipboard.borrow_mut().read_text()
+    }
+
+    /// Replaces the clipboard's plain-text contents.
+    pub fn write_clipboard(&mut self, text: &str) {
+        self.clipboard.borrow_mut().write_text(text);
+    }
+
     /// Sets a reporter that receives every runtime diagnostic.
     pub fn set_diagnostic_reporter(&mut self, reporter: impl DiagnosticReporter + 'static) {
         self.reporter = Some(Box::new(reporter));
@@ -4600,6 +4614,14 @@ mod tests {
         fn style_target(&self) -> StyleTarget {
             StyleTarget::new("button")
         }
+    }
+
+    #[test]
+    fn clipboard_accessors_share_the_widget_clipboard() {
+        let mut runtime = UiRuntime::new(Row::new());
+        assert_eq!(runtime.read_clipboard(), None);
+        runtime.write_clipboard("hello");
+        assert_eq!(runtime.read_clipboard().as_deref(), Some("hello"));
     }
 
     #[test]
