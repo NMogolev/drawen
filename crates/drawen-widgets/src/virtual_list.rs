@@ -1179,7 +1179,13 @@ impl<D: VirtualDataSource + 'static> Widget for VirtualList<D> {
                     .selection
                     .focused()
                     .or_else(|| (self.data.row_count() > 0).then_some(0));
-                row.is_some_and(|row| self.selection.select_only(row))
+                row.is_some_and(|row| {
+                    let changed = self.selection.select_only(row);
+                    if changed {
+                        self.announce_selection();
+                    }
+                    changed
+                })
             }
             _ => false,
         }
@@ -2475,7 +2481,13 @@ impl<D: VirtualTableSource + 'static> Widget for VirtualTable<D> {
                     .selection
                     .focused()
                     .or_else(|| (self.data.row_count() > 0).then_some(0));
-                row.is_some_and(|row| self.selection.select_only(row))
+                row.is_some_and(|row| {
+                    let changed = self.selection.select_only(row);
+                    if changed {
+                        self.announce_selection();
+                    }
+                    changed
+                })
             }
             _ => false,
         }
@@ -3292,6 +3304,90 @@ mod tests {
                 BTreeSet::from([99]),
                 BTreeSet::from([96]),
                 BTreeSet::from([0]),
+            ]
+        );
+    }
+
+    fn shift_key(named: NamedKey) -> InputEvent {
+        InputEvent::KeyDown(drawen_core::KeyEvent {
+            key: Key::Named(named),
+            code: KeyCode::Unidentified,
+            repeat: false,
+            modifiers: Modifiers::SHIFT,
+        })
+    }
+
+    #[test]
+    fn accessibility_select_announces_the_list_selection() {
+        let mut list = VirtualList::new(Rows(100), 20.0);
+        list.selection_mut().set_mode(SelectionMode::Multiple);
+        let selection = list.selection_changed();
+        let observed = Rc::new(RefCell::new(Vec::new()));
+        let _subscription = selection.subscribe({
+            let observed = Rc::clone(&observed);
+            move |rows| observed.borrow_mut().push(rows.clone())
+        });
+        let mut runtime = UiRuntime::new(list);
+        runtime
+            .layout(viewport(200.0, 100.0))
+            .expect("layout succeeds");
+        let root = runtime.root();
+        assert!(runtime.perform_accessibility_action(root, &AccessibilityAction::Select));
+        assert_eq!(*observed.borrow(), vec![BTreeSet::from([0])]);
+        // Selecting the already-focused row again is a silent no-op.
+        assert!(!runtime.perform_accessibility_action(root, &AccessibilityAction::Select));
+        assert_eq!(observed.borrow().len(), 1);
+        // After a range extension the action collapses onto the focused row
+        // and announces the new selection.
+        runtime.focus_widget(root).expect("list accepts focus");
+        let _ = runtime.dispatch_event(&shift_key(NamedKey::ArrowDown));
+        assert_eq!(
+            *observed.borrow(),
+            vec![BTreeSet::from([0]), BTreeSet::from([0, 1])]
+        );
+        assert!(runtime.perform_accessibility_action(root, &AccessibilityAction::Select));
+        assert_eq!(
+            *observed.borrow(),
+            vec![
+                BTreeSet::from([0]),
+                BTreeSet::from([0, 1]),
+                BTreeSet::from([1])
+            ]
+        );
+    }
+
+    #[test]
+    fn accessibility_select_announces_the_table_selection() {
+        let mut table = VirtualTable::new(Rows(100), vec![Column::new("A", 60.0)]);
+        table.selection_mut().set_mode(SelectionMode::Multiple);
+        let selection = table.selection_changed();
+        let observed = Rc::new(RefCell::new(Vec::new()));
+        let _subscription = selection.subscribe({
+            let observed = Rc::clone(&observed);
+            move |rows| observed.borrow_mut().push(rows.clone())
+        });
+        let mut runtime = UiRuntime::new(table);
+        runtime
+            .layout(viewport(180.0, 120.0))
+            .expect("layout succeeds");
+        let root = runtime.root();
+        assert!(runtime.perform_accessibility_action(root, &AccessibilityAction::Select));
+        assert_eq!(*observed.borrow(), vec![BTreeSet::from([0])]);
+        assert!(!runtime.perform_accessibility_action(root, &AccessibilityAction::Select));
+        assert_eq!(observed.borrow().len(), 1);
+        runtime.focus_widget(root).expect("table accepts focus");
+        let _ = runtime.dispatch_event(&shift_key(NamedKey::ArrowDown));
+        assert_eq!(
+            *observed.borrow(),
+            vec![BTreeSet::from([0]), BTreeSet::from([0, 1])]
+        );
+        assert!(runtime.perform_accessibility_action(root, &AccessibilityAction::Select));
+        assert_eq!(
+            *observed.borrow(),
+            vec![
+                BTreeSet::from([0]),
+                BTreeSet::from([0, 1]),
+                BTreeSet::from([1])
             ]
         );
     }
