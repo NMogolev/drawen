@@ -213,6 +213,14 @@ impl NavSelection {
             .set(index.map(|index| entries[index].id().to_owned()));
     }
 
+    /// The row an accessibility Select targets: the cursor row, or the first
+    /// selectable row when no cursor exists yet.
+    fn accessibility_target(&self, entries: &[NavigationItem]) -> Option<usize> {
+        self.cursor
+            .filter(|&cursor| entries.get(cursor).is_some_and(NavigationItem::is_enabled))
+            .or_else(|| entries.iter().position(NavigationItem::is_enabled))
+    }
+
     /// Drops selection and cursor when their rows no longer exist.
     fn prune(&mut self, entries: &[NavigationItem]) {
         let selected = self.selected.get();
@@ -595,6 +603,20 @@ impl Widget for Sidebar {
             .with_states(AccessibilityState::FOCUSABLE)
             .with_actions(AccessibilityActions::FOCUS | AccessibilityActions::SELECT)
     }
+
+    fn accessibility_action(&mut self, action: &AccessibilityAction) -> bool {
+        match action {
+            AccessibilityAction::Select => {
+                let Some(index) = self.selection.accessibility_target(&self.entries) else {
+                    return false;
+                };
+                let changed = self.selection.select(&self.entries, index);
+                self.ensure_cursor_visible();
+                changed
+            }
+            _ => false,
+        }
+    }
 }
 
 /// A compact vertical navigation rail of glyphs with optional labels.
@@ -956,6 +978,20 @@ impl Widget for NavigationRail {
             .with_value(label)
             .with_states(AccessibilityState::FOCUSABLE)
             .with_actions(AccessibilityActions::FOCUS | AccessibilityActions::SELECT)
+    }
+
+    fn accessibility_action(&mut self, action: &AccessibilityAction) -> bool {
+        match action {
+            AccessibilityAction::Select => {
+                let Some(index) = self.selection.accessibility_target(&self.entries) else {
+                    return false;
+                };
+                let changed = self.selection.select(&self.entries, index);
+                self.ensure_cursor_visible();
+                changed
+            }
+            _ => false,
+        }
     }
 }
 
@@ -1582,6 +1618,79 @@ mod tests {
             .layout(viewport(200.0, 80.0))
             .expect("relayout succeeds");
         assert!((icon_y(&mut runtime, "Films") - after).abs() <= f32::EPSILON);
+    }
+
+    #[test]
+    fn accessibility_select_picks_the_cursor_row_and_announces_it() {
+        let sidebar = Sidebar::new().with_items(items());
+        let selected = sidebar.selected();
+        let observed = Rc::new(RefCell::new(Vec::new()));
+        let _subscription = sidebar.changed().subscribe({
+            let observed = Rc::clone(&observed);
+            move |id| observed.borrow_mut().push(id.clone())
+        });
+        let mut runtime = UiRuntime::new(sidebar);
+        runtime
+            .layout(viewport(200.0, 300.0))
+            .expect("layout succeeds");
+        let root = runtime.root();
+        // With no cursor yet, Select picks the first selectable row.
+        assert!(runtime.perform_accessibility_action(root, &AccessibilityAction::Select));
+        assert_eq!(selected.get().as_deref(), Some("home"));
+        assert_eq!(*observed.borrow(), vec![Some("home".to_owned())]);
+        // Selecting the same row again is a silent no-op.
+        assert!(!runtime.perform_accessibility_action(root, &AccessibilityAction::Select));
+        assert_eq!(observed.borrow().len(), 1);
+        // Keyboard navigation moves the cursor; Select follows it.
+        runtime.focus_widget(root).expect("sidebar accepts focus");
+        let _ = runtime.dispatch_event(&key(NamedKey::ArrowDown));
+        assert_eq!(selected.get().as_deref(), Some("books"));
+        assert!(!runtime.perform_accessibility_action(root, &AccessibilityAction::Select));
+        assert_eq!(observed.borrow().len(), 2);
+    }
+
+    #[test]
+    fn rail_accessibility_select_scrolls_the_selected_item_into_view() {
+        let rail = NavigationRail::new().with_items(items()).with_labels(false);
+        let selected = rail.selected();
+        let mut runtime = UiRuntime::new(rail);
+        runtime
+            .layout(viewport(200.0, 300.0))
+            .expect("layout succeeds");
+        let root = runtime.root();
+        assert!(runtime.perform_accessibility_action(root, &AccessibilityAction::Select));
+        assert_eq!(selected.get().as_deref(), Some("home"));
+        runtime.focus_widget(root).expect("rail accepts focus");
+        let _ = runtime.dispatch_event(&key(NamedKey::End));
+        assert_eq!(selected.get().as_deref(), Some("films"));
+        let icon_y = |runtime: &mut UiRuntime, text: &str| -> f32 {
+            let mut list = DisplayList::new();
+            runtime
+                .paint(&mut PaintContext::new(&mut list))
+                .expect("paint succeeds");
+            list.commands()
+                .iter()
+                .find_map(|command| match command {
+                    drawen_render::DisplayCommand::DrawText { layout, origin }
+                        if layout.text() == text =>
+                    {
+                        Some(origin.y)
+                    }
+                    _ => None,
+                })
+                .expect("icon is painted")
+        };
+        // Shrink the viewport: films now sits below the fold.
+        runtime
+            .layout(viewport(200.0, 80.0))
+            .expect("relayout succeeds");
+        assert!(icon_y(&mut runtime, "Films") > 80.0);
+        // Select reports no change but still scrolls the cursor into view.
+        assert!(!runtime.perform_accessibility_action(root, &AccessibilityAction::Select));
+        runtime
+            .layout(viewport(200.0, 80.0))
+            .expect("relayout succeeds");
+        assert!(icon_y(&mut runtime, "Films") < 80.0);
     }
 
     #[test]
