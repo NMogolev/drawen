@@ -10,9 +10,9 @@ use drawen_core::{
 };
 use drawen_render::{PaintContext, TextLayout, TextStyle};
 use drawen_ui::{
-    Accessibility, AccessibilityActions, AccessibilityRole, AccessibilityState, DssStyle,
-    EventContext, EventPhase, EventStatus, LayoutContext, LayoutResult, Signal, StyleTarget,
-    UiEnvironment, Widget,
+    Accessibility, AccessibilityAction, AccessibilityActions, AccessibilityRole, AccessibilityState,
+    DssStyle, EventContext, EventPhase, EventStatus, LayoutContext, LayoutResult, Signal,
+    StyleTarget, UiEnvironment, Widget,
 };
 
 const CRUMB_PADDING: f32 = 6.0;
@@ -77,12 +77,15 @@ struct Slot {
 ///
 /// When the trail is wider than the available space it collapses to the first
 /// crumb, an ellipsis, and the current page (or just the ellipsis and current
-/// page when even that does not fit). Clicking the ellipsis emits
-/// [`Self::overflow`] so the application can present the hidden crumbs, for
-/// example in a [`crate::Menu`] or [`crate::Popover`].
+/// page when even that does not fit); a two-item trail hides its only ancestor
+/// behind the ellipsis. Clicking the ellipsis emits [`Self::overflow`] so the
+/// application can present the hidden crumbs, for example in a [`crate::Menu`]
+/// or [`crate::Popover`].
 ///
 /// Keyboard: `ArrowLeft`/`ArrowRight` move a cursor across the clickable crumbs,
 /// `Home`/`End` jump to the ends, and `Enter`/`Space` activates the cursor crumb.
+/// Keys the trail cannot act on — activation without a cursor, or navigation
+/// without clickable crumbs — are left to an ancestor.
 pub struct Breadcrumbs {
     items: Vec<BreadcrumbItem>,
     separator: String,
@@ -188,7 +191,7 @@ impl Breadcrumbs {
             .collect()
     }
 
-    fn activate(&mut self, slot: usize, context: &mut EventContext<'_>) {
+    fn activate(&mut self, slot: usize) {
         match self.slots[slot].kind {
             SlotKind::Crumb(index) => {
                 if index + 1 < self.items.len() {
@@ -198,13 +201,14 @@ impl Breadcrumbs {
             }
             SlotKind::Ellipsis => self.overflow.emit(&()),
         }
-        context.request_redraw();
     }
 
-    fn step(&mut self, forward: bool, context: &mut EventContext<'_>) {
+    /// Moves the cursor across the clickable slots. Returns false when the
+    /// trail has nothing clickable, leaving the key to an ancestor.
+    fn step(&mut self, forward: bool) -> bool {
         let clickable = self.clickable_slots();
         if clickable.is_empty() {
-            return;
+            return false;
         }
         let position = self
             .cursor
@@ -220,16 +224,25 @@ impl Breadcrumbs {
             None => 0,
         };
         self.cursor = Some(clickable[next]);
-        context.request_redraw();
+        true
     }
 
-    fn edge(&mut self, last: bool, context: &mut EventContext<'_>) {
+    fn edge(&mut self, last: bool) -> bool {
         let clickable = self.clickable_slots();
         let Some(&index) = clickable.last() else {
-            return;
+            return false;
         };
         self.cursor = Some(if last { index } else { clickable[0] });
-        context.request_redraw();
+        true
+    }
+
+    fn finish_move(moved: bool, context: &mut EventContext<'_>) -> EventStatus {
+        if moved {
+            context.request_redraw();
+            EventStatus::Handled
+        } else {
+            EventStatus::Ignored
+        }
     }
 }
 
@@ -291,16 +304,24 @@ impl Widget for Breadcrumbs {
             natural
         };
 
-        let kinds: Vec<SlotKind> = if count >= 3 && natural > available {
-            let collapsed =
-                widths[0] + separator_width + ellipsis_width + separator_width + widths[count - 1];
-            if collapsed <= available {
-                vec![
-                    SlotKind::Crumb(0),
-                    SlotKind::Ellipsis,
-                    SlotKind::Crumb(count - 1),
-                ]
+        let kinds: Vec<SlotKind> = if count >= 2 && natural > available {
+            if count >= 3 {
+                let collapsed = widths[0]
+                    + separator_width
+                    + ellipsis_width
+                    + separator_width
+                    + widths[count - 1];
+                if collapsed <= available {
+                    vec![
+                        SlotKind::Crumb(0),
+                        SlotKind::Ellipsis,
+                        SlotKind::Crumb(count - 1),
+                    ]
+                } else {
+                    vec![SlotKind::Ellipsis, SlotKind::Crumb(count - 1)]
+                }
             } else {
+                // A two-item trail hides its only ancestor behind the ellipsis.
                 vec![SlotKind::Ellipsis, SlotKind::Crumb(count - 1)]
             }
         } else {
@@ -442,7 +463,8 @@ impl Widget for Breadcrumbs {
                 }
                 context.request_focus();
                 self.cursor = Some(slot);
-                self.activate(slot, context);
+                self.activate(slot);
+                context.request_redraw();
                 EventStatus::Handled
             }
             InputEvent::PointerLeave(_) => {
@@ -453,27 +475,18 @@ impl Widget for Breadcrumbs {
                 EventStatus::Ignored
             }
             InputEvent::KeyDown(key) if !key.repeat => match key.key {
-                Key::Named(NamedKey::ArrowRight) => {
-                    self.step(true, context);
-                    EventStatus::Handled
-                }
-                Key::Named(NamedKey::ArrowLeft) => {
-                    self.step(false, context);
-                    EventStatus::Handled
-                }
-                Key::Named(NamedKey::Home) => {
-                    self.edge(false, context);
-                    EventStatus::Handled
-                }
-                Key::Named(NamedKey::End) => {
-                    self.edge(true, context);
-                    EventStatus::Handled
-                }
+                Key::Named(NamedKey::ArrowRight) => Self::finish_move(self.step(true), context),
+                Key::Named(NamedKey::ArrowLeft) => Self::finish_move(self.step(false), context),
+                Key::Named(NamedKey::Home) => Self::finish_move(self.edge(false), context),
+                Key::Named(NamedKey::End) => Self::finish_move(self.edge(true), context),
                 Key::Named(NamedKey::Enter | NamedKey::Space) => {
                     if let Some(slot) = self.cursor {
-                        self.activate(slot, context);
+                        self.activate(slot);
+                        context.request_redraw();
+                        EventStatus::Handled
+                    } else {
+                        EventStatus::Ignored
                     }
-                    EventStatus::Handled
                 }
                 _ => EventStatus::Ignored,
             },
@@ -496,10 +509,54 @@ impl Widget for Breadcrumbs {
             .last()
             .map(|item| item.label().to_owned())
             .unwrap_or_default();
-        Accessibility::new(AccessibilityRole::List)
+        let mut accessibility = Accessibility::new(AccessibilityRole::List)
             .with_value(current)
             .with_states(AccessibilityState::FOCUSABLE)
-            .with_actions(AccessibilityActions::FOCUS)
+            .with_actions(
+                AccessibilityActions::FOCUS
+                    | AccessibilityActions::INCREMENT
+                    | AccessibilityActions::DECREMENT
+                    | AccessibilityActions::CLICK
+                    | AccessibilityActions::SET_VALUE,
+            );
+        if let Some(cursor) = self.cursor {
+            let clickable = self.clickable_slots();
+            if let Some(position) = clickable.iter().position(|index| *index == cursor) {
+                accessibility = accessibility.with_pos_in_set(position + 1, clickable.len());
+            }
+        }
+        accessibility
+    }
+
+    fn accessibility_action(&mut self, action: &AccessibilityAction) -> bool {
+        match action {
+            AccessibilityAction::Increment => self.step(true),
+            AccessibilityAction::Decrement => self.step(false),
+            AccessibilityAction::Click => {
+                let Some(slot) = self.cursor else {
+                    return false;
+                };
+                self.activate(slot);
+                true
+            }
+            AccessibilityAction::SetValue(value) => {
+                let slot = self.slots.iter().position(|slot| {
+                    slot.clickable
+                        && match slot.kind {
+                            SlotKind::Crumb(index) => self.items[index].label() == value,
+                            SlotKind::Ellipsis => false,
+                        }
+                });
+                match slot {
+                    Some(slot) => {
+                        self.cursor = Some(slot);
+                        true
+                    }
+                    None => false,
+                }
+            }
+            _ => false,
+        }
     }
 }
 
@@ -718,5 +775,127 @@ mod tests {
                 .is_handled()
         );
         assert!(observed.borrow().is_empty());
+        // With nothing clickable, navigation keys are left to an ancestor.
+        runtime
+            .focus_widget(runtime.root())
+            .expect("breadcrumbs accept focus");
+        assert!(!runtime.dispatch_event(&key(NamedKey::ArrowRight)).is_handled());
+        assert!(!runtime.dispatch_event(&key(NamedKey::End)).is_handled());
+    }
+
+    #[test]
+    fn two_item_trail_collapses_behind_the_ellipsis() {
+        let environment = UiEnvironment::default();
+        let crumb = |label: &str| text_width(&environment, label) + 2.0 * CRUMB_PADDING;
+        let separator = text_width(&environment, DEFAULT_SEPARATOR) + 2.0 * SEPARATOR_GAP;
+        let ellipsis = text_width(&environment, ELLIPSIS) + 2.0 * CRUMB_PADDING;
+        let current = crumb("Current");
+        // Room for [ellipsis, current] but not the full two-crumb trail.
+        let available = ellipsis + separator + current;
+        let breadcrumbs = Breadcrumbs::new().with_items(vec![
+            BreadcrumbItem::new("home", "Home"),
+            BreadcrumbItem::new("current", "Current"),
+        ]);
+        let navigated = Rc::new(RefCell::new(Vec::new()));
+        let overflow = Rc::new(RefCell::new(0));
+        let _navigated = breadcrumbs.navigated().subscribe({
+            let navigated = Rc::clone(&navigated);
+            move |id| navigated.borrow_mut().push(id.clone())
+        });
+        let _overflow = breadcrumbs.overflow().subscribe({
+            let overflow = Rc::clone(&overflow);
+            move |()| *overflow.borrow_mut() += 1
+        });
+        let mut runtime = UiRuntime::new(breadcrumbs);
+        runtime
+            .layout(Constraints::loose(size(available, 40.0)))
+            .expect("layout succeeds");
+        let root = runtime.root();
+        // The ellipsis sits at x = 0 and reports the hidden ancestor.
+        assert!(
+            runtime
+                .dispatch_event(&pointer_down(6.0, 10.0))
+                .is_handled()
+        );
+        assert_eq!(*overflow.borrow(), 1);
+        assert!(navigated.borrow().is_empty());
+        // Accessibility reaches the ellipsis too.
+        assert!(runtime.perform_accessibility_action(root, &AccessibilityAction::Increment));
+        assert!(runtime.perform_accessibility_action(root, &AccessibilityAction::Click));
+        assert_eq!(*overflow.borrow(), 2);
+        // The current page stays unclickable at its collapsed position.
+        assert!(
+            !runtime
+                .dispatch_event(&pointer_down(ellipsis + separator + CRUMB_PADDING, 10.0))
+                .is_handled()
+        );
+        assert!(navigated.borrow().is_empty());
+    }
+
+    #[test]
+    fn activation_without_a_cursor_is_left_to_the_ancestor() {
+        let breadcrumbs = Breadcrumbs::new().with_items(trail());
+        let observed = Rc::new(RefCell::new(Vec::new()));
+        let _subscription = breadcrumbs.navigated().subscribe({
+            let observed = Rc::clone(&observed);
+            move |id| observed.borrow_mut().push(id.clone())
+        });
+        let mut runtime = UiRuntime::new(breadcrumbs);
+        runtime
+            .layout(Constraints::loose(size(600.0, 40.0)))
+            .expect("layout succeeds");
+        runtime
+            .focus_widget(runtime.root())
+            .expect("breadcrumbs accept focus");
+        assert!(!runtime.dispatch_event(&key(NamedKey::Enter)).is_handled());
+        assert!(!runtime.dispatch_event(&key(NamedKey::Space)).is_handled());
+        assert!(observed.borrow().is_empty());
+        // Once a cursor exists, activation navigates.
+        assert!(runtime.dispatch_event(&key(NamedKey::ArrowRight)).is_handled());
+        assert!(runtime.dispatch_event(&key(NamedKey::Enter)).is_handled());
+        assert_eq!(*observed.borrow(), vec!["home".to_owned()]);
+    }
+
+    #[test]
+    fn accessibility_walks_and_activates_the_trail() {
+        let breadcrumbs = Breadcrumbs::new().with_items(trail());
+        let observed = Rc::new(RefCell::new(Vec::new()));
+        let _subscription = breadcrumbs.navigated().subscribe({
+            let observed = Rc::clone(&observed);
+            move |id| observed.borrow_mut().push(id.clone())
+        });
+        let mut runtime = UiRuntime::new(breadcrumbs);
+        runtime
+            .layout(Constraints::loose(size(600.0, 40.0)))
+            .expect("layout succeeds");
+        let root = runtime.root();
+        // Without a cursor there is nothing to click.
+        assert!(!runtime.perform_accessibility_action(root, &AccessibilityAction::Click));
+        assert!(runtime.perform_accessibility_action(root, &AccessibilityAction::Increment));
+        let tree = runtime.semantic_tree();
+        let node = tree.node(root).expect("breadcrumbs are semantic");
+        assert_eq!(node.pos_in_set(), Some(1));
+        assert_eq!(node.set_size(), Some(2));
+        assert!(runtime.perform_accessibility_action(root, &AccessibilityAction::Click));
+        assert!(runtime.perform_accessibility_action(root, &AccessibilityAction::Increment));
+        assert!(runtime.perform_accessibility_action(root, &AccessibilityAction::Decrement));
+        // SetValue addresses a clickable crumb by label, never the current page.
+        assert!(runtime.perform_accessibility_action(
+            root,
+            &AccessibilityAction::SetValue("Books".to_owned())
+        ));
+        assert!(runtime.perform_accessibility_action(root, &AccessibilityAction::Click));
+        assert!(!runtime.perform_accessibility_action(
+            root,
+            &AccessibilityAction::SetValue("Current".to_owned())
+        ));
+        assert!(!runtime.perform_accessibility_action(
+            root,
+            &AccessibilityAction::SetValue("Nowhere".to_owned())
+        ));
+        assert_eq!(
+            *observed.borrow(),
+            vec!["home".to_owned(), "books".to_owned()]
+        );
     }
 }

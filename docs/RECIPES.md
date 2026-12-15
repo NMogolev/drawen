@@ -2100,13 +2100,18 @@ Rules for breadcrumbs:
 - The last item is the current page: foreground color, never clickable.
   Ancestors are accent-colored links; `navigated()` emits the clicked id.
 - When the trail is wider than the available space it collapses to
-  `[first, …, current]`, or `[…, current]` when even that does not fit. The
+  `[first, …, current]`, or `[…, current]` when even that does not fit; a
+  two-item trail collapses to `[…, current]`, hiding its only ancestor. The
   ellipsis emits `overflow()`; show the hidden crumbs yourself, for example in
   a `Menu` or `Popover`. An unbounded width never collapses.
 - `with_separator` replaces the default `›` glyph; keep to characters the theme
   font covers (`/`, `»`).
 - Keyboard: Left/Right move a cursor across clickable crumbs, Home/End jump to
-  the ends, Enter/Space activates. Hover highlights ancestors.
+  the ends, Enter/Space activates. Hover highlights ancestors. Keys the trail
+  cannot act on (activation without a cursor, navigation without clickable
+  crumbs) are left to an ancestor. Accessibility mirrors the keyboard:
+  Increment/Decrement move the cursor (with `pos_in_set` among the clickable
+  crumbs), Click activates it, and SetValue addresses a crumb by label.
 - The style target is `breadcrumbs`.
 
 ## 29. A stepper and a wizard
