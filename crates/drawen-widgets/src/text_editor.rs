@@ -2,10 +2,17 @@
 //!
 //! The model stores UTF-8 byte offsets, moves on grapheme-cluster boundaries,
 //! and keeps independent undo and redo stacks of interval edits, bounded by
-//! both an entry cap and a byte budget. Widgets add layout-dependent behavior
-//! such as line navigation, hit testing, and scrolling on top.
+//! both an entry cap and a byte budget. Consecutive typing and consecutive
+//! single-grapheme deletes coalesce into one undo entry while they stay
+//! adjacent in the text and within a short time window; caret moves, selection
+//! edits, pastes, and word deletes always stand alone. Widgets add
+//! layout-dependent behavior such as line navigation, hit testing, and
+//! scrolling on top.
 
-use std::ops::Range;
+use std::{
+    ops::Range,
+    time::{Duration, Instant},
+};
 
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -13,6 +20,8 @@ const UNDO_LIMIT: usize = 256;
 /// Byte budget for retained undo/redo edit payloads. The newest edit is always
 /// kept, so a single paste larger than the budget stays undoable on its own.
 const UNDO_BYTE_BUDGET: usize = 4 * 1024 * 1024;
+/// Maximum pause between two edits that still coalesce into one undo entry.
+const UNDO_GROUP_INTERVAL: Duration = Duration::from_millis(500);
 
 /// One interval edit: the replaced byte range, the removed and inserted text,
 /// and the selections before and after. Undo applies the inverse interval and
@@ -34,8 +43,22 @@ impl Edit {
     }
 }
 
+/// The operation behind an edit, deciding whether it can coalesce with the
+/// previous undo entry.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum EditKind {
+    /// A single non-whitespace character typed at the caret.
+    Insert,
+    /// A single grapheme deleted before the caret.
+    Backspace,
+    /// A single grapheme deleted after the caret.
+    Delete,
+    /// A selection edit, paste, word delete, or whitespace: always standalone.
+    Other,
+}
+
 /// A selection or caret expressed as UTF-8 byte offsets.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug)]
 pub(crate) struct TextEditor {
     text: String,
     anchor: usize,
@@ -48,6 +71,9 @@ pub(crate) struct TextEditor {
     /// Bumped on every text mutation so widgets can detect edits and cache
     /// derived display strings without cloning the buffer to compare it.
     revision: u64,
+    /// The open coalescing group: its operation, the time of its last edit,
+    /// and the byte offset where the next edit must land to continue it.
+    undo_group: Option<(EditKind, Instant, usize)>,
 }
 
 impl TextEditor {
@@ -64,6 +90,7 @@ impl TextEditor {
             redo_bytes: 0,
             multiline,
             revision: 0,
+            undo_group: None,
         }
     }
 
@@ -84,6 +111,7 @@ impl TextEditor {
         self.redo.clear();
         self.undo_bytes = 0;
         self.redo_bytes = 0;
+        self.undo_group = None;
         self.revision += 1;
     }
 
@@ -113,16 +141,19 @@ impl TextEditor {
         let byte = self.clamp(byte);
         self.anchor = byte;
         self.focus = byte;
+        self.undo_group = None;
     }
 
     pub(crate) fn select(&mut self, anchor: usize, focus: usize) {
         self.anchor = self.clamp(anchor);
         self.focus = self.clamp(focus);
+        self.undo_group = None;
     }
 
     pub(crate) fn select_all(&mut self) {
         self.anchor = 0;
         self.focus = self.text.len();
+        self.undo_group = None;
     }
 
     pub(crate) fn move_horizontal(&mut self, forward: bool, by_word: bool, extend: bool) {
@@ -148,6 +179,7 @@ impl TextEditor {
             self.anchor = target;
             self.focus = target;
         }
+        self.undo_group = None;
     }
 
     pub(crate) fn move_vertical(&mut self, target: usize, extend: bool) {
@@ -220,14 +252,32 @@ impl TextEditor {
         }
         let selection = self.selection();
         let caret = selection.start + input.len();
-        self.push_undo(Edit {
-            range: selection.clone(),
-            removed: self.text[selection.clone()].to_owned(),
-            inserted: input.clone(),
-            anchor: self.anchor,
-            focus: self.focus,
-            caret,
-        });
+        // Only a single typed character coalesces; whitespace closes the
+        // current word group, and selection replacements and pastes stand
+        // alone.
+        let mut characters = input.chars();
+        let single = characters.next().filter(|_| characters.next().is_none());
+        let (kind, close_after) = match single {
+            Some(character) if selection.is_empty() && !character.is_whitespace() => {
+                (EditKind::Insert, false)
+            }
+            Some(character) if selection.is_empty() && character.is_whitespace() => {
+                (EditKind::Insert, true)
+            }
+            _ => (EditKind::Other, false),
+        };
+        self.record_edit(
+            Edit {
+                range: selection.clone(),
+                removed: self.text[selection.clone()].to_owned(),
+                inserted: input.clone(),
+                anchor: self.anchor,
+                focus: self.focus,
+                caret,
+            },
+            kind,
+            close_after,
+        );
         self.text.replace_range(selection, &input);
         self.anchor = caret;
         self.focus = caret;
@@ -250,7 +300,8 @@ impl TextEditor {
         } else {
             self.previous_grapheme(self.focus)
         };
-        self.replace_range(start..self.focus)
+        let kind = if by_word { EditKind::Other } else { EditKind::Backspace };
+        self.replace_range(start..self.focus, kind)
     }
 
     /// Deletes the selection, or the grapheme after the caret.
@@ -267,7 +318,8 @@ impl TextEditor {
         } else {
             self.next_grapheme(self.focus)
         };
-        self.replace_range(self.focus..end)
+        let kind = if by_word { EditKind::Other } else { EditKind::Delete };
+        self.replace_range(self.focus..end, kind)
     }
 
     pub(crate) fn delete_selection(&mut self) -> bool {
@@ -275,18 +327,22 @@ impl TextEditor {
         if selection.is_empty() {
             return false;
         }
-        self.replace_range(selection)
+        self.replace_range(selection, EditKind::Other)
     }
 
-    fn replace_range(&mut self, range: Range<usize>) -> bool {
-        self.push_undo(Edit {
-            range: range.clone(),
-            removed: self.text[range.clone()].to_owned(),
-            inserted: String::new(),
-            anchor: self.anchor,
-            focus: self.focus,
-            caret: range.start,
-        });
+    fn replace_range(&mut self, range: Range<usize>, kind: EditKind) -> bool {
+        self.record_edit(
+            Edit {
+                range: range.clone(),
+                removed: self.text[range.clone()].to_owned(),
+                inserted: String::new(),
+                anchor: self.anchor,
+                focus: self.focus,
+                caret: range.start,
+            },
+            kind,
+            false,
+        );
         self.text.replace_range(range.clone(), "");
         self.anchor = range.start;
         self.focus = range.start;
@@ -295,10 +351,71 @@ impl TextEditor {
         true
     }
 
+    /// Records an edit, coalescing it into the open undo group when the
+    /// operation, position, and time window all continue it.
+    fn record_edit(&mut self, edit: Edit, kind: EditKind, close_after: bool) {
+        let now = Instant::now();
+        if kind != EditKind::Other
+            && let Some((group_kind, at, end)) = self.undo_group
+            && group_kind == kind
+            && now.duration_since(at) <= UNDO_GROUP_INTERVAL
+            && Self::continues(kind, &edit, end)
+            && let Some(top) = self.undo.last_mut()
+        {
+            match kind {
+                EditKind::Insert => {
+                    top.inserted.push_str(&edit.inserted);
+                    top.caret = edit.caret;
+                }
+                EditKind::Backspace => {
+                    top.range.start = edit.range.start;
+                    top.removed.insert_str(0, &edit.removed);
+                    top.caret = edit.caret;
+                }
+                EditKind::Delete => {
+                    // The edit range is in post-delete coordinates; the group
+                    // range grows by the removed length in original ones.
+                    top.range.end += edit.range.len();
+                    top.removed.push_str(&edit.removed);
+                }
+                EditKind::Other => unreachable!("other edits never coalesce"),
+            }
+            self.undo_bytes = self.undo_bytes.saturating_add(edit.bytes());
+            Self::trim(&mut self.undo, &mut self.undo_bytes);
+            self.undo_group =
+                (!close_after).then_some((kind, now, Self::continuation(kind, &edit)));
+            return;
+        }
+        let continuation = Self::continuation(kind, &edit);
+        self.push_undo(edit);
+        self.undo_group =
+            (kind != EditKind::Other && !close_after).then_some((kind, now, continuation));
+    }
+
+    /// Whether `edit` lands where the open group expects its next edit.
+    fn continues(kind: EditKind, edit: &Edit, end: usize) -> bool {
+        match kind {
+            EditKind::Insert => edit.removed.is_empty() && edit.range.start == end,
+            EditKind::Backspace => edit.range.end == end,
+            EditKind::Delete => edit.range.start == end,
+            EditKind::Other => false,
+        }
+    }
+
+    /// The byte offset where the next edit must land to continue the group.
+    fn continuation(kind: EditKind, edit: &Edit) -> usize {
+        match kind {
+            EditKind::Insert => edit.caret,
+            EditKind::Backspace | EditKind::Delete => edit.range.start,
+            EditKind::Other => 0,
+        }
+    }
+
     pub(crate) fn undo(&mut self) -> bool {
         let Some(edit) = self.undo.pop() else {
             return false;
         };
+        self.undo_group = None;
         self.undo_bytes = self.undo_bytes.saturating_sub(edit.bytes());
         let inserted = edit.range.start..edit.range.start + edit.inserted.len();
         self.text.replace_range(inserted, &edit.removed);
@@ -313,6 +430,7 @@ impl TextEditor {
         let Some(edit) = self.redo.pop() else {
             return false;
         };
+        self.undo_group = None;
         self.redo_bytes = self.redo_bytes.saturating_sub(edit.bytes());
         self.text.replace_range(edit.range.clone(), &edit.inserted);
         self.anchor = edit.caret.min(self.text.len());
@@ -369,7 +487,9 @@ pub(crate) fn normalize(multiline: bool, text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{TextEditor, UNDO_BYTE_BUDGET, UNDO_LIMIT};
+    use std::time::{Duration, Instant};
+
+    use super::{TextEditor, UNDO_BYTE_BUDGET, UNDO_GROUP_INTERVAL, UNDO_LIMIT};
 
     #[test]
     fn undo_and_redo_restore_text_and_selection() {
@@ -405,6 +525,8 @@ mod tests {
         let mut editor = TextEditor::with_text(true, String::new());
         for _ in 0..(UNDO_LIMIT + 64) {
             assert!(editor.insert("x"));
+            // Break the coalescing group so each insert stays its own entry.
+            editor.set_caret(editor.text().len());
         }
         let mut undos = 0;
         while editor.undo() {
@@ -443,5 +565,121 @@ mod tests {
         assert_eq!(editor.text(), "");
         assert!(editor.redo());
         assert_eq!(editor.text().len(), huge.len());
+    }
+
+    #[test]
+    fn consecutive_typing_coalesces_into_one_undo_entry() {
+        let mut editor = TextEditor::with_text(true, String::new());
+        for character in ["h", "e", "l", "l", "o"] {
+            assert!(editor.insert(character));
+        }
+        assert_eq!(editor.text(), "hello");
+        assert!(editor.undo());
+        assert_eq!(editor.text(), "");
+        assert_eq!(editor.focus(), 0);
+        assert!(!editor.undo());
+        assert!(editor.redo());
+        assert_eq!(editor.text(), "hello");
+        assert_eq!(editor.focus(), 5);
+    }
+
+    #[test]
+    fn whitespace_closes_the_typing_group() {
+        let mut editor = TextEditor::with_text(true, String::new());
+        for character in ["a", "b", " ", "c"] {
+            assert!(editor.insert(character));
+        }
+        // The space joins the preceding word and closes its group, so "c"
+        // starts a fresh entry.
+        assert!(editor.undo());
+        assert_eq!(editor.text(), "ab ");
+        assert!(editor.undo());
+        assert_eq!(editor.text(), "");
+        assert!(!editor.undo());
+    }
+
+    #[test]
+    fn caret_movement_breaks_the_typing_group() {
+        let mut editor = TextEditor::with_text(true, String::new());
+        assert!(editor.insert("a"));
+        assert!(editor.insert("b"));
+        editor.set_caret(0);
+        assert!(editor.insert("c"));
+        assert_eq!(editor.text(), "cab");
+        assert!(editor.undo());
+        assert_eq!(editor.text(), "ab");
+        assert!(editor.undo());
+        assert_eq!(editor.text(), "");
+    }
+
+    #[test]
+    fn consecutive_backspaces_coalesce() {
+        let mut editor = TextEditor::with_text(true, "hello");
+        for _ in 0..3 {
+            assert!(editor.backspace(false));
+        }
+        assert_eq!(editor.text(), "he");
+        assert!(editor.undo());
+        assert_eq!(editor.text(), "hello");
+        assert_eq!(editor.focus(), 5);
+        assert!(editor.redo());
+        assert_eq!(editor.text(), "he");
+        assert_eq!(editor.focus(), 2);
+    }
+
+    #[test]
+    fn consecutive_forward_deletes_coalesce() {
+        let mut editor = TextEditor::with_text(true, "hello");
+        editor.set_caret(0);
+        for _ in 0..3 {
+            assert!(editor.delete(false));
+        }
+        assert_eq!(editor.text(), "lo");
+        assert!(editor.undo());
+        assert_eq!(editor.text(), "hello");
+        assert_eq!(editor.focus(), 0);
+        assert!(editor.redo());
+        assert_eq!(editor.text(), "lo");
+    }
+
+    #[test]
+    fn mixing_operations_breaks_the_group() {
+        let mut editor = TextEditor::with_text(true, String::new());
+        assert!(editor.insert("a"));
+        assert!(editor.insert("b"));
+        assert!(editor.backspace(false));
+        assert_eq!(editor.text(), "a");
+        assert!(editor.undo());
+        assert_eq!(editor.text(), "ab");
+        assert!(editor.undo());
+        assert_eq!(editor.text(), "");
+    }
+
+    #[test]
+    fn a_pause_longer_than_the_window_breaks_the_group() {
+        let mut editor = TextEditor::with_text(true, String::new());
+        assert!(editor.insert("a"));
+        if let Some((_, at, _)) = &mut editor.undo_group {
+            *at = Instant::now()
+                .checked_sub(UNDO_GROUP_INTERVAL + Duration::from_millis(50))
+                .expect("the test clock is past the interval");
+        }
+        assert!(editor.insert("b"));
+        assert!(editor.undo());
+        assert_eq!(editor.text(), "a");
+        assert!(editor.undo());
+        assert_eq!(editor.text(), "");
+    }
+
+    #[test]
+    fn word_deletes_and_pastes_stay_standalone() {
+        let mut editor = TextEditor::with_text(true, "hello world");
+        assert!(editor.backspace(true));
+        assert_eq!(editor.text(), "hello ");
+        assert!(editor.insert("there"));
+        assert!(editor.undo());
+        assert_eq!(editor.text(), "hello ");
+        assert!(editor.undo());
+        assert_eq!(editor.text(), "hello world");
     }
 }
