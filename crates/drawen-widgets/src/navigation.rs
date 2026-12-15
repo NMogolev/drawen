@@ -601,8 +601,10 @@ impl Widget for Sidebar {
 ///
 /// The rail shares the sidebar's stable-id selection but trades row text for a
 /// narrow column: each item paints its glyph centered, with the label beneath
-/// when labels are enabled. Section headers are skipped. Place it beside the
-/// content, or inside a [`NavigationSplitView`] master pane.
+/// when labels are enabled. Section headers are skipped. Content taller than
+/// the rail scrolls with the wheel, and keyboard navigation keeps the cursor
+/// inside the viewport. Place it beside the content, or inside a
+/// [`NavigationSplitView`] master pane.
 pub struct NavigationRail {
     entries: Vec<NavigationItem>,
     selection: NavSelection,
@@ -610,6 +612,7 @@ pub struct NavigationRail {
     labels: bool,
     width: Option<f32>,
     size: Size,
+    scroll_y: f32,
     focused: bool,
 }
 
@@ -624,6 +627,7 @@ impl NavigationRail {
             labels: true,
             width: None,
             size: Size::ZERO,
+            scroll_y: 0.0,
             focused: false,
         }
     }
@@ -670,8 +674,11 @@ impl NavigationRail {
     }
 
     /// Selects an item by id without emitting the user-only [`Self::changed`].
+    ///
+    /// The keyboard cursor follows the selection and scrolls into view.
     pub fn set_selected(&mut self, id: Option<&str>) {
         self.selection.set_selected(&self.entries, id);
+        self.ensure_cursor_visible();
     }
 
     fn item_height(&self) -> f32 {
@@ -701,12 +708,43 @@ impl NavigationRail {
     }
 
     fn index_at(&self, point: Point) -> Option<usize> {
-        if point.x < 0.0 || point.x > self.size.width() || point.y < 0.0 {
+        if point.x < 0.0
+            || point.x > self.size.width()
+            || point.y < 0.0
+            || point.y > self.size.height()
+        {
             return None;
         }
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let slot = (point.y / self.item_height()) as usize;
+        let slot = ((point.y + self.scroll_y) / self.item_height()) as usize;
         self.visible().get(slot).copied()
+    }
+
+    #[allow(clippy::cast_precision_loss)]
+    fn content_height(&self) -> f32 {
+        self.visible().len() as f32 * self.item_height()
+    }
+
+    fn max_scroll_y(&self) -> f32 {
+        (self.content_height() - self.size.height()).max(0.0)
+    }
+
+    #[allow(clippy::cast_precision_loss)]
+    fn ensure_cursor_visible(&mut self) {
+        let Some(cursor) = self.selection.cursor else {
+            return;
+        };
+        let Some(slot) = self.visible().iter().position(|&index| index == cursor) else {
+            return;
+        };
+        let item_height = self.item_height();
+        let top = slot as f32 * item_height;
+        let bottom = top + item_height;
+        if top < self.scroll_y {
+            self.scroll_y = top.max(0.0);
+        } else if bottom > self.scroll_y + self.size.height() {
+            self.scroll_y = (bottom - self.size.height()).min(self.max_scroll_y());
+        }
     }
 }
 
@@ -754,6 +792,7 @@ impl Widget for NavigationRail {
             content_height
         };
         self.size = constraints.constrain(size(width, height));
+        self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll_y());
         let text_style = TextStyle::new_with_font(
             environment.font_for(&style),
             style.foreground_or(environment.theme().foreground()),
@@ -786,7 +825,7 @@ impl Widget for NavigationRail {
         context.with_clip(bounds, |context| {
             for (slot, index) in self.visible().into_iter().enumerate() {
                 let entry = &self.entries[index];
-                let y = bounds.origin.y + slot as f32 * item_height;
+                let y = bounds.origin.y + slot as f32 * item_height - self.scroll_y;
                 let cell = Rect::new(
                     Point::new(bounds.origin.x + 4.0, y + 2.0),
                     size((self.size.width() - 8.0).max(0.0), item_height - 4.0),
@@ -863,6 +902,20 @@ impl Widget for NavigationRail {
                 }
                 EventStatus::Handled
             }
+            InputEvent::Wheel(wheel) => {
+                let delta = match wheel.delta {
+                    WheelDelta::Pixels(delta) => delta.y,
+                    WheelDelta::Lines(delta) => delta.y * self.item_height() * 3.0,
+                };
+                let old = self.scroll_y;
+                self.scroll_y = (old - delta).clamp(0.0, self.max_scroll_y());
+                if (self.scroll_y - old).abs() <= f32::EPSILON {
+                    return EventStatus::Ignored;
+                }
+                context.request_layout();
+                context.stop_propagation();
+                EventStatus::Handled
+            }
             InputEvent::KeyDown(key) => {
                 let changed = match &key.key {
                     Key::Named(NamedKey::ArrowDown) => self.selection.step(&self.entries, true),
@@ -872,6 +925,8 @@ impl Widget for NavigationRail {
                     _ => return EventStatus::Ignored,
                 };
                 if changed {
+                    self.ensure_cursor_visible();
+                    context.request_layout();
                     context.request_redraw();
                 }
                 EventStatus::Handled
@@ -1419,6 +1474,114 @@ mod tests {
         assert_eq!(selected.get().as_deref(), Some("books"));
         let bounds = runtime.bounds(runtime.root()).expect("root has bounds");
         assert_eq!(bounds.size.width(), RAIL_COMPACT_WIDTH);
+    }
+
+    fn wheel(delta_y: f32) -> InputEvent {
+        InputEvent::Wheel(WheelEvent {
+            position: Point::new(20.0, 40.0),
+            delta: WheelDelta::Pixels(Point::new(0.0, delta_y)),
+            modifiers: Modifiers::NONE,
+        })
+    }
+
+    #[test]
+    fn rail_scrolls_with_the_wheel_and_maps_clicks_through_the_offset() {
+        let rail = NavigationRail::new().with_items(items());
+        let selected = rail.selected();
+        let mut runtime = UiRuntime::new(rail);
+        // Four visible slots of 56 pixels: 224 of content in a 120 viewport.
+        runtime
+            .layout(viewport(200.0, 120.0))
+            .expect("layout succeeds");
+        assert!(runtime.dispatch_event(&wheel(-60.0)).is_handled());
+        runtime
+            .layout(viewport(200.0, 120.0))
+            .expect("relayout succeeds");
+        // Local y 10 is content y 70: the second slot, books.
+        assert!(
+            runtime
+                .dispatch_event(&pointer_down(20.0, 10.0))
+                .is_handled()
+        );
+        assert_eq!(selected.get().as_deref(), Some("books"));
+        // The offset clamps at the content bound, then the wheel is ignored.
+        assert!(runtime.dispatch_event(&wheel(-60.0)).is_handled());
+        runtime
+            .layout(viewport(200.0, 120.0))
+            .expect("relayout succeeds");
+        assert!(!runtime.dispatch_event(&wheel(-60.0)).is_handled());
+        assert!(runtime.dispatch_event(&wheel(200.0)).is_handled());
+        runtime
+            .layout(viewport(200.0, 120.0))
+            .expect("relayout succeeds");
+        assert!(
+            runtime
+                .dispatch_event(&pointer_down(20.0, 10.0))
+                .is_handled()
+        );
+        assert_eq!(selected.get().as_deref(), Some("home"));
+
+        // Content that fits never scrolls.
+        let mut runtime = UiRuntime::new(NavigationRail::new().with_items(items()));
+        runtime
+            .layout(viewport(200.0, 300.0))
+            .expect("layout succeeds");
+        assert!(!runtime.dispatch_event(&wheel(-60.0)).is_handled());
+    }
+
+    #[test]
+    fn rail_keyboard_scrolls_the_cursor_into_view() {
+        let rail = NavigationRail::new().with_items(items()).with_labels(false);
+        let selected = rail.selected();
+        let mut runtime = UiRuntime::new(rail);
+        // Four compact slots of 40 pixels: 160 of content in an 80 viewport.
+        runtime
+            .layout(viewport(200.0, 80.0))
+            .expect("layout succeeds");
+        runtime
+            .focus_widget(runtime.root())
+            .expect("rail accepts focus");
+        let icon_y = |runtime: &mut UiRuntime, text: &str| -> f32 {
+            let mut list = DisplayList::new();
+            runtime
+                .paint(&mut PaintContext::new(&mut list))
+                .expect("paint succeeds");
+            list.commands()
+                .iter()
+                .find_map(|command| match command {
+                    drawen_render::DisplayCommand::DrawText { layout, origin }
+                        if layout.text() == text =>
+                    {
+                        Some(origin.y)
+                    }
+                    _ => None,
+                })
+                .expect("icon is painted")
+        };
+        let before = icon_y(&mut runtime, "Films");
+        assert!(runtime.dispatch_event(&key(NamedKey::End)).is_handled());
+        assert_eq!(selected.get().as_deref(), Some("films"));
+        runtime
+            .layout(viewport(200.0, 80.0))
+            .expect("relayout succeeds");
+        let after = icon_y(&mut runtime, "Films");
+        assert_eq!(before - after, 80.0);
+        // Home scrolls back to the top.
+        assert!(runtime.dispatch_event(&key(NamedKey::Home)).is_handled());
+        runtime
+            .layout(viewport(200.0, 80.0))
+            .expect("relayout succeeds");
+        assert!((icon_y(&mut runtime, "Films") - before).abs() <= f32::EPSILON);
+        assert_eq!(selected.get().as_deref(), Some("home"));
+        // A programmatic selection also scrolls the cursor into view.
+        runtime
+            .widget_mut_as::<NavigationRail>(runtime.root())
+            .expect("root is the rail")
+            .set_selected(Some("films"));
+        runtime
+            .layout(viewport(200.0, 80.0))
+            .expect("relayout succeeds");
+        assert!((icon_y(&mut runtime, "Films") - after).abs() <= f32::EPSILON);
     }
 
     #[test]

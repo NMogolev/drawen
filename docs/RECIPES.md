@@ -2061,7 +2061,9 @@ Rules for navigation surfaces:
   interaction. `set_selected` restores a saved page without emitting. Bind with
   `bind` for `Sidebar`/`NavigationRail` (selection only repaints).
 - `NavigationRail::with_labels(false)` narrows the rail to a glyph column;
-  section headers are skipped in the rail.
+  section headers are skipped in the rail. Both surfaces scroll with the wheel
+  when their content overflows, and keyboard navigation (or `set_selected`)
+  keeps the cursor inside the viewport.
 - `NavigationSplitView` lays out exactly two children: master first, detail
   second; further children are hidden. The master width is a clamped
   `Property<f32>` bound with `bind_layout`; user resizes (pointer drag,
