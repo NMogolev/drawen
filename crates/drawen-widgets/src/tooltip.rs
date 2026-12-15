@@ -13,14 +13,44 @@ const DEFAULT_PADDING: Insets = Insets::new(5.0, 8.0, 5.0, 8.0);
 const TRANSITION_EPSILON: f32 = 0.000_1;
 const NIB_RADIUS: f32 = 4.0;
 
+/// Which anchor interactions keep the hint visible.
+#[derive(Clone, Copy, Default)]
+struct Presence(u8);
+
+impl Presence {
+    const HOVERED: Self = Self(1 << 0);
+    const FOCUSED: Self = Self(1 << 1);
+
+    const fn contains(self, other: Self) -> bool {
+        self.0 & other.0 == other.0
+    }
+
+    fn set(&mut self, other: Self, present: bool) {
+        if present {
+            self.0 |= other.0;
+        } else {
+            self.0 &= !other.0;
+        }
+    }
+
+    const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+}
+
 /// A hover hint attached to a single anchor child.
 ///
 /// The anchor is laid out normally. When the pointer rests over the anchor for
-/// [`Self::delay`], the tooltip fades in above or below it. The fade runs for
-/// the theme's animation duration and follows the theme's motion curve. The
-/// bubble is painted through the runtime's floating pass, so it is not clipped
-/// by toolbars or covered by later siblings. It is deliberately outside hit
-/// testing: moving the pointer onto the bubble dismisses it.
+/// [`Self::delay`], or the anchor gains keyboard focus, the tooltip fades in
+/// above or below it. It stays visible while either the pointer or focus
+/// remains on the anchor. The fade runs for the theme's animation duration and
+/// follows the theme's motion curve. The bubble is painted through the
+/// runtime's floating pass, so it is not clipped by toolbars or covered by
+/// later siblings. It is deliberately outside hit testing: moving the pointer
+/// onto the bubble dismisses it.
+///
+/// The hint also becomes the anchor's accessible description, so assistive
+/// technologies read it even while the bubble is hidden.
 ///
 /// ```text
 /// tooltip
@@ -31,7 +61,7 @@ pub struct Tooltip {
     placement: OverlayPlacement,
     delay: Duration,
     padding: Insets,
-    hovered: bool,
+    presence: Presence,
     showing: bool,
     /// Linear fade progress; the painted alpha reads it through `curve`.
     fade: Progress,
@@ -56,7 +86,7 @@ impl Tooltip {
             placement: OverlayPlacement::top(),
             delay: DEFAULT_DELAY,
             padding: DEFAULT_PADDING,
-            hovered: false,
+            presence: Presence::default(),
             showing: false,
             fade: Progress::at(0.0),
             delay_remaining: Duration::ZERO,
@@ -165,11 +195,8 @@ impl Tooltip {
         context.restore();
     }
 
+    /// Requests the bubble; the hover and focus flags gate it independently.
     fn start(&mut self, context: &mut EventContext<'_>) {
-        if self.hovered {
-            return;
-        }
-        self.hovered = true;
         if self.text.is_empty() {
             return;
         }
@@ -185,11 +212,14 @@ impl Tooltip {
         context.request_redraw();
     }
 
+    /// Hides the bubble only once both the pointer and focus have left.
     fn stop(&mut self, context: &mut EventContext<'_>) {
-        if !self.hovered && !self.showing && self.fade.value() <= TRANSITION_EPSILON {
+        if !self.presence.is_empty() {
             return;
         }
-        self.hovered = false;
+        if !self.showing && self.fade.value() <= TRANSITION_EPSILON {
+            return;
+        }
         self.showing = false;
         self.delay_remaining = Duration::ZERO;
         if self.reduced_motion || self.animation.is_zero() {
@@ -243,7 +273,7 @@ impl Widget for Tooltip {
             self.anchor_size = Size::ZERO;
         }
 
-        if self.reduced_motion && self.hovered {
+        if self.reduced_motion && !self.presence.is_empty() {
             self.showing = true;
             self.fade = Progress::at(1.0);
             self.delay_remaining = Duration::ZERO;
@@ -332,12 +362,32 @@ impl Widget for Tooltip {
     fn handle_event(&mut self, context: &mut EventContext<'_>, event: &InputEvent) -> EventStatus {
         match event {
             InputEvent::PointerEnter(pointer) if self.anchor_contains(pointer.position) => {
-                self.start(context);
+                if !self.presence.contains(Presence::HOVERED) {
+                    self.presence.set(Presence::HOVERED, true);
+                    self.start(context);
+                }
                 EventStatus::Handled
             }
             InputEvent::PointerLeave(pointer) if !self.anchor_contains(pointer.position) => {
-                self.stop(context);
+                if self.presence.contains(Presence::HOVERED) {
+                    self.presence.set(Presence::HOVERED, false);
+                    self.stop(context);
+                }
                 EventStatus::Handled
+            }
+            InputEvent::FocusChanged(focus) => {
+                // The transition bubbles from the anchor: `target` is the
+                // widget that gained or lost focus, not this wrapper.
+                let anchored = focus.focused == Some(context.target());
+                if anchored != self.presence.contains(Presence::FOCUSED) {
+                    self.presence.set(Presence::FOCUSED, anchored);
+                    if anchored {
+                        self.start(context);
+                    } else {
+                        self.stop(context);
+                    }
+                }
+                EventStatus::Ignored
             }
             _ => EventStatus::Ignored,
         }
@@ -563,5 +613,82 @@ mod tests {
             "nib sits on the edge facing the anchor"
         );
         assert!(nib.dx >= bubble.origin.x && nib.dx <= bubble.right());
+    }
+
+    /// Returns whether the tooltip bubble is painted at full opacity.
+    fn bubble_painted(runtime: &mut UiRuntime) -> bool {
+        let mut display_list = DisplayList::new();
+        runtime
+            .paint(&mut PaintContext::new(&mut display_list))
+            .expect("tooltip paint succeeds");
+        display_list.commands().iter().any(|command| {
+            matches!(
+                command,
+                DisplayCommand::FillRoundedRect { color, .. }
+                    if *color == LightTheme.raised_surface()
+            )
+        })
+    }
+
+    #[test]
+    fn focus_on_the_anchor_shows_the_hint_and_focus_loss_hides_it() {
+        let mut runtime = UiRuntime::new(
+            Tooltip::new("Hint")
+                .with_delay(Duration::ZERO)
+                .with_placement(OverlayPlacement::bottom()),
+        );
+        let root = runtime.root();
+        let anchor = runtime
+            .append_child(root, Button::new().with_padding(Insets::all(10.0)))
+            .expect("anchor");
+        runtime
+            .layout(Constraints::loose(size(320.0, 240.0)))
+            .expect("layout succeeds");
+        runtime.focus_widget(anchor).expect("anchor accepts focus");
+        runtime.advance_animations(Duration::from_millis(300));
+        assert!(painted_hint_alpha(&mut runtime) > 0.9);
+        // A pointer leave while the anchor keeps focus does not hide the hint.
+        let _ = runtime.dispatch_event(&pointer(Point::new(5.0, 5.0)));
+        let _ = runtime.dispatch_event(&pointer(Point::new(200.0, 200.0)));
+        runtime.advance_animations(Duration::from_millis(300));
+        assert!(painted_hint_alpha(&mut runtime) > 0.9);
+        // Losing focus hides it.
+        runtime.clear_focus();
+        runtime.advance_animations(Duration::from_millis(300));
+        assert!(!bubble_painted(&mut runtime));
+    }
+
+    #[test]
+    fn the_anchor_carries_the_hint_as_its_accessible_description() {
+        let mut runtime = UiRuntime::new(
+            Tooltip::new("Refresh the list")
+                .with_delay(Duration::ZERO)
+                .with_placement(OverlayPlacement::bottom()),
+        );
+        let root = runtime.root();
+        let anchor = runtime
+            .append_child(root, Button::new().with_padding(Insets::all(10.0)))
+            .expect("anchor");
+        runtime
+            .layout(Constraints::loose(size(320.0, 240.0)))
+            .expect("layout succeeds");
+        // The idle bubble stays out of the semantic tree, but the anchor is
+        // exposed and described by the hint.
+        let tree = runtime.semantic_tree();
+        assert!(tree.node(root).is_none());
+        let node = tree.node(anchor).expect("anchor is semantic");
+        assert_eq!(node.description(), Some("Refresh the list"));
+        assert_eq!(node.parent(), None);
+        // A showing bubble joins the tree; the description stays.
+        runtime.focus_widget(anchor).expect("anchor accepts focus");
+        runtime.advance_animations(Duration::from_millis(300));
+        let tree = runtime.semantic_tree();
+        assert!(tree.node(root).is_some(), "showing bubble is semantic");
+        assert_eq!(
+            tree.node(anchor)
+                .expect("anchor is semantic")
+                .description(),
+            Some("Refresh the list")
+        );
     }
 }

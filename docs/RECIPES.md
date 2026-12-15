@@ -547,7 +547,9 @@ siblings cannot cover it, and it is skipped by hit testing: moving the pointer
 onto the bubble dismisses it. A small nib points at the anchor and follows the
 resolved side after a flip. Near a window edge the bubble shrinks to the space
 available and clips its text rather than covering the anchor. Reduced motion
-removes the fade.
+removes the fade. The hint shows on hover and when the anchor gains keyboard
+focus, and stays while either remains; it also becomes the anchor's accessible
+description, so assistive technologies read it even while the bubble is hidden.
 
 `Popover` has exactly two children: the anchor and the floating content.
 
