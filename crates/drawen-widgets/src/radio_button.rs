@@ -1,4 +1,8 @@
-use drawen_core::{Constraints, InputEvent, Key, NamedKey, Point, PointerButton, Rect, Size};
+use std::{cell::RefCell, rc::Rc};
+
+use drawen_core::{
+    Constraints, InputEvent, Key, NamedKey, Point, PointerButton, Rect, Size, WidgetId,
+};
 use drawen_render::PaintContext;
 use drawen_ui::{
     Accessibility, AccessibilityAction, AccessibilityActions, AccessibilityRole,
@@ -20,10 +24,27 @@ const DOT_INSET: f32 = 5.0;
 /// `runtime.bind(&group.selected(), &state.choice)`. [`Self::changed`] fires
 /// whenever [`Self::set_selected`] stores a new value (whether from a user click
 /// or a programmatic call); [`Self::clear`] stays silent on that signal.
+///
+/// The group is also the keyboard-navigation unit: its buttons form a single
+/// tab stop, and Arrow keys move the selection (and focus) between them with
+/// wrap-around. An optional [`Self::with_label`] names the group for assistive
+/// technology.
 #[derive(Clone, Debug)]
 pub struct RadioGroup<T> {
     selected: Property<Option<T>>,
     changed: Signal<T>,
+    /// Mounted buttons in registration (layout) order, each tagged with the
+    /// layout pass that last placed it so removed or hidden members drop out.
+    members: Rc<RefCell<Vec<RadioMember<T>>>>,
+    label: Rc<RefCell<String>>,
+}
+
+/// One mounted button in a [`RadioGroup`]'s navigation registry.
+#[derive(Clone, Debug)]
+struct RadioMember<T> {
+    value: T,
+    id: WidgetId,
+    pass: u64,
 }
 
 impl<T> RadioGroup<T>
@@ -36,7 +57,53 @@ where
         Self {
             selected: Property::new(None),
             changed: Signal::new(),
+            members: Rc::new(RefCell::new(Vec::new())),
+            label: Rc::new(RefCell::new(String::new())),
         }
+    }
+
+    /// Returns this group with an accessible name, reported by every member.
+    #[must_use]
+    pub fn with_label(self, label: impl Into<String>) -> Self {
+        self.set_label(label);
+        self
+    }
+
+    /// Sets the group's accessible name. An empty string clears it.
+    pub fn set_label(&self, label: impl Into<String>) {
+        *self.label.borrow_mut() = label.into();
+    }
+
+    /// Returns the group's accessible name.
+    #[must_use]
+    pub fn label(&self) -> String {
+        self.label.borrow().clone()
+    }
+
+    /// Records (or refreshes) a mounted button in the navigation registry.
+    fn register(&self, id: WidgetId, value: &T, pass: u64) {
+        let mut members = self.members.borrow_mut();
+        if let Some(member) = members.iter_mut().find(|member| member.id == id) {
+            member.value = value.clone();
+            member.pass = pass;
+        } else {
+            members.push(RadioMember {
+                value: value.clone(),
+                id,
+                pass,
+            });
+        }
+    }
+
+    /// Returns the members laid out in `pass`, in registration order. Buttons
+    /// removed or skipped by a hidden container keep an older pass and drop out.
+    fn live_members(&self, pass: u64) -> Vec<RadioMember<T>> {
+        self.members
+            .borrow()
+            .iter()
+            .filter(|member| member.pass == pass)
+            .cloned()
+            .collect()
     }
 
     /// Returns the selection property shared with this group.
@@ -87,6 +154,10 @@ pub struct RadioButton<T> {
     value: T,
     pressed_pointer: Option<drawen_core::PointerId>,
     size: Size,
+    /// This button's runtime handle, learned during layout.
+    id: Option<WidgetId>,
+    /// The layout pass that last placed this button.
+    layout_pass: u64,
 }
 
 impl<T> RadioButton<T>
@@ -101,6 +172,8 @@ where
             value,
             pressed_pointer: None,
             size: Size::ZERO,
+            id: None,
+            layout_pass: 0,
         }
     }
 
@@ -125,6 +198,28 @@ where
     fn select(&self, context: &mut EventContext<'_>) {
         self.group.set_selected(&self.value);
         context.request_redraw();
+    }
+
+    /// Moves the selection and focus to the adjacent mounted member, wrapping
+    /// at the ends. `forward` steps to the next member, otherwise the previous.
+    fn step_selection(&self, context: &mut EventContext<'_>, forward: bool) -> EventStatus {
+        let Some(id) = self.id else {
+            return EventStatus::Ignored;
+        };
+        let live = self.group.live_members(self.layout_pass);
+        let Some(index) = live.iter().position(|member| member.id == id) else {
+            return EventStatus::Ignored;
+        };
+        let next = if forward {
+            (index + 1) % live.len()
+        } else {
+            (index + live.len() - 1) % live.len()
+        };
+        let target = &live[next];
+        self.group.set_selected(&target.value);
+        context.focus_widget(target.id);
+        context.request_redraw();
+        EventStatus::Handled
     }
 }
 
@@ -153,6 +248,9 @@ where
             .style()
             .spacing
             .unwrap_or_else(|| context.environment().theme().spacing());
+        self.id = Some(context.widget_id());
+        self.layout_pass = context.layout_pass();
+        self.group.register(context.widget_id(), &self.value, self.layout_pass);
         let mut children = Vec::new();
         let label_size = if context.child_count() == 1 {
             let max = constraints.max();
@@ -267,6 +365,22 @@ where
                 EventStatus::Handled
             }
             InputEvent::KeyDown(key)
+                if matches!(
+                    key.key,
+                    Key::Named(NamedKey::ArrowRight | NamedKey::ArrowDown)
+                ) =>
+            {
+                self.step_selection(context, true)
+            }
+            InputEvent::KeyDown(key)
+                if matches!(
+                    key.key,
+                    Key::Named(NamedKey::ArrowLeft | NamedKey::ArrowUp)
+                ) =>
+            {
+                self.step_selection(context, false)
+            }
+            InputEvent::KeyDown(key)
                 if !key.repeat
                     && matches!(key.key, Key::Named(NamedKey::Space | NamedKey::Enter)) =>
             {
@@ -281,6 +395,21 @@ where
         true
     }
 
+    fn tab_index(&self) -> Option<i32> {
+        // A radio group is a single tab stop: the selected member, or the first
+        // mounted member when nothing (mounted) is selected. Focus order and
+        // semantics query this after layout, when every member has registered.
+        let id = self.id?;
+        let live = self.group.live_members(self.layout_pass);
+        let first = live.first()?;
+        let selected = self.group.selected.get();
+        let tabbable = live
+            .iter()
+            .find(|member| selected.as_ref() == Some(&member.value))
+            .unwrap_or(first);
+        Some(if tabbable.id == id { 0 } else { -1 })
+    }
+
     fn accessibility(&self) -> Accessibility {
         let mut accessibility = Accessibility::new(AccessibilityRole::RadioButton)
             .with_states(AccessibilityState::FOCUSABLE)
@@ -291,6 +420,16 @@ where
             );
         if self.is_selected() {
             accessibility = accessibility.with_states(AccessibilityState::CHECKED);
+        }
+        if let Some(id) = self.id {
+            let live = self.group.live_members(self.layout_pass);
+            if let Some(index) = live.iter().position(|member| member.id == id) {
+                accessibility = accessibility.with_pos_in_set(index + 1, live.len());
+            }
+        }
+        let label = self.group.label();
+        if !label.is_empty() {
+            accessibility = accessibility.with_description(label);
         }
         accessibility
     }
@@ -326,10 +465,37 @@ fn size(width: f32, height: f32) -> Size {
 mod tests {
     use std::{cell::RefCell, rc::Rc};
 
-    use drawen_core::{Modifiers, PointerButtons, PointerEvent, PointerId};
+    use drawen_core::{KeyCode, KeyEvent, Modifiers, PointerButtons, PointerEvent, PointerId};
     use drawen_ui::{Column, UiRuntime};
 
     use super::*;
+
+    fn key(named: NamedKey) -> InputEvent {
+        InputEvent::KeyDown(KeyEvent {
+            key: Key::Named(named),
+            code: KeyCode::Unidentified,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        })
+    }
+
+    /// Three labelled-free radios stacked in a column, returns their handles.
+    fn three_radios(group: &RadioGroup<u8>) -> (UiRuntime, Vec<WidgetId>) {
+        let mut runtime = UiRuntime::new(Column::new());
+        let root = runtime.root();
+        let mut ids = Vec::new();
+        for value in 1..=3_u8 {
+            ids.push(
+                runtime
+                    .append_child(root, RadioButton::new(group.clone(), value))
+                    .expect("root exists"),
+            );
+        }
+        runtime
+            .layout(Constraints::UNBOUNDED)
+            .expect("radio layout succeeds");
+        (runtime, ids)
+    }
 
     #[test]
     fn selecting_one_button_replaces_the_previous_selection() {
@@ -374,6 +540,77 @@ mod tests {
 
         choice.set(None);
         assert_eq!(selected.get(), None);
+    }
+
+    #[test]
+    fn arrow_keys_cycle_selection_and_focus_with_wrap() {
+        let group = RadioGroup::new();
+        let (mut runtime, ids) = three_radios(&group);
+        runtime.focus_widget(ids[0]).expect("focus first radio");
+
+        let _ = runtime.dispatch_event(&key(NamedKey::ArrowDown));
+        assert_eq!(group.selected().get(), Some(2));
+        assert_eq!(runtime.focused_widget(), Some(ids[1]));
+        let _ = runtime.dispatch_event(&key(NamedKey::ArrowDown));
+        assert_eq!(group.selected().get(), Some(3));
+        assert_eq!(runtime.focused_widget(), Some(ids[2]));
+        // Wrap forward to the first, then backward to the last.
+        let _ = runtime.dispatch_event(&key(NamedKey::ArrowDown));
+        assert_eq!(group.selected().get(), Some(1));
+        assert_eq!(runtime.focused_widget(), Some(ids[0]));
+        let _ = runtime.dispatch_event(&key(NamedKey::ArrowUp));
+        assert_eq!(group.selected().get(), Some(3));
+        assert_eq!(runtime.focused_widget(), Some(ids[2]));
+        // Left/Right behave like Up/Down.
+        let _ = runtime.dispatch_event(&key(NamedKey::ArrowLeft));
+        assert_eq!(group.selected().get(), Some(2));
+        let _ = runtime.dispatch_event(&key(NamedKey::ArrowRight));
+        assert_eq!(group.selected().get(), Some(3));
+    }
+
+    #[test]
+    fn radio_group_is_a_single_roving_tab_stop() {
+        let group = RadioGroup::new();
+        let (mut runtime, ids) = three_radios(&group);
+        // Nothing selected: the first member is the only tab stop.
+        assert_eq!(runtime.tab_order(), vec![ids[0]]);
+        // Selecting the second member moves the single tab stop to it.
+        group.set_selected(&2);
+        let _ = runtime.take_redraw_request();
+        assert_eq!(runtime.tab_order(), vec![ids[1]]);
+        group.set_selected(&3);
+        let _ = runtime.take_redraw_request();
+        assert_eq!(runtime.tab_order(), vec![ids[2]]);
+    }
+
+    #[test]
+    fn accessibility_reports_position_set_size_and_group_label() {
+        let group = RadioGroup::new().with_label("Text size");
+        let (runtime, ids) = three_radios(&group);
+        let tree = runtime.semantic_tree();
+        for (index, id) in ids.iter().enumerate() {
+            let node = tree.node(*id).expect("radio is semantic");
+            assert_eq!(node.pos_in_set(), Some(index + 1));
+            assert_eq!(node.set_size(), Some(3));
+            assert_eq!(node.description(), Some("Text size"));
+        }
+    }
+
+    #[test]
+    fn removed_member_drops_out_of_arrow_navigation() {
+        let group = RadioGroup::new();
+        let (mut runtime, ids) = three_radios(&group);
+        runtime.remove_subtree(ids[1]).expect("remove middle radio");
+        runtime
+            .layout(Constraints::UNBOUNDED)
+            .expect("relayout succeeds");
+        // Only the two survivors remain, with the first as the single tab stop.
+        assert_eq!(runtime.tab_order(), vec![ids[0]]);
+        runtime.focus_widget(ids[0]).expect("focus first radio");
+        let _ = runtime.dispatch_event(&key(NamedKey::ArrowDown));
+        // The removed middle member is skipped; navigation wraps to the last.
+        assert_eq!(group.selected().get(), Some(3));
+        assert_eq!(runtime.focused_widget(), Some(ids[2]));
     }
 
     fn pointer(y: f32, down: bool) -> InputEvent {

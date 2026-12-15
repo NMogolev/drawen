@@ -1030,6 +1030,13 @@ Unlike the widget user signals, `RadioGroup::changed()` fires on every
 call; `clear()` stays silent on it. The property's own `changed()` fires on every
 write, including binding copies.
 
+The group is also the keyboard unit: its buttons form a **single tab stop** (the
+selected member, or the first when nothing is selected), and Arrow keys move the
+selection and focus between mounted members with wrap-around. Removed or hidden
+members drop out automatically. Name the group for assistive technology with
+`RadioGroup::new().with_label("Text size")`; each button then reports its
+position-in-set and the group name.
+
 `ImageViewer::zoom()` and `Splitter::ratio()` change geometry (the drawn image
 scale and the pane sizes), so bind them with `bind_layout`; the next paint
 re-measures and, for the viewer, re-clamps the pan offset. Both normalize every
