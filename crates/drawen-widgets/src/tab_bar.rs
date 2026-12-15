@@ -1,4 +1,4 @@
-use drawen_core::{Constraints, InputEvent, Point, PointerButton, Rect, Size};
+use drawen_core::{Constraints, InputEvent, Key, NamedKey, Point, PointerButton, Rect, Size};
 use drawen_render::{PaintContext, TextStyle};
 use drawen_ui::{
     Accessibility, AccessibilityAction, AccessibilityActions, AccessibilityRole,
@@ -12,7 +12,8 @@ use crate::tab_strip::{self, HORIZONTAL_PADDING};
 /// A standard tab strip that shows exactly one runtime-owned page at a time.
 ///
 /// Supply labels during construction and append a matching page child for each
-/// label. Extra children remain retained but hidden. User selection emits the
+/// label. Extra children remain retained but hidden. Pointer clicks, arrow
+/// keys, Home, and End all participate in selection; user selection emits the
 /// active tab index through [`Self::changed`].
 ///
 /// The selection is a [`Property`]: bind application state to it with
@@ -97,6 +98,18 @@ impl TabBar {
             self.changed.emit(&index);
             context.request_layout();
         }
+    }
+
+    fn select_relative(&mut self, offset: isize, context: &mut EventContext<'_>) {
+        let Some(last) = self.tabs.len().checked_sub(1) else {
+            return;
+        };
+        let selected = self
+            .selected
+            .get()
+            .unwrap_or(if offset.is_negative() { last } else { 0 });
+        let next = selected.saturating_add_signed(offset).min(last);
+        self.select_user(next, context);
     }
 
     fn select_without_context(&mut self, index: usize) -> bool {
@@ -267,22 +280,42 @@ impl Widget for TabBar {
         if context.phase() != EventPhase::Target {
             return EventStatus::Ignored;
         }
-        let InputEvent::PointerDown(pointer) = event else {
-            return EventStatus::Ignored;
-        };
-        if pointer.button != Some(PointerButton::Primary) {
-            return EventStatus::Ignored;
+        match event {
+            InputEvent::PointerDown(pointer) if pointer.button == Some(PointerButton::Primary) => {
+                let Some(index) = self
+                    .tab_bounds
+                    .iter()
+                    .position(|bounds| bounds.contains(pointer.position))
+                else {
+                    return EventStatus::Ignored;
+                };
+                context.request_focus();
+                self.select_user(index, context);
+                EventStatus::Handled
+            }
+            // Arrow auto-repeat keeps walking the tabs; Home and End are
+            // absolute jumps, so they ignore repeat.
+            InputEvent::KeyDown(key) => match key.key {
+                Key::Named(NamedKey::ArrowLeft | NamedKey::ArrowUp) => {
+                    self.select_relative(-1, context);
+                    EventStatus::Handled
+                }
+                Key::Named(NamedKey::ArrowRight | NamedKey::ArrowDown) => {
+                    self.select_relative(1, context);
+                    EventStatus::Handled
+                }
+                Key::Named(NamedKey::Home) if !key.repeat && !self.tabs.is_empty() => {
+                    self.select_user(0, context);
+                    EventStatus::Handled
+                }
+                Key::Named(NamedKey::End) if !key.repeat && !self.tabs.is_empty() => {
+                    self.select_user(self.tabs.len() - 1, context);
+                    EventStatus::Handled
+                }
+                _ => EventStatus::Ignored,
+            },
+            _ => EventStatus::Ignored,
         }
-        let Some(index) = self
-            .tab_bounds
-            .iter()
-            .position(|bounds| bounds.contains(pointer.position))
-        else {
-            return EventStatus::Ignored;
-        };
-        context.request_focus();
-        self.select_user(index, context);
-        EventStatus::Handled
     }
 
     fn accepts_focus(&self) -> bool {
@@ -413,5 +446,134 @@ mod tests {
         selected.set(Some(1));
         assert_eq!(*property_changes.borrow(), vec![Some(1)]);
         assert!(user_changes.borrow().is_empty());
+    }
+
+    fn key(named: NamedKey) -> InputEvent {
+        InputEvent::KeyDown(drawen_core::KeyEvent {
+            key: Key::Named(named),
+            code: drawen_core::KeyCode::Unidentified,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        })
+    }
+
+    fn repeat_key(named: NamedKey) -> InputEvent {
+        InputEvent::KeyDown(drawen_core::KeyEvent {
+            key: Key::Named(named),
+            code: drawen_core::KeyCode::Unidentified,
+            repeat: true,
+            modifiers: Modifiers::NONE,
+        })
+    }
+
+    fn focused_tab_bar(tabs: TabBar) -> UiRuntime {
+        let mut runtime = UiRuntime::new(tabs);
+        runtime
+            .layout(Constraints::tight(size(120.0, 50.0)).expect("valid constraints"))
+            .expect("tab bar layout succeeds");
+        runtime
+            .focus_widget(runtime.root())
+            .expect("tab bar accepts focus");
+        runtime
+    }
+
+    #[test]
+    fn arrow_keys_move_the_selection_and_honor_repeat() {
+        let tab_bar = TabBar::new(["First", "Second", "Third"]);
+        let selected = tab_bar.selected();
+        let changes = Rc::new(RefCell::new(Vec::new()));
+        let _subscription = tab_bar.changed().subscribe({
+            let changes = Rc::clone(&changes);
+            move |index| changes.borrow_mut().push(*index)
+        });
+        let mut runtime = focused_tab_bar(tab_bar);
+
+        let _ = runtime.dispatch_event(&key(NamedKey::ArrowRight));
+        assert_eq!(selected.get(), Some(1));
+        // Auto-repeat keeps walking the tabs.
+        let _ = runtime.dispatch_event(&repeat_key(NamedKey::ArrowRight));
+        assert_eq!(selected.get(), Some(2));
+        let _ = runtime.dispatch_event(&key(NamedKey::ArrowLeft));
+        assert_eq!(selected.get(), Some(1));
+        assert_eq!(*changes.borrow(), vec![1, 2, 1]);
+    }
+
+    #[test]
+    fn home_and_end_jump_to_the_edges() {
+        let tab_bar = TabBar::new(["First", "Second", "Third"]);
+        let selected = tab_bar.selected();
+        let mut runtime = focused_tab_bar(tab_bar);
+
+        let _ = runtime.dispatch_event(&key(NamedKey::End));
+        assert_eq!(selected.get(), Some(2));
+        let _ = runtime.dispatch_event(&key(NamedKey::Home));
+        assert_eq!(selected.get(), Some(0));
+    }
+
+    #[test]
+    fn arrow_keys_clamp_at_the_edges() {
+        let tab_bar = TabBar::new(["First", "Second"]);
+        let selected = tab_bar.selected();
+        let changes = Rc::new(RefCell::new(Vec::new()));
+        let _subscription = tab_bar.changed().subscribe({
+            let changes = Rc::clone(&changes);
+            move |index| changes.borrow_mut().push(*index)
+        });
+        let mut runtime = focused_tab_bar(tab_bar);
+
+        // Already at the first tab: stepping back changes nothing.
+        let _ = runtime.dispatch_event(&key(NamedKey::ArrowLeft));
+        assert_eq!(selected.get(), Some(0));
+        let _ = runtime.dispatch_event(&key(NamedKey::End));
+        assert_eq!(selected.get(), Some(1));
+        // At the last tab: stepping forward changes nothing.
+        let _ = runtime.dispatch_event(&key(NamedKey::ArrowRight));
+        assert_eq!(selected.get(), Some(1));
+        assert_eq!(*changes.borrow(), vec![1]);
+    }
+
+    /// A page that fills the constraints the tab bar hands it.
+    struct Page;
+
+    impl Widget for Page {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+
+        fn layout(
+            &mut self,
+            _: &mut LayoutContext<'_>,
+            constraints: Constraints,
+        ) -> LayoutResult {
+            LayoutResult::new(constraints.constrain(constraints.max()))
+        }
+
+        fn paint(&self, _: &mut PaintContext<'_>, _: &UiEnvironment, _: Rect) {}
+    }
+
+    #[test]
+    fn keyboard_selection_switches_the_visible_page() {
+        let tab_bar = TabBar::new(["One", "Two"]);
+        let mut runtime = UiRuntime::new(tab_bar);
+        let root = runtime.root();
+        let page_one = runtime.append_child(root, Page).expect("page appends");
+        let page_two = runtime.append_child(root, Page).expect("page appends");
+        runtime
+            .layout(Constraints::tight(size(120.0, 80.0)).expect("valid constraints"))
+            .expect("tab bar layout succeeds");
+        runtime.focus_widget(root).expect("tab bar accepts focus");
+        assert!(runtime.bounds(page_one).expect("page laid out").size.height() > 0.0);
+        assert_eq!(runtime.bounds(page_two).expect("page laid out").size.height(), 0.0);
+
+        let _ = runtime.dispatch_event(&key(NamedKey::ArrowRight));
+        runtime
+            .layout(Constraints::tight(size(120.0, 80.0)).expect("valid constraints"))
+            .expect("tab bar layout succeeds");
+        assert_eq!(runtime.bounds(page_one).expect("page laid out").size.height(), 0.0);
+        assert!(runtime.bounds(page_two).expect("page laid out").size.height() > 0.0);
     }
 }
