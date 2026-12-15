@@ -1,9 +1,9 @@
-use drawen_core::{Constraints, InputEvent, Point, PointerButton, Rect, Size};
+use drawen_core::{Constraints, InputEvent, Key, NamedKey, Point, PointerButton, Rect, Size};
 use drawen_render::{PaintContext, TextStyle};
 use drawen_ui::{
-    Accessibility, AccessibilityActions, AccessibilityRole, AccessibilityState, DssStyle,
-    EventContext, EventPhase, EventStatus, LayoutContext, LayoutResult, Signal, StyleTarget,
-    UiEnvironment, Widget,
+    Accessibility, AccessibilityAction, AccessibilityActions, AccessibilityRole,
+    AccessibilityState, DssStyle, EventContext, EventPhase, EventStatus, LayoutContext,
+    LayoutResult, Signal, StyleTarget, UiEnvironment, Widget,
 };
 
 const HORIZONTAL_PADDING: f32 = 10.0;
@@ -14,11 +14,17 @@ const VERTICAL_PADDING: f32 = 6.0;
 /// Activating a heading emits its index through [`Self::activated`]. Popup menu
 /// content remains application-owned for now, allowing commands and platform
 /// menu integration to choose their own presentation.
+///
+/// The bar is a single focus stop with a heading cursor: Left and Right wrap
+/// between headings, Home and End jump to the edges, and Enter, Space, or Down
+/// activates the highlighted heading. The cursor follows the pointer on click
+/// and resets to the first heading when the bar gains focus.
 pub struct MenuBar {
     menus: Vec<String>,
     activated: Signal<usize>,
     item_bounds: Vec<Rect>,
     size: Size,
+    active: Option<usize>,
 }
 
 impl MenuBar {
@@ -33,6 +39,7 @@ impl MenuBar {
             activated: Signal::new(),
             item_bounds: Vec::new(),
             size: Size::ZERO,
+            active: None,
         }
     }
 
@@ -46,6 +53,47 @@ impl MenuBar {
     #[must_use]
     pub fn activated(&self) -> Signal<usize> {
         self.activated.clone()
+    }
+
+    /// Moves the heading cursor by one, wrapping at the ends. Returns whether
+    /// the cursor moved, so callers can request a redraw only on a real change.
+    fn move_cursor(&mut self, forward: bool) -> bool {
+        let len = self.menus.len();
+        if len == 0 {
+            return false;
+        }
+        let next = match self.active {
+            Some(current) if forward => (current + 1) % len,
+            Some(current) => (current + len - 1) % len,
+            None if forward => 0,
+            None => len - 1,
+        };
+        if self.active == Some(next) {
+            return false;
+        }
+        self.active = Some(next);
+        true
+    }
+
+    /// Moves the heading cursor to the first or last heading.
+    fn cursor_edge(&mut self, first: bool) -> bool {
+        let Some(last) = self.menus.len().checked_sub(1) else {
+            return false;
+        };
+        let next = if first { 0 } else { last };
+        if self.active == Some(next) {
+            return false;
+        }
+        self.active = Some(next);
+        true
+    }
+
+    /// Emits the activated index for a heading, moving the cursor onto it.
+    fn activate_inner(&mut self, index: usize) {
+        if index < self.menus.len() {
+            self.active = Some(index);
+            self.activated.emit(&index);
+        }
     }
 }
 
@@ -129,8 +177,11 @@ impl Widget for MenuBar {
         let foreground = style.foreground_or(theme.foreground());
         let text_style = TextStyle::new_with_font(font, foreground);
         context.with_clip(bounds, |context| {
-            for (menu, item) in self.menus.iter().zip(&self.item_bounds) {
+            for (index, (menu, item)) in self.menus.iter().zip(&self.item_bounds).enumerate() {
                 let item = offset_rect(*item, bounds.origin);
+                if self.active == Some(index) {
+                    context.fill_rect(item, theme.control_hover_background());
+                }
                 let text = environment.text_shaper().layout(
                     menu,
                     &text_style,
@@ -151,22 +202,73 @@ impl Widget for MenuBar {
         if context.phase() != EventPhase::Target {
             return EventStatus::Ignored;
         }
-        let InputEvent::PointerDown(pointer) = event else {
-            return EventStatus::Ignored;
-        };
-        if pointer.button != Some(PointerButton::Primary) {
-            return EventStatus::Ignored;
+        match event {
+            InputEvent::PointerDown(pointer) if pointer.button == Some(PointerButton::Primary) => {
+                let Some(index) = self
+                    .item_bounds
+                    .iter()
+                    .position(|bounds| bounds.contains(pointer.position))
+                else {
+                    return EventStatus::Ignored;
+                };
+                context.request_focus();
+                self.activate_inner(index);
+                context.request_redraw();
+                EventStatus::Handled
+            }
+            // Arrow auto-repeat keeps cycling the headings; activation and the
+            // absolute jumps ignore repeat.
+            InputEvent::KeyDown(key) => match key.key {
+                Key::Named(NamedKey::ArrowLeft) => {
+                    if self.move_cursor(false) {
+                        context.request_redraw();
+                    }
+                    EventStatus::Handled
+                }
+                Key::Named(NamedKey::ArrowRight) => {
+                    if self.move_cursor(true) {
+                        context.request_redraw();
+                    }
+                    EventStatus::Handled
+                }
+                Key::Named(NamedKey::Home) if !key.repeat => {
+                    if self.cursor_edge(true) {
+                        context.request_redraw();
+                    }
+                    EventStatus::Handled
+                }
+                Key::Named(NamedKey::End) if !key.repeat => {
+                    if self.cursor_edge(false) {
+                        context.request_redraw();
+                    }
+                    EventStatus::Handled
+                }
+                Key::Named(NamedKey::Enter | NamedKey::Space | NamedKey::ArrowDown)
+                    if !key.repeat =>
+                {
+                    let Some(index) = self.active else {
+                        return EventStatus::Ignored;
+                    };
+                    self.activate_inner(index);
+                    context.request_redraw();
+                    EventStatus::Handled
+                }
+                _ => EventStatus::Ignored,
+            },
+            InputEvent::FocusChanged(change) => {
+                if change.focused == Some(context.current_target()) {
+                    if self.active.is_none() && !self.menus.is_empty() {
+                        self.active = Some(0);
+                        context.request_redraw();
+                    }
+                } else if self.active.is_some() {
+                    self.active = None;
+                    context.request_redraw();
+                }
+                EventStatus::Ignored
+            }
+            _ => EventStatus::Ignored,
         }
-        let Some(index) = self
-            .item_bounds
-            .iter()
-            .position(|bounds| bounds.contains(pointer.position))
-        else {
-            return EventStatus::Ignored;
-        };
-        context.request_focus();
-        self.activated.emit(&index);
-        EventStatus::Handled
     }
 
     fn accepts_focus(&self) -> bool {
@@ -174,9 +276,44 @@ impl Widget for MenuBar {
     }
 
     fn accessibility(&self) -> Accessibility {
-        Accessibility::new(AccessibilityRole::MenuBar)
+        let mut accessibility = Accessibility::new(AccessibilityRole::MenuBar)
             .with_states(AccessibilityState::FOCUSABLE)
-            .with_actions(AccessibilityActions::FOCUS)
+            .with_actions(
+                AccessibilityActions::FOCUS
+                    | AccessibilityActions::INCREMENT
+                    | AccessibilityActions::DECREMENT
+                    | AccessibilityActions::CLICK
+                    | AccessibilityActions::SET_VALUE,
+            );
+        if let Some(index) = self.active {
+            if let Some(menu) = self.menus.get(index) {
+                accessibility = accessibility.with_value(menu);
+            }
+            accessibility = accessibility.with_pos_in_set(index + 1, self.menus.len());
+        }
+        accessibility
+    }
+
+    fn accessibility_action(&mut self, action: &AccessibilityAction) -> bool {
+        match action {
+            AccessibilityAction::Increment => self.move_cursor(true),
+            AccessibilityAction::Decrement => self.move_cursor(false),
+            AccessibilityAction::Click => {
+                let Some(index) = self.active else {
+                    return false;
+                };
+                self.activate_inner(index);
+                true
+            }
+            AccessibilityAction::SetValue(value) => {
+                let Some(index) = self.menus.iter().position(|menu| menu == value) else {
+                    return false;
+                };
+                self.active = Some(index);
+                true
+            }
+            _ => false,
+        }
     }
 }
 
@@ -222,5 +359,125 @@ mod tests {
         }));
 
         assert_eq!(*activated.borrow(), vec![0]);
+    }
+
+    fn key(named: NamedKey) -> InputEvent {
+        InputEvent::KeyDown(drawen_core::KeyEvent {
+            key: Key::Named(named),
+            code: drawen_core::KeyCode::Unidentified,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        })
+    }
+
+    fn repeat_key(named: NamedKey) -> InputEvent {
+        InputEvent::KeyDown(drawen_core::KeyEvent {
+            key: Key::Named(named),
+            code: drawen_core::KeyCode::Unidentified,
+            repeat: true,
+            modifiers: Modifiers::NONE,
+        })
+    }
+
+    fn focused_menu_bar(menu_bar: MenuBar) -> UiRuntime {
+        let mut runtime = UiRuntime::new(menu_bar);
+        runtime
+            .layout(Constraints::UNBOUNDED)
+            .expect("menu bar layout succeeds");
+        runtime
+            .focus_widget(runtime.root())
+            .expect("menu bar accepts focus");
+        runtime
+    }
+
+    fn cursor_value(runtime: &UiRuntime) -> Option<String> {
+        let tree = runtime.semantic_tree();
+        tree.node(runtime.root())
+            .expect("menu bar is semantic")
+            .value()
+            .map(str::to_owned)
+    }
+
+    #[test]
+    fn arrow_keys_cycle_the_heading_cursor() {
+        let mut runtime = focused_menu_bar(MenuBar::new(["File", "Edit", "View"]));
+        // Focus resets the cursor to the first heading.
+        assert_eq!(cursor_value(&runtime).as_deref(), Some("File"));
+        let _ = runtime.dispatch_event(&key(NamedKey::ArrowRight));
+        assert_eq!(cursor_value(&runtime).as_deref(), Some("Edit"));
+        // Auto-repeat keeps cycling.
+        let _ = runtime.dispatch_event(&repeat_key(NamedKey::ArrowRight));
+        assert_eq!(cursor_value(&runtime).as_deref(), Some("View"));
+        // Wraps around to the first heading.
+        let _ = runtime.dispatch_event(&key(NamedKey::ArrowRight));
+        assert_eq!(cursor_value(&runtime).as_deref(), Some("File"));
+        let _ = runtime.dispatch_event(&key(NamedKey::ArrowLeft));
+        assert_eq!(cursor_value(&runtime).as_deref(), Some("View"));
+    }
+
+    #[test]
+    fn enter_space_and_down_activate_the_highlighted_heading() {
+        let menu_bar = MenuBar::new(["File", "Edit", "View"]);
+        let activated = Rc::new(RefCell::new(Vec::new()));
+        let _subscription = menu_bar.activated().subscribe({
+            let activated = Rc::clone(&activated);
+            move |index| activated.borrow_mut().push(*index)
+        });
+        let mut runtime = focused_menu_bar(menu_bar);
+        let _ = runtime.dispatch_event(&key(NamedKey::ArrowRight));
+        let _ = runtime.dispatch_event(&key(NamedKey::Enter));
+        assert_eq!(*activated.borrow(), vec![1]);
+        let _ = runtime.dispatch_event(&key(NamedKey::ArrowDown));
+        assert_eq!(*activated.borrow(), vec![1, 1]);
+        let _ = runtime.dispatch_event(&key(NamedKey::Space));
+        assert_eq!(*activated.borrow(), vec![1, 1, 1]);
+    }
+
+    #[test]
+    fn home_and_end_jump_to_the_edges() {
+        let mut runtime = focused_menu_bar(MenuBar::new(["File", "Edit", "View"]));
+        let _ = runtime.dispatch_event(&key(NamedKey::End));
+        assert_eq!(cursor_value(&runtime).as_deref(), Some("View"));
+        let _ = runtime.dispatch_event(&key(NamedKey::Home));
+        assert_eq!(cursor_value(&runtime).as_deref(), Some("File"));
+    }
+
+    #[test]
+    fn focus_sets_and_clears_the_cursor() {
+        let mut runtime = UiRuntime::new(MenuBar::new(["File", "Edit"]));
+        runtime
+            .layout(Constraints::UNBOUNDED)
+            .expect("menu bar layout succeeds");
+        // Unfocused: no heading is highlighted.
+        assert_eq!(cursor_value(&runtime), None);
+        runtime
+            .focus_widget(runtime.root())
+            .expect("menu bar accepts focus");
+        assert_eq!(cursor_value(&runtime).as_deref(), Some("File"));
+        runtime.clear_focus();
+        assert_eq!(cursor_value(&runtime), None);
+    }
+
+    #[test]
+    fn accessibility_navigates_and_activates() {
+        let menu_bar = MenuBar::new(["File", "Edit", "View"]);
+        let activated = Rc::new(RefCell::new(Vec::new()));
+        let _subscription = menu_bar.activated().subscribe({
+            let activated = Rc::clone(&activated);
+            move |index| activated.borrow_mut().push(*index)
+        });
+        let mut runtime = focused_menu_bar(menu_bar);
+        let root = runtime.root();
+        assert!(runtime.perform_accessibility_action(root, &AccessibilityAction::Increment));
+        assert_eq!(cursor_value(&runtime).as_deref(), Some("Edit"));
+        assert!(runtime.perform_accessibility_action(root, &AccessibilityAction::Click));
+        assert_eq!(*activated.borrow(), vec![1]);
+        assert!(runtime.perform_accessibility_action(
+            root,
+            &AccessibilityAction::SetValue("View".to_owned())
+        ));
+        assert_eq!(cursor_value(&runtime).as_deref(), Some("View"));
+        assert!(runtime.perform_accessibility_action(root, &AccessibilityAction::Decrement));
+        assert_eq!(cursor_value(&runtime).as_deref(), Some("Edit"));
     }
 }
