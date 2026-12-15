@@ -45,6 +45,9 @@ pub(crate) struct TextEditor {
     undo_bytes: usize,
     redo_bytes: usize,
     multiline: bool,
+    /// Bumped on every text mutation so widgets can detect edits and cache
+    /// derived display strings without cloning the buffer to compare it.
+    revision: u64,
 }
 
 impl TextEditor {
@@ -60,11 +63,17 @@ impl TextEditor {
             undo_bytes: 0,
             redo_bytes: 0,
             multiline,
+            revision: 0,
         }
     }
 
     pub(crate) fn text(&self) -> &str {
         &self.text
+    }
+
+    /// A counter bumped on every text mutation; equal values mean equal text.
+    pub(crate) const fn revision(&self) -> u64 {
+        self.revision
     }
 
     pub(crate) fn set_text(&mut self, text: impl Into<String>) {
@@ -75,6 +84,7 @@ impl TextEditor {
         self.redo.clear();
         self.undo_bytes = 0;
         self.redo_bytes = 0;
+        self.revision += 1;
     }
 
     pub(crate) const fn anchor(&self) -> usize {
@@ -222,6 +232,7 @@ impl TextEditor {
         self.anchor = caret;
         self.focus = caret;
         self.clear_redo();
+        self.revision += 1;
         true
     }
 
@@ -280,6 +291,7 @@ impl TextEditor {
         self.anchor = range.start;
         self.focus = range.start;
         self.clear_redo();
+        self.revision += 1;
         true
     }
 
@@ -293,6 +305,7 @@ impl TextEditor {
         self.anchor = edit.anchor.min(self.text.len());
         self.focus = edit.focus.min(self.text.len());
         self.push_redo(edit);
+        self.revision += 1;
         true
     }
 
@@ -305,6 +318,7 @@ impl TextEditor {
         self.anchor = edit.caret.min(self.text.len());
         self.focus = self.anchor;
         self.push_undo(edit);
+        self.revision += 1;
         true
     }
 

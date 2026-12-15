@@ -41,6 +41,7 @@ pub struct TextEdit {
     changed: Signal<String>,
     focused: bool,
     preedit: Option<TextPreedit>,
+    preedit_display: Option<PreeditDisplay>,
     text_layout: TextLayout,
     text_style: TextStyle,
     padding: Insets,
@@ -48,6 +49,18 @@ pub struct TextEdit {
     scroll_y: f32,
     dragging: bool,
     last_click: Option<(Instant, Point)>,
+}
+
+/// The composited preedit string, cached while an input method is composing.
+/// Without preedit the widget reads the editor's buffer directly, so caret
+/// moves and paints never clone the document.
+struct PreeditDisplay {
+    revision: u64,
+    anchor: usize,
+    focus: usize,
+    preedit: TextPreedit,
+    text: String,
+    caret: usize,
 }
 
 impl TextEdit {
@@ -70,6 +83,7 @@ impl TextEdit {
             changed: Signal::new(),
             focused: false,
             preedit: None,
+            preedit_display: None,
             text_layout: empty_layout(),
             text_style: TextStyle::new(1.0, Color::BLACK),
             padding: default_padding(),
@@ -100,6 +114,7 @@ impl TextEdit {
         self.text.set(self.editor.text().to_owned());
         self.preedit = None;
         self.scroll_y = 0.0;
+        self.refresh_display();
     }
 
     /// Returns the current caret position in Unicode scalar values.
@@ -112,6 +127,7 @@ impl TextEdit {
     pub fn set_cursor(&mut self, cursor: usize) {
         self.editor
             .set_caret(byte_index(self.editor.text(), cursor));
+        self.refresh_display();
     }
 
     /// Returns the current UTF-8 selection.
@@ -123,6 +139,7 @@ impl TextEdit {
     /// Selects a UTF-8 byte range, clamped to char boundaries.
     pub fn select(&mut self, anchor: usize, focus: usize) {
         self.editor.select(anchor, focus);
+        self.refresh_display();
     }
 
     /// Returns a signal emitted after user input changes the text.
@@ -145,26 +162,59 @@ impl TextEdit {
         }
     }
 
-    fn display(&self) -> (String, usize) {
-        let selection = self.editor.selection();
-        let preedit = self
-            .preedit
+    /// The text to shape and paint: the editor's buffer directly, or the
+    /// cached preedit composition while an input method is composing.
+    fn display_text(&self) -> &str {
+        self.preedit_display
             .as_ref()
-            .map_or("", |preedit| preedit.text.as_str());
-        if preedit.is_empty() {
-            return (self.editor.text().to_owned(), self.editor.focus());
+            .map_or(self.editor.text(), |display| display.text.as_str())
+    }
+
+    /// The caret byte inside [`Self::display_text`], read live without preedit.
+    fn display_caret(&self) -> usize {
+        self.preedit_display
+            .as_ref()
+            .map_or(self.editor.focus(), |display| display.caret)
+    }
+
+    /// Rebuilds the preedit composition only when the text, selection, or
+    /// preedit changed; without preedit the accessors read the editor live.
+    fn refresh_display(&mut self) {
+        if self.preedit.is_none() {
+            self.preedit_display = None;
+            return;
         }
-        let mut text = String::with_capacity(self.editor.text().len() + preedit.len());
-        text.push_str(&self.editor.text()[..selection.start]);
-        text.push_str(preedit);
-        text.push_str(&self.editor.text()[selection.end..]);
-        let preedit_caret = self.preedit.as_ref().map_or(preedit.len(), |preedit| {
-            preedit
+        let revision = self.editor.revision();
+        let anchor = self.editor.anchor();
+        let focus = self.editor.focus();
+        let preedit = self.preedit.as_ref().expect("preedit is present");
+        if let Some(display) = &self.preedit_display
+            && display.revision == revision
+            && display.anchor == anchor
+            && display.focus == focus
+            && display.preedit == *preedit
+        {
+            return;
+        }
+        let selection = self.editor.selection();
+        let text = self.editor.text();
+        let mut composed = String::with_capacity(text.len() + preedit.text.len());
+        composed.push_str(&text[..selection.start]);
+        composed.push_str(&preedit.text);
+        composed.push_str(&text[selection.end..]);
+        let caret = selection.start
+            + preedit
                 .cursor
                 .map_or(preedit.text.len(), |(_, end)| end)
-                .min(preedit.text.len())
+                .min(preedit.text.len());
+        self.preedit_display = Some(PreeditDisplay {
+            revision,
+            anchor,
+            focus,
+            preedit: preedit.clone(),
+            text: composed,
+            caret,
         });
-        (text, selection.start + preedit_caret)
     }
 
     fn wrap_width(&self) -> Option<f32> {
@@ -173,15 +223,15 @@ impl TextEdit {
     }
 
     fn relayout(&mut self, environment: &UiEnvironment) {
-        let (text, _) = self.display();
         let width = self.wrap_width();
-        self.text_layout = environment
-            .text_shaper()
-            .layout(&text, &self.text_style, width);
+        self.text_layout =
+            environment
+                .text_shaper()
+                .layout(self.display_text(), &self.text_style, width);
     }
 
     fn ensure_caret_visible(&mut self) {
-        let caret = self.text_layout.caret_rect(self.display().1, 1.0);
+        let caret = self.text_layout.caret_rect(self.display_caret(), 1.0);
         let height = self.content_viewport_height();
         if caret.origin.y < self.scroll_y {
             self.scroll_y = caret.origin.y;
@@ -240,16 +290,19 @@ impl TextEdit {
         context: &mut EventContext<'_>,
         edit: impl FnOnce(&mut TextEditor) -> bool,
     ) -> bool {
-        let before = self.editor.text().to_owned();
+        // The revision counter detects text changes without cloning the buffer.
+        let revision = self.editor.revision();
         if !edit(&mut self.editor) {
             return false;
         }
-        if before == self.editor.text() {
+        if self.editor.revision() == revision {
             context.request_redraw();
             return true;
         }
-        self.text.set(self.editor.text().to_owned());
-        self.changed.emit(&self.editor.text().to_owned());
+        // One snapshot feeds both the property write and the user signal.
+        let text = self.editor.text().to_owned();
+        self.text.set(text.clone());
+        self.changed.emit(&text);
         context.request_layout();
         true
     }
@@ -343,6 +396,7 @@ impl Widget for TextEdit {
         constraints: Constraints,
     ) -> LayoutResult {
         self.reconcile_text();
+        self.refresh_display();
         let style = context.style();
         let environment = context.environment();
         let font = environment.font_for(&style);
@@ -352,6 +406,8 @@ impl Widget for TextEdit {
         );
         self.padding = style.padding_or(default_padding());
         let proposed = constraints.constrain(size(DEFAULT_WIDTH, DEFAULT_HEIGHT));
+        // The proposed width is already clamped into the constraint range, so
+        // the final width cannot differ and one shaping pass suffices.
         self.viewport = proposed;
         self.relayout(environment);
         let font_size = font.pixel_size(environment.logical_dpi());
@@ -361,7 +417,6 @@ impl Widget for TextEdit {
             .max(proposed.height().min(DEFAULT_HEIGHT));
         let size = constraints.constrain(size(proposed.width(), height));
         self.viewport = size;
-        self.relayout(environment);
         self.ensure_caret_visible();
         LayoutResult::new(size)
     }
@@ -415,8 +470,7 @@ impl Widget for TextEdit {
             }
             context.draw_text(layout.clone(), origin);
             if self.focused {
-                let (_, caret) = self.display();
-                let caret_rect = layout.caret_rect(caret, 1.0);
+                let caret_rect = layout.caret_rect(self.display_caret(), 1.0);
                 context.fill_rect(
                     Rect::new(
                         Point::new(
@@ -436,6 +490,71 @@ impl Widget for TextEdit {
             return EventStatus::Ignored;
         }
         self.reconcile_text();
+        let status = self.handle_event_inner(context, event);
+        self.refresh_display();
+        status
+    }
+
+    fn ime_cursor_area(&self) -> Option<Rect> {
+        if !self.focused {
+            return None;
+        }
+        let caret = self.text_layout.caret_rect(self.display_caret(), 1.0);
+        Some(Rect::new(
+            Point::new(
+                self.padding.left + caret.origin.x,
+                self.padding.top + caret.origin.y - self.scroll_y,
+            ),
+            Size::new(1.0, caret.size.height().max(1.0)).ok()?,
+        ))
+    }
+
+    fn focus_style(&self) -> Option<FocusStyle> {
+        // The border already tints toward the accent on focus.
+        Some(FocusStyle::None)
+    }
+
+    fn accepts_focus(&self) -> bool {
+        true
+    }
+
+    fn accessibility(&self) -> Accessibility {
+        let mut accessibility = Accessibility::new(AccessibilityRole::MultilineTextField)
+            .with_value(self.editor.text())
+            .with_states(AccessibilityState::FOCUSABLE | AccessibilityState::MULTILINE)
+            .with_actions(
+                AccessibilityActions::FOCUS
+                    | AccessibilityActions::SET_VALUE
+                    | AccessibilityActions::SELECT,
+            );
+        if self.editor.has_selection() {
+            accessibility =
+                accessibility.with_text_selection(self.editor.anchor(), self.editor.focus());
+        }
+        accessibility
+    }
+
+    fn accessibility_action(&mut self, action: &AccessibilityAction) -> bool {
+        match action {
+            AccessibilityAction::SetValue(value) => {
+                self.set_text(value.clone());
+                true
+            }
+            AccessibilityAction::Select => {
+                self.editor.select_all();
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+impl TextEdit {
+    fn handle_event_inner(
+        &mut self,
+        context: &mut EventContext<'_>,
+        event: &InputEvent,
+    ) -> EventStatus {
         match event {
             InputEvent::PointerDown(pointer) => {
                 if pointer.button != Some(PointerButton::Primary) {
@@ -531,61 +650,6 @@ impl Widget for TextEdit {
         }
     }
 
-    fn ime_cursor_area(&self) -> Option<Rect> {
-        if !self.focused {
-            return None;
-        }
-        let caret = self.text_layout.caret_rect(self.display().1, 1.0);
-        Some(Rect::new(
-            Point::new(
-                self.padding.left + caret.origin.x,
-                self.padding.top + caret.origin.y - self.scroll_y,
-            ),
-            Size::new(1.0, caret.size.height().max(1.0)).ok()?,
-        ))
-    }
-
-    fn focus_style(&self) -> Option<FocusStyle> {
-        // The border already tints toward the accent on focus.
-        Some(FocusStyle::None)
-    }
-
-    fn accepts_focus(&self) -> bool {
-        true
-    }
-
-    fn accessibility(&self) -> Accessibility {
-        let mut accessibility = Accessibility::new(AccessibilityRole::MultilineTextField)
-            .with_value(self.editor.text())
-            .with_states(AccessibilityState::FOCUSABLE | AccessibilityState::MULTILINE)
-            .with_actions(
-                AccessibilityActions::FOCUS
-                    | AccessibilityActions::SET_VALUE
-                    | AccessibilityActions::SELECT,
-            );
-        if self.editor.has_selection() {
-            accessibility =
-                accessibility.with_text_selection(self.editor.anchor(), self.editor.focus());
-        }
-        accessibility
-    }
-
-    fn accessibility_action(&mut self, action: &AccessibilityAction) -> bool {
-        match action {
-            AccessibilityAction::SetValue(value) => {
-                self.set_text(value.clone());
-                true
-            }
-            AccessibilityAction::Select => {
-                self.editor.select_all();
-                true
-            }
-            _ => false,
-        }
-    }
-}
-
-impl TextEdit {
     fn handle_key(
         &mut self,
         context: &mut EventContext<'_>,
