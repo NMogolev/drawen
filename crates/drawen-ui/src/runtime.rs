@@ -3387,15 +3387,28 @@ impl UiRuntime {
             if corners.max() > 0.0 {
                 context.with_layer(node.bounds, corners, 1.0, |context| {
                     self.paint_visible_children(children, context);
+                    self.paint_above_children(node, context);
                 });
             } else {
                 context.with_clip(node.bounds, |context| {
                     self.paint_visible_children(children, context);
+                    self.paint_above_children(node, context);
                 });
             }
         } else {
             self.paint_visible_children(children, context);
+            self.paint_above_children(node, context);
         }
+    }
+
+    /// Records the node's above-children pass inside the same clip as its
+    /// children, so indicators stay within the viewport and below later
+    /// siblings and overlays. The default hook records nothing.
+    fn paint_above_children(&self, node: &Node, context: &mut PaintContext<'_>) {
+        node.widget
+            .as_ref()
+            .expect("widget is present outside layout call")
+            .paint_above_children(context, &self.environment, node.bounds);
     }
 
     /// Paints the in-tree children, skipping overlay roots (they paint in the
@@ -9745,6 +9758,129 @@ mod tests {
             }
         });
         assert_eq!(last_fill, Some(Color::rgba8(0, 0, 255, 255)));
+    }
+
+    struct IndicatorHost;
+
+    impl Widget for IndicatorHost {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+
+        fn layout(
+            &mut self,
+            context: &mut LayoutContext<'_>,
+            _: Constraints,
+        ) -> LayoutResult {
+            let (child, _) = context
+                .layout_child(
+                    0,
+                    Constraints::tight(size(40.0, 40.0)).expect("valid constraints"),
+                )
+                .expect("host child");
+            LayoutResult::with_children(size(40.0, 40.0), vec![ChildLayout::new(child, Point::ZERO)])
+        }
+
+        fn clips_children(&self) -> bool {
+            true
+        }
+
+        fn paint(&self, context: &mut PaintContext<'_>, _: &UiEnvironment, bounds: Rect) {
+            context.fill_rect(bounds, Color::rgba8(255, 255, 255, 255));
+        }
+
+        fn paint_above_children(
+            &self,
+            context: &mut PaintContext<'_>,
+            _: &UiEnvironment,
+            bounds: Rect,
+        ) {
+            // A marker wider than the host: the shared clip must trim it.
+            context.fill_rect(
+                Rect::new(bounds.origin, size(bounds.size.width() + 20.0, 10.0)),
+                Color::rgba8(0, 0, 255, 255),
+            );
+        }
+    }
+
+    #[test]
+    fn above_children_paint_covers_content_inside_the_clip_but_not_later_siblings() {
+        let hits = Rc::new(RefCell::new(Vec::new()));
+        let mut runtime = UiRuntime::new(FloatingStack);
+        let root = runtime.root();
+        let host = runtime.append_child(root, IndicatorHost).expect("host");
+        runtime
+            .append_child(
+                host,
+                Solid {
+                    size: size(40.0, 40.0),
+                    color: Color::rgba8(255, 0, 0, 255),
+                    name: "content",
+                    hits: Rc::clone(&hits),
+                },
+            )
+            .expect("content");
+        runtime
+            .append_child(
+                root,
+                Solid {
+                    size: size(40.0, 40.0),
+                    color: Color::rgba8(0, 255, 0, 255),
+                    name: "sibling",
+                    hits: Rc::clone(&hits),
+                },
+            )
+            .expect("sibling");
+        runtime
+            .layout(Constraints::tight(size(100.0, 100.0)).expect("valid constraints"))
+            .expect("layout succeeds");
+
+        let mut display_list = DisplayList::new();
+        runtime
+            .paint(&mut PaintContext::new(&mut display_list))
+            .expect("paint succeeds");
+        let fills: Vec<Color> = display_list
+            .commands()
+            .iter()
+            .filter_map(|command| {
+                if let DisplayCommand::FillRect { color, .. } = command {
+                    Some(*color)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert_eq!(
+            fills,
+            vec![
+                Color::rgba8(255, 255, 255, 255), // host background
+                Color::rgba8(255, 0, 0, 255),     // content
+                Color::rgba8(0, 0, 255, 255),     // indicator above the content
+                Color::rgba8(0, 255, 0, 255),     // later sibling above the indicator
+            ]
+        );
+
+        // The indicator is recorded inside the host clip, not above the tree.
+        let host_clip = Rect::new(Point::ZERO, size(40.0, 40.0));
+        let mut clipped = false;
+        let mut indicator_inside_clip = false;
+        for command in display_list.commands() {
+            match command {
+                DisplayCommand::PushClip { rect } => clipped = *rect == host_clip,
+                DisplayCommand::PopClip => clipped = false,
+                DisplayCommand::FillRect { color, .. }
+                    if *color == Color::rgba8(0, 0, 255, 255) =>
+                {
+                    indicator_inside_clip = clipped;
+                }
+                _ => {}
+            }
+        }
+        assert!(indicator_inside_clip);
     }
 
     struct FloatingStack;

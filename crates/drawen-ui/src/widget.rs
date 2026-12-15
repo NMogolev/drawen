@@ -121,6 +121,21 @@ pub trait Widget {
         false
     }
 
+    /// Records paint operations above this node's children, within its clip.
+    ///
+    /// The runtime calls this after the node's descendants are painted and
+    /// inside the same clip (and group opacity) they use, so an indicator such
+    /// as a scrollbar sits above the content but below later siblings, floating
+    /// overlays, and the focus ring. Unlike [`Widget::paint_floating`] the
+    /// painted region stays inside `bounds` and the node's normal hit testing.
+    fn paint_above_children(
+        &self,
+        _context: &mut PaintContext<'_>,
+        _environment: &UiEnvironment,
+        _bounds: Rect,
+    ) {
+    }
+
     /// Records paint operations using the style resolved for this node.
     ///
     /// The default forwards to [`Widget::paint`] for widgets that only use the
@@ -388,6 +403,15 @@ where
 
     fn paints_floating(&self) -> bool {
         (**self).paints_floating()
+    }
+
+    fn paint_above_children(
+        &self,
+        context: &mut PaintContext<'_>,
+        environment: &UiEnvironment,
+        bounds: Rect,
+    ) {
+        (**self).paint_above_children(context, environment, bounds);
     }
 
     fn advance_animation(&mut self, delta: Duration, settle: bool) -> bool {
