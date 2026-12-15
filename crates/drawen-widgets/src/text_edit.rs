@@ -26,6 +26,12 @@ const DOUBLE_CLICK_INTERVAL: Duration = Duration::from_millis(400);
 /// caret visible, and shares the grapheme-aware selection, clipboard, undo, and
 /// input-method behavior of [`crate::TextField`].
 ///
+/// Give the editor a bounded parent: it grows with its content up to the
+/// offered maximum height and scrolls internally beyond it. An unbounded
+/// parent (a `Column` measuring children naturally) receives the default
+/// viewport height and the text scrolls inside it instead of stretching the
+/// editor to the whole document.
+///
 /// The text is a [`Property`]: bind application state to it with
 /// `runtime.bind_layout(&edit.text(), &state.text)`, or keep state and editor
 /// equal in both directions with `runtime.bind_two_way_layout(&edit.text(),
@@ -412,9 +418,17 @@ impl Widget for TextEdit {
         self.relayout(environment);
         let font_size = font.pixel_size(environment.logical_dpi());
         let content_height = self.text_layout.size().height() + self.padding.vertical();
-        let height = content_height
+        let natural = content_height
             .max(font_size + self.padding.vertical())
             .max(proposed.height().min(DEFAULT_HEIGHT));
+        // An unbounded parent gets the default viewport and internal scrolling
+        // instead of stretching to the whole document; a bounded parent grows
+        // with the content up to its maximum height.
+        let height = if constraints.max().height().is_finite() {
+            natural
+        } else {
+            natural.min(proposed.height())
+        };
         let size = constraints.constrain(size(proposed.width(), height));
         self.viewport = size;
         self.ensure_caret_visible();
@@ -906,5 +920,44 @@ mod tests {
         // Inserting at the caret (not appending) proves the user edit preserved
         // the caret instead of reconciling it to the end of the text.
         assert_eq!(text.get(), "heXllo");
+    }
+
+    #[test]
+    fn unbounded_parent_scrolls_inside_the_default_viewport() {
+        let text = "line\n".repeat(200);
+        let mut runtime = UiRuntime::new(TextEdit::with_text(text));
+        let size = runtime
+            .layout(Constraints::UNBOUNDED)
+            .expect("edit layout succeeds")
+            .size();
+        assert_eq!(size.height(), DEFAULT_HEIGHT);
+    }
+
+    #[test]
+    fn bounded_parent_grows_with_the_content_up_to_its_maximum() {
+        let bounded = Constraints::loose(size(240.0, 300.0));
+        let text = "line\n".repeat(200);
+        let mut runtime = UiRuntime::new(TextEdit::with_text(text));
+        let size = runtime
+            .layout(bounded)
+            .expect("edit layout succeeds")
+            .size();
+        assert_eq!(size.height(), 300.0);
+
+        // Short content keeps the default viewport below the maximum.
+        let mut runtime = UiRuntime::new(TextEdit::with_text("one line"));
+        let size = runtime
+            .layout(bounded)
+            .expect("edit layout succeeds")
+            .size();
+        assert_eq!(size.height(), DEFAULT_HEIGHT);
+
+        // A tight viewport stays exactly as offered.
+        let mut runtime = UiRuntime::new(TextEdit::with_text("one\ntwo\nthree"));
+        let size = runtime
+            .layout(viewport())
+            .expect("edit layout succeeds")
+            .size();
+        assert_eq!(size.height(), 80.0);
     }
 }
