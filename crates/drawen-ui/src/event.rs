@@ -161,6 +161,16 @@ impl<'a> EventContext<'a> {
         self.effects.focus_request = Some(FocusRequest::Set(self.current_target));
     }
 
+    /// Requests keyboard focus for another widget.
+    ///
+    /// Composite controls use this to move focus between their members, for
+    /// example arrow navigation inside a radio group. The runtime validates
+    /// the handle after the handler returns: a stale or non-focusable target
+    /// clears focus instead of moving it.
+    pub fn focus_widget(&mut self, id: WidgetId) {
+        self.effects.focus_request = Some(FocusRequest::Set(id));
+    }
+
     /// Removes keyboard focus when the current widget owns it.
     pub fn clear_focus(&mut self) {
         if self.effects.focused == Some(self.current_target) {

@@ -196,6 +196,27 @@ pub struct LayoutContext<'a> {
 }
 
 impl LayoutContext<'_> {
+    /// Returns the handle of the node currently being laid out.
+    ///
+    /// Shared-state controls use it to register themselves with a group handle
+    /// (for example a radio button with its [`crate::UiRuntime`]-independent
+    /// group) so later events can address sibling members.
+    #[must_use]
+    pub const fn widget_id(&self) -> WidgetId {
+        self.parent
+    }
+
+    /// Returns the current layout pass number.
+    ///
+    /// The counter advances once per full layout pass and stays stable while
+    /// the pass runs, so every widget laid out in the same pass observes the
+    /// same value. Group registries use it to tell members that were laid out
+    /// recently from members that were removed or skipped by their container.
+    #[must_use]
+    pub const fn layout_pass(&self) -> u64 {
+        self.runtime.layout_pass
+    }
+
     /// Returns the runtime-wide environment for the current layout pass.
     #[must_use]
     pub fn environment(&self) -> &UiEnvironment {
@@ -508,6 +529,9 @@ pub struct UiRuntime {
     root: WidgetId,
     layout: Option<LayoutResult>,
     last_constraints: Option<Constraints>,
+    /// Monotonic layout pass counter, advanced once per full pass so group
+    /// registries can detect members that stopped being laid out.
+    layout_pass: u64,
     cached_display_list: Option<DisplayList>,
     diagnostics: Vec<Diagnostic>,
     reporter: Option<Box<dyn DiagnosticReporter>>,
@@ -588,7 +612,6 @@ struct Node {
     /// widget-tree order. Only floating-window hosts set nonzero values.
     paint_order: i32,
     accepts_focus: bool,
-    tab_index: Option<i32>,
     /// Application-set focus indicator, winning over DSS and the widget's own
     /// opinion. `None` keeps the cascade in charge.
     focus_style: Option<FocusStyle>,
@@ -836,6 +859,7 @@ impl UiRuntime {
             root: WidgetId::new(0, 0),
             layout: None,
             last_constraints: None,
+            layout_pass: 0,
             cached_display_list: None,
             diagnostics: Vec::new(),
             reporter: None,
@@ -976,6 +1000,10 @@ impl UiRuntime {
         self.cached_display_list = None;
         self.redraw_requested = true;
         self.invalidate_semantics();
+        // Appearance changes can move a roving tabindex (a radio group's
+        // single tab stop follows its selection); the order rebuilds lazily
+        // on the next tab-order query, never per frame.
+        self.invalidate_focus_order();
         self.note_animation_discovery();
     }
 
@@ -2230,6 +2258,7 @@ impl UiRuntime {
         }
         self.invalidate_focus_order();
         self.invalidate_semantics();
+        self.layout_pass = self.layout_pass.wrapping_add(1);
         // Keep the previous stacking order: overlay roots register in tree
         // order during layout, but the layer must stay LIFO by open time so a
         // surface opened later paints and hit tests above earlier ones.
@@ -2493,7 +2522,7 @@ impl UiRuntime {
             accessibility.states |= AccessibilityState::FOCUSABLE;
         }
         if accessibility.tab_index.is_none() {
-            accessibility.tab_index = node.tab_index;
+            accessibility.tab_index = widget.tab_index();
         }
         if accessibility.actions.contains(AccessibilityActions::CLICK)
             || accessibility.actions.contains(AccessibilityActions::TOGGLE)
@@ -3217,18 +3246,15 @@ impl UiRuntime {
             next_child += index + 1;
         }
 
-        let (accepts_focus, tab_index) = self
+        let accepts_focus = self
             .node(id)
             .expect("node was validated")
             .widget
             .as_ref()
-            .map_or((false, None), |widget| {
-                (widget.accepts_focus(), widget.tab_index())
-            });
+            .is_some_and(Widget::accepts_focus);
         let node = self.node_mut(id).expect("node was validated");
         node.bounds = Rect::new(origin, result.size());
         node.accepts_focus = accepts_focus;
-        node.tab_index = tab_index;
         let child_count = self.node(id).expect("node was validated").children.len();
         for index in 0..child_count {
             let child = self.node(id).expect("node was validated").children[index];
@@ -3758,6 +3784,9 @@ impl UiRuntime {
         if key.modifiers != Modifiers::NONE && key.modifiers != Modifiers::SHIFT {
             return false;
         }
+        // A roving tabindex may have moved since the last frame; drain pending
+        // property damage so the order reflects the current selection.
+        self.drain_property_damage();
         let focusable = self.focusable_nodes();
         if focusable.is_empty() {
             return false;
@@ -3786,9 +3815,10 @@ impl UiRuntime {
                 self.collect_focusable(self.root, &mut result);
             }
             // Positive tab indices sort before zero/unspecified values; equal
-            // indices retain tree order thanks to the stable sort.
+            // indices retain tree order thanks to the stable sort. The index
+            // reads live so a roving tabindex takes effect without a relayout.
             result.sort_by_key(|id| {
-                let index = self.node(*id).and_then(|node| node.tab_index).unwrap_or(0);
+                let index = self.node_tab_index(*id).unwrap_or(0);
                 (i32::from(index <= 0), index)
             });
             *cache = Some(result);
@@ -3809,12 +3839,20 @@ impl UiRuntime {
         if !node.visible {
             return;
         }
-        if node.accepts_focus && node.tab_index.is_none_or(|index| index >= 0) {
+        if node.accepts_focus && self.node_tab_index(id).is_none_or(|index| index >= 0) {
             result.push(id);
         }
         for child in &node.children {
             self.collect_focusable(*child, result);
         }
+    }
+
+    /// Reads a widget's tab index live, so roving tabindex changes (a radio
+    /// group moving its single tab stop) take effect without a layout pass.
+    fn node_tab_index(&self, id: WidgetId) -> Option<i32> {
+        self.node(id)
+            .and_then(|node| node.widget.as_ref())
+            .and_then(Widget::tab_index)
     }
 
     fn hit_test(&self, position: Point) -> Option<WidgetId> {
@@ -4374,7 +4412,6 @@ impl UiRuntime {
             visible: true,
             paint_order: 0,
             accepts_focus: false,
-            tab_index: None,
             focus_style: None,
             style_target: StyleTarget::empty(),
             style: Arc::default(),
@@ -4622,6 +4659,218 @@ mod tests {
         assert_eq!(runtime.read_clipboard(), None);
         runtime.write_clipboard("hello");
         assert_eq!(runtime.read_clipboard().as_deref(), Some("hello"));
+    }
+
+    /// A focusable member whose tab stop roves with a shared selection and
+    /// which reports its position within a fixed-size set.
+    struct RovingMember {
+        index: usize,
+        selection: Property<usize>,
+        observed: Rc<RefCell<Vec<(WidgetId, u64)>>>,
+    }
+
+    impl Widget for RovingMember {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+
+        fn register_properties(&self, properties: &PropertyRegistration<'_>) {
+            properties.paint(&self.selection);
+        }
+
+        fn layout(
+            &mut self,
+            context: &mut LayoutContext<'_>,
+            constraints: Constraints,
+        ) -> LayoutResult {
+            self.observed
+                .borrow_mut()
+                .push((context.widget_id(), context.layout_pass()));
+            LayoutResult::new(constraints.constrain(size(10.0, 10.0)))
+        }
+
+        fn accepts_focus(&self) -> bool {
+            true
+        }
+
+        fn tab_index(&self) -> Option<i32> {
+            Some(if self.selection.get() == self.index { 0 } else { -1 })
+        }
+
+        fn accessibility(&self) -> crate::Accessibility {
+            crate::Accessibility::new(crate::AccessibilityRole::RadioButton)
+                .with_pos_in_set(self.index + 1, 3)
+        }
+    }
+
+    type LayoutObservations = Rc<RefCell<Vec<(WidgetId, u64)>>>;
+    type RovingFixture = (UiRuntime, Property<usize>, Vec<WidgetId>, LayoutObservations);
+
+    fn roving_runtime() -> RovingFixture {
+        let selection = Property::new(0_usize);
+        let observed = Rc::new(RefCell::new(Vec::new()));
+        let mut runtime = UiRuntime::new(Row::new());
+        let root = runtime.root();
+        let mut ids = Vec::new();
+        for index in 0..3 {
+            ids.push(
+                runtime
+                    .append_child(
+                        root,
+                        RovingMember {
+                            index,
+                            selection: selection.clone(),
+                            observed: Rc::clone(&observed),
+                        },
+                    )
+                    .expect("append member"),
+            );
+        }
+        runtime
+            .layout(Constraints::UNBOUNDED)
+            .expect("layout succeeds");
+        (runtime, selection, ids, observed)
+    }
+
+    #[test]
+    fn layout_context_exposes_the_widget_id_and_a_shared_pass() {
+        let (_runtime, _selection, ids, observed) = roving_runtime();
+        let observed = observed.borrow();
+        assert_eq!(observed.len(), 3);
+        for (index, (id, pass)) in observed.iter().enumerate() {
+            assert_eq!(*id, ids[index]);
+            assert_eq!(*pass, observed[0].1);
+        }
+        assert!(observed[0].1 > 0);
+    }
+
+    #[test]
+    fn layout_pass_advances_only_on_a_real_pass() {
+        let (mut runtime, _selection, _ids, observed) = roving_runtime();
+        let first = observed.borrow().last().expect("a layout pass").1;
+        // Same constraints reuse the cached layout: no new pass is recorded.
+        runtime
+            .layout(Constraints::UNBOUNDED)
+            .expect("layout succeeds");
+        assert_eq!(observed.borrow().last().unwrap().1, first);
+        runtime.invalidate_layout();
+        runtime
+            .layout(Constraints::UNBOUNDED)
+            .expect("layout succeeds");
+        assert!(observed.borrow().last().unwrap().1 > first);
+    }
+
+    #[test]
+    fn roving_tab_index_moves_the_single_tab_stop_without_relayout() {
+        let (mut runtime, selection, ids, _observed) = roving_runtime();
+        assert_eq!(runtime.tab_order(), vec![ids[0]]);
+        // A paint-only property write refreshes the tab order at the frame
+        // boundary, without a layout pass.
+        selection.set(2);
+        let _ = runtime.take_redraw_request();
+        assert_eq!(runtime.tab_order(), vec![ids[2]]);
+        selection.set(1);
+        let _ = runtime.take_redraw_request();
+        assert_eq!(runtime.tab_order(), vec![ids[1]]);
+    }
+
+    #[test]
+    fn pos_in_set_and_set_size_reach_the_semantic_tree() {
+        let (runtime, _selection, ids, _observed) = roving_runtime();
+        let tree = runtime.semantic_tree();
+        for (index, id) in ids.iter().enumerate() {
+            let node = tree.node(*id).expect("member is semantic");
+            assert_eq!(node.pos_in_set(), Some(index + 1));
+            assert_eq!(node.set_size(), Some(3));
+        }
+    }
+
+    /// On any key press, forwards focus to a target handle supplied later.
+    struct FocusForwarder {
+        target: Rc<Cell<Option<WidgetId>>>,
+    }
+
+    impl Widget for FocusForwarder {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+
+        fn layout(&mut self, _: &mut LayoutContext<'_>, constraints: Constraints) -> LayoutResult {
+            LayoutResult::new(constraints.constrain(size(10.0, 10.0)))
+        }
+
+        fn accepts_focus(&self) -> bool {
+            true
+        }
+
+        fn handle_event(
+            &mut self,
+            context: &mut EventContext<'_>,
+            event: &InputEvent,
+        ) -> EventStatus {
+            if matches!(event, InputEvent::KeyDown(_)) {
+                if let Some(target) = self.target.get() {
+                    context.focus_widget(target);
+                }
+                return EventStatus::Handled;
+            }
+            EventStatus::Ignored
+        }
+    }
+
+    #[test]
+    fn focus_widget_retargets_focus_and_ignores_stale_handles() {
+        let target = Rc::new(Cell::new(None));
+        let mut runtime = UiRuntime::new(Row::new());
+        let root = runtime.root();
+        let forwarder = runtime
+            .append_child(
+                root,
+                FocusForwarder {
+                    target: Rc::clone(&target),
+                },
+            )
+            .expect("append forwarder");
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let second = runtime
+            .append_child(
+                root,
+                Recorder {
+                    size: size(10.0, 10.0),
+                    name: "second",
+                    events,
+                    capture_on_down: false,
+                    focus_on_down: true,
+                },
+            )
+            .expect("append second");
+        runtime
+            .layout(Constraints::UNBOUNDED)
+            .expect("layout succeeds");
+        runtime.focus_widget(forwarder).expect("focus forwarder");
+        target.set(Some(second));
+        let key = InputEvent::KeyDown(drawen_core::KeyEvent {
+            key: Key::Named(NamedKey::ArrowDown),
+            code: drawen_core::KeyCode::Unidentified,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        });
+        let _ = runtime.dispatch_event(&key);
+        assert_eq!(runtime.focused_widget(), Some(second));
+
+        // A stale handle clears focus instead of moving it.
+        runtime.remove_subtree(second).expect("remove second");
+        runtime.focus_widget(forwarder).expect("refocus forwarder");
+        let _ = runtime.dispatch_event(&key);
+        assert_eq!(runtime.focused_widget(), None);
     }
 
     #[test]

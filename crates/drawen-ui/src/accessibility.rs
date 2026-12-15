@@ -49,6 +49,8 @@ pub enum AccessibilityRole {
     CheckBox,
     /// A radio button.
     RadioButton,
+    /// A group of radio buttons sharing one selection.
+    RadioGroup,
     /// A switch.
     Switch,
     /// A single-line text input.
@@ -115,6 +117,7 @@ impl AccessibilityRole {
             Self::Button => accesskit::Role::Button,
             Self::CheckBox => accesskit::Role::CheckBox,
             Self::RadioButton => accesskit::Role::RadioButton,
+            Self::RadioGroup => accesskit::Role::RadioGroup,
             Self::Switch => accesskit::Role::Switch,
             Self::TextField => accesskit::Role::TextInput,
             Self::MultilineTextField => accesskit::Role::MultilineTextInput,
@@ -339,6 +342,11 @@ pub struct Accessibility {
     pub actions: AccessibilityActions,
     /// Optional text selection in the value.
     pub text_selection: Option<AccessibilityTextSelection>,
+    /// The node's 1-based position within a set of related siblings, such as
+    /// a radio button inside its group.
+    pub pos_in_set: Option<usize>,
+    /// The number of items in the set this node belongs to.
+    pub set_size: Option<usize>,
     /// The node's position in the sequential tab order.
     ///
     /// Positive values sort before zero/unspecified values. Negative values
@@ -364,6 +372,8 @@ impl Accessibility {
             states: AccessibilityState::empty(),
             actions: AccessibilityActions::empty(),
             text_selection: None,
+            pos_in_set: None,
+            set_size: None,
             tab_index: None,
             hidden: false,
         }
@@ -420,6 +430,15 @@ impl Accessibility {
         self
     }
 
+    /// Returns this description with a 1-based position and set size, for
+    /// members of a related group such as radio buttons.
+    #[must_use]
+    pub const fn with_pos_in_set(mut self, position: usize, size: usize) -> Self {
+        self.pos_in_set = Some(position);
+        self.set_size = Some(size);
+        self
+    }
+
     /// Returns this description with an explicit tab index.
     #[must_use]
     pub const fn with_tab_index(mut self, tab_index: i32) -> Self {
@@ -444,6 +463,8 @@ pub struct SemanticNode {
     states: AccessibilityState,
     actions: AccessibilityActions,
     text_selection: Option<AccessibilityTextSelection>,
+    pos_in_set: Option<usize>,
+    set_size: Option<usize>,
     tab_index: Option<i32>,
     bounds: Rect,
 }
@@ -525,6 +546,18 @@ impl SemanticNode {
     #[must_use]
     pub const fn text_selection(&self) -> Option<AccessibilityTextSelection> {
         self.text_selection
+    }
+
+    /// Returns the 1-based position within the node's set, if any.
+    #[must_use]
+    pub const fn pos_in_set(&self) -> Option<usize> {
+        self.pos_in_set
+    }
+
+    /// Returns the size of the node's set, if any.
+    #[must_use]
+    pub const fn set_size(&self) -> Option<usize> {
+        self.set_size
     }
 
     /// Returns the explicit tab index.
@@ -719,6 +752,12 @@ fn accesskit_node(node: &SemanticNode) -> accesskit::Node {
     if let Some(value) = node.max_numeric_value {
         result.set_max_numeric_value(value);
     }
+    if let Some(position) = node.pos_in_set {
+        result.set_position_in_set(position);
+    }
+    if let Some(size) = node.set_size {
+        result.set_size_of_set(size);
+    }
     if !node.children.is_empty() {
         result.set_children(
             node.children
@@ -863,6 +902,8 @@ impl SemanticsBuilder {
             states: accessibility.states,
             actions: accessibility.actions,
             text_selection: accessibility.text_selection,
+            pos_in_set: accessibility.pos_in_set,
+            set_size: accessibility.set_size,
             tab_index: accessibility.tab_index,
             bounds,
         });
