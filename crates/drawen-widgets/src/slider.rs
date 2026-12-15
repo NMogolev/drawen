@@ -26,6 +26,7 @@ pub struct Slider {
     changed: Signal<f32>,
     dragging: Option<PointerId>,
     size: Size,
+    label: Option<String>,
 }
 
 impl Slider {
@@ -62,7 +63,20 @@ impl Slider {
             changed: Signal::new(),
             dragging: None,
             size: Size::ZERO,
+            label: None,
         }
+    }
+
+    /// Returns this slider with an accessible name, such as "Volume".
+    #[must_use]
+    pub fn with_label(mut self, label: impl Into<String>) -> Self {
+        self.set_label(label);
+        self
+    }
+
+    /// Sets the accessible name reported to assistive technology.
+    pub fn set_label(&mut self, label: impl Into<String>) {
+        self.label = Some(label.into());
     }
 
     /// Returns the minimum selectable value.
@@ -135,6 +149,10 @@ impl Slider {
 
     fn keyboard_step(&self) -> f32 {
         (self.maximum - self.minimum) / 100.0
+    }
+
+    fn keyboard_page_step(&self) -> f32 {
+        (self.maximum - self.minimum) / 10.0
     }
 }
 
@@ -262,13 +280,23 @@ impl Widget for Slider {
                 context.release_pointer(pointer.pointer_id);
                 EventStatus::Handled
             }
-            InputEvent::KeyDown(key) if !key.repeat => match key.key {
+            // Arrow auto-repeat is honored so a held key keeps stepping; the
+            // value dedup makes repeats at a bound a no-op.
+            InputEvent::KeyDown(key) => match key.key {
                 Key::Named(NamedKey::ArrowLeft | NamedKey::ArrowDown) => {
                     self.set_user_value(self.value.get() - self.keyboard_step(), context);
                     EventStatus::Handled
                 }
                 Key::Named(NamedKey::ArrowRight | NamedKey::ArrowUp) => {
                     self.set_user_value(self.value.get() + self.keyboard_step(), context);
+                    EventStatus::Handled
+                }
+                Key::Named(NamedKey::PageDown) => {
+                    self.set_user_value(self.value.get() - self.keyboard_page_step(), context);
+                    EventStatus::Handled
+                }
+                Key::Named(NamedKey::PageUp) => {
+                    self.set_user_value(self.value.get() + self.keyboard_page_step(), context);
                     EventStatus::Handled
                 }
                 Key::Named(NamedKey::Home) => {
@@ -290,7 +318,7 @@ impl Widget for Slider {
     }
 
     fn accessibility(&self) -> Accessibility {
-        Accessibility::new(AccessibilityRole::Slider)
+        let mut accessibility = Accessibility::new(AccessibilityRole::Slider)
             .with_numeric_value(
                 f64::from(self.value.get()),
                 f64::from(self.minimum),
@@ -302,7 +330,11 @@ impl Widget for Slider {
                     | AccessibilityActions::SET_VALUE
                     | AccessibilityActions::INCREMENT
                     | AccessibilityActions::DECREMENT,
-            )
+            );
+        if let Some(label) = &self.label {
+            accessibility = accessibility.with_label(label.clone());
+        }
+        accessibility
     }
 
     fn accessibility_action(&mut self, action: &AccessibilityAction) -> bool {
@@ -472,6 +504,58 @@ mod tests {
         assert_eq!(user_changes.borrow().len(), 1);
     }
 
+    #[test]
+    fn held_arrow_key_keeps_stepping_via_repeat() {
+        let slider = Slider::with_value(0.0, 100.0, 50.0);
+        let mut runtime = UiRuntime::new(slider);
+        runtime
+            .layout(Constraints::tight(size(100.0, CONTROL_HEIGHT)).expect("valid constraints"))
+            .expect("slider layout succeeds");
+        let root = runtime.root();
+        runtime.focus_widget(root).expect("focus slider");
+        let _ = runtime.dispatch_event(&key(NamedKey::ArrowRight));
+        let _ = runtime.dispatch_event(&repeat_key(NamedKey::ArrowRight));
+        let _ = runtime.dispatch_event(&repeat_key(NamedKey::ArrowRight));
+        let value = runtime
+            .widget_as::<Slider>(root)
+            .expect("slider exists")
+            .value()
+            .get();
+        assert!((value - 53.0).abs() <= 1e-3);
+    }
+
+    #[test]
+    fn page_keys_step_by_a_tenth_of_the_range() {
+        let slider = Slider::with_value(0.0, 100.0, 50.0);
+        let mut runtime = UiRuntime::new(slider);
+        runtime
+            .layout(Constraints::tight(size(100.0, CONTROL_HEIGHT)).expect("valid constraints"))
+            .expect("slider layout succeeds");
+        let root = runtime.root();
+        runtime.focus_widget(root).expect("focus slider");
+        let _ = runtime.dispatch_event(&key(NamedKey::PageUp));
+        let _ = runtime.dispatch_event(&key(NamedKey::PageDown));
+        let _ = runtime.dispatch_event(&key(NamedKey::PageDown));
+        let value = runtime
+            .widget_as::<Slider>(root)
+            .expect("slider exists")
+            .value()
+            .get();
+        assert!((value - 40.0).abs() <= 1e-3);
+    }
+
+    #[test]
+    fn accessibility_reports_the_label() {
+        let slider = Slider::new(0.0, 1.0).with_label("Volume");
+        let mut runtime = UiRuntime::new(slider);
+        runtime
+            .layout(Constraints::tight(size(100.0, CONTROL_HEIGHT)).expect("valid constraints"))
+            .expect("slider layout succeeds");
+        let tree = runtime.semantic_tree();
+        let node = tree.node(runtime.root()).expect("slider is semantic");
+        assert_eq!(node.label(), Some("Volume"));
+    }
+
     #[derive(Clone, Copy)]
     enum InputEventKind {
         Down,
@@ -502,6 +586,15 @@ mod tests {
             key: Key::Named(key),
             code: KeyCode::Unidentified,
             repeat: false,
+            modifiers: Modifiers::NONE,
+        })
+    }
+
+    fn repeat_key(key: NamedKey) -> InputEvent {
+        InputEvent::KeyDown(drawen_core::KeyEvent {
+            key: Key::Named(key),
+            code: KeyCode::Unidentified,
+            repeat: true,
             modifiers: Modifiers::NONE,
         })
     }

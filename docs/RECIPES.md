@@ -966,6 +966,10 @@ Read a scalar with `.get()`: `checkbox.is_checked()`, `slider.value().get()`.
 A property's `changed()` fires on every write; the widget's `toggled()` /
 `changed()` signal fires only on user interaction.
 
+A focused `Slider` steps by 1/100 of its range with the arrow keys (holding a
+key keeps stepping), by 1/10 with PageUp/PageDown, and jumps to the bounds with
+Home/End. Give it an accessible name with `Slider::new(0.0, 1.0).with_label("Volume")`.
+
 ### Binding progress, expanders, and selection
 
 `ProgressBar::progress()` is a passive clamped float, exactly like the slider
