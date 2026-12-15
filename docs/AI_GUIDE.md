@@ -167,7 +167,7 @@ Who invalidates, and when:
 | An inline trend line | `Sparkline::new(values).with_area(true)`; no axes or interaction, `SparklineHandle::set_values` replaces samples |
 | A bar chart or histogram | `BarChart::new(vec![Bar::new("label", value)])`, `Histogram::new(values, bins)`; `selected()` is `Property<Option<usize>>`, `changed()` fires on user picks only |
 | A side navigation menu | `Sidebar`/`NavigationRail` with `NavigationItem::new(id, label)`; `selected()` is `Property<Option<String>>` of ids, `changed()` fires on user picks only, `set_items` prunes a vanished selection |
-| Master-detail with a draggable divider | `NavigationSplitView`: child 0 is the master, child 1 the detail; `sidebar_width()` is a clamped `Property<f32>` (`bind_layout`), `resized()` fires only on drag |
+| Master-detail with a draggable divider | `NavigationSplitView`: child 0 is the master, child 1 the detail; `sidebar_width()` is a clamped `Property<f32>` (`bind_layout`), `resized()` fires only on user resizes (drag, keyboard, accessibility) |
 | A breadcrumb trail | `Breadcrumbs::new().with_items(vec![BreadcrumbItem::new(id, label)])`; the last item is the current page (not clickable), `navigated()` emits ancestor ids, `overflow()` the ellipsis click |
 | A step indicator that advances itself | `Stepper::step_clicked()` is intent only — bind `current()` and let the application validate. `Wizard` shows one page child at a time; drive it with `WizardHandle::next`/`back`, `finished()` fires on next at the last step |
 | Page numbers for a long list | `Pagination::new().with_total_items(n).with_page_size(k)`; `current()` is a zero-based `Property<usize>` (`bind_layout`), `page_changed()` fires on user navigation only |
@@ -862,7 +862,8 @@ let detail = runtime.append_child(split, content)?;  // child 1: detail
 let _binding = runtime.bind_layout(&split.sidebar_width(), &state.width);
 ```
 
-Dragging the divider writes `sidebar_width()` and emits `resized()`; the
+User resizes — pointer drag, Left/Right arrows on the focused split view, or
+accessibility — write `sidebar_width()` and emit `resized()`; the
 application persists the width. `NavigationRail::with_labels(false)` is the
 compact glyph-only variant. For a path trail use `Breadcrumbs`
 (`navigated()`/`overflow()`), for paged data `Pagination` (`page_changed()`),

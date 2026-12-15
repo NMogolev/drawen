@@ -183,7 +183,8 @@ Non-negotiables:
   data-driven by stable ids: `selected()` is `Property<Option<String>>`,
   `changed()` fires on user picks only, and `set_items` prunes a vanished
   selection. Bind the split view's `sidebar_width()` with `bind_layout`;
-  `resized()` fires only on pointer drag. `Breadcrumbs` treats the last item as
+  `resized()` fires only on user resizes (pointer drag, keyboard, or
+  accessibility). `Breadcrumbs` treats the last item as
   the current page (never clickable) and reports `navigated(id)`/`overflow()`
   intent — the application owns the trail and the overflow menu.
 - `Stepper::step_clicked()` is intent only: bind `current()` and validate in

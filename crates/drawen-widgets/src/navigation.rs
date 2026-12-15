@@ -2,7 +2,7 @@
 //!
 //! `Sidebar` and `NavigationRail` are data-driven navigation lists addressed by
 //! stable item ids, like [`crate::TreeView`]. `NavigationSplitView` places a
-//! master pane beside a detail pane with a pointer-draggable divider.
+//! master pane beside a detail pane with a resizable divider.
 
 use drawen_core::{
     Constraints, FocusChanged, InputEvent, Key, NamedKey, Point, PointerButton, PointerId, Rect,
@@ -10,9 +10,10 @@ use drawen_core::{
 };
 use drawen_render::{PaintContext, TextLayout, TextStyle};
 use drawen_ui::{
-    Accessibility, AccessibilityActions, AccessibilityRole, AccessibilityState, ChildLayout,
-    DssStyle, EventContext, EventPhase, EventStatus, LayoutContext, LayoutResult, Property,
-    PropertyRegistration, Signal, StyleTarget, UiEnvironment, Widget,
+    Accessibility, AccessibilityAction, AccessibilityActions, AccessibilityRole,
+    AccessibilityState, ChildLayout, DssStyle, EventContext, EventPhase, EventStatus,
+    LayoutContext, LayoutResult, Property, PropertyRegistration, Signal, StyleTarget,
+    UiEnvironment, Widget,
 };
 
 const DEFAULT_SIDEBAR_WIDTH: f32 = 220.0;
@@ -903,14 +904,19 @@ impl Widget for NavigationRail {
     }
 }
 
-/// A master-detail container with a pointer-draggable divider.
+/// A master-detail container with a resizable divider.
 ///
 /// The first child is the master pane (a [`Sidebar`], [`NavigationRail`], or
-/// any navigation surface); the second is the detail pane. The master width is
-/// a clamped [`Property`]: bind a persisted layout to it with
-/// `runtime.bind_layout(&split.sidebar_width(), &state.width)`. Dragging the
-/// divider writes the property and emits [`Self::resized`]; setting the width
-/// to zero collapses the master pane.
+/// any navigation surface); the second is the detail pane. The divider is a
+/// focus stop: drag it with the pointer, or focus the split view and step the
+/// master width with Left/Right. Page Up/Page Down step by a tenth of the
+/// available width, Home collapses the master pane, and End expands it to the
+/// viewport limit.
+///
+/// The master width is a clamped [`Property`]: bind a persisted layout to it
+/// with `runtime.bind_layout(&split.sidebar_width(), &state.width)`. User
+/// resizes (pointer drag, keyboard, or accessibility) write the property and
+/// emit [`Self::resized`]; setting the width to zero collapses the master pane.
 ///
 /// ```text
 /// navigation_split_view
@@ -920,6 +926,7 @@ impl Widget for NavigationRail {
 pub struct NavigationSplitView {
     sidebar_width: Property<f32>,
     dragging: Option<PointerId>,
+    focused: bool,
     length: f32,
     resized: Signal<f32>,
 }
@@ -931,6 +938,7 @@ impl NavigationSplitView {
         Self {
             sidebar_width: Property::normalized(DEFAULT_MASTER_WIDTH, normalize_width),
             dragging: None,
+            focused: false,
             length: 0.0,
             resized: Signal::new(),
         }
@@ -952,7 +960,7 @@ impl NavigationSplitView {
         self.sidebar_width.clone()
     }
 
-    /// Returns a signal notified when pointer dragging changes the width.
+    /// Returns a signal notified when a user resize changes the width.
     #[must_use]
     pub fn resized(&self) -> Signal<f32> {
         self.resized.clone()
@@ -961,6 +969,42 @@ impl NavigationSplitView {
     fn divider_contains(&self, point: Point) -> bool {
         let width = self.sidebar_width.get();
         point.x >= width && point.x < width + DIVIDER_THICKNESS
+    }
+
+    /// The widest the master pane can grow inside the current viewport.
+    fn max_width(&self) -> f32 {
+        (self.length - DIVIDER_THICKNESS).max(0.0)
+    }
+
+    /// One percent of the available width, matching the slider's keyboard step.
+    fn keyboard_step(&self) -> f32 {
+        self.max_width() / 100.0
+    }
+
+    /// One tenth of the available width, matching the slider's page step.
+    fn keyboard_page_step(&self) -> f32 {
+        self.max_width() / 10.0
+    }
+
+    /// Applies a user resize, emitting `resized` only on a real change.
+    fn resize_user(&mut self, width: f32, context: &mut EventContext<'_>) {
+        let width = width.clamp(0.0, self.max_width());
+        if self.sidebar_width.set(width) {
+            self.resized.emit(&self.sidebar_width.get());
+            context.request_layout();
+        }
+    }
+
+    /// Applies an accessibility resize; the runtime invalidates layout when
+    /// the action is handled.
+    fn resize_accessibility(&mut self, width: f32) {
+        if !width.is_finite() {
+            return;
+        }
+        let width = width.clamp(0.0, self.max_width());
+        if self.sidebar_width.set(width) {
+            self.resized.emit(&self.sidebar_width.get());
+        }
     }
 }
 
@@ -1057,7 +1101,7 @@ impl Widget for NavigationSplitView {
             Point::new(bounds.origin.x + self.sidebar_width.get(), bounds.origin.y),
             size(DIVIDER_THICKNESS, bounds.size.height()),
         );
-        let color = if self.dragging.is_some() {
+        let color = if self.dragging.is_some() || self.focused {
             style.accent_or(environment.theme().accent())
         } else {
             style
@@ -1078,6 +1122,7 @@ impl Widget for NavigationSplitView {
             {
                 self.dragging = Some(pointer.pointer_id);
                 context.capture_pointer(pointer.pointer_id);
+                context.request_focus();
                 context.request_redraw();
                 EventStatus::Handled
             }
@@ -1097,7 +1142,88 @@ impl Widget for NavigationSplitView {
                 context.request_redraw();
                 EventStatus::Handled
             }
+            // Arrow auto-repeat keeps stepping the width; Home and End are
+            // absolute jumps, so they ignore repeat.
+            InputEvent::KeyDown(key) => match key.key {
+                Key::Named(NamedKey::ArrowLeft) => {
+                    self.resize_user(self.sidebar_width.get() - self.keyboard_step(), context);
+                    EventStatus::Handled
+                }
+                Key::Named(NamedKey::ArrowRight) => {
+                    self.resize_user(self.sidebar_width.get() + self.keyboard_step(), context);
+                    EventStatus::Handled
+                }
+                Key::Named(NamedKey::PageDown) => {
+                    self.resize_user(
+                        self.sidebar_width.get() - self.keyboard_page_step(),
+                        context,
+                    );
+                    EventStatus::Handled
+                }
+                Key::Named(NamedKey::PageUp) => {
+                    self.resize_user(
+                        self.sidebar_width.get() + self.keyboard_page_step(),
+                        context,
+                    );
+                    EventStatus::Handled
+                }
+                Key::Named(NamedKey::Home) if !key.repeat => {
+                    self.resize_user(0.0, context);
+                    EventStatus::Handled
+                }
+                Key::Named(NamedKey::End) if !key.repeat => {
+                    self.resize_user(self.max_width(), context);
+                    EventStatus::Handled
+                }
+                _ => EventStatus::Ignored,
+            },
+            InputEvent::FocusChanged(FocusChanged { focused }) => {
+                self.focused = *focused == Some(context.current_target());
+                context.request_redraw();
+                EventStatus::Handled
+            }
             _ => EventStatus::Ignored,
+        }
+    }
+
+    fn accepts_focus(&self) -> bool {
+        true
+    }
+
+    fn accessibility(&self) -> Accessibility {
+        Accessibility::new(AccessibilityRole::Splitter)
+            .with_numeric_value(
+                f64::from(self.sidebar_width.get()),
+                0.0,
+                f64::from(self.max_width()),
+            )
+            .with_states(AccessibilityState::FOCUSABLE)
+            .with_actions(
+                AccessibilityActions::FOCUS
+                    | AccessibilityActions::INCREMENT
+                    | AccessibilityActions::DECREMENT
+                    | AccessibilityActions::SET_VALUE,
+            )
+    }
+
+    fn accessibility_action(&mut self, action: &AccessibilityAction) -> bool {
+        match action {
+            AccessibilityAction::Increment => {
+                self.resize_accessibility(self.sidebar_width.get() + self.keyboard_step());
+                true
+            }
+            AccessibilityAction::Decrement => {
+                self.resize_accessibility(self.sidebar_width.get() - self.keyboard_step());
+                true
+            }
+            AccessibilityAction::SetValue(value) => {
+                let Ok(width) = value.parse::<f32>() else {
+                    return false;
+                };
+                self.resize_accessibility(width);
+                true
+            }
+            _ => false,
         }
     }
 }
@@ -1358,5 +1484,142 @@ mod tests {
             .layout(viewport(400.0, 200.0))
             .expect("layout succeeds");
         assert_eq!(width.get(), 396.0);
+    }
+
+    fn repeat_key(named: NamedKey) -> InputEvent {
+        InputEvent::KeyDown(drawen_core::KeyEvent {
+            key: Key::Named(named),
+            code: KeyCode::Unidentified,
+            repeat: true,
+            modifiers: Modifiers::NONE,
+        })
+    }
+
+    fn split_view_runtime(split: NavigationSplitView) -> UiRuntime {
+        let mut runtime = UiRuntime::new(split);
+        runtime
+            .append_child(runtime.root(), SizedBox::new(None, None))
+            .expect("split exists");
+        runtime
+            .append_child(runtime.root(), SizedBox::new(None, None))
+            .expect("split exists");
+        runtime
+            .layout(viewport(400.0, 200.0))
+            .expect("layout succeeds");
+        runtime
+            .focus_widget(runtime.root())
+            .expect("split view accepts focus");
+        runtime
+    }
+
+    #[test]
+    fn split_view_arrow_keys_step_the_width() {
+        let split = NavigationSplitView::new();
+        let width = split.sidebar_width();
+        let observed = Rc::new(RefCell::new(Vec::new()));
+        let _subscription = split.resized().subscribe({
+            let observed = Rc::clone(&observed);
+            move |value| observed.borrow_mut().push(*value)
+        });
+        let mut runtime = split_view_runtime(split);
+
+        // The viewport allows 396 pixels, so one step is 3.96.
+        assert!(runtime.dispatch_event(&key(NamedKey::ArrowRight)).is_handled());
+        assert!((width.get() - 243.96).abs() < 1e-3);
+        // Auto-repeat keeps stepping the width.
+        assert!(
+            runtime
+                .dispatch_event(&repeat_key(NamedKey::ArrowRight))
+                .is_handled()
+        );
+        assert!((width.get() - 247.92).abs() < 1e-3);
+        assert!(runtime.dispatch_event(&key(NamedKey::ArrowLeft)).is_handled());
+        assert!((width.get() - 243.96).abs() < 1e-3);
+        // Vertical keys do not move a horizontal divider.
+        assert!(!runtime.dispatch_event(&key(NamedKey::ArrowUp)).is_handled());
+        assert_eq!(observed.borrow().len(), 3);
+    }
+
+    #[test]
+    fn split_view_home_collapses_and_end_expands_the_master_pane() {
+        let split = NavigationSplitView::new();
+        let width = split.sidebar_width();
+        let observed = Rc::new(RefCell::new(Vec::new()));
+        let _subscription = split.resized().subscribe({
+            let observed = Rc::clone(&observed);
+            move |value| observed.borrow_mut().push(*value)
+        });
+        let mut runtime = split_view_runtime(split);
+
+        let _ = runtime.dispatch_event(&key(NamedKey::Home));
+        assert_eq!(width.get(), 0.0);
+        // At the bound, further steps are silent no-ops.
+        let _ = runtime.dispatch_event(&key(NamedKey::ArrowLeft));
+        assert_eq!(width.get(), 0.0);
+        let _ = runtime.dispatch_event(&key(NamedKey::End));
+        assert_eq!(width.get(), 396.0);
+        let _ = runtime.dispatch_event(&key(NamedKey::PageDown));
+        assert!((width.get() - 356.4).abs() < 1e-3);
+        let _ = runtime.dispatch_event(&key(NamedKey::PageUp));
+        assert!((width.get() - 396.0).abs() < 1e-3);
+        assert_eq!(observed.borrow().len(), 4);
+    }
+
+    #[test]
+    fn split_view_keyboard_resize_relayouts_the_panes() {
+        let mut runtime = UiRuntime::new(NavigationSplitView::new());
+        let master = runtime
+            .append_child(runtime.root(), SizedBox::new(None, None))
+            .expect("split exists");
+        let detail = runtime
+            .append_child(runtime.root(), SizedBox::new(None, None))
+            .expect("split exists");
+        runtime
+            .layout(viewport(400.0, 200.0))
+            .expect("layout succeeds");
+        runtime
+            .focus_widget(runtime.root())
+            .expect("split view accepts focus");
+
+        let _ = runtime.dispatch_event(&key(NamedKey::End));
+        runtime
+            .layout(viewport(400.0, 200.0))
+            .expect("layout after keyboard resize succeeds");
+        assert_eq!(
+            runtime.bounds(master).map(|bounds| bounds.size.width()),
+            Some(396.0)
+        );
+        assert_eq!(
+            runtime.bounds(detail).map(|bounds| bounds.origin.x),
+            Some(400.0)
+        );
+    }
+
+    #[test]
+    fn split_view_accessibility_resizes_the_master_pane() {
+        let split = NavigationSplitView::new();
+        let width = split.sidebar_width();
+        let observed = Rc::new(RefCell::new(Vec::new()));
+        let _subscription = split.resized().subscribe({
+            let observed = Rc::clone(&observed);
+            move |value| observed.borrow_mut().push(*value)
+        });
+        let mut runtime = split_view_runtime(split);
+        let root = runtime.root();
+
+        assert!(runtime.perform_accessibility_action(root, &AccessibilityAction::Increment));
+        assert!((width.get() - 243.96).abs() < 1e-3);
+        assert!(runtime.perform_accessibility_action(
+            root,
+            &AccessibilityAction::SetValue("100".to_owned())
+        ));
+        assert_eq!(width.get(), 100.0);
+        assert!(!runtime.perform_accessibility_action(
+            root,
+            &AccessibilityAction::SetValue("wide".to_owned())
+        ));
+        assert!(runtime.perform_accessibility_action(root, &AccessibilityAction::Decrement));
+        assert!((width.get() - 96.04).abs() < 1e-3);
+        assert_eq!(observed.borrow().len(), 3);
     }
 }

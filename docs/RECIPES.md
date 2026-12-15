@@ -2033,7 +2033,7 @@ let _nav = sidebar.changed().subscribe(move |id| {
 let split = NavigationSplitView::new().with_sidebar_width(240.0);
 let width = split.sidebar_width(); // Property<f32>, bind_layout
 let _resize = split.resized().subscribe(move |width| {
-    persist_width(*width); // fires only on pointer drag
+    persist_width(*width); // fires only on user resizes
 });
 let split = runtime.append_child(root, split)?;
 let sidebar = runtime.append_child(split, sidebar)?; // child 0: master
@@ -2053,8 +2053,9 @@ Rules for navigation surfaces:
   section headers are skipped in the rail.
 - `NavigationSplitView` lays out exactly two children: master first, detail
   second; further children are hidden. The master width is a clamped
-  `Property<f32>` bound with `bind_layout`; dragging the divider writes it and
-  emits `resized()`. Zero width collapses the master pane.
+  `Property<f32>` bound with `bind_layout`; user resizes (pointer drag,
+  Left/Right arrows on the focused split view, or accessibility) write it and
+  emit `resized()`. Zero width collapses the master pane.
 - The style targets are `sidebar`, `navigation-rail`, and
   `navigation-split-view`.
 

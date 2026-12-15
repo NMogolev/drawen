@@ -1,8 +1,12 @@
-use drawen_core::{Constraints, InputEvent, Point, PointerButton, PointerId, Rect, Size};
+use drawen_core::{
+    Constraints, InputEvent, Key, NamedKey, Point, PointerButton, PointerId, Rect, Size,
+};
 use drawen_render::PaintContext;
 use drawen_ui::{
-    ChildLayout, DssStyle, EventContext, EventPhase, EventStatus, LayoutContext, LayoutResult,
-    Property, PropertyRegistration, Signal, StyleTarget, UiEnvironment, Widget,
+    Accessibility, AccessibilityAction, AccessibilityActions, AccessibilityRole,
+    AccessibilityState, ChildLayout, DssStyle, EventContext, EventPhase, EventStatus,
+    LayoutContext, LayoutResult, Property, PropertyRegistration, Signal, StyleTarget,
+    UiEnvironment, Widget,
 };
 
 /// Direction in which a [`Splitter`] divides its two children.
@@ -15,7 +19,12 @@ pub enum SplitAxis {
     Vertical,
 }
 
-/// A two-pane container with a pointer-draggable divider.
+/// A two-pane container with a draggable divider.
+///
+/// The divider is a focus stop: drag it with the pointer, or focus the splitter
+/// and step the ratio with the arrow keys along its axis (Left/Right for a
+/// horizontal split, Up/Down for a vertical one). Page Up/Page Down step by a
+/// tenth, and Home/End collapse or expand the first pane.
 ///
 /// The first-pane ratio is a clamped [`Property`]: bind application state (for
 /// example a persisted layout) to it with
@@ -27,6 +36,7 @@ pub struct Splitter {
     ratio: Property<f32>,
     thickness: f32,
     dragging: Option<PointerId>,
+    focused: bool,
     length: f32,
     resized: Signal<f32>,
 }
@@ -46,6 +56,7 @@ impl Splitter {
             }),
             thickness: 4.0,
             dragging: None,
+            focused: false,
             length: 0.0,
             resized: Signal::new(),
         }
@@ -57,15 +68,45 @@ impl Splitter {
     /// including `UiRuntime::bind` copies; a non-finite write falls back to `0.0`.
     /// Bind state with `runtime.bind_layout(&splitter.ratio(), &state.ratio)` and
     /// read the scalar with `splitter.ratio().get()`. The property's `changed`
-    /// signal fires on every write; [`Self::resized`] fires only on pointer drag.
+    /// signal fires on every write; [`Self::resized`] fires only on user
+    /// resizes (pointer drag, keyboard, or accessibility).
     pub fn ratio(&self) -> Property<f32> {
         self.ratio.clone()
     }
 
-    /// Returns a signal notified when pointer dragging changes the ratio.
+    /// Returns a signal notified when a user resize changes the ratio.
     #[must_use]
     pub fn resized(&self) -> Signal<f32> {
         self.resized.clone()
+    }
+
+    /// One percent of the ratio range, matching the slider's keyboard step.
+    fn keyboard_step() -> f32 {
+        1.0 / 100.0
+    }
+
+    /// One tenth of the ratio range, matching the slider's page step.
+    fn keyboard_page_step() -> f32 {
+        1.0 / 10.0
+    }
+
+    /// Applies a user resize, emitting `resized` only on a real change.
+    fn resize_user(&mut self, ratio: f32, context: &mut EventContext<'_>) {
+        if self.ratio.set(ratio) {
+            self.resized.emit(&self.ratio.get());
+            context.request_layout();
+        }
+    }
+
+    /// Applies an accessibility resize; the runtime invalidates layout when
+    /// the action is handled.
+    fn resize_accessibility(&mut self, ratio: f32) {
+        if !ratio.is_finite() {
+            return;
+        }
+        if self.ratio.set(ratio) {
+            self.resized.emit(&self.ratio.get());
+        }
     }
 }
 
@@ -177,7 +218,7 @@ impl Widget for Splitter {
                 self.thickness,
             ),
         };
-        let color = if self.dragging.is_some() {
+        let color = if self.dragging.is_some() || self.focused {
             style.accent_or(environment.theme().accent())
         } else {
             style
@@ -198,6 +239,7 @@ impl Widget for Splitter {
             {
                 self.dragging = Some(pointer.pointer_id);
                 context.capture_pointer(pointer.pointer_id);
+                context.request_focus();
                 EventStatus::Handled
             }
             InputEvent::PointerMove(pointer) if self.dragging == Some(pointer.pointer_id) => {
@@ -220,7 +262,80 @@ impl Widget for Splitter {
                 context.release_pointer(pointer.pointer_id);
                 EventStatus::Handled
             }
+            // Arrow auto-repeat keeps stepping the ratio; Home and End are
+            // absolute jumps, so they ignore repeat. Only the keys along the
+            // split axis move the divider.
+            InputEvent::KeyDown(key) => {
+                let step = match (self.axis, &key.key) {
+                    (SplitAxis::Horizontal, Key::Named(NamedKey::ArrowLeft))
+                    | (SplitAxis::Vertical, Key::Named(NamedKey::ArrowUp)) => {
+                        -Self::keyboard_step()
+                    }
+                    (SplitAxis::Horizontal, Key::Named(NamedKey::ArrowRight))
+                    | (SplitAxis::Vertical, Key::Named(NamedKey::ArrowDown)) => {
+                        Self::keyboard_step()
+                    }
+                    (_, Key::Named(NamedKey::PageDown)) => -Self::keyboard_page_step(),
+                    (_, Key::Named(NamedKey::PageUp)) => Self::keyboard_page_step(),
+                    (_, Key::Named(NamedKey::Home)) if !key.repeat => {
+                        self.resize_user(0.0, context);
+                        return EventStatus::Handled;
+                    }
+                    (_, Key::Named(NamedKey::End)) if !key.repeat => {
+                        self.resize_user(1.0, context);
+                        return EventStatus::Handled;
+                    }
+                    _ => return EventStatus::Ignored,
+                };
+                self.resize_user(self.ratio.get() + step, context);
+                EventStatus::Handled
+            }
+            InputEvent::FocusChanged(change) => {
+                let focused = change.focused == Some(context.current_target());
+                if self.focused != focused {
+                    self.focused = focused;
+                    context.request_redraw();
+                }
+                EventStatus::Handled
+            }
             _ => EventStatus::Ignored,
+        }
+    }
+
+    fn accepts_focus(&self) -> bool {
+        true
+    }
+
+    fn accessibility(&self) -> Accessibility {
+        Accessibility::new(AccessibilityRole::Splitter)
+            .with_numeric_value(f64::from(self.ratio.get()), 0.0, 1.0)
+            .with_states(AccessibilityState::FOCUSABLE)
+            .with_actions(
+                AccessibilityActions::FOCUS
+                    | AccessibilityActions::INCREMENT
+                    | AccessibilityActions::DECREMENT
+                    | AccessibilityActions::SET_VALUE,
+            )
+    }
+
+    fn accessibility_action(&mut self, action: &AccessibilityAction) -> bool {
+        match action {
+            AccessibilityAction::Increment => {
+                self.resize_accessibility(self.ratio.get() + Self::keyboard_step());
+                true
+            }
+            AccessibilityAction::Decrement => {
+                self.resize_accessibility(self.ratio.get() - Self::keyboard_step());
+                true
+            }
+            AccessibilityAction::SetValue(value) => {
+                let Ok(ratio) = value.parse::<f32>() else {
+                    return false;
+                };
+                self.resize_accessibility(ratio);
+                true
+            }
+            _ => false,
         }
     }
 }
@@ -383,5 +498,163 @@ mod tests {
         assert_eq!(runtime.dispatch_event(&move_right), EventStatus::Handled);
         assert_eq!(property_changes.borrow().len(), 2);
         assert_eq!(user_changes.borrow().len(), 1);
+    }
+
+    fn key(named: NamedKey) -> InputEvent {
+        InputEvent::KeyDown(drawen_core::KeyEvent {
+            key: Key::Named(named),
+            code: drawen_core::KeyCode::Unidentified,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        })
+    }
+
+    fn repeat_key(named: NamedKey) -> InputEvent {
+        InputEvent::KeyDown(drawen_core::KeyEvent {
+            key: Key::Named(named),
+            code: drawen_core::KeyCode::Unidentified,
+            repeat: true,
+            modifiers: Modifiers::NONE,
+        })
+    }
+
+    fn split_runtime(splitter: Splitter) -> UiRuntime {
+        let mut runtime = UiRuntime::new(splitter);
+        runtime
+            .append_child(runtime.root(), SizedBox::new(None, None))
+            .expect("splitter exists");
+        runtime
+            .append_child(runtime.root(), SizedBox::new(None, None))
+            .expect("splitter exists");
+        runtime
+            .layout(Constraints::tight(valid_size(100.0, 40.0)).expect("canvas is finite"))
+            .expect("initial layout succeeds");
+        runtime
+            .focus_widget(runtime.root())
+            .expect("splitter accepts focus");
+        runtime
+    }
+
+    #[test]
+    fn arrow_keys_step_the_ratio_along_the_axis() {
+        let splitter = Splitter::new(SplitAxis::Horizontal, 0.5);
+        let ratio = splitter.ratio();
+        let observed = Rc::new(RefCell::new(Vec::new()));
+        let _subscription = splitter.resized().subscribe({
+            let observed = Rc::clone(&observed);
+            move |value| observed.borrow_mut().push(*value)
+        });
+        let mut runtime = split_runtime(splitter);
+
+        assert!(runtime.dispatch_event(&key(NamedKey::ArrowRight)).is_handled());
+        assert!((ratio.get() - 0.51).abs() < 1e-6);
+        // Auto-repeat keeps stepping the ratio.
+        assert!(
+            runtime
+                .dispatch_event(&repeat_key(NamedKey::ArrowRight))
+                .is_handled()
+        );
+        assert!((ratio.get() - 0.52).abs() < 1e-6);
+        assert!(runtime.dispatch_event(&key(NamedKey::ArrowLeft)).is_handled());
+        assert!((ratio.get() - 0.51).abs() < 1e-6);
+        // Keys across the axis do not move a horizontal divider.
+        assert!(!runtime.dispatch_event(&key(NamedKey::ArrowUp)).is_handled());
+        assert_eq!(observed.borrow().len(), 3);
+    }
+
+    #[test]
+    fn vertical_split_steps_with_up_and_down() {
+        let splitter = Splitter::new(SplitAxis::Vertical, 0.5);
+        let ratio = splitter.ratio();
+        let mut runtime = split_runtime(splitter);
+
+        let _ = runtime.dispatch_event(&key(NamedKey::ArrowDown));
+        assert!((ratio.get() - 0.51).abs() < 1e-6);
+        let _ = runtime.dispatch_event(&key(NamedKey::ArrowUp));
+        assert!((ratio.get() - 0.5).abs() < 1e-6);
+        assert!(!runtime.dispatch_event(&key(NamedKey::ArrowRight)).is_handled());
+    }
+
+    #[test]
+    fn page_keys_step_by_a_tenth_and_home_end_jump_to_the_edges() {
+        let splitter = Splitter::new(SplitAxis::Horizontal, 0.5);
+        let ratio = splitter.ratio();
+        let observed = Rc::new(RefCell::new(Vec::new()));
+        let _subscription = splitter.resized().subscribe({
+            let observed = Rc::clone(&observed);
+            move |value| observed.borrow_mut().push(*value)
+        });
+        let mut runtime = split_runtime(splitter);
+
+        let _ = runtime.dispatch_event(&key(NamedKey::PageUp));
+        assert!((ratio.get() - 0.6).abs() < 1e-6);
+        let _ = runtime.dispatch_event(&key(NamedKey::PageDown));
+        assert!((ratio.get() - 0.5).abs() < 1e-6);
+        let _ = runtime.dispatch_event(&key(NamedKey::Home));
+        assert_eq!(ratio.get(), 0.0);
+        // At the bound, further steps are silent no-ops.
+        let _ = runtime.dispatch_event(&key(NamedKey::ArrowLeft));
+        assert_eq!(ratio.get(), 0.0);
+        let _ = runtime.dispatch_event(&key(NamedKey::End));
+        assert_eq!(ratio.get(), 1.0);
+        assert_eq!(observed.borrow().len(), 4);
+    }
+
+    #[test]
+    fn keyboard_resize_relayouts_the_panes() {
+        let mut runtime = UiRuntime::new(Splitter::new(SplitAxis::Horizontal, 0.5));
+        let first = runtime
+            .append_child(runtime.root(), SizedBox::new(None, None))
+            .expect("splitter exists");
+        let second = runtime
+            .append_child(runtime.root(), SizedBox::new(None, None))
+            .expect("splitter exists");
+        runtime
+            .layout(Constraints::tight(valid_size(100.0, 40.0)).expect("canvas is finite"))
+            .expect("initial layout succeeds");
+        runtime
+            .focus_widget(runtime.root())
+            .expect("splitter accepts focus");
+
+        let _ = runtime.dispatch_event(&key(NamedKey::End));
+        runtime
+            .layout(Constraints::tight(valid_size(100.0, 40.0)).expect("canvas is finite"))
+            .expect("layout after keyboard resize succeeds");
+        assert_eq!(
+            runtime.bounds(first),
+            Some(Rect::new(Point::ZERO, valid_size(96.0, 40.0)))
+        );
+        assert_eq!(
+            runtime.bounds(second),
+            Some(Rect::new(Point::new(100.0, 0.0), valid_size(0.0, 40.0)))
+        );
+    }
+
+    #[test]
+    fn accessibility_resizes_the_split() {
+        let splitter = Splitter::new(SplitAxis::Horizontal, 0.5);
+        let ratio = splitter.ratio();
+        let observed = Rc::new(RefCell::new(Vec::new()));
+        let _subscription = splitter.resized().subscribe({
+            let observed = Rc::clone(&observed);
+            move |value| observed.borrow_mut().push(*value)
+        });
+        let mut runtime = split_runtime(splitter);
+        let root = runtime.root();
+
+        assert!(runtime.perform_accessibility_action(root, &AccessibilityAction::Increment));
+        assert!((ratio.get() - 0.51).abs() < 1e-6);
+        assert!(runtime.perform_accessibility_action(
+            root,
+            &AccessibilityAction::SetValue("0.25".to_owned())
+        ));
+        assert_eq!(ratio.get(), 0.25);
+        assert!(!runtime.perform_accessibility_action(
+            root,
+            &AccessibilityAction::SetValue("wide".to_owned())
+        ));
+        assert!(runtime.perform_accessibility_action(root, &AccessibilityAction::Decrement));
+        assert!((ratio.get() - 0.24).abs() < 1e-6);
+        assert_eq!(observed.borrow().len(), 3);
     }
 }
