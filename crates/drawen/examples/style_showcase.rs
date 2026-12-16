@@ -5,12 +5,13 @@
 //! The showcase follows the Qt/AUI idea of a directly configurable interface:
 //! the "Appearance" page edits the same semantic theme that every standard
 //! widget resolves during layout and paint, so palette, typography, density,
-//! corner radius, and animation changes apply live. Nineteen pages cover the
+//! corner radius, and animation changes apply live. Twenty pages cover the
 //! full surface of the toolkit: controls, data entry, virtualized data views,
 //! layout primitives, docking, media, software 3D, DSS styling, overlays,
 //! background tasks and frame diagnostics, the agent bridge, Servo interop,
 //! analytics charts, developer tooling surfaces, navigation, modern inputs,
-//! and decorative surfaces with rich text.
+//! decorative surfaces with rich text, and the visual foundations (token
+//! scales, depth, shape, icons, motion, typography, and materials).
 
 use std::{
     cell::{Cell, RefCell},
@@ -24,31 +25,33 @@ use drawen::{
     AvatarStatus, Background, Badge, BadgeTone, Bar, BarChart, Binding, BottomSheet,
     Box as DrawenBox, BreadcrumbItem, Breadcrumbs, Button, CalendarHeatmap, Canvas, Card,
     CardStyle, Center, Checkbox, ChildLayout, Chip, Clipboard, CodeLanguage, CodeView, Color,
-    ColorPicker, ColorSwatch, CommandPalette, Constraints, ContextMenu, Date, DatePicker,
-    DateRangePicker, DiffMode, DiffView, Divider, DockArea, DockAxis, Drawer, DrawerEdge, Dropdown,
-    EmptyState, ErrorState, Expander, Flexible, Font, Form, FormField, Gauge, GradientStop, Grid,
-    Heatmap, Histogram, Image, ImageViewer, Insets, Inspector, JustifyContent, LayoutContext,
-    LayoutNode, LayoutResult, Legend, LegendItem, ListView, LogEntry, LogLevel, LogView,
-    MarkdownView, Menu, MenuBar, MenuEntry, Modal, MultiSelect, NavigationItem, NavigationRail,
-    NavigationSplitView, NumberInput, Padding, Pagination, PaletteCommand, PanelId, PatternKind,
-    PieChart, Plot, PlotSeries, PlotView, Point, Popover, PopoverTrigger, ProgressBar, Property,
-    PropertyEntry, PropertyValue, RadialProgress, RadioButton, RadioGroup, RangeSlider, Rating,
-    Rect, Row, ScrollView, SearchField, SegmentedControl, SelectionMode, Sidebar, Size, SizedBox,
-    Skeleton, Slice, Slider, Spacer, Sparkline, Spinner, SplitAxis, SplitButton, Splitter, Stack,
-    Stepper, StepperStep, Styled, Subscription, SurfaceStyle, Switch, TabBar, TagInput, Text,
-    TextEdit, TextField, Theme, Time, TimePicker, TitleBar, TitleBarStyle, Toast, ToastHandle,
-    ToastHost, ToastTone, Toolbar, Tooltip, TreeNode, TreeTable, TreeTableRow, TreeView,
-    UiEnvironment, UiRuntime, VirtualDataSource, VirtualList, VirtualTable, VirtualTableSource,
-    Widget, WindowChromeState, WindowControl, WindowFrame, Wizard, WorkspaceLayout, Wrap,
+    ColorPicker, ColorSwatch, CommandPalette, Constraints, ContextMenu, CornerRadii, Date,
+    DatePicker, DateRangePicker, DiffMode, DiffView, Divider, DockArea, DockAxis, Drawer,
+    DrawerEdge, Dropdown, EmptyState, ErrorState, Expander, Flexible, Font, FontWeight, Form,
+    FormField, Gauge, GradientStop, Grid, Heatmap, Histogram, Icon, IconName, Image, ImageViewer,
+    Insets, Inspector, JustifyContent, LayoutContext, LayoutNode, LayoutResult, Legend, LegendItem,
+    ListView, LogEntry, LogLevel, LogView, MarkdownView, Menu, MenuBar, MenuEntry, Modal,
+    MultiSelect, NavigationItem, NavigationRail, NavigationSplitView, NumberInput, Padding,
+    Pagination, PaletteCommand, PanelId, PatternKind, PieChart, Plot, PlotSeries, PlotView, Point,
+    Popover, PopoverTrigger, ProgressBar, Property, PropertyEntry, PropertyValue, RadialProgress,
+    RadioButton, RadioGroup, RangeSlider, Rating, Rect, Row, ScrollView, SearchField,
+    SegmentedControl, SelectionMode, ShapeCorners, Sidebar, Size, SizedBox, Skeleton, Slice,
+    Slider, Spacer, Sparkline, Spinner, SplitAxis, SplitButton, Splitter, Stack, Stepper,
+    StepperStep, Styled, Subscription, SurfaceStyle, Switch, TabBar, TagInput, Text, TextEdit,
+    TextField, Theme, Time, TimePicker, TitleBar, TitleBarStyle, Toast, ToastHandle, ToastHost,
+    ToastTone, Toolbar, Tooltip, TreeNode, TreeTable, TreeTableRow, TreeView, UiEnvironment,
+    UiRuntime, VirtualDataSource, VirtualList, VirtualTable, VirtualTableSource, Widget,
+    WindowChromeState, WindowControl, WindowFrame, Wizard, WorkspaceLayout, Wrap,
     platform::{
         WindowAction, WindowApplication, WindowEvent, WindowOptions, WindowPresentation,
         WindowWaker, action_for,
     },
     render::{
-        DisplayList, FrameDamage, PaintContext, RasterImage, TextIcon, TextLayout, TextSpan,
-        TextStyle,
+        DisplayList, Easing, FrameDamage, PaintContext, RasterImage, Spring, SpringMotion,
+        TextIcon, TextLayout, TextOverflow, TextSpan, TextStyle, Tracking,
     },
     tasks::{TaskHandle, TaskPool, UiDispatcher, UiSender},
+    tint_surface,
 };
 
 #[cfg(feature = "cubex")]
@@ -77,7 +80,7 @@ const TITLE_BAR_HEIGHT: f32 = 42.0;
 const PAGE_PADDING: f32 = 24.0;
 const BASE_FONT_SIZE: f32 = 14.0;
 const BASE_SPACING: f32 = 8.0;
-const PAGE_COUNT: usize = 19;
+const PAGE_COUNT: usize = 20;
 
 /// Pages that must stay mounted while inactive. Inactive pages are unmounted by
 /// default so only the tab the user is on costs widgets, shaping, and memory.
@@ -85,14 +88,18 @@ const PAGE_COUNT: usize = 19;
 /// pins a page (e.g. to keep ongoing playback or scroll state alive).
 const KEEP_ALIVE_PAGES: &[usize] = &[];
 
-/// Scoped DSS rules used by the dedicated stylesheet page. They deliberately
-/// target only `.dss-sample`, leaving the semantic-theme laboratory untouched.
+/// Scoped DSS rules used by the dedicated stylesheet page, plus one rule that
+/// keeps the twenty-tab navigation legible: equal-width tabs at the body size
+/// clip ``Widgets`` and ``Runtime`` at this window width. They deliberately
+/// leave the semantic-theme laboratory untouched otherwise.
 const SHOWCASE_DSS: &str = r"
     :root {
         --sample-space: 10px;
         --sample-radius: 12px;
         --sample-accent: hsl(168 76% 52%);
     }
+
+    tab-bar.lab-tabs { font-size: 12px; }
 
     box.dss-sample {
         background: rgb(12 24 44 / 0.92);
@@ -342,6 +349,7 @@ fn write_snapshots() {
         "navigation",
         "inputs",
         "surfaces",
+        "visuals",
     ]
     .iter()
     .enumerate()
@@ -370,6 +378,10 @@ fn write_snapshots() {
     let mut components = StyleShowcase::new(1);
     components.layout(valid_size(WINDOW_WIDTH, 3_600.0));
     render_snapshot_sized(&mut components, "components-tall", WINDOW_WIDTH_PX, 3_600);
+
+    let mut visuals = StyleShowcase::new(19);
+    visuals.layout(valid_size(WINDOW_WIDTH, 2_420.0));
+    render_snapshot_sized(&mut visuals, "visuals-tall", WINDOW_WIDTH_PX, 2_420);
 }
 
 fn render_snapshot(app: &mut StyleShowcase, name: &str) {
@@ -436,6 +448,7 @@ struct Appearance {
     spacing_scale: f32,
     radius: f32,
     animations: bool,
+    backdrop_blur: f32,
 }
 
 impl Default for Appearance {
@@ -447,6 +460,7 @@ impl Default for Appearance {
             spacing_scale: 1.0,
             radius: 10.0,
             animations: true,
+            backdrop_blur: 12.0,
         }
     }
 }
@@ -660,6 +674,16 @@ impl Theme for ShowcaseTheme {
         self.palette().shadow
     }
 
+    fn elevation_tint(&self, elevation: f32) -> Color {
+        // Dark palettes lift a raised surface toward the foreground so depth
+        // reads even where the black shadow has nothing to fall on. Light
+        // palettes keep their surfaces untinted, matching the built-in themes.
+        if !self.appearance().preset.is_dark() || !elevation.is_finite() || elevation <= 0.0 {
+            return Color::TRANSPARENT;
+        }
+        self.overlay((elevation / 24.0).clamp(0.0, 1.0) * 0.14)
+    }
+
     fn muted_foreground(&self) -> Color {
         self.palette().muted
     }
@@ -697,6 +721,10 @@ impl Theme for ShowcaseTheme {
         } else {
             Duration::ZERO
         }
+    }
+
+    fn backdrop_blur(&self) -> f32 {
+        self.appearance().backdrop_blur
     }
 }
 
@@ -930,6 +958,7 @@ impl StyleShowcase {
         let mut tabs = TabBar::new([
             "Home", "Widgets", "Entry", "Data", "Layout", "Dock", "Media", "3D", "Theme", "DSS",
             "Layers", "Runtime", "Agents", "Servo", "Charts", "Tools", "Nav", "Inputs", "Extras",
+            "Visuals",
         ]);
         tabs.set_selected(Some(selected_tab.min(PAGE_COUNT - 1)));
         let page_request = Rc::new(Cell::new(None));
@@ -941,7 +970,7 @@ impl StyleShowcase {
             }
         }));
         let tabs = runtime
-            .append_child(root, tabs)
+            .append_child(root, Styled::new(tabs).with_class("lab-tabs"))
             .expect("showcase root exists");
 
         // Pages mount lazily: every tab keeps an empty host so tab indices stay
@@ -1108,6 +1137,7 @@ impl StyleShowcase {
             }
             17 => append_inputs_page(&mut self.runtime, &mut subscriptions, &mut bindings, host),
             18 => append_surfaces_page(&mut self.runtime, &mut subscriptions, &self.dirty, host),
+            19 => append_visuals_page(&mut self.runtime, host),
             _ => unreachable!("page index is bounded by PAGE_COUNT"),
         }
         self.pages[index] = Some(MountedPage {
@@ -1805,8 +1835,9 @@ impl Widget for SurfaceCard {
     fn paint(&self, context: &mut PaintContext<'_>, environment: &UiEnvironment, bounds: Rect) {
         let theme = environment.theme();
         let radius = theme.corner_radius() * 1.35;
-        context.draw_shadow(bounds, radius, self.elevation, theme.shadow());
-        context.fill_rounded_rect(bounds, radius, theme.raised_surface());
+        context.draw_elevation(bounds, radius, self.elevation, theme.shadow_color());
+        let fill = tint_surface(theme.raised_surface(), theme.elevation_tint(self.elevation));
+        context.fill_rounded_rect(bounds, radius, fill);
         context.stroke_rounded_rect(bounds, radius, 1.0, theme.border());
     }
 
@@ -2324,6 +2355,7 @@ enum Metric {
     Accent,
     Preset,
     Animation,
+    Backdrop,
 }
 
 impl Metric {
@@ -2343,6 +2375,13 @@ impl Metric {
                     "Smooth".to_owned()
                 } else {
                     "Instant".to_owned()
+                }
+            }
+            Self::Backdrop => {
+                if appearance.backdrop_blur > 0.0 {
+                    format!("{:.0} px", appearance.backdrop_blur)
+                } else {
+                    "Off".to_owned()
                 }
             }
         }
@@ -2601,7 +2640,7 @@ fn append_overview_page(runtime: &mut UiRuntime, tabs: drawen::WidgetId) {
         .append_child(hero_column, HStack::new(14.0).with_equal(true))
         .expect("hero column exists");
     for (value, caption) in [
-        ("14", "showcase pages"),
+        ("20", "showcase pages"),
         ("60+", "widgets & primitives"),
         ("3", "live palettes"),
     ] {
@@ -2640,6 +2679,7 @@ fn append_overview_page(runtime: &mut UiRuntime, tabs: drawen::WidgetId) {
         "Runtime — TaskPool background work with a UiDispatcher, plus live frame-damage diagnostics.",
         "Agents — the semantic-tree inspector for LLM-driven UI observation and control.",
         "Servo — the shared-texture browser interop contract.",
+        "Visuals — token scales, the elevation ladder, squircles, icons, easing and spring curves, typography, and frosted materials.",
     ] {
         append_label(runtime, map_card, line, 0.9, TextTone::Muted);
     }
@@ -3591,6 +3631,26 @@ fn append_appearance_page(
             .align_end()
             .without_stretch(),
         animations,
+    );
+
+    let blur = Slider::with_value(0.0, 24.0, appearance.borrow().backdrop_blur);
+    subscriptions.push(blur.changed().subscribe({
+        let appearance = Rc::clone(appearance);
+        let dirty = Rc::clone(dirty);
+        move |value| {
+            appearance.borrow_mut().backdrop_blur = *value;
+            dirty.set(true);
+        }
+    }));
+    append_form(
+        runtime,
+        card,
+        FormRow::new("Backdrop blur")
+            .with_description(
+                "Kawase blur through the layer pool under modal scrims. Zero keeps the plain dim; open a modal from \"Layers\" to compare.",
+            )
+            .with_metric(Metric::Backdrop, Rc::clone(appearance)),
+        blur,
     );
 
     append_divider(runtime, card);
@@ -6381,6 +6441,972 @@ fn append_surfaces_page(
     runtime
         .append_child(text_card, selected)
         .expect("text card exists");
+}
+
+// ---------------------------------------------------------------------------
+// Page content: visual foundations
+// ---------------------------------------------------------------------------
+
+/// One step of a theme token scale, visualized by the foundations page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ScaleToken {
+    Xs,
+    Sm,
+    Md,
+    Lg,
+    Xl,
+    Xxl,
+    Pill,
+}
+
+impl ScaleToken {
+    const SPACING: [Self; 5] = [Self::Xs, Self::Sm, Self::Md, Self::Lg, Self::Xl];
+    const TYPE: [Self; 5] = [Self::Sm, Self::Md, Self::Lg, Self::Xl, Self::Xxl];
+    const RADIUS: [Self; 5] = [Self::Sm, Self::Md, Self::Lg, Self::Xl, Self::Pill];
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Xs => "xs",
+            Self::Sm => "sm",
+            Self::Md => "md",
+            Self::Lg => "lg",
+            Self::Xl => "xl",
+            Self::Xxl => "xxl",
+            Self::Pill => "pill",
+        }
+    }
+
+    fn spacing(self, theme: &dyn Theme) -> f32 {
+        match self {
+            Self::Xs => theme.spacing_xs(),
+            Self::Sm => theme.spacing_sm(),
+            Self::Md => theme.spacing_md(),
+            Self::Lg => theme.spacing_lg(),
+            Self::Xl => theme.spacing_xl(),
+            Self::Xxl => theme.spacing_xl() * 1.5,
+            Self::Pill => theme.spacing_xl() * 2.0,
+        }
+    }
+
+    fn type_size(self, theme: &dyn Theme) -> f32 {
+        match self {
+            Self::Sm | Self::Xs | Self::Pill => theme.font_size_sm(),
+            Self::Md => theme.font_size_md(),
+            Self::Lg => theme.font_size_lg(),
+            Self::Xl => theme.font_size_xl(),
+            Self::Xxl => theme.font_size_xxl(),
+        }
+    }
+
+    fn radius(self, theme: &dyn Theme) -> f32 {
+        match self {
+            Self::Sm | Self::Xs | Self::Xxl => theme.corner_radius_sm(),
+            Self::Md => theme.corner_radius_md(),
+            Self::Lg => theme.corner_radius_lg(),
+            Self::Xl => theme.corner_radius_xl(),
+            Self::Pill => theme.corner_radius_pill(),
+        }
+    }
+}
+
+/// A horizontal bar whose width is one live theme spacing token.
+struct SpacingBar {
+    token: ScaleToken,
+    memo: MemoText,
+}
+
+impl SpacingBar {
+    fn new(token: ScaleToken) -> Self {
+        Self {
+            token,
+            memo: MemoText::default(),
+        }
+    }
+}
+
+impl Widget for SpacingBar {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+
+    fn layout(&mut self, context: &mut LayoutContext<'_>, _: Constraints) -> LayoutResult {
+        let environment = context.environment();
+        let value = self.token.spacing(environment.theme());
+        let bar = value * 2.4 + 6.0;
+        let text = format!("{value:.0} px");
+        let layout = self.memo.resolve_live(
+            environment,
+            &text,
+            0.7,
+            environment.theme().muted_foreground(),
+            None,
+        );
+        LayoutResult::new(valid_size(bar + 10.0 + layout.size().width(), 20.0))
+    }
+
+    fn paint(&self, context: &mut PaintContext<'_>, environment: &UiEnvironment, bounds: Rect) {
+        let theme = environment.theme();
+        let value = self.token.spacing(theme);
+        let bar = Rect::new(
+            bounds.origin,
+            valid_size(value * 2.4 + 6.0, bounds.size.height()),
+        );
+        let radius = (bar.size.height() * 0.5).min(theme.corner_radius_sm().max(2.0));
+        context.fill_rounded_rect(bar, radius, theme.accent().mix(theme.surface(), 0.15));
+        if let Some(layout) = &self.memo.layout {
+            context.draw_text(
+                layout.clone(),
+                Point::new(
+                    bar.right() + 10.0,
+                    bar.origin.y + (bar.size.height() - layout.size().height()) * 0.5,
+                ),
+            );
+        }
+    }
+
+    fn participates_in_hit_test(&self) -> bool {
+        false
+    }
+}
+
+/// A square whose rounded corners are one live theme radius token.
+struct RadiusSample {
+    token: ScaleToken,
+}
+
+impl RadiusSample {
+    const fn new(token: ScaleToken) -> Self {
+        Self { token }
+    }
+}
+
+impl Widget for RadiusSample {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+
+    fn layout(&mut self, _: &mut LayoutContext<'_>, _: Constraints) -> LayoutResult {
+        LayoutResult::new(valid_size(64.0, 64.0))
+    }
+
+    fn paint(&self, context: &mut PaintContext<'_>, environment: &UiEnvironment, bounds: Rect) {
+        let theme = environment.theme();
+        let radii = self.token.radius(theme);
+        context.fill_rounded_rect(bounds, radii, theme.surface().mix(theme.accent(), 0.28));
+        context.stroke_rounded_rect(bounds, radii, 1.0, theme.border());
+    }
+
+    fn participates_in_hit_test(&self) -> bool {
+        false
+    }
+}
+
+/// A sample line shaped at one live theme font size.
+struct TypeSample {
+    token: ScaleToken,
+    memo: MemoText,
+}
+
+impl TypeSample {
+    fn new(token: ScaleToken) -> Self {
+        Self {
+            token,
+            memo: MemoText::default(),
+        }
+    }
+}
+
+impl Widget for TypeSample {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+
+    fn layout(
+        &mut self,
+        context: &mut LayoutContext<'_>,
+        constraints: Constraints,
+    ) -> LayoutResult {
+        let environment = context.environment();
+        let theme = environment.theme();
+        let scale = self.token.type_size(theme) / theme.font_size().max(1.0);
+        let layout = self
+            .memo
+            .resolve(environment, "Aa 0123", scale, theme.foreground(), None);
+        LayoutResult::new(constraints.constrain(layout.size()))
+    }
+
+    fn paint(&self, context: &mut PaintContext<'_>, _: &UiEnvironment, bounds: Rect) {
+        if let Some(layout) = &self.memo.layout {
+            context.draw_text(layout.clone(), bounds.origin);
+        }
+    }
+
+    fn participates_in_hit_test(&self) -> bool {
+        false
+    }
+}
+
+/// One raised tile on the elevation ladder.
+struct ElevationSample {
+    elevation: f32,
+}
+
+impl ElevationSample {
+    const fn new(elevation: f32) -> Self {
+        Self { elevation }
+    }
+}
+
+impl Widget for ElevationSample {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+
+    fn layout(&mut self, _: &mut LayoutContext<'_>, constraints: Constraints) -> LayoutResult {
+        let width = available_size(constraints).width();
+        LayoutResult::new(valid_size(width, 108.0))
+    }
+
+    fn paint(&self, context: &mut PaintContext<'_>, environment: &UiEnvironment, bounds: Rect) {
+        let theme = environment.theme();
+        let surface = bounds.inset(Insets::new(26.0, 10.0, 30.0, 10.0));
+        let radius = theme.corner_radius_lg();
+        context.draw_elevation(surface, radius, self.elevation, theme.shadow_color());
+        let fill = tint_surface(
+            theme.raised_surface().mix(theme.accent(), 0.06),
+            theme.elevation_tint(self.elevation),
+        );
+        context.fill_rounded_rect(surface, radius, fill);
+        context.stroke_rounded_rect(surface, radius, 1.0, theme.border());
+    }
+
+    fn participates_in_hit_test(&self) -> bool {
+        false
+    }
+}
+
+/// The corner recipes the shape row demonstrates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ShapeKind {
+    Uniform,
+    PerCorner,
+    Squircle,
+    Pill,
+}
+
+impl ShapeKind {
+    const ALL: [Self; 4] = [Self::Uniform, Self::PerCorner, Self::Squircle, Self::Pill];
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Uniform => "uniform",
+            Self::PerCorner => "per-corner",
+            Self::Squircle => "squircle",
+            Self::Pill => "pill",
+        }
+    }
+}
+
+/// A rounded surface painted with one [`ShapeCorners`] recipe.
+struct ShapeSample {
+    kind: ShapeKind,
+}
+
+impl ShapeSample {
+    const fn new(kind: ShapeKind) -> Self {
+        Self { kind }
+    }
+
+    fn corners(&self, theme: &dyn Theme) -> ShapeCorners {
+        match self.kind {
+            ShapeKind::Uniform => ShapeCorners::uniform(theme.corner_radius_lg()),
+            ShapeKind::PerCorner => ShapeCorners::new(CornerRadii::new(
+                theme.corner_radius_xl(),
+                theme.corner_radius_sm(),
+                0.0,
+                theme.corner_radius_lg(),
+            )),
+            ShapeKind::Squircle => {
+                ShapeCorners::uniform(theme.corner_radius_lg()).with_squircle(4.5)
+            }
+            ShapeKind::Pill => ShapeCorners::uniform(theme.corner_radius_pill()),
+        }
+    }
+}
+
+impl Widget for ShapeSample {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+
+    fn layout(&mut self, _: &mut LayoutContext<'_>, constraints: Constraints) -> LayoutResult {
+        let width = available_size(constraints).width();
+        LayoutResult::new(valid_size(width, 116.0))
+    }
+
+    fn paint(&self, context: &mut PaintContext<'_>, environment: &UiEnvironment, bounds: Rect) {
+        let theme = environment.theme();
+        let side = (bounds.size.height() - 24.0)
+            .min(bounds.size.width() - 16.0)
+            .max(16.0);
+        let surface = Rect::new(
+            Point::new(
+                bounds.origin.x + (bounds.size.width() - side) * 0.5,
+                bounds.origin.y + (bounds.size.height() - side) * 0.5,
+            ),
+            valid_size(side, side),
+        );
+        let corners = self.corners(theme);
+        context.fill_rounded_rect(surface, corners, theme.surface().mix(theme.accent(), 0.24));
+        context.stroke_rounded_rect(surface, corners, 1.0, theme.border());
+    }
+
+    fn participates_in_hit_test(&self) -> bool {
+        false
+    }
+}
+
+/// The easing presets plotted as sampled dots.
+const EASING_CURVES: [(Easing, &str, [u8; 3]); 4] = [
+    (Easing::LINEAR, "Linear", [148, 163, 184]),
+    (Easing::SMOOTH, "Smooth", [94, 234, 212]),
+    (Easing::EASE_OUT, "Ease out", [167, 139, 250]),
+    (Easing::EASE_IN_OUT, "Ease in-out", [251, 191, 36]),
+];
+
+/// A static plot of the built-in easing curves.
+struct EasingPlot {
+    memos: Vec<MemoText>,
+}
+
+impl EasingPlot {
+    fn new() -> Self {
+        Self {
+            memos: (0..EASING_CURVES.len())
+                .map(|_| MemoText::default())
+                .collect(),
+        }
+    }
+}
+
+impl Widget for EasingPlot {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+
+    fn layout(
+        &mut self,
+        context: &mut LayoutContext<'_>,
+        constraints: Constraints,
+    ) -> LayoutResult {
+        let environment = context.environment();
+        let theme = environment.theme();
+        for (memo, (_, label, _)) in self.memos.iter_mut().zip(EASING_CURVES) {
+            memo.resolve(environment, label, 0.76, theme.muted_foreground(), None);
+        }
+        let width = available_size(constraints).width();
+        LayoutResult::new(valid_size(width, 200.0))
+    }
+
+    fn paint(&self, context: &mut PaintContext<'_>, environment: &UiEnvironment, bounds: Rect) {
+        let theme = environment.theme();
+        let background = theme.background().mix(theme.surface(), 0.4);
+        context.fill_rounded_rect(bounds, theme.corner_radius_sm(), background);
+        let plot = bounds.inset(Insets::new(12.0, 12.0, 46.0, 12.0));
+        context.fill_rounded_rect(
+            plot,
+            theme.corner_radius_sm(),
+            theme.surface().mix(background, 0.35),
+        );
+        for step in 0..=3 {
+            let y = plot.origin.y + plot.size.height() * usize_to_f32(step) / 3.0;
+            context.fill_rect(
+                Rect::new(
+                    Point::new(plot.origin.x, y),
+                    valid_size(plot.size.width(), 1.0),
+                ),
+                theme.overlay(0.10),
+            );
+        }
+        for (curve, _, rgb) in EASING_CURVES {
+            let color = Color::rgba8(rgb[0], rgb[1], rgb[2], 255);
+            for step in 0..=48 {
+                let t = usize_to_f32(step) / 48.0;
+                let x = plot.origin.x + t * plot.size.width();
+                let y = plot.bottom() - curve.at(t) * plot.size.height();
+                context.fill_rect(
+                    Rect::new(Point::new(x - 1.0, y - 1.0), valid_size(2.5, 2.5)),
+                    color,
+                );
+            }
+        }
+        let legend_y = bounds.bottom() - 34.0;
+        for (index, (memo, (_, _, rgb))) in self.memos.iter().zip(EASING_CURVES).enumerate() {
+            let column = usize_to_f32(index % 2);
+            let row = usize_to_f32(index / 2);
+            let x = bounds.origin.x + 14.0 + column * (bounds.size.width() * 0.5);
+            let y = legend_y + row * 17.0;
+            context.fill_rounded_rect(
+                Rect::new(Point::new(x, y + 3.0), valid_size(9.0, 9.0)),
+                2.0,
+                Color::rgba8(rgb[0], rgb[1], rgb[2], 255),
+            );
+            if let Some(layout) = &memo.layout {
+                context.draw_text(layout.clone(), Point::new(x + 15.0, y));
+            }
+        }
+    }
+
+    fn participates_in_hit_test(&self) -> bool {
+        false
+    }
+}
+
+/// The spring presets, integrated once when the widget is built.
+const SPRING_CURVES: [(Spring, &str, [u8; 3]); 3] = [
+    (Spring::SOFT, "Soft", [148, 163, 184]),
+    (Spring::STANDARD, "Standard", [94, 234, 212]),
+    (Spring::BOUNCY, "Bouncy", [251, 191, 36]),
+];
+
+/// A static plot of sampled spring motion.
+struct SpringPlot {
+    series: [Vec<f32>; 3],
+    memos: Vec<MemoText>,
+}
+
+impl SpringPlot {
+    fn new() -> Self {
+        let series = SPRING_CURVES.map(|(spring, _, _)| {
+            let mut motion = SpringMotion::new(0.0, 0.0);
+            let mut values = Vec::with_capacity(140);
+            for _ in 0..140 {
+                motion.advance(spring, 1.0, Duration::from_millis(8));
+                values.push(motion.value());
+            }
+            values
+        });
+        Self {
+            series,
+            memos: (0..SPRING_CURVES.len())
+                .map(|_| MemoText::default())
+                .collect(),
+        }
+    }
+}
+
+impl Widget for SpringPlot {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+
+    fn layout(
+        &mut self,
+        context: &mut LayoutContext<'_>,
+        constraints: Constraints,
+    ) -> LayoutResult {
+        let environment = context.environment();
+        let theme = environment.theme();
+        for (memo, (_, label, _)) in self.memos.iter_mut().zip(SPRING_CURVES) {
+            memo.resolve(environment, label, 0.76, theme.muted_foreground(), None);
+        }
+        let width = available_size(constraints).width();
+        LayoutResult::new(valid_size(width, 200.0))
+    }
+
+    fn paint(&self, context: &mut PaintContext<'_>, environment: &UiEnvironment, bounds: Rect) {
+        let theme = environment.theme();
+        let background = theme.background().mix(theme.surface(), 0.4);
+        context.fill_rounded_rect(bounds, theme.corner_radius_sm(), background);
+        let plot = bounds.inset(Insets::new(12.0, 12.0, 46.0, 12.0));
+        context.fill_rounded_rect(
+            plot,
+            theme.corner_radius_sm(),
+            theme.surface().mix(background, 0.35),
+        );
+        let baseline = plot.bottom() - (1.0 / 1.55) * plot.size.height();
+        context.fill_rect(
+            Rect::new(
+                Point::new(plot.origin.x, baseline),
+                valid_size(plot.size.width(), 1.0),
+            ),
+            theme.overlay(0.18),
+        );
+        for (values, (_, _, rgb)) in self.series.iter().zip(SPRING_CURVES) {
+            let color = Color::rgba8(rgb[0], rgb[1], rgb[2], 255);
+            let last = usize_to_f32(values.len().saturating_sub(1)).max(1.0);
+            for (index, value) in values.iter().enumerate() {
+                let t = usize_to_f32(index) / last;
+                let normalized = (value + 0.2) / 1.55;
+                let x = plot.origin.x + t * plot.size.width();
+                let y = plot.bottom() - normalized * plot.size.height();
+                context.fill_rect(
+                    Rect::new(Point::new(x - 1.0, y - 1.0), valid_size(2.5, 2.5)),
+                    color,
+                );
+            }
+        }
+        let legend_y = bounds.bottom() - 30.0;
+        for (index, (memo, (_, _, rgb))) in self.memos.iter().zip(SPRING_CURVES).enumerate() {
+            let x = bounds.origin.x + 14.0 + usize_to_f32(index) * (bounds.size.width() / 3.0);
+            context.fill_rounded_rect(
+                Rect::new(Point::new(x, legend_y + 3.0), valid_size(9.0, 9.0)),
+                2.0,
+                Color::rgba8(rgb[0], rgb[1], rgb[2], 255),
+            );
+            if let Some(layout) = &memo.layout {
+                context.draw_text(layout.clone(), Point::new(x + 15.0, legend_y));
+            }
+        }
+    }
+
+    fn participates_in_hit_test(&self) -> bool {
+        false
+    }
+}
+
+/// A strip of saturated color seen through a frosted rounded pane.
+struct FrostedPanel {
+    memo: MemoText,
+}
+
+impl FrostedPanel {
+    fn new() -> Self {
+        Self {
+            memo: MemoText::default(),
+        }
+    }
+
+    const TINTS: [[u8; 3]; 6] = [
+        [94, 234, 212],
+        [167, 139, 250],
+        [251, 191, 36],
+        [244, 114, 182],
+        [96, 165, 250],
+        [52, 211, 153],
+    ];
+}
+
+impl Widget for FrostedPanel {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+
+    fn layout(
+        &mut self,
+        context: &mut LayoutContext<'_>,
+        constraints: Constraints,
+    ) -> LayoutResult {
+        let width = available_size(constraints).width();
+        self.memo.resolve(
+            context.environment(),
+            "backdrop_blur · Kawase radius from the layer pool",
+            0.78,
+            context.environment().theme().foreground(),
+            Some((width - 64.0).max(0.0)),
+        );
+        LayoutResult::new(valid_size(width, 160.0))
+    }
+
+    fn paint(&self, context: &mut PaintContext<'_>, environment: &UiEnvironment, bounds: Rect) {
+        let theme = environment.theme();
+        let band_width = bounds.size.width() / usize_to_f32(Self::TINTS.len());
+        for (index, rgb) in Self::TINTS.iter().enumerate() {
+            let band = Rect::new(
+                Point::new(
+                    bounds.origin.x + usize_to_f32(index) * band_width,
+                    bounds.origin.y,
+                ),
+                valid_size(band_width + 1.0, bounds.size.height()),
+            );
+            context.fill_rect(band, Color::rgba8(rgb[0], rgb[1], rgb[2], 255));
+        }
+        let glass = bounds.inset(Insets::new(22.0, 18.0, 22.0, 18.0));
+        let radius = theme.corner_radius_xl();
+        context.backdrop_blur(glass, radius, 10.0);
+        context.fill_rounded_rect(glass, radius, theme.raised_surface().with_alpha(0.38));
+        context.stroke_rounded_rect(glass, radius, 1.0, theme.foreground().with_alpha(0.28));
+        if let Some(layout) = &self.memo.layout {
+            context.draw_text(
+                layout.clone(),
+                Point::new(glass.origin.x + 18.0, glass.origin.y + 16.0),
+            );
+        }
+    }
+
+    fn participates_in_hit_test(&self) -> bool {
+        false
+    }
+}
+
+const fn icon_label(name: IconName) -> &'static str {
+    match name {
+        IconName::Check => "Check",
+        IconName::Close => "Close",
+        IconName::Plus => "Plus",
+        IconName::Minus => "Minus",
+        IconName::ChevronUp => "Chevron up",
+        IconName::ChevronDown => "Chevron down",
+        IconName::ChevronLeft => "Chevron left",
+        IconName::ChevronRight => "Chevron right",
+        IconName::ArrowUp => "Arrow up",
+        IconName::ArrowDown => "Arrow down",
+        IconName::ArrowLeft => "Arrow left",
+        IconName::ArrowRight => "Arrow right",
+        IconName::Search => "Search",
+        IconName::Menu => "Menu",
+        IconName::Info => "Info",
+        IconName::Warning => "Warning",
+        IconName::Error => "Error",
+        IconName::Dot => "Dot",
+    }
+}
+
+#[allow(clippy::too_many_lines)]
+fn append_visuals_page(runtime: &mut UiRuntime, tabs: drawen::WidgetId) {
+    let stack = append_scroll_page(runtime, tabs);
+    let base_font = runtime.environment().theme().font_size();
+    let foreground = runtime.environment().theme().foreground();
+    let muted = runtime.environment().theme().muted_foreground();
+
+    let tokens = append_card(
+        runtime,
+        stack,
+        "Design tokens",
+        "Every scale below derives from one base value per family and is read from the live theme during layout and paint. Change density, type size, or radius on \"Theme\" and return here to watch every step move.",
+    );
+    append_label(
+        runtime,
+        tokens,
+        "Spacing · half to three times theme.spacing()",
+        0.96,
+        TextTone::Primary,
+    );
+    let spacing_row = runtime
+        .append_child(tokens, HStack::new(20.0).with_equal(true))
+        .expect("tokens card exists");
+    for token in ScaleToken::SPACING {
+        let cell = runtime
+            .append_child(spacing_row, VStack::new(6.0))
+            .expect("spacing row exists");
+        runtime
+            .append_child(cell, SpacingBar::new(token))
+            .expect("spacing cell exists");
+        append_label(runtime, cell, token.label(), 0.74, TextTone::Muted);
+    }
+    append_label(
+        runtime,
+        tokens,
+        "Corner radius · sm to pill",
+        0.96,
+        TextTone::Primary,
+    );
+    let radius_row = runtime
+        .append_child(tokens, HStack::new(18.0).with_equal(true))
+        .expect("tokens card exists");
+    for token in ScaleToken::RADIUS {
+        let cell = runtime
+            .append_child(radius_row, VStack::new(6.0))
+            .expect("radius row exists");
+        runtime
+            .append_child(cell, RadiusSample::new(token))
+            .expect("radius cell exists");
+        append_label(runtime, cell, token.label(), 0.74, TextTone::Muted);
+    }
+    append_label(
+        runtime,
+        tokens,
+        "Type scale · sm to xxl",
+        0.96,
+        TextTone::Primary,
+    );
+    let type_row = runtime
+        .append_child(tokens, HStack::new(20.0).with_equal(true))
+        .expect("tokens card exists");
+    for token in ScaleToken::TYPE {
+        let cell = runtime
+            .append_child(type_row, VStack::new(4.0))
+            .expect("type row exists");
+        runtime
+            .append_child(cell, TypeSample::new(token))
+            .expect("type cell exists");
+        append_label(runtime, cell, token.label(), 0.72, TextTone::Muted);
+    }
+
+    let depth = append_card(
+        runtime,
+        stack,
+        "Depth · the elevation ladder",
+        "draw_elevation records an ambient halo, a penumbra, and an umbra core from the shared analytic table, tinted by shadow_color(). The surface itself is raised_surface() with elevation_tint() composited in, so height reads even where the shadow falls on nothing.",
+    );
+    let elevation_row = runtime
+        .append_child(depth, HStack::new(14.0).with_equal(true))
+        .expect("depth card exists");
+    for elevation in [0.0, 2.0, 4.0, 8.0, 16.0, 24.0] {
+        let cell = runtime
+            .append_child(elevation_row, VStack::new(4.0))
+            .expect("elevation row exists");
+        runtime
+            .append_child(cell, ElevationSample::new(elevation))
+            .expect("elevation cell exists");
+        append_label(
+            runtime,
+            cell,
+            &format!("{elevation:.0} px"),
+            0.74,
+            TextTone::Muted,
+        );
+    }
+
+    let shape = append_card(
+        runtime,
+        stack,
+        "Shape · per-corner radii and squircles",
+        "fill_rounded_rect, shadows, and focus rings all accept one ShapeCorners value: four independent CornerRadii plus an Lp squircle exponent. Exponent 2 is a circular arc; larger values flatten the curve toward a continuous app-icon corner. Pill clamps to half the shorter side.",
+    );
+    let shape_row = runtime
+        .append_child(shape, HStack::new(16.0).with_equal(true))
+        .expect("shape card exists");
+    for kind in ShapeKind::ALL {
+        let cell = runtime
+            .append_child(shape_row, VStack::new(4.0))
+            .expect("shape row exists");
+        runtime
+            .append_child(cell, ShapeSample::new(kind))
+            .expect("shape cell exists");
+        append_label(runtime, cell, kind.label(), 0.74, TextTone::Muted);
+    }
+
+    let icons = append_card(
+        runtime,
+        stack,
+        "Icons · procedural glyphs",
+        "Icon paints named geometry from capsules, rings, and dots — no icon font, raster, or cache. Color cascades from with_color, DSS color, then the theme foreground; stroke width defaults to 12% of the box. IconName::ALL is the exhaustive gallery below.",
+    );
+    for chunk in IconName::ALL.chunks(6) {
+        let row = runtime
+            .append_child(icons, HStack::new(16.0).with_equal(true))
+            .expect("icons card exists");
+        for name in chunk {
+            let cell = runtime
+                .append_child(row, VStack::new(6.0))
+                .expect("icon row exists");
+            let icon_slot = runtime
+                .append_child(cell, Center::new())
+                .expect("icon cell exists");
+            runtime
+                .append_child(icon_slot, Icon::new(*name).with_size(26.0))
+                .expect("icon slot exists");
+            let label_slot = runtime
+                .append_child(cell, Center::new())
+                .expect("icon cell exists");
+            runtime
+                .append_child(
+                    label_slot,
+                    Label::new(icon_label(*name), 0.7, TextTone::Muted),
+                )
+                .expect("icon label exists");
+        }
+    }
+
+    let motion = append_card(
+        runtime,
+        stack,
+        "Motion · easing and springs",
+        "Easing and Spring are plain data. Curves are sampled here, not animated, so the page settles and schedules no frames. Hover and press on any standard control to see the theme motion curve in a PaintTransition; motion_fast, motion_normal, and motion_slow derive from animation_duration(), which \"Theme\" can make instant.",
+    );
+    let plots = runtime
+        .append_child(motion, HStack::new(16.0).with_equal(true))
+        .expect("motion card exists");
+    runtime
+        .append_child(plots, EasingPlot::new())
+        .expect("motion plots exist");
+    runtime
+        .append_child(plots, SpringPlot::new())
+        .expect("motion plots exist");
+    append_label(
+        runtime,
+        motion,
+        "Left: Easing presets (LINEAR, SMOOTH, EASE_OUT, EASE_IN_OUT). Right: Spring presets (SOFT, STANDARD, BOUNCY) integrated with semi-implicit Euler. ENTER and EXIT alias ease-out and ease-in; MICRO aliases smoothstep.",
+        0.86,
+        TextTone::Muted,
+    );
+
+    let typography = append_card(
+        runtime,
+        stack,
+        "Typography · tracking, weights, optical centering",
+        "The Ubuntu family ships Regular, Medium, Bold, and the legacy Light face; no synthetic bold or oblique. Tracking, cap-height centering, grid snap, overflow, and line height are baked into glyph positions during shaping and join the layout cache key. These samples are shaped once when the page mounts.",
+    );
+    append_label(
+        runtime,
+        typography,
+        "Tracking · size-relative letter spacing",
+        0.96,
+        TextTone::Primary,
+    );
+    let tracking_row = runtime
+        .append_child(typography, HStack::new(20.0).with_equal(true))
+        .expect("typography card exists");
+    for (tracking, caption) in [
+        (Tracking::Tight, "Tight · −2%"),
+        (Tracking::Normal, "Normal · 0"),
+        (Tracking::Wide, "Wide · +5%"),
+    ] {
+        let cell = runtime
+            .append_child(tracking_row, VStack::new(6.0))
+            .expect("tracking row exists");
+        runtime
+            .append_child(
+                cell,
+                Text::styled(
+                    "HANDGLOVES 0123",
+                    TextStyle::new(base_font * 1.25, foreground).with_tracking(tracking),
+                ),
+            )
+            .expect("tracking cell exists");
+        append_label(runtime, cell, caption, 0.72, TextTone::Muted);
+    }
+    append_label(
+        runtime,
+        typography,
+        "Weight · real faces, not synthesized",
+        0.96,
+        TextTone::Primary,
+    );
+    let weight_row = runtime
+        .append_child(typography, HStack::new(20.0).with_equal(true))
+        .expect("typography card exists");
+    for (weight, caption) in [
+        (FontWeight::NORMAL, "Regular"),
+        (FontWeight::MEDIUM, "Medium"),
+        (FontWeight::BOLD, "Bold"),
+    ] {
+        let cell = runtime
+            .append_child(weight_row, VStack::new(6.0))
+            .expect("weight row exists");
+        let font = Font::from_pixel_size(base_font * 1.15).with_weight(weight);
+        runtime
+            .append_child(
+                cell,
+                Text::styled(
+                    "Ubuntu — the quick brown fox",
+                    TextStyle::new_with_font(font, foreground),
+                ),
+            )
+            .expect("weight cell exists");
+        append_label(runtime, cell, caption, 0.72, TextTone::Muted);
+    }
+    append_label(
+        runtime,
+        typography,
+        "Optical centering, overflow, and grid snap",
+        0.96,
+        TextTone::Primary,
+    );
+    let detail_row = runtime
+        .append_child(typography, HStack::new(20.0).with_equal(true))
+        .expect("typography card exists");
+    for (enabled, caption) in [(false, "Default baseline"), (true, "cap_height_centering")] {
+        let cell = runtime
+            .append_child(detail_row, VStack::new(6.0))
+            .expect("detail row exists");
+        runtime
+            .append_child(
+                cell,
+                Text::styled(
+                    "CAP HEIGHT",
+                    TextStyle::new(base_font * 1.8, foreground)
+                        .with_tracking(Tracking::Wide)
+                        .with_cap_height_centering(enabled),
+                ),
+            )
+            .expect("detail cell exists");
+        append_label(runtime, cell, caption, 0.72, TextTone::Muted);
+    }
+    let overflow_cell = runtime
+        .append_child(detail_row, VStack::new(6.0))
+        .expect("detail row exists");
+    let clipped = runtime
+        .append_child(overflow_cell, MaxWidth::new(280.0))
+        .expect("overflow cell exists");
+    runtime
+        .append_child(
+            clipped,
+            Text::styled(
+                "One line, then an ellipsis when the label must keep a fixed width.",
+                TextStyle::new(base_font, muted).with_overflow(TextOverflow::Ellipsis),
+            ),
+        )
+        .expect("clipped label exists");
+    append_label(
+        runtime,
+        overflow_cell,
+        "with_overflow · Ellipsis",
+        0.72,
+        TextTone::Muted,
+    );
+    let snapped_cell = runtime
+        .append_child(detail_row, VStack::new(6.0))
+        .expect("detail row exists");
+    runtime
+        .append_child(
+            snapped_cell,
+            Text::styled(
+                "Two lines\nsnapped to the 4 pt grid",
+                TextStyle::new(base_font, muted).with_grid_snap(true),
+            ),
+        )
+        .expect("snapped label exists");
+    append_label(
+        runtime,
+        snapped_cell,
+        "with_grid_snap · true",
+        0.72,
+        TextTone::Muted,
+    );
+
+    let materials = append_card(
+        runtime,
+        stack,
+        "Materials · frosted glass",
+        "backdrop_blur records a Kawase blur through the same byte-budgeted, LRU-evicted layer pool as group opacity and rounded clips. Modal scrims use Theme::backdrop_blur() before the scrim tint; this showcase returns the value from the \"Backdrop blur\" slider on \"Theme\", and the panel below calls the command directly.",
+    );
+    runtime
+        .append_child(materials, FrostedPanel::new())
+        .expect("materials card exists");
 }
 
 /// A theme-tinted information panel used by the splitter and dock areas.

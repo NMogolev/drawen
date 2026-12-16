@@ -397,6 +397,27 @@ in the headings because the version itself must stay valid semver; see
   DSS has no styling vocabulary.
 - The README documentation list links the new guide.
 
+### Showcase: the visual foundations page
+
+- `style_showcase` gains a twentieth page, "Visuals", that demonstrates the
+  vocabulary the guide documents. It shows the live spacing, radius, and type
+  token scales; the elevation ladder at 0, 2, 4, 8, 16, and 24 px painted with
+  `draw_elevation` and `elevation_tint`; uniform, per-corner, squircle, and pill
+  `ShapeCorners`; every `IconName`; sampled `Easing` and spring curves drawn as
+  static dots so the page settles; typography tracking, the bundled regular,
+  medium, and bold faces, cap-height centering, ellipsis, and 4-point grid snap;
+  and a frosted material sample that calls `backdrop_blur` directly. The samples
+  read the theme during layout and paint, so changing density, type size, radius,
+  or palette on "Theme" moves them.
+- The showcase theme now opts into frosting: `Theme::backdrop_blur()` returns
+  12 px by default, so modal scrims blur what is behind them, and the
+  "Appearance" page gains a "Backdrop blur" slider from 0 to 24 px to compare
+  against the plain dim. The sample cards also paint their own elevation through
+  `draw_elevation` and `elevation_tint` instead of the legacy `draw_shadow`
+  call.
+- A scoped DSS rule sets the twenty-tab navigation to 12 px, because equal-width
+  tabs at the body size would clip "Widgets" and "Runtime" at this window width.
+
 ### Fixed
 
 - The software renderer no longer lets one shape draw answer for another's
