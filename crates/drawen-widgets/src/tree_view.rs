@@ -1177,7 +1177,9 @@ mod tests {
         // frame drains the property damage and relays out, running the sync.
         state.set(Some("lib".to_owned()));
         runtime
-            .paint(&mut PaintContext::new(&mut drawen_render::DisplayList::new()))
+            .paint(&mut PaintContext::new(
+                &mut drawen_render::DisplayList::new(),
+            ))
             .expect("bound paint succeeds");
         let _ = runtime.dispatch_event(&key(NamedKey::ArrowDown));
         assert_eq!(selected.get().as_deref(), Some("docs"));

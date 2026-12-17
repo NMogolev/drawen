@@ -1210,12 +1210,13 @@ mod tests {
     fn arrow_repeat_keeps_stepping_while_activation_ignores_repeat() {
         let mut rows: Vec<TreeTableRow> = (0..5)
             .map(|index| {
-                TreeTableRow::new(format!("r{index}"), vec![format!("Row {index}"), "—".into()])
+                TreeTableRow::new(
+                    format!("r{index}"),
+                    vec![format!("Row {index}"), "—".into()],
+                )
             })
             .collect();
-        rows.push(
-            TreeTableRow::new("child", vec!["Child".into(), "—".into()]).with_parent("r0"),
-        );
+        rows.push(TreeTableRow::new("child", vec!["Child".into(), "—".into()]).with_parent("r0"));
         let table = TreeTable::new(columns(), rows);
         let selected = table.selected();
         let activated = table.activated();
@@ -1251,7 +1252,10 @@ mod tests {
     fn page_keys_step_through_the_flat_rows() {
         let rows: Vec<TreeTableRow> = (0..20)
             .map(|index| {
-                TreeTableRow::new(format!("r{index}"), vec![format!("Row {index}"), "—".into()])
+                TreeTableRow::new(
+                    format!("r{index}"),
+                    vec![format!("Row {index}"), "—".into()],
+                )
             })
             .collect();
         let table = TreeTable::new(columns(), rows);

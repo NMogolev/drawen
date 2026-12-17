@@ -685,9 +685,7 @@ mod tests {
         let tree = runtime.semantic_tree();
         assert!(tree.node(root).is_some(), "showing bubble is semantic");
         assert_eq!(
-            tree.node(anchor)
-                .expect("anchor is semantic")
-                .description(),
+            tree.node(anchor).expect("anchor is semantic").description(),
             Some("Refresh the list")
         );
     }

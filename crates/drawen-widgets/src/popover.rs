@@ -581,19 +581,31 @@ mod tests {
             .expect("popover root")
             .set_open(true);
         runtime.layout(constraints).expect("open layout succeeds");
-        runtime.focus_widget(action).expect("content control focuses");
+        runtime
+            .focus_widget(action)
+            .expect("content control focuses");
 
         // Enter confirms the focused control; the bubbled key must not close
         // the popover around it.
         assert!(runtime.dispatch_event(&key(NamedKey::Enter)).is_handled());
         assert_eq!(*activated.borrow(), 1);
         assert_eq!(*closed.borrow(), 0);
-        assert!(runtime.widget_as::<Popover>(root).expect("popover root").open);
+        assert!(
+            runtime
+                .widget_as::<Popover>(root)
+                .expect("popover root")
+                .open
+        );
         // Space activates the control the same way.
         assert!(runtime.dispatch_event(&key(NamedKey::Space)).is_handled());
         assert_eq!(*activated.borrow(), 2);
         assert_eq!(*closed.borrow(), 0);
-        assert!(runtime.widget_as::<Popover>(root).expect("popover root").open);
+        assert!(
+            runtime
+                .widget_as::<Popover>(root)
+                .expect("popover root")
+                .open
+        );
     }
 
     #[test]
@@ -626,11 +638,21 @@ mod tests {
 
         assert!(runtime.dispatch_event(&key(NamedKey::Enter)).is_handled());
         assert_eq!(*opened.borrow(), 1);
-        assert!(runtime.widget_as::<Popover>(root).expect("popover root").open);
+        assert!(
+            runtime
+                .widget_as::<Popover>(root)
+                .expect("popover root")
+                .open
+        );
         runtime.layout(constraints).expect("open layout succeeds");
         assert!(runtime.dispatch_event(&key(NamedKey::Space)).is_handled());
         assert_eq!(*closed.borrow(), 1);
-        assert!(!runtime.widget_as::<Popover>(root).expect("popover root").open);
+        assert!(
+            !runtime
+                .widget_as::<Popover>(root)
+                .expect("popover root")
+                .open
+        );
     }
 
     #[test]
@@ -657,6 +679,11 @@ mod tests {
         // the popover itself must not also toggle on the bubbled key.
         assert!(runtime.dispatch_event(&key(NamedKey::Enter)).is_handled());
         assert_eq!(*activated.borrow(), 1);
-        assert!(!runtime.widget_as::<Popover>(root).expect("popover root").open);
+        assert!(
+            !runtime
+                .widget_as::<Popover>(root)
+                .expect("popover root")
+                .open
+        );
     }
 }

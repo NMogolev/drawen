@@ -419,7 +419,11 @@ impl TextField {
     }
 
     fn ensure_caret_visible(&mut self) {
-        let caret = self.text_layout.caret_rect(self.display_caret(), 1.0).origin.x;
+        let caret = self
+            .text_layout
+            .caret_rect(self.display_caret(), 1.0)
+            .origin
+            .x;
         let width = (self.viewport.width() - self.padding.horizontal()).max(1.0);
         if caret < self.scroll_x {
             self.scroll_x = caret;
@@ -1339,15 +1343,35 @@ mod tests {
 
         runtime.focus_widget(root).expect("field focuses");
         assert!(runtime.widget_as::<TextField>(root).unwrap().is_animating());
-        assert!(runtime.widget_as::<TextField>(root).unwrap().caret_visible());
+        assert!(
+            runtime
+                .widget_as::<TextField>(root)
+                .unwrap()
+                .caret_visible()
+        );
         runtime.advance_animations(BLINK_INTERVAL);
-        assert!(!runtime.widget_as::<TextField>(root).unwrap().caret_visible());
+        assert!(
+            !runtime
+                .widget_as::<TextField>(root)
+                .unwrap()
+                .caret_visible()
+        );
         runtime.advance_animations(BLINK_INTERVAL);
-        assert!(runtime.widget_as::<TextField>(root).unwrap().caret_visible());
+        assert!(
+            runtime
+                .widget_as::<TextField>(root)
+                .unwrap()
+                .caret_visible()
+        );
 
         // Interaction resets the cycle so the caret is visible right away.
         let _ = runtime.dispatch_event(&InputEvent::TextInput("x".into()));
-        assert!(runtime.widget_as::<TextField>(root).unwrap().caret_visible());
+        assert!(
+            runtime
+                .widget_as::<TextField>(root)
+                .unwrap()
+                .caret_visible()
+        );
 
         runtime.clear_focus();
         assert!(!runtime.widget_as::<TextField>(root).unwrap().is_animating());
@@ -1423,7 +1447,9 @@ mod tests {
         let mut runtime = UiRuntime::new(TextField::with_text("hello").with_read_only(true));
         runtime.layout(viewport()).expect("field layout succeeds");
         let root = runtime.root();
-        runtime.focus_widget(root).expect("read-only field still focuses");
+        runtime
+            .focus_widget(root)
+            .expect("read-only field still focuses");
 
         let _ = runtime.dispatch_event(&command("a"));
         let _ = runtime.dispatch_event(&command("c"));
@@ -1437,7 +1463,12 @@ mod tests {
         let field = runtime.widget_as::<TextField>(root).expect("field exists");
         assert_eq!(field.text().get(), "hello");
         assert_eq!(field.selection(), 0..5);
-        assert!(field.accessibility().states.contains(AccessibilityState::READ_ONLY));
+        assert!(
+            field
+                .accessibility()
+                .states
+                .contains(AccessibilityState::READ_ONLY)
+        );
         assert_eq!(runtime.read_clipboard().as_deref(), Some("hello"));
 
         // Caret movement still works and collapses the selection.
@@ -1531,7 +1562,9 @@ mod tests {
                 move |text| changes.borrow_mut().push(text.clone())
             });
 
-        let field = runtime.widget_mut_as::<TextField>(root).expect("field exists");
+        let field = runtime
+            .widget_mut_as::<TextField>(root)
+            .expect("field exists");
         field.select(0, 5);
         assert_eq!(field.selected_text().as_deref(), Some("hello"));
         assert_eq!(field.delete_selection().as_deref(), Some("hello"));

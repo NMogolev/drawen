@@ -300,7 +300,11 @@ impl TextEditor {
         } else {
             self.previous_grapheme(self.focus)
         };
-        let kind = if by_word { EditKind::Other } else { EditKind::Backspace };
+        let kind = if by_word {
+            EditKind::Other
+        } else {
+            EditKind::Backspace
+        };
         self.replace_range(start..self.focus, kind)
     }
 
@@ -318,7 +322,11 @@ impl TextEditor {
         } else {
             self.next_grapheme(self.focus)
         };
-        let kind = if by_word { EditKind::Other } else { EditKind::Delete };
+        let kind = if by_word {
+            EditKind::Other
+        } else {
+            EditKind::Delete
+        };
         self.replace_range(self.focus..end, kind)
     }
 

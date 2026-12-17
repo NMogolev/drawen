@@ -544,11 +544,7 @@ mod tests {
             self
         }
 
-        fn layout(
-            &mut self,
-            _: &mut LayoutContext<'_>,
-            constraints: Constraints,
-        ) -> LayoutResult {
+        fn layout(&mut self, _: &mut LayoutContext<'_>, constraints: Constraints) -> LayoutResult {
             LayoutResult::new(constraints.constrain(constraints.max()))
         }
 
@@ -566,14 +562,42 @@ mod tests {
             .layout(Constraints::tight(size(120.0, 80.0)).expect("valid constraints"))
             .expect("tab bar layout succeeds");
         runtime.focus_widget(root).expect("tab bar accepts focus");
-        assert!(runtime.bounds(page_one).expect("page laid out").size.height() > 0.0);
-        assert_eq!(runtime.bounds(page_two).expect("page laid out").size.height(), 0.0);
+        assert!(
+            runtime
+                .bounds(page_one)
+                .expect("page laid out")
+                .size
+                .height()
+                > 0.0
+        );
+        assert_eq!(
+            runtime
+                .bounds(page_two)
+                .expect("page laid out")
+                .size
+                .height(),
+            0.0
+        );
 
         let _ = runtime.dispatch_event(&key(NamedKey::ArrowRight));
         runtime
             .layout(Constraints::tight(size(120.0, 80.0)).expect("valid constraints"))
             .expect("tab bar layout succeeds");
-        assert_eq!(runtime.bounds(page_one).expect("page laid out").size.height(), 0.0);
-        assert!(runtime.bounds(page_two).expect("page laid out").size.height() > 0.0);
+        assert_eq!(
+            runtime
+                .bounds(page_one)
+                .expect("page laid out")
+                .size
+                .height(),
+            0.0
+        );
+        assert!(
+            runtime
+                .bounds(page_two)
+                .expect("page laid out")
+                .size
+                .height()
+                > 0.0
+        );
     }
 }

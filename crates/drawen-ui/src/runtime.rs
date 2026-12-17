@@ -4413,7 +4413,13 @@ impl UiRuntime {
                 redraw_rects: Vec::new(),
                 window_commands: Vec::new(),
             };
-            let _ = self.dispatch_to(target, target, EventPhase::Target, &event, &mut focus_effects);
+            let _ = self.dispatch_to(
+                target,
+                target,
+                EventPhase::Target,
+                &event,
+                &mut focus_effects,
+            );
             // Ancestors observe the transition too: a wrapper such as a
             // Tooltip shows its hint when the anchor gains focus without
             // owning focus itself.
@@ -4670,8 +4676,8 @@ mod tests {
     use crate::{
         Accessibility, AccessibilityRole, ChildLayout, DismissPolicy, EventContext, EventPhase,
         EventStatus, FocusStyle, LayoutContext, LayoutResult, LightTheme, Property,
-        PropertyRegistration, PseudoClass, Row, Signal, StyleTarget, Styled, Theme, TransitionStyle,
-        UiEnvironment, UiRuntime, UiRuntimeError, Widget, event,
+        PropertyRegistration, PseudoClass, Row, Signal, StyleTarget, Styled, Theme,
+        TransitionStyle, UiEnvironment, UiRuntime, UiRuntimeError, Widget, event,
     };
 
     type EventRecord = (&'static str, EventPhase, Point);
@@ -4750,7 +4756,11 @@ mod tests {
         }
 
         fn tab_index(&self) -> Option<i32> {
-            Some(if self.selection.get() == self.index { 0 } else { -1 })
+            Some(if self.selection.get() == self.index {
+                0
+            } else {
+                -1
+            })
         }
 
         fn accessibility(&self) -> crate::Accessibility {
@@ -4760,7 +4770,12 @@ mod tests {
     }
 
     type LayoutObservations = Rc<RefCell<Vec<(WidgetId, u64)>>>;
-    type RovingFixture = (UiRuntime, Property<usize>, Vec<WidgetId>, LayoutObservations);
+    type RovingFixture = (
+        UiRuntime,
+        Property<usize>,
+        Vec<WidgetId>,
+        LayoutObservations,
+    );
 
     fn roving_runtime() -> RovingFixture {
         let selection = Property::new(0_usize);
@@ -5056,9 +5071,7 @@ mod tests {
         let tree = runtime.semantic_tree();
         assert!(tree.node(wrapper).is_some());
         assert_eq!(
-            tree.node(anchor)
-                .expect("anchor is semantic")
-                .description(),
+            tree.node(anchor).expect("anchor is semantic").description(),
             Some("Refresh the list")
         );
     }
@@ -10026,18 +10039,17 @@ mod tests {
             self
         }
 
-        fn layout(
-            &mut self,
-            context: &mut LayoutContext<'_>,
-            _: Constraints,
-        ) -> LayoutResult {
+        fn layout(&mut self, context: &mut LayoutContext<'_>, _: Constraints) -> LayoutResult {
             let (child, _) = context
                 .layout_child(
                     0,
                     Constraints::tight(size(40.0, 40.0)).expect("valid constraints"),
                 )
                 .expect("host child");
-            LayoutResult::with_children(size(40.0, 40.0), vec![ChildLayout::new(child, Point::ZERO)])
+            LayoutResult::with_children(
+                size(40.0, 40.0),
+                vec![ChildLayout::new(child, Point::ZERO)],
+            )
         }
 
         fn clips_children(&self) -> bool {

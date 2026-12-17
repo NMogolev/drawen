@@ -1,8 +1,8 @@
 use std::time::Duration;
 
 use drawen_core::{
-    Constraints, InputEvent, Key, KeyEvent, NamedKey, Point, PointerButton, PointerEvent, PointerId,
-    Rect, Size, WheelDelta, WheelEvent,
+    Constraints, InputEvent, Key, KeyEvent, NamedKey, Point, PointerButton, PointerEvent,
+    PointerId, Rect, Size, WheelDelta, WheelEvent,
 };
 use drawen_render::PaintContext;
 use drawen_ui::{
@@ -204,8 +204,8 @@ impl ScrollView {
             let thumb = self.bar_thumb(track);
             if thumb.contains(pointer.position) {
                 self.bar_drag = Some(pointer.pointer_id);
-                self.bar_grab = axis_coordinate(pointer.position, self.axis)
-                    - axis_origin(thumb, self.axis);
+                self.bar_grab =
+                    axis_coordinate(pointer.position, self.axis) - axis_origin(thumb, self.axis);
                 context.capture_pointer(pointer.pointer_id);
             } else {
                 // A track click pages toward the click.
@@ -232,8 +232,8 @@ impl ScrollView {
         let Some(track) = self.bar_track() else {
             return;
         };
-        let travel = axis_length(track.size, self.axis)
-            - axis_length(self.bar_thumb(track).size, self.axis);
+        let travel =
+            axis_length(track.size, self.axis) - axis_length(self.bar_thumb(track).size, self.axis);
         if travel > 0.0 {
             let origin = axis_coordinate(pointer.position, self.axis) - self.bar_grab;
             let ratio = (origin - axis_origin(track, self.axis)) / travel;
@@ -241,11 +241,7 @@ impl ScrollView {
         }
     }
 
-    fn handle_wheel(
-        &mut self,
-        wheel: &WheelEvent,
-        context: &mut EventContext<'_>,
-    ) -> EventStatus {
+    fn handle_wheel(&mut self, wheel: &WheelEvent, context: &mut EventContext<'_>) -> EventStatus {
         let delta = match wheel.delta {
             WheelDelta::Pixels(delta) => self.wheel_coordinate(delta),
             WheelDelta::Lines(delta) => self.wheel_coordinate(delta) * 40.0,
@@ -372,8 +368,12 @@ impl ScrollView {
             axis_origin(track, self.axis)
         };
         match self.axis {
-            ScrollAxis::Horizontal => rect(position, track.origin.y, thumb_length, track.size.height()),
-            ScrollAxis::Vertical => rect(track.origin.x, position, track.size.width(), thumb_length),
+            ScrollAxis::Horizontal => {
+                rect(position, track.origin.y, thumb_length, track.size.height())
+            }
+            ScrollAxis::Vertical => {
+                rect(track.origin.x, position, track.size.width(), thumb_length)
+            }
         }
     }
 }
@@ -1097,7 +1097,11 @@ mod tests {
     fn keyboard_scrolls_along_the_axis_and_honors_repeat() {
         let (mut runtime, offset, _) = focused_scroll_view();
 
-        assert!(runtime.dispatch_event(&key(NamedKey::ArrowDown)).is_handled());
+        assert!(
+            runtime
+                .dispatch_event(&key(NamedKey::ArrowDown))
+                .is_handled()
+        );
         assert!((offset.get() - 40.0).abs() <= f32::EPSILON);
         // Auto-repeat keeps scrolling.
         assert!(
@@ -1118,9 +1122,17 @@ mod tests {
         let _ = runtime.dispatch_event(&key(NamedKey::End));
         assert!((offset.get() - 200.0).abs() <= f32::EPSILON);
         // At the bound the key is left for an ancestor container.
-        assert!(!runtime.dispatch_event(&key(NamedKey::ArrowDown)).is_handled());
+        assert!(
+            !runtime
+                .dispatch_event(&key(NamedKey::ArrowDown))
+                .is_handled()
+        );
         // Keys across the axis do not scroll a vertical view.
-        assert!(!runtime.dispatch_event(&key(NamedKey::ArrowRight)).is_handled());
+        assert!(
+            !runtime
+                .dispatch_event(&key(NamedKey::ArrowRight))
+                .is_handled()
+        );
     }
 
     #[test]
@@ -1142,7 +1154,11 @@ mod tests {
         assert!((offset.get() - 40.0).abs() <= f32::EPSILON);
         let _ = runtime.dispatch_event(&key(NamedKey::ArrowLeft));
         assert!(offset.get().abs() <= f32::EPSILON);
-        assert!(!runtime.dispatch_event(&key(NamedKey::ArrowDown)).is_handled());
+        assert!(
+            !runtime
+                .dispatch_event(&key(NamedKey::ArrowDown))
+                .is_handled()
+        );
     }
 
     #[test]
@@ -1194,16 +1210,28 @@ mod tests {
         let (mut runtime, offset, hits) = focused_scroll_view();
 
         // Press the thumb (track x 92..98, thumb y 2..34 at offset zero).
-        assert!(runtime.dispatch_event(&pointer_down(95.0, 10.0)).is_handled());
+        assert!(
+            runtime
+                .dispatch_event(&pointer_down(95.0, 10.0))
+                .is_handled()
+        );
         assert_eq!(hits.get(), 0, "the bar press must not reach the content");
         // Drag so the thumb origin moves from 2 to 58: 56/64 of the travel.
-        assert!(runtime.dispatch_event(&pointer_move(95.0, 66.0)).is_handled());
+        assert!(
+            runtime
+                .dispatch_event(&pointer_move(95.0, 66.0))
+                .is_handled()
+        );
         assert!((offset.get() - 175.0).abs() <= f32::EPSILON);
         assert!(runtime.dispatch_event(&pointer_up(95.0, 66.0)).is_handled());
 
         // A press outside the bar still reaches the content.
         relayout(&mut runtime);
-        assert!(runtime.dispatch_event(&pointer_down(10.0, 10.0)).is_handled());
+        assert!(
+            runtime
+                .dispatch_event(&pointer_down(10.0, 10.0))
+                .is_handled()
+        );
         assert_eq!(hits.get(), 1);
     }
 
@@ -1212,12 +1240,20 @@ mod tests {
         let (mut runtime, offset, hits) = focused_scroll_view();
 
         // Click below the thumb: page down by a viewport.
-        assert!(runtime.dispatch_event(&pointer_down(95.0, 90.0)).is_handled());
+        assert!(
+            runtime
+                .dispatch_event(&pointer_down(95.0, 90.0))
+                .is_handled()
+        );
         assert!((offset.get() - 100.0).abs() <= f32::EPSILON);
         assert_eq!(hits.get(), 0);
         // Click above the moved thumb (now y 34..66): page back up.
         relayout(&mut runtime);
-        assert!(runtime.dispatch_event(&pointer_down(95.0, 5.0)).is_handled());
+        assert!(
+            runtime
+                .dispatch_event(&pointer_down(95.0, 5.0))
+                .is_handled()
+        );
         assert!(offset.get().abs() <= f32::EPSILON);
     }
 
@@ -1275,9 +1311,12 @@ mod tests {
         runtime
             .paint(&mut PaintContext::new(&mut display_list))
             .expect("paint succeeds");
-        assert!(!display_list.commands().iter().any(|command| {
-            matches!(command, DisplayCommand::FillRoundedRect { .. })
-        }));
+        assert!(
+            !display_list
+                .commands()
+                .iter()
+                .any(|command| { matches!(command, DisplayCommand::FillRoundedRect { .. }) })
+        );
     }
 
     #[test]
@@ -1287,15 +1326,19 @@ mod tests {
 
         assert!(runtime.perform_accessibility_action(root, &AccessibilityAction::Increment));
         assert!((offset.get() - 40.0).abs() <= f32::EPSILON);
-        assert!(runtime.perform_accessibility_action(
-            root,
-            &AccessibilityAction::SetValue("120".to_owned())
-        ));
+        assert!(
+            runtime.perform_accessibility_action(
+                root,
+                &AccessibilityAction::SetValue("120".to_owned())
+            )
+        );
         assert!((offset.get() - 120.0).abs() <= f32::EPSILON);
-        assert!(!runtime.perform_accessibility_action(
-            root,
-            &AccessibilityAction::SetValue("far".to_owned())
-        ));
+        assert!(
+            !runtime.perform_accessibility_action(
+                root,
+                &AccessibilityAction::SetValue("far".to_owned())
+            )
+        );
         assert!(runtime.perform_accessibility_action(root, &AccessibilityAction::Decrement));
         assert!((offset.get() - 80.0).abs() <= f32::EPSILON);
     }

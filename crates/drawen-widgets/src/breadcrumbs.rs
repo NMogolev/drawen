@@ -10,9 +10,9 @@ use drawen_core::{
 };
 use drawen_render::{PaintContext, TextLayout, TextStyle};
 use drawen_ui::{
-    Accessibility, AccessibilityAction, AccessibilityActions, AccessibilityRole, AccessibilityState,
-    DssStyle, EventContext, EventPhase, EventStatus, LayoutContext, LayoutResult, Signal,
-    StyleTarget, UiEnvironment, Widget,
+    Accessibility, AccessibilityAction, AccessibilityActions, AccessibilityRole,
+    AccessibilityState, DssStyle, EventContext, EventPhase, EventStatus, LayoutContext,
+    LayoutResult, Signal, StyleTarget, UiEnvironment, Widget,
 };
 
 const CRUMB_PADDING: f32 = 6.0;
@@ -779,7 +779,11 @@ mod tests {
         runtime
             .focus_widget(runtime.root())
             .expect("breadcrumbs accept focus");
-        assert!(!runtime.dispatch_event(&key(NamedKey::ArrowRight)).is_handled());
+        assert!(
+            !runtime
+                .dispatch_event(&key(NamedKey::ArrowRight))
+                .is_handled()
+        );
         assert!(!runtime.dispatch_event(&key(NamedKey::End)).is_handled());
     }
 
@@ -851,7 +855,11 @@ mod tests {
         assert!(!runtime.dispatch_event(&key(NamedKey::Space)).is_handled());
         assert!(observed.borrow().is_empty());
         // Once a cursor exists, activation navigates.
-        assert!(runtime.dispatch_event(&key(NamedKey::ArrowRight)).is_handled());
+        assert!(
+            runtime
+                .dispatch_event(&key(NamedKey::ArrowRight))
+                .is_handled()
+        );
         assert!(runtime.dispatch_event(&key(NamedKey::Enter)).is_handled());
         assert_eq!(*observed.borrow(), vec!["home".to_owned()]);
     }

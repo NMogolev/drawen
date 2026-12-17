@@ -421,7 +421,9 @@ impl Widget for Dropdown {
     }
 
     fn layout(
-        &mut self, context: &mut LayoutContext<'_>, constraints: Constraints,
+        &mut self,
+        context: &mut LayoutContext<'_>,
+        constraints: Constraints,
     ) -> LayoutResult {
         // Consume a popup click recorded during the previous event pass.
         let click = self.shared.borrow_mut().click.take();
@@ -514,7 +516,9 @@ impl Widget for Dropdown {
         let header = Rect::new(bounds.origin, size(bounds.size.width(), self.header_height));
         let transition = context.transition();
         let accent = style.accent_or(theme.accent());
-        let idle = style.background.unwrap_or_else(|| theme.control_background());
+        let idle = style
+            .background
+            .unwrap_or_else(|| theme.control_background());
         let background = if enabled {
             transition.control_color(
                 idle,
@@ -774,7 +778,9 @@ impl Widget for DropdownPopup {
     }
 
     fn layout(
-        &mut self, context: &mut LayoutContext<'_>, constraints: Constraints,
+        &mut self,
+        context: &mut LayoutContext<'_>,
+        constraints: Constraints,
     ) -> LayoutResult {
         let environment = context.environment();
         let theme = environment.theme();
@@ -910,8 +916,8 @@ impl Widget for DropdownPopup {
 
     fn accessibility(&self) -> Accessibility {
         let shared = self.shared.borrow();
-        let mut accessibility =
-            Accessibility::new(AccessibilityRole::ListBox).with_actions(AccessibilityActions::SELECT);
+        let mut accessibility = Accessibility::new(AccessibilityRole::ListBox)
+            .with_actions(AccessibilityActions::SELECT);
         if let Some(active) = shared.active {
             if let Some(option) = shared.options.get(active) {
                 accessibility = accessibility.with_value(option.clone());
@@ -1056,7 +1062,11 @@ mod tests {
         let row_height = drawen_ui::LightTheme.row_height();
         let origin = runtime.bounds(popup).expect("popup laid out").origin;
         let y = origin.y + row_height + 5.0;
-        assert!(runtime.dispatch_event(&pointer_down(origin.x + 1.0, y)).is_handled());
+        assert!(
+            runtime
+                .dispatch_event(&pointer_down(origin.x + 1.0, y))
+                .is_handled()
+        );
         runtime.layout(viewport()).expect("commit layout succeeds");
 
         assert_eq!(*changes.borrow(), vec![1]);
@@ -1092,7 +1102,9 @@ mod tests {
 
         let _ = runtime.dispatch_event(&key(NamedKey::ArrowDown));
         let _ = runtime.dispatch_event(&repeat_key(NamedKey::ArrowDown));
-        runtime.layout(viewport()).expect("highlight layout succeeds");
+        runtime
+            .layout(viewport())
+            .expect("highlight layout succeeds");
         assert_eq!(selected.get(), None, "arrows only move the highlight");
         assert!(changes.borrow().is_empty());
 
@@ -1112,7 +1124,9 @@ mod tests {
         let _ = runtime.dispatch_event(&key(NamedKey::ArrowDown));
         runtime.layout(viewport()).expect("open layout succeeds");
         let _ = runtime.dispatch_event(&key(NamedKey::ArrowDown));
-        runtime.layout(viewport()).expect("highlight layout succeeds");
+        runtime
+            .layout(viewport())
+            .expect("highlight layout succeeds");
 
         assert!(runtime.dispatch_event(&key(NamedKey::Escape)).is_handled());
         runtime.layout(viewport()).expect("closed layout succeeds");
@@ -1223,8 +1237,14 @@ mod tests {
         runtime.layout(viewport()).expect("open layout succeeds");
         let _ = runtime.dispatch_event(&character("b"));
         let _ = runtime.dispatch_event(&character("l"));
-        runtime.layout(viewport()).expect("highlight layout succeeds");
-        assert_eq!(selected.get(), Some(1), "type-ahead does not commit while open");
+        runtime
+            .layout(viewport())
+            .expect("highlight layout succeeds");
+        assert_eq!(
+            selected.get(),
+            Some(1),
+            "type-ahead does not commit while open"
+        );
         let popup = popup_node(&runtime);
         assert_eq!(popup.value(), Some("Blueberry"));
 
@@ -1244,7 +1264,11 @@ mod tests {
         assert_eq!(selected.get(), Some(0));
         let _ = runtime.dispatch_event(&character("b"));
         runtime.layout(viewport()).expect("layout succeeds");
-        assert_eq!(selected.get(), Some(1), "a second 'b' cycles to the next match");
+        assert_eq!(
+            selected.get(),
+            Some(1),
+            "a second 'b' cycles to the next match"
+        );
     }
 
     #[test]
@@ -1256,10 +1280,20 @@ mod tests {
         let _ = runtime.dispatch_event(&character("a"));
         runtime.layout(viewport()).expect("layout succeeds");
         assert_eq!(selected.get(), Some(0));
-        assert!(runtime.widget_as::<Dropdown>(root).expect("exists").is_animating());
+        assert!(
+            runtime
+                .widget_as::<Dropdown>(root)
+                .expect("exists")
+                .is_animating()
+        );
 
         runtime.advance_animations(TYPE_AHEAD_TIMEOUT);
-        assert!(!runtime.widget_as::<Dropdown>(root).expect("exists").is_animating());
+        assert!(
+            !runtime
+                .widget_as::<Dropdown>(root)
+                .expect("exists")
+                .is_animating()
+        );
         // After the quiet period "b" starts a fresh buffer instead of "ab".
         let _ = runtime.dispatch_event(&character("b"));
         runtime.layout(viewport()).expect("layout succeeds");
@@ -1281,7 +1315,9 @@ mod tests {
             modifiers: Modifiers::NONE,
         });
         assert!(runtime.dispatch_event(&wheel).is_handled());
-        runtime.layout(viewport()).expect("scrolled layout succeeds");
+        runtime
+            .layout(viewport())
+            .expect("scrolled layout succeeds");
 
         // After scrolling three rows, the first visible row is Item 3.
         let origin = runtime.bounds(popup).expect("popup laid out").origin;
@@ -1372,7 +1408,9 @@ mod tests {
 
         enabled.set(false);
         let _ = runtime.take_redraw_request();
-        runtime.layout(viewport()).expect("disabled layout succeeds");
+        runtime
+            .layout(viewport())
+            .expect("disabled layout succeeds");
         assert!(!expanded(&runtime), "disabling closes the list");
         assert!(
             !runtime
@@ -1398,7 +1436,9 @@ mod tests {
         let _ = runtime.dispatch_event(&key(NamedKey::ArrowDown));
         runtime.layout(viewport()).expect("open layout succeeds");
         let _ = runtime.dispatch_event(&key(NamedKey::ArrowDown));
-        runtime.layout(viewport()).expect("highlight layout succeeds");
+        runtime
+            .layout(viewport())
+            .expect("highlight layout succeeds");
         let popup = popup_node(&runtime).id();
         assert!(runtime.perform_accessibility_action(popup, &AccessibilityAction::Select));
         runtime.layout(viewport()).expect("commit layout succeeds");

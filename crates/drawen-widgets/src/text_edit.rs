@@ -442,10 +442,7 @@ impl TextEdit {
     fn scrollbar_track(&self) -> Option<Rect> {
         (self.scrollbar && self.max_scroll_y() > 0.0).then(|| {
             Rect::new(
-                Point::new(
-                    self.viewport.width() - SCROLLBAR_WIDTH,
-                    self.padding.top,
-                ),
+                Point::new(self.viewport.width() - SCROLLBAR_WIDTH, self.padding.top),
                 size(SCROLLBAR_WIDTH, self.content_viewport_height()),
             )
         })
@@ -456,8 +453,10 @@ impl TextEdit {
     fn scrollbar_thumb(&self) -> Option<Rect> {
         let track = self.scrollbar_track()?;
         let content = self.text_layout.size().height().max(1.0);
-        let thumb_height = (track.size.height() * self.content_viewport_height() / content)
-            .clamp(SCROLLBAR_MIN_THUMB.min(track.size.height()), track.size.height());
+        let thumb_height = (track.size.height() * self.content_viewport_height() / content).clamp(
+            SCROLLBAR_MIN_THUMB.min(track.size.height()),
+            track.size.height(),
+        );
         let travel = track.size.height() - thumb_height;
         let ratio = if self.max_scroll_y() > 0.0 {
             self.scroll_y / self.max_scroll_y()
@@ -865,7 +864,11 @@ impl Widget for TextEdit {
                 ),
                 thumb.size,
             );
-            let strength = if matches!(self.drag, Drag::Thumb(_)) { 0.6 } else { 0.3 };
+            let strength = if matches!(self.drag, Drag::Thumb(_)) {
+                0.6
+            } else {
+                0.3
+            };
             context.fill_rounded_rect(
                 thumb,
                 thumb.size.width() / 2.0,
@@ -970,8 +973,8 @@ impl TextEdit {
             // Clicking the track pages toward the pointer and grabs the thumb
             // centered under it.
             let travel = track.size.height() - thumb.size.height();
-            let top =
-                (pointer.position.y - thumb.size.height() / 2.0 - track.origin.y).clamp(0.0, travel);
+            let top = (pointer.position.y - thumb.size.height() / 2.0 - track.origin.y)
+                .clamp(0.0, travel);
             self.scroll_y = if travel > 0.0 {
                 top / travel * self.max_scroll_y()
             } else {
@@ -1259,15 +1262,9 @@ impl TextEdit {
                 self.editor.select_all();
                 true
             }
-            Key::Character(character) if character.eq_ignore_ascii_case("c") => {
-                self.copy(context)
-            }
-            Key::Character(character) if character.eq_ignore_ascii_case("x") => {
-                self.cut(context)
-            }
-            Key::Character(character) if character.eq_ignore_ascii_case("v") => {
-                self.paste(context)
-            }
+            Key::Character(character) if character.eq_ignore_ascii_case("c") => self.copy(context),
+            Key::Character(character) if character.eq_ignore_ascii_case("x") => self.cut(context),
+            Key::Character(character) if character.eq_ignore_ascii_case("v") => self.paste(context),
             Key::Character(character) if character.eq_ignore_ascii_case("z") => {
                 if extend {
                     self.apply_edit(context, TextEditor::redo)
@@ -1644,10 +1641,16 @@ mod tests {
         };
         let x = thumb.origin.x + thumb.size.width() / 2.0;
         let grab = Point::new(x, thumb.origin.y + thumb.size.height() / 2.0);
-        assert_eq!(runtime.dispatch_event(&pointer_down(grab)), EventStatus::Handled);
+        assert_eq!(
+            runtime.dispatch_event(&pointer_down(grab)),
+            EventStatus::Handled
+        );
 
         let top = Point::new(x, track.origin.y + thumb.size.height() / 2.0);
-        assert_eq!(runtime.dispatch_event(&pointer_move(top)), EventStatus::Handled);
+        assert_eq!(
+            runtime.dispatch_event(&pointer_move(top)),
+            EventStatus::Handled
+        );
         assert!(runtime.widget_as::<TextEdit>(root).unwrap().scroll_y <= f32::EPSILON);
 
         let bottom = Point::new(x, track.bottom() - thumb.size.height() / 2.0);
@@ -1711,13 +1714,18 @@ mod tests {
 
         // Releasing the pointer stops the scroll; no frames while idle.
         let _ = runtime.dispatch_event(&pointer_up(Point::new(20.0, 100.0)));
-        assert!(runtime.widget_as::<TextEdit>(root).unwrap().autoscroll.is_none());
+        assert!(
+            runtime
+                .widget_as::<TextEdit>(root)
+                .unwrap()
+                .autoscroll
+                .is_none()
+        );
     }
 
     #[test]
     fn triple_click_selects_the_line() {
-        let mut runtime =
-            UiRuntime::new(TextEdit::with_text("alpha beta\ngamma delta\nepsilon"));
+        let mut runtime = UiRuntime::new(TextEdit::with_text("alpha beta\ngamma delta\nepsilon"));
         runtime.layout(viewport()).expect("edit layout succeeds");
         runtime.focus_widget(runtime.root()).expect("edit focuses");
         let position = Point::new(20.0, 30.0);
@@ -1786,8 +1794,10 @@ mod tests {
         runtime.layout(viewport()).expect("edit layout succeeds");
         let root = runtime.root();
         let texts = painted_texts(&paint_list(&mut runtime));
-        assert!(texts.iter().any(|(text, color)| text == "Write something"
-            && *color == LightTheme.muted_foreground()));
+        assert!(
+            texts.iter().any(|(text, color)| text == "Write something"
+                && *color == LightTheme.muted_foreground())
+        );
 
         runtime
             .widget_mut_as::<TextEdit>(root)
@@ -1803,7 +1813,9 @@ mod tests {
         let mut runtime = UiRuntime::new(TextEdit::with_text("hello world").with_read_only(true));
         runtime.layout(viewport()).expect("edit layout succeeds");
         let root = runtime.root();
-        runtime.focus_widget(root).expect("read-only edit still focuses");
+        runtime
+            .focus_widget(root)
+            .expect("read-only edit still focuses");
 
         let _ = runtime.dispatch_event(&command("a"));
         let _ = runtime.dispatch_event(&command("c"));
@@ -1818,7 +1830,11 @@ mod tests {
         let edit = runtime.widget_as::<TextEdit>(root).expect("edit exists");
         assert_eq!(edit.text().get(), "hello world");
         assert_eq!(edit.selection(), 0..11);
-        assert!(edit.accessibility().states.contains(AccessibilityState::READ_ONLY));
+        assert!(
+            edit.accessibility()
+                .states
+                .contains(AccessibilityState::READ_ONLY)
+        );
         assert_eq!(runtime.read_clipboard().as_deref(), Some("hello world"));
 
         // Caret movement still works and collapses the selection.
@@ -1912,7 +1928,9 @@ mod tests {
                 move |text| changes.borrow_mut().push(text.clone())
             });
 
-        let edit = runtime.widget_mut_as::<TextEdit>(root).expect("edit exists");
+        let edit = runtime
+            .widget_mut_as::<TextEdit>(root)
+            .expect("edit exists");
         edit.select(0, 5);
         assert_eq!(edit.selected_text().as_deref(), Some("hello"));
         assert_eq!(edit.delete_selection().as_deref(), Some("hello"));

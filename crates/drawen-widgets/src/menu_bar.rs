@@ -472,10 +472,12 @@ mod tests {
         assert_eq!(cursor_value(&runtime).as_deref(), Some("Edit"));
         assert!(runtime.perform_accessibility_action(root, &AccessibilityAction::Click));
         assert_eq!(*activated.borrow(), vec![1]);
-        assert!(runtime.perform_accessibility_action(
-            root,
-            &AccessibilityAction::SetValue("View".to_owned())
-        ));
+        assert!(
+            runtime.perform_accessibility_action(
+                root,
+                &AccessibilityAction::SetValue("View".to_owned())
+            )
+        );
         assert_eq!(cursor_value(&runtime).as_deref(), Some("View"));
         assert!(runtime.perform_accessibility_action(root, &AccessibilityAction::Decrement));
         assert_eq!(cursor_value(&runtime).as_deref(), Some("Edit"));

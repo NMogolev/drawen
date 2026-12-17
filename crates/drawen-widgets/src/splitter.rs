@@ -546,7 +546,11 @@ mod tests {
         });
         let mut runtime = split_runtime(splitter);
 
-        assert!(runtime.dispatch_event(&key(NamedKey::ArrowRight)).is_handled());
+        assert!(
+            runtime
+                .dispatch_event(&key(NamedKey::ArrowRight))
+                .is_handled()
+        );
         assert!((ratio.get() - 0.51).abs() < 1e-6);
         // Auto-repeat keeps stepping the ratio.
         assert!(
@@ -555,7 +559,11 @@ mod tests {
                 .is_handled()
         );
         assert!((ratio.get() - 0.52).abs() < 1e-6);
-        assert!(runtime.dispatch_event(&key(NamedKey::ArrowLeft)).is_handled());
+        assert!(
+            runtime
+                .dispatch_event(&key(NamedKey::ArrowLeft))
+                .is_handled()
+        );
         assert!((ratio.get() - 0.51).abs() < 1e-6);
         // Keys across the axis do not move a horizontal divider.
         assert!(!runtime.dispatch_event(&key(NamedKey::ArrowUp)).is_handled());
@@ -572,7 +580,11 @@ mod tests {
         assert!((ratio.get() - 0.51).abs() < 1e-6);
         let _ = runtime.dispatch_event(&key(NamedKey::ArrowUp));
         assert!((ratio.get() - 0.5).abs() < 1e-6);
-        assert!(!runtime.dispatch_event(&key(NamedKey::ArrowRight)).is_handled());
+        assert!(
+            !runtime
+                .dispatch_event(&key(NamedKey::ArrowRight))
+                .is_handled()
+        );
     }
 
     #[test]
@@ -644,15 +656,19 @@ mod tests {
 
         assert!(runtime.perform_accessibility_action(root, &AccessibilityAction::Increment));
         assert!((ratio.get() - 0.51).abs() < 1e-6);
-        assert!(runtime.perform_accessibility_action(
-            root,
-            &AccessibilityAction::SetValue("0.25".to_owned())
-        ));
+        assert!(
+            runtime.perform_accessibility_action(
+                root,
+                &AccessibilityAction::SetValue("0.25".to_owned())
+            )
+        );
         assert_eq!(ratio.get(), 0.25);
-        assert!(!runtime.perform_accessibility_action(
-            root,
-            &AccessibilityAction::SetValue("wide".to_owned())
-        ));
+        assert!(
+            !runtime.perform_accessibility_action(
+                root,
+                &AccessibilityAction::SetValue("wide".to_owned())
+            )
+        );
         assert!(runtime.perform_accessibility_action(root, &AccessibilityAction::Decrement));
         assert!((ratio.get() - 0.24).abs() < 1e-6);
         assert_eq!(observed.borrow().len(), 3);

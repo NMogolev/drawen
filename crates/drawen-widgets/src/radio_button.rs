@@ -250,7 +250,8 @@ where
             .unwrap_or_else(|| context.environment().theme().spacing());
         self.id = Some(context.widget_id());
         self.layout_pass = context.layout_pass();
-        self.group.register(context.widget_id(), &self.value, self.layout_pass);
+        self.group
+            .register(context.widget_id(), &self.value, self.layout_pass);
         let mut children = Vec::new();
         let label_size = if context.child_count() == 1 {
             let max = constraints.max();
@@ -373,10 +374,7 @@ where
                 self.step_selection(context, true)
             }
             InputEvent::KeyDown(key)
-                if matches!(
-                    key.key,
-                    Key::Named(NamedKey::ArrowLeft | NamedKey::ArrowUp)
-                ) =>
+                if matches!(key.key, Key::Named(NamedKey::ArrowLeft | NamedKey::ArrowUp)) =>
             {
                 self.step_selection(context, false)
             }

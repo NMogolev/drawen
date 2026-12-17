@@ -3289,8 +3289,16 @@ mod tests {
         runtime
             .focus_widget(runtime.root())
             .expect("table accepts focus");
-        assert!(runtime.dispatch_event(&key(NamedKey::PageDown)).is_handled());
-        assert!(runtime.dispatch_event(&key(NamedKey::PageDown)).is_handled());
+        assert!(
+            runtime
+                .dispatch_event(&key(NamedKey::PageDown))
+                .is_handled()
+        );
+        assert!(
+            runtime
+                .dispatch_event(&key(NamedKey::PageDown))
+                .is_handled()
+        );
         assert!(runtime.dispatch_event(&key(NamedKey::PageUp)).is_handled());
         assert!(runtime.dispatch_event(&key(NamedKey::End)).is_handled());
         assert!(runtime.dispatch_event(&key(NamedKey::PageUp)).is_handled());

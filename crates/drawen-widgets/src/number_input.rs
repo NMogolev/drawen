@@ -802,15 +802,9 @@ impl NumberInput {
                 self.editor.select_all();
                 true
             }
-            Key::Character(character) if character.eq_ignore_ascii_case("c") => {
-                self.copy(context)
-            }
-            Key::Character(character) if character.eq_ignore_ascii_case("x") => {
-                self.cut(context)
-            }
-            Key::Character(character) if character.eq_ignore_ascii_case("v") => {
-                self.paste(context)
-            }
+            Key::Character(character) if character.eq_ignore_ascii_case("c") => self.copy(context),
+            Key::Character(character) if character.eq_ignore_ascii_case("x") => self.cut(context),
+            Key::Character(character) if character.eq_ignore_ascii_case("v") => self.paste(context),
             Key::Character(character) if character.eq_ignore_ascii_case("z") => {
                 if extend {
                     self.apply_text_edit(context, TextEditor::redo)
@@ -1049,14 +1043,23 @@ mod tests {
         // The invalid text stays visible instead of silently reverting; the
         // committed value is unchanged and the invalid mark is raised.
         assert_eq!(value.get(), 7.0);
-        let input = runtime.widget_as::<NumberInput>(root).expect("input exists");
+        let input = runtime
+            .widget_as::<NumberInput>(root)
+            .expect("input exists");
         assert_eq!(input.editor.text(), "-");
         assert!(!input.is_valid());
-        assert!(input.accessibility().states.contains(AccessibilityState::INVALID));
+        assert!(
+            input
+                .accessibility()
+                .states
+                .contains(AccessibilityState::INVALID)
+        );
 
         // Escape reverts to the committed number and clears the invalid mark.
         let _ = runtime.dispatch_event(&key(NamedKey::Escape));
-        let input = runtime.widget_as::<NumberInput>(root).expect("input exists");
+        let input = runtime
+            .widget_as::<NumberInput>(root)
+            .expect("input exists");
         assert_eq!(input.editor.text(), "7");
         assert!(input.is_valid());
     }
@@ -1100,7 +1103,9 @@ mod tests {
         let _ = runtime.dispatch_event(&key(NamedKey::Home));
         let _ = runtime.dispatch_event(&InputEvent::TextInput("3".into()));
         let _ = runtime.dispatch_event(&InputEvent::TextInput("+".into()));
-        let input = runtime.widget_as::<NumberInput>(root).expect("input exists");
+        let input = runtime
+            .widget_as::<NumberInput>(root)
+            .expect("input exists");
         assert_eq!(input.editor.text(), "-12");
     }
 
@@ -1127,7 +1132,10 @@ mod tests {
         let root = runtime.root();
 
         // Unfocused with fitting text: the wheel belongs to an ancestor.
-        assert_eq!(runtime.dispatch_event(&wheel(24.0)), drawen_ui::EventStatus::Ignored);
+        assert_eq!(
+            runtime.dispatch_event(&wheel(24.0)),
+            drawen_ui::EventStatus::Ignored
+        );
         assert_eq!(value.get(), 1.0);
 
         runtime.focus_widget(root).expect("input focuses");

@@ -1796,7 +1796,11 @@ mod tests {
         let mut runtime = split_view_runtime(split);
 
         // The viewport allows 396 pixels, so one step is 3.96.
-        assert!(runtime.dispatch_event(&key(NamedKey::ArrowRight)).is_handled());
+        assert!(
+            runtime
+                .dispatch_event(&key(NamedKey::ArrowRight))
+                .is_handled()
+        );
         assert!((width.get() - 243.96).abs() < 1e-3);
         // Auto-repeat keeps stepping the width.
         assert!(
@@ -1805,7 +1809,11 @@ mod tests {
                 .is_handled()
         );
         assert!((width.get() - 247.92).abs() < 1e-3);
-        assert!(runtime.dispatch_event(&key(NamedKey::ArrowLeft)).is_handled());
+        assert!(
+            runtime
+                .dispatch_event(&key(NamedKey::ArrowLeft))
+                .is_handled()
+        );
         assert!((width.get() - 243.96).abs() < 1e-3);
         // Vertical keys do not move a horizontal divider.
         assert!(!runtime.dispatch_event(&key(NamedKey::ArrowUp)).is_handled());
@@ -1881,15 +1889,19 @@ mod tests {
 
         assert!(runtime.perform_accessibility_action(root, &AccessibilityAction::Increment));
         assert!((width.get() - 243.96).abs() < 1e-3);
-        assert!(runtime.perform_accessibility_action(
-            root,
-            &AccessibilityAction::SetValue("100".to_owned())
-        ));
+        assert!(
+            runtime.perform_accessibility_action(
+                root,
+                &AccessibilityAction::SetValue("100".to_owned())
+            )
+        );
         assert_eq!(width.get(), 100.0);
-        assert!(!runtime.perform_accessibility_action(
-            root,
-            &AccessibilityAction::SetValue("wide".to_owned())
-        ));
+        assert!(
+            !runtime.perform_accessibility_action(
+                root,
+                &AccessibilityAction::SetValue("wide".to_owned())
+            )
+        );
         assert!(runtime.perform_accessibility_action(root, &AccessibilityAction::Decrement));
         assert!((width.get() - 96.04).abs() < 1e-3);
         assert_eq!(observed.borrow().len(), 3);

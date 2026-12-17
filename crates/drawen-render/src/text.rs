@@ -3456,8 +3456,7 @@ mod tests {
         let last0 = layout
             .clusters()
             .iter()
-            .filter(|cluster| cluster.line() == 0)
-            .last()
+            .rfind(|cluster| cluster.line() == 0)
             .expect("line 0 has clusters");
         let expected_x = if last0.is_rtl() {
             last0.bounds().origin.x
@@ -3551,8 +3550,7 @@ mod tests {
         let last0 = layout
             .clusters()
             .iter()
-            .filter(|cluster| cluster.line() == 0)
-            .last()
+            .rfind(|cluster| cluster.line() == 0)
             .expect("line 0 has clusters");
         assert!(last0.is_rtl(), "line 0 ends in an RTL cluster");
         assert!((caret.origin.x - last0.bounds().origin.x).abs() < 0.01);
