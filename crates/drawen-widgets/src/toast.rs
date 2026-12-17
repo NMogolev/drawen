@@ -1,10 +1,17 @@
-use std::{cell::RefCell, rc::Rc, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    time::Duration,
+};
 
-use drawen_core::{Color, Constraints, CornerRadii, Insets, Point, Rect, Size};
+use drawen_core::{
+    Color, Constraints, CornerRadii, InputEvent, Insets, Point, PointerButton, Rect, Size,
+};
 use drawen_render::{Easing, PaintContext, Progress, TextLayout, TextStyle};
 use drawen_ui::{
-    Accessibility, AccessibilityRole, DssStyle, LayoutContext, LayoutResult, Signal, StyleTarget,
-    UiEnvironment, Widget,
+    Accessibility, AccessibilityAction, AccessibilityActions, AccessibilityRole, DssStyle,
+    EventContext, EventStatus, LayoutContext, LayoutResult, Signal, StyleTarget, UiEnvironment,
+    Widget,
 };
 
 const DEFAULT_DURATION: Duration = Duration::from_secs(4);
@@ -64,6 +71,7 @@ pub struct Toast {
     message: String,
     tone: ToastTone,
     duration: Duration,
+    action: Option<String>,
 }
 
 impl Toast {
@@ -74,6 +82,7 @@ impl Toast {
             message: message.into(),
             tone: ToastTone::Info,
             duration: DEFAULT_DURATION,
+            action: None,
         }
     }
 
@@ -81,6 +90,17 @@ impl Toast {
     #[must_use]
     pub const fn with_tone(mut self, tone: ToastTone) -> Self {
         self.tone = tone;
+        self
+    }
+
+    /// Returns this toast with a clickable action button labelled `label`.
+    ///
+    /// Clicking the button emits [`ToastHandle::action_clicked`] with the
+    /// toast's identifier and closes the toast; the application performs the
+    /// labelled work.
+    #[must_use]
+    pub fn with_action(mut self, label: impl Into<String>) -> Self {
+        self.action = Some(label.into());
         self
     }
 
@@ -108,6 +128,12 @@ impl Toast {
     pub const fn duration(&self) -> Duration {
         self.duration
     }
+
+    /// Returns the action button label, if this toast carries one.
+    #[must_use]
+    pub fn action(&self) -> Option<&str> {
+        self.action.as_deref()
+    }
 }
 
 struct ToastEntry {
@@ -133,6 +159,8 @@ struct ToastQueue {
 pub struct ToastHandle {
     queue: Rc<RefCell<ToastQueue>>,
     shown: Signal<u64>,
+    dismissed: Signal<u64>,
+    action_clicked: Signal<u64>,
 }
 
 impl ToastHandle {
@@ -195,14 +223,32 @@ impl ToastHandle {
     pub fn shown(&self) -> Signal<u64> {
         self.shown.clone()
     }
+
+    /// Returns a signal emitted with the identifier of a toast the user closed
+    /// by clicking its body. Programmatic [`Self::dismiss`] does not emit it.
+    #[must_use]
+    pub fn dismissed(&self) -> Signal<u64> {
+        self.dismissed.clone()
+    }
+
+    /// Returns a signal emitted with the identifier of a toast whose action
+    /// button the user clicked. The toast closes; the application performs the
+    /// labelled work.
+    #[must_use]
+    pub fn action_clicked(&self) -> Signal<u64> {
+        self.action_clicked.clone()
+    }
 }
 
 /// A zero-size host that stacks transient notifications in a window corner.
 ///
 /// The host paints its cards through [`Widget::paint_floating`], so they appear
-/// above the tree and any open overlays without participating in layout, hit
-/// testing, or focus. Like tooltip bubbles, toasts are non-interactive: they
-/// fade in, stay for their duration, fade out, and remove themselves.
+/// above the tree and any open overlays without participating in layout or
+/// focus. Cards fade in, stay for their duration, fade out, and remove
+/// themselves. They are also interactive: hovering a card pauses its countdown,
+/// clicking its body closes it early (emitting [`Self::dismissed`]), and a toast
+/// built with [`Toast::with_action`] paints an accent button whose click emits
+/// [`Self::action_clicked`] and closes the toast.
 ///
 /// ```rust,ignore
 /// let host = ToastHost::new();
@@ -231,6 +277,38 @@ pub struct ToastHost {
     curve: Easing,
     reduced_motion: bool,
     shown: Signal<u64>,
+    dismissed: Signal<u64>,
+    action_clicked: Signal<u64>,
+    hovered: Cell<Option<u64>>,
+    pressed: Cell<Option<Press>>,
+    origin: Cell<Point>,
+    cards: RefCell<Vec<CardGeometry>>,
+}
+
+/// The card a pointer press landed on, and whether it hit the action button.
+#[derive(Clone, Copy)]
+struct Press {
+    id: u64,
+    action: bool,
+}
+
+/// Cached window-space geometry of one painted card, shared by hit testing and
+/// pointer handling so neither needs to reshape text.
+#[derive(Clone, Copy)]
+struct CardGeometry {
+    id: u64,
+    rect: Rect,
+    action: Option<Rect>,
+}
+
+/// One positioned card with its shaped content, produced by [`ToastHost::place_cards`].
+struct PlacedCard {
+    id: u64,
+    rect: Rect,
+    tone: Color,
+    alpha: f32,
+    message: TextLayout,
+    action: Option<(Rect, TextLayout)>,
 }
 
 impl ToastHost {
@@ -249,6 +327,12 @@ impl ToastHost {
             curve: Easing::SMOOTH,
             reduced_motion: false,
             shown: Signal::new(),
+            dismissed: Signal::new(),
+            action_clicked: Signal::new(),
+            hovered: Cell::new(None),
+            pressed: Cell::new(None),
+            origin: Cell::new(Point::ZERO),
+            cards: RefCell::new(Vec::new()),
         }
     }
 
@@ -272,7 +356,23 @@ impl ToastHost {
         ToastHandle {
             queue: Rc::clone(&self.queue),
             shown: self.shown.clone(),
+            dismissed: self.dismissed.clone(),
+            action_clicked: self.action_clicked.clone(),
         }
+    }
+
+    /// Returns a signal emitted with the identifier of a toast the user closed
+    /// by clicking its body.
+    #[must_use]
+    pub fn dismissed(&self) -> Signal<u64> {
+        self.dismissed.clone()
+    }
+
+    /// Returns a signal emitted with the identifier of a toast whose action
+    /// button the user clicked.
+    #[must_use]
+    pub fn action_clicked(&self) -> Signal<u64> {
+        self.action_clicked.clone()
     }
 
     /// Returns the alpha of a toast: it rises over `fade_in`, holds, and falls
@@ -291,6 +391,130 @@ impl ToastHost {
             .eased(self.curve)
             .min(fade_out.eased(self.curve))
             .clamp(0.0, 1.0)
+    }
+
+    /// Shapes and positions every queued card in window space.
+    ///
+    /// Paint, hit testing, and pointer handling all read this geometry so the
+    /// clickable regions match the painted cards byte for byte.
+    fn place_cards(&self, environment: &UiEnvironment) -> Vec<PlacedCard> {
+        let Some(viewport) = self.viewport else {
+            return Vec::new();
+        };
+        let queue = self.queue.borrow();
+        if queue.entries.is_empty() {
+            return Vec::new();
+        }
+        let theme = environment.theme();
+        let font = environment.font_for(&DssStyle::default());
+        let shaper = environment.text_shaper();
+        let action_pad_h = theme.spacing_sm();
+        let action_pad_v = theme.spacing_xs();
+        let action_gap = theme.spacing_sm();
+
+        let mut cards: Vec<PlacedCard> = Vec::new();
+        let mut total_height = 0.0;
+        for entry in &queue.entries {
+            let tone = entry.toast.tone().color(theme);
+            // Shape the action first so the message reserves its width.
+            let action = entry.toast.action().map(|label| {
+                let layout = shaper.layout(
+                    label,
+                    &TextStyle::new_with_font(font.clone(), theme.accent_foreground()),
+                    None,
+                );
+                let width = layout.size().width() + 2.0 * action_pad_h;
+                let height = layout.size().height() + 2.0 * action_pad_v;
+                (layout, size(width, height))
+            });
+            let reserved = action
+                .as_ref()
+                .map_or(0.0, |(_, action_size)| action_size.width() + action_gap);
+            let max_text_width = (MAX_WIDTH - self.padding.horizontal() - reserved).max(1.0);
+            let message = shaper.layout(
+                entry.toast.message(),
+                &TextStyle::new_with_font(font.clone(), theme.foreground()),
+                Some(max_text_width),
+            );
+            let width = (message.size().width() + reserved + self.padding.horizontal())
+                .clamp(MIN_WIDTH, MAX_WIDTH);
+            let action_height = action.as_ref().map_or(0.0, |(_, s)| s.height());
+            let height = message.size().height().max(action_height) + self.padding.vertical();
+            let x = match self.corner {
+                ToastCorner::TopLeft | ToastCorner::BottomLeft => viewport.origin.x + self.margin,
+                ToastCorner::TopRight | ToastCorner::BottomRight => {
+                    viewport.right() - self.margin - width
+                }
+            };
+            cards.push(PlacedCard {
+                id: entry.id,
+                rect: Rect::new(Point::new(x, 0.0), size(width, height)),
+                tone,
+                alpha: self.alpha(entry),
+                message,
+                action: action.map(|(layout, action_size)| {
+                    (Rect::new(Point::ZERO, action_size), layout)
+                }),
+            });
+            total_height += height;
+        }
+        #[allow(clippy::cast_precision_loss)]
+        let gap_total = GAP * (cards.len() as f32 - 1.0);
+        total_height += gap_total;
+
+        let top = match self.corner {
+            ToastCorner::TopLeft | ToastCorner::TopRight => viewport.origin.y + self.margin,
+            ToastCorner::BottomLeft | ToastCorner::BottomRight => {
+                viewport.bottom() - self.margin - total_height
+            }
+        };
+        // Bottom corners keep the newest toast at the bottom edge; top corners
+        // keep the newest at the top edge.
+        let ordered: Vec<usize> = match self.corner {
+            ToastCorner::TopLeft | ToastCorner::TopRight => (0..cards.len()).rev().collect(),
+            ToastCorner::BottomLeft | ToastCorner::BottomRight => (0..cards.len()).collect(),
+        };
+        let mut y = top;
+        for index in ordered {
+            let card = &mut cards[index];
+            card.rect.origin.y = y;
+            if let Some((action_rect, _)) = &mut card.action {
+                action_rect.origin.x =
+                    card.rect.right() - self.padding.right - action_rect.size.width();
+                action_rect.origin.y =
+                    y + (card.rect.size.height() - action_rect.size.height()) / 2.0;
+            }
+            y += card.rect.size.height() + GAP;
+        }
+        cards
+    }
+
+    /// Converts a widget-local pointer position to window space.
+    fn to_window(&self, local: Point) -> Point {
+        let origin = self.origin.get();
+        Point::new(local.x + origin.x, local.y + origin.y)
+    }
+
+    /// Returns the cached card covering a window-space position, topmost first.
+    fn card_at(&self, position: Point) -> Option<CardGeometry> {
+        self.cards
+            .borrow()
+            .iter()
+            .rev()
+            .find(|card| card.rect.contains(position))
+            .copied()
+    }
+
+    /// Removes an entry and clears any hover/press that referenced it.
+    fn remove_entry(&self, id: u64) {
+        self.queue.borrow_mut().entries.retain(|entry| entry.id != id);
+        self.cards.borrow_mut().retain(|card| card.id != id);
+        if self.hovered.get() == Some(id) {
+            self.hovered.set(None);
+        }
+        if self.pressed.get().is_some_and(|press| press.id == id) {
+            self.pressed.set(None);
+        }
     }
 }
 
@@ -335,105 +559,170 @@ impl Widget for ToastHost {
         &self,
         context: &mut PaintContext<'_>,
         environment: &UiEnvironment,
-        _bounds: Rect,
+        bounds: Rect,
     ) {
-        let Some(viewport) = self.viewport else {
-            return;
-        };
-        let queue = self.queue.borrow();
-        if queue.entries.is_empty() {
-            return;
+        // Events arrive widget-local; remember the host's absolute origin so
+        // pointer handling can map them back onto these window-space cards.
+        self.origin.set(bounds.origin);
+        let cards = self.place_cards(environment);
+        {
+            let mut cache = self.cards.borrow_mut();
+            cache.clear();
+            for card in &cards {
+                cache.push(CardGeometry {
+                    id: card.id,
+                    rect: card.rect,
+                    action: card.action.as_ref().map(|(rect, _)| *rect),
+                });
+            }
         }
         let theme = environment.theme();
-        let font = environment.font_for(&DssStyle::default());
-        let max_text_width = (MAX_WIDTH - self.padding.horizontal()).max(1.0);
-
-        let mut cards: Vec<(Point, Size, Color, f32, TextLayout)> = Vec::new();
-        let mut total_height = 0.0;
-        for entry in &queue.entries {
-            let tone = entry.toast.tone().color(theme);
-            let layout = environment.text_shaper().layout(
-                entry.toast.message(),
-                &TextStyle::new_with_font(font.clone(), theme.foreground()),
-                Some(max_text_width),
-            );
-            let width =
-                (layout.size().width() + self.padding.horizontal()).clamp(MIN_WIDTH, MAX_WIDTH);
-            let height = layout.size().height() + self.padding.vertical();
-            let x = match self.corner {
-                ToastCorner::TopLeft | ToastCorner::BottomLeft => viewport.origin.x + self.margin,
-                ToastCorner::TopRight | ToastCorner::BottomRight => {
-                    viewport.right() - self.margin - width
-                }
-            };
-            cards.push((
-                Point::new(x, 0.0),
-                size(width, height),
-                tone,
-                self.alpha(entry),
-                layout,
-            ));
-            total_height += height;
-        }
-        #[allow(clippy::cast_precision_loss)]
-        let gap_total = GAP * (cards.len() as f32 - 1.0);
-        total_height += gap_total;
-
-        let top = match self.corner {
-            ToastCorner::TopLeft | ToastCorner::TopRight => viewport.origin.y + self.margin,
-            ToastCorner::BottomLeft | ToastCorner::BottomRight => {
-                viewport.bottom() - self.margin - total_height
-            }
-        };
-        // Bottom corners keep the newest toast at the bottom edge; top corners
-        // keep the newest at the top edge.
-        let ordered: Vec<usize> = match self.corner {
-            ToastCorner::TopLeft | ToastCorner::TopRight => (0..cards.len()).rev().collect(),
-            ToastCorner::BottomLeft | ToastCorner::BottomRight => (0..cards.len()).collect(),
-        };
-        let mut y = top;
-        for index in ordered {
-            let (origin, card_size, tone, alpha, layout) = cards[index].clone();
-            let card = Rect::new(Point::new(origin.x, y), card_size);
+        let hovered = self.hovered.get();
+        let pressed = self.pressed.get();
+        for card in &cards {
+            let rect = card.rect;
+            let alpha = card.alpha;
+            let tone = card.tone;
             context.draw_elevation(
-                card,
+                rect,
                 self.radius,
                 6.0,
                 theme.shadow().with_alpha(0.35 * alpha),
             );
             context.fill_rounded_rect(
-                card,
+                rect,
                 self.radius,
                 blend(theme.raised_surface(), tone, 0.10).with_alpha(alpha),
             );
-            context.stroke_rounded_rect(card, self.radius, 1.0, theme.border().with_alpha(alpha));
-            let stripe_height = (card.size.height() - 12.0).max(0.0);
+            // A hovered or pressed card lifts slightly toward the foreground.
+            let tint = if pressed.is_some_and(|press| press.id == card.id) {
+                Some(theme.overlay(0.10))
+            } else if hovered == Some(card.id) {
+                Some(theme.overlay(0.05))
+            } else {
+                None
+            };
+            if let Some(tint) = tint {
+                context.fill_rounded_rect(rect, self.radius, tint.with_alpha(alpha));
+            }
+            context.stroke_rounded_rect(rect, self.radius, 1.0, theme.border().with_alpha(alpha));
+            let stripe_height = (rect.size.height() - 12.0).max(0.0);
             if stripe_height > 0.0 {
                 context.fill_rounded_rect(
                     Rect::new(
-                        Point::new(card.origin.x + 5.0, card.origin.y + 6.0),
+                        Point::new(rect.origin.x + 5.0, rect.origin.y + 6.0),
                         size(STRIPE_WIDTH, stripe_height),
                     ),
                     STRIPE_WIDTH / 2.0,
                     tone.with_alpha(alpha),
                 );
             }
-            let text_height = layout.size().height();
+            let text_height = card.message.size().height();
             context.draw_text(
-                layout
+                card.message
                     .clone()
                     .with_color(theme.foreground().with_alpha(alpha)),
                 Point::new(
-                    card.origin.x + self.padding.left,
-                    card.origin.y + (card.size.height() - text_height) / 2.0,
+                    rect.origin.x + self.padding.left,
+                    rect.origin.y + (rect.size.height() - text_height) / 2.0,
                 ),
             );
-            y += card.size.height() + GAP;
+            if let Some((action_rect, label)) = &card.action {
+                context.fill_rounded_rect(
+                    *action_rect,
+                    theme.corner_radius_sm(),
+                    theme.accent().with_alpha(alpha),
+                );
+                context.draw_text(
+                    label
+                        .clone()
+                        .with_color(theme.accent_foreground().with_alpha(alpha)),
+                    Point::new(
+                        action_rect.origin.x
+                            + (action_rect.size.width() - label.size().width()) / 2.0,
+                        action_rect.origin.y
+                            + (action_rect.size.height() - label.size().height()) / 2.0,
+                    ),
+                );
+            }
+        }
+    }
+
+    fn hit_test_floating(&self, position: Point) -> bool {
+        self.cards.borrow().iter().any(|card| card.rect.contains(position))
+    }
+
+    fn handle_event(&mut self, context: &mut EventContext<'_>, event: &InputEvent) -> EventStatus {
+        match event {
+            InputEvent::PointerEnter(pointer) | InputEvent::PointerMove(pointer) => {
+                let position = self.to_window(pointer.position);
+                let next = self.card_at(position).map(|card| card.id);
+                if self.hovered.replace(next) != next {
+                    context.request_redraw();
+                }
+                if next.is_some() {
+                    context.request_cursor(drawen_core::CursorIcon::Pointer);
+                    EventStatus::Handled
+                } else {
+                    EventStatus::Ignored
+                }
+            }
+            InputEvent::PointerLeave(_) => {
+                if self.hovered.replace(None).is_some() {
+                    context.request_redraw();
+                }
+                EventStatus::Handled
+            }
+            InputEvent::PointerDown(pointer)
+                if pointer.button == Some(PointerButton::Primary) =>
+            {
+                let position = self.to_window(pointer.position);
+                let Some(card) = self.card_at(position) else {
+                    return EventStatus::Ignored;
+                };
+                let action = card.action.is_some_and(|rect| rect.contains(position));
+                self.pressed.set(Some(Press { id: card.id, action }));
+                context.capture_pointer(pointer.pointer_id);
+                context.request_redraw();
+                EventStatus::Handled
+            }
+            InputEvent::PointerUp(pointer) if pointer.button == Some(PointerButton::Primary) => {
+                let Some(press) = self.pressed.take() else {
+                    return EventStatus::Ignored;
+                };
+                context.release_pointer(pointer.pointer_id);
+                let position = self.to_window(pointer.position);
+                if let Some(card) = self.card_at(position)
+                    && card.id == press.id
+                {
+                    let on_action = card.action.is_some_and(|rect| rect.contains(position));
+                    if press.action {
+                        if on_action {
+                            self.remove_entry(press.id);
+                            self.action_clicked.emit(&press.id);
+                        }
+                    } else {
+                        self.remove_entry(press.id);
+                        self.dismissed.emit(&press.id);
+                    }
+                }
+                context.request_redraw();
+                EventStatus::Handled
+            }
+            InputEvent::PointerCancel(_) => {
+                self.pressed.set(None);
+                if self.hovered.replace(None).is_some() {
+                    context.request_redraw();
+                }
+                EventStatus::Handled
+            }
+            _ => EventStatus::Ignored,
         }
     }
 
     fn advance_animation(&mut self, delta: Duration, settle: bool) -> bool {
         let fade_in = self.fade_in;
+        let hovered = self.hovered.get();
         let mut queue = self.queue.borrow_mut();
         let mut changed = false;
         queue.entries.retain_mut(|entry| {
@@ -441,7 +730,11 @@ impl Widget for ToastHost {
             if settle {
                 entry.elapsed = entry.elapsed.max(fade_in);
             }
-            entry.remaining = entry.remaining.saturating_sub(delta);
+            // A hovered card holds its remaining time so the user can read it
+            // and reach the action button; the clock resumes on pointer leave.
+            if Some(entry.id) != hovered {
+                entry.remaining = entry.remaining.saturating_sub(delta);
+            }
             if entry.remaining.is_zero() {
                 changed = true;
                 false
@@ -480,10 +773,28 @@ impl Widget for ToastHost {
             .map(|entry| entry.toast.message())
             .collect::<Vec<_>>()
             .join("; ");
+        let mut accessibility = Accessibility::new(AccessibilityRole::Label).with_label(label);
+        if !queue.entries.is_empty() {
+            accessibility = accessibility.with_actions(AccessibilityActions::CLICK);
+        }
         Accessibility {
             hidden: queue.entries.is_empty(),
-            ..Accessibility::new(AccessibilityRole::Label).with_label(label)
+            ..accessibility
         }
+    }
+
+    fn accessibility_action(&mut self, action: &AccessibilityAction) -> bool {
+        if !matches!(action, AccessibilityAction::Click) {
+            return false;
+        }
+        // Clicking the host closes the newest toast, mirroring a body click.
+        let newest = self.queue.borrow().entries.last().map(|entry| entry.id);
+        let Some(id) = newest else {
+            return false;
+        };
+        self.remove_entry(id);
+        self.dismissed.emit(&id);
+        true
     }
 
     fn style_target(&self) -> StyleTarget {
@@ -509,14 +820,49 @@ fn blend(base: Color, overlay: Color, amount: f32) -> Color {
 mod tests {
     use std::time::Duration;
 
-    use drawen_core::{Constraints, Point, Size};
+    use drawen_core::{
+        Constraints, InputEvent, Modifiers, Point, PointerButton, PointerButtons, PointerEvent,
+        PointerId, Size,
+    };
     use drawen_render::{DisplayCommand, DisplayList, PaintContext};
-    use drawen_ui::{LightTheme, Theme, UiRuntime};
+    use drawen_ui::{AccessibilityAction, LightTheme, Theme, UiRuntime};
 
     use super::{Toast, ToastCorner, ToastHandle, ToastHost, ToastTone};
 
     fn size(width: f32, height: f32) -> Size {
         Size::new(width, height).expect("valid test size")
+    }
+
+    fn pointer_event(position: Point) -> PointerEvent {
+        PointerEvent {
+            pointer_id: PointerId(1),
+            position,
+            button: None,
+            buttons: PointerButtons::NONE,
+            modifiers: Modifiers::NONE,
+        }
+    }
+
+    fn pointer_move(position: Point) -> InputEvent {
+        InputEvent::PointerMove(pointer_event(position))
+    }
+
+    fn pointer_down(position: Point) -> InputEvent {
+        let mut event = pointer_event(position);
+        event.button = Some(PointerButton::Primary);
+        event.buttons = PointerButtons::PRIMARY;
+        InputEvent::PointerDown(event)
+    }
+
+    fn pointer_up(position: Point) -> InputEvent {
+        let mut event = pointer_event(position);
+        event.button = Some(PointerButton::Primary);
+        InputEvent::PointerUp(event)
+    }
+
+    fn click(runtime: &mut UiRuntime, position: Point) {
+        let _ = runtime.dispatch_event(&pointer_down(position));
+        let _ = runtime.dispatch_event(&pointer_up(position));
     }
 
     fn laid_out(host: ToastHost) -> (UiRuntime, ToastHandle) {
@@ -719,5 +1065,94 @@ mod tests {
             painted_texts(&mut runtime),
             [] as [(std::string::String, drawen_core::Point); 0]
         );
+    }
+
+    /// Returns the painted origin of the toast reading `text`.
+    fn text_origin(runtime: &mut UiRuntime, text: &str) -> Point {
+        painted_texts(runtime)
+            .into_iter()
+            .find(|(label, _)| label == text)
+            .map(|(_, origin)| origin)
+            .expect("toast text painted")
+    }
+
+    #[test]
+    fn hovering_pauses_the_countdown_and_leaving_resumes_it() {
+        let (mut runtime, handle) = laid_out(ToastHost::new());
+        let _ = handle.show(Toast::new("Hold").with_duration(Duration::from_millis(100)));
+        let body = text_origin(&mut runtime, "Hold");
+        let on_card = Point::new(body.x + 2.0, body.y + 2.0);
+
+        // Hover the card: the countdown holds even past the duration.
+        let _ = runtime.dispatch_event(&pointer_move(on_card));
+        runtime.advance_animations(Duration::from_millis(200));
+        assert_eq!(handle.len(), 1, "hovered toast must not expire");
+
+        // Leave the card: the countdown resumes and the toast expires.
+        let _ = runtime.dispatch_event(&pointer_move(Point::new(5.0, 5.0)));
+        runtime.advance_animations(Duration::from_millis(200));
+        assert!(handle.is_empty(), "toast expires once the pointer leaves");
+    }
+
+    #[test]
+    fn clicking_the_body_dismisses_and_emits_dismissed() {
+        let (mut runtime, handle) = laid_out(ToastHost::new());
+        let dismissed = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let _subscription = handle.dismissed().subscribe({
+            let dismissed = std::rc::Rc::clone(&dismissed);
+            move |id| dismissed.borrow_mut().push(*id)
+        });
+        let id = handle.show(Toast::new("Click me"));
+        let body = text_origin(&mut runtime, "Click me");
+        click(&mut runtime, Point::new(body.x + 2.0, body.y + 2.0));
+        assert!(handle.is_empty(), "body click closes the toast");
+        assert_eq!(*dismissed.borrow(), vec![id]);
+    }
+
+    #[test]
+    fn clicking_the_action_emits_action_clicked_and_closes() {
+        let (mut runtime, handle) = laid_out(ToastHost::new());
+        let actions = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let dismissals = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let _action_subscription = handle.action_clicked().subscribe({
+            let actions = std::rc::Rc::clone(&actions);
+            move |id| actions.borrow_mut().push(*id)
+        });
+        let _dismiss_subscription = handle.dismissed().subscribe({
+            let dismissals = std::rc::Rc::clone(&dismissals);
+            move |id| dismissals.borrow_mut().push(*id)
+        });
+        let id = handle.show(Toast::new("Deleted").with_action("Undo"));
+        let action = text_origin(&mut runtime, "Undo");
+        click(&mut runtime, Point::new(action.x + 2.0, action.y + 2.0));
+        assert!(handle.is_empty(), "action click closes the toast");
+        assert_eq!(*actions.borrow(), vec![id]);
+        assert!(dismissals.borrow().is_empty(), "action is not a body dismiss");
+    }
+
+    #[test]
+    fn clicking_outside_the_cards_leaves_the_queue_alone() {
+        let (mut runtime, handle) = laid_out(ToastHost::new());
+        let _ = handle.show(Toast::new("Untouched"));
+        let _ = text_origin(&mut runtime, "Untouched");
+        click(&mut runtime, Point::new(5.0, 5.0));
+        assert_eq!(handle.len(), 1);
+    }
+
+    #[test]
+    fn accessibility_click_dismisses_the_newest_toast() {
+        let (mut runtime, handle) = laid_out(ToastHost::new());
+        let dismissed = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let _subscription = handle.dismissed().subscribe({
+            let dismissed = std::rc::Rc::clone(&dismissed);
+            move |id| dismissed.borrow_mut().push(*id)
+        });
+        let _older = handle.show(Toast::new("Older"));
+        let newer = handle.show(Toast::new("Newer"));
+        let root = runtime.root();
+        assert!(runtime.perform_accessibility_action(root, &AccessibilityAction::Click));
+        assert_eq!(handle.len(), 1);
+        assert_eq!(*dismissed.borrow(), vec![newer]);
+        assert!(!runtime.perform_accessibility_action(root, &AccessibilityAction::Increment));
     }
 }

@@ -735,11 +735,10 @@ Rules for command palettes:
 
 ## 11. Toast notifications
 
-Toasts are transient, non-interactive notifications stacked in a window corner.
-`ToastHost` is a zero-size widget that paints its cards through the floating
-paint pass, so they appear above the tree and any open overlays without
-affecting layout, hit testing, or focus. A shared `ToastHandle` shows and
-dismisses them:
+Toasts are transient notifications stacked in a window corner. `ToastHost` is a
+zero-size widget that paints its cards through the floating paint pass, so they
+appear above the tree and any open overlays without affecting layout or focus.
+A shared `ToastHandle` shows and dismisses them:
 
 ```rust
 use drawen::{Toast, ToastHost, ToastTone};
@@ -762,6 +761,15 @@ an application needs. Durations keep elapsing while the window is hidden or
 minimized, so stale notifications expire in the background instead of piling up
 and appearing all at once on restore.
 
+Cards are interactive. Hovering a card pauses its countdown so the user can
+read it; the clock resumes when the pointer leaves. Clicking a card's body
+closes it early and emits `dismissed(id)`. A toast built with
+`Toast::new(...).with_action("Undo")` paints an accent action button; clicking
+it emits `action_clicked(id)` and closes the toast, and the application performs
+the labelled work. Both signals are user-only — programmatic `handle.dismiss`
+does not emit them. The host also exposes an accessibility Click action that
+closes the newest toast.
+
 The queue keeps at most five toasts and drops the oldest when a sixth arrives.
 `handle.dismiss(id)` removes one early, `handle.clear()` removes all, and
 `shown()` emits the identifier of each new toast. Use
@@ -773,8 +781,8 @@ Rules for toasts:
 
 - Show toasts from plain state changes; do not append a widget per notification.
   The host owns the queue and the cards.
-- Toasts are non-interactive like tooltip bubbles. Put actions in a dialog or
-  alert instead; a toast should only report status.
+- Keep toasts to status reports and at most one short action. Reach for a dialog
+  or alert when the user must make a decision or fill a form.
 - Invalidate paint, not layout, after `show` / `dismiss` / `clear`. The host
   computes card geometry at paint time from the live queue.
 - Keep messages short. Cards wrap at 360 logical pixels and never take focus.

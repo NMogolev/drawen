@@ -499,8 +499,11 @@ let _ = handle.show(Toast::new("Saved").with_tone(ToastTone::Success));
 Invalidate paint afterwards, not layout. Toasts fade in, expire after their
 duration, and remove themselves; `next_frame_in()` schedules the frames while
 any toast is queued. Durations keep elapsing while the window is hidden, so
-stale toasts do not pile up and appear on restore. They are non-interactive —
-do not put buttons in them. See [RECIPES.md](RECIPES.md#11-toast-notifications).
+stale toasts do not pile up and appear on restore. Hovering a card pauses its
+countdown; clicking its body closes it (`dismissed(id)`), and
+`Toast::new(...).with_action("Undo")` adds an accent button whose click emits
+`action_clicked(id)` and closes the toast. Keep toasts to status reports and at
+most one short action. See [RECIPES.md](RECIPES.md#11-toast-notifications).
 
 ### "Notify the user outside the window when a message arrives."
 
