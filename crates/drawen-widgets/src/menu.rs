@@ -4,9 +4,9 @@ use drawen_core::{
 };
 use drawen_render::{PaintContext, TextLayout, TextStyle};
 use drawen_ui::{
-    Accessibility, AccessibilityActions, AccessibilityRole, AccessibilityState, EventContext,
-    EventPhase, EventStatus, LayoutContext, LayoutResult, Signal, StyleTarget, UiEnvironment,
-    Widget,
+    Accessibility, AccessibilityAction, AccessibilityActions, AccessibilityRole, AccessibilityState,
+    EventContext, EventPhase, EventStatus, LayoutContext, LayoutResult, Signal, StyleTarget,
+    UiEnvironment, Widget,
 };
 
 const MIN_WIDTH: f32 = 160.0;
@@ -198,7 +198,8 @@ impl Menu {
         for (index, entry) in self.entries.iter().enumerate() {
             let height = self.entry_height(entry);
             if point.y >= y && point.y < y + height {
-                return (!entry.is_separator()).then_some(index);
+                // Separators and disabled rows are not hover or click targets.
+                return entry.is_enabled().then_some(index);
             }
             y += height;
         }
@@ -237,19 +238,27 @@ impl Menu {
         self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll_y());
     }
 
-    fn set_active(&mut self, active: Option<usize>, context: &mut EventContext<'_>) {
+    /// Moves the highlight without touching the event context; returns whether
+    /// it changed. Shared by pointer/keyboard handling and accessibility.
+    fn apply_active(&mut self, active: Option<usize>) -> bool {
         if self.active == active {
-            return;
+            return false;
         }
         self.active = active;
         self.ensure_active_visible();
-        context.request_redraw();
+        true
     }
 
-    fn step(&mut self, forward: bool, context: &mut EventContext<'_>) {
+    fn set_active(&mut self, active: Option<usize>, context: &mut EventContext<'_>) {
+        if self.apply_active(active) {
+            context.request_redraw();
+        }
+    }
+
+    fn step_active(&mut self, forward: bool) -> bool {
         let len = self.entries.len();
         if len == 0 {
-            return;
+            return false;
         }
         let mut index = self.active;
         for _ in 0..len {
@@ -260,16 +269,22 @@ impl Menu {
                 None => Some(len - 1),
             };
             let Some(candidate) = index else {
-                return;
+                return false;
             };
             if self.entries[candidate].is_enabled() {
-                self.set_active(Some(candidate), context);
-                return;
+                return self.apply_active(Some(candidate));
             }
+        }
+        false
+    }
+
+    fn step(&mut self, forward: bool, context: &mut EventContext<'_>) {
+        if self.step_active(forward) {
+            context.request_redraw();
         }
     }
 
-    fn edge(&mut self, forward: bool, context: &mut EventContext<'_>) {
+    fn edge_active(&mut self, forward: bool) -> bool {
         let candidates: Box<dyn Iterator<Item = usize>> = if forward {
             Box::new(0..self.entries.len())
         } else {
@@ -279,11 +294,19 @@ impl Menu {
             .into_iter()
             .find(|index| self.entries[*index].is_enabled())
         {
-            self.set_active(Some(index), context);
+            return self.apply_active(Some(index));
+        }
+        false
+    }
+
+    fn edge(&mut self, forward: bool, context: &mut EventContext<'_>) {
+        if self.edge_active(forward) {
+            context.request_redraw();
         }
     }
 
-    fn activate(&mut self, index: usize, context: &mut EventContext<'_>) -> bool {
+    /// Emits selection for an enabled row without touching the event context.
+    fn activate_index(&mut self, index: usize) -> bool {
         let Some(entry) = self.entries.get(index) else {
             return false;
         };
@@ -292,9 +315,17 @@ impl Menu {
         }
         self.active = Some(index);
         self.selected.emit(&index);
-        context.request_overlay_dismiss();
-        context.request_redraw();
         true
+    }
+
+    fn activate(&mut self, index: usize, context: &mut EventContext<'_>) -> bool {
+        if self.activate_index(index) {
+            context.request_overlay_dismiss();
+            context.request_redraw();
+            true
+        } else {
+            false
+        }
     }
 }
 
@@ -554,9 +585,39 @@ impl Widget for Menu {
     }
 
     fn accessibility(&self) -> Accessibility {
+        // The menu is one semantic node; its value names the highlighted item so
+        // assistive tech reads the current row, and Increment/Decrement/Click
+        // move and activate it without a pointer.
+        let value = self
+            .active
+            .and_then(|index| self.entries.get(index))
+            .filter(|entry| entry.is_enabled())
+            .map(|entry| entry.label().to_owned())
+            .unwrap_or_default();
         Accessibility::new(AccessibilityRole::Menu)
+            .with_value(value)
             .with_states(AccessibilityState::FOCUSABLE)
-            .with_actions(AccessibilityActions::FOCUS)
+            .with_actions(
+                AccessibilityActions::FOCUS
+                    | AccessibilityActions::INCREMENT
+                    | AccessibilityActions::DECREMENT
+                    | AccessibilityActions::CLICK,
+            )
+    }
+
+    fn accessibility_action(&mut self, action: &AccessibilityAction) -> bool {
+        match action {
+            AccessibilityAction::Increment => self.step_active(true),
+            AccessibilityAction::Decrement => self.step_active(false),
+            AccessibilityAction::Click => {
+                let target = self
+                    .active
+                    .filter(|&index| self.entries.get(index).is_some_and(MenuEntry::is_enabled))
+                    .or_else(|| self.entries.iter().position(MenuEntry::is_enabled));
+                target.is_some_and(|index| self.activate_index(index))
+            }
+            _ => false,
+        }
     }
 
     fn style_target(&self) -> StyleTarget {
@@ -576,7 +637,7 @@ mod tests {
         Constraints, InputEvent, Key, KeyCode, Modifiers, NamedKey, PointerButtons, PointerEvent,
         PointerId, Size,
     };
-    use drawen_ui::UiRuntime;
+    use drawen_ui::{AccessibilityAction, UiRuntime};
 
     use super::{Menu, MenuEntry};
 
@@ -604,6 +665,16 @@ mod tests {
             key: Key::Named(key),
             code: KeyCode::Unidentified,
             repeat: false,
+            modifiers: Modifiers::NONE,
+        })
+    }
+
+    fn pointer_move(position: drawen_core::Point) -> InputEvent {
+        InputEvent::PointerMove(PointerEvent {
+            pointer_id: PointerId(1),
+            position,
+            button: None,
+            buttons: PointerButtons::NONE,
             modifiers: Modifiers::NONE,
         })
     }
@@ -808,5 +879,94 @@ mod tests {
             Some(anchor),
             "focus returns to the anchor that opened the popover"
         );
+    }
+
+    #[test]
+    fn hover_skips_disabled_rows() {
+        let menu = Menu::new([
+            MenuEntry::item("Cut"),
+            MenuEntry::item("Copy").disabled(),
+            MenuEntry::item("Paste"),
+        ]);
+        let mut runtime = UiRuntime::new(menu);
+        runtime
+            .layout(Constraints::loose(size(400.0, 400.0)))
+            .expect("layout succeeds");
+        let root = runtime.root();
+        // Rows sit at 4..32, 32..60 (disabled), and 60..88 local pixels.
+        let _ = runtime.dispatch_event(&pointer_move(drawen_core::Point::new(20.0, 40.0)));
+        assert_eq!(
+            runtime.widget_as::<Menu>(root).expect("menu").active(),
+            None,
+            "a disabled row takes no hover highlight"
+        );
+        let _ = runtime.dispatch_event(&pointer_move(drawen_core::Point::new(20.0, 70.0)));
+        assert_eq!(
+            runtime.widget_as::<Menu>(root).expect("menu").active(),
+            Some(2)
+        );
+    }
+
+    #[test]
+    fn accessibility_steps_over_disabled_rows_and_activates() {
+        let menu = Menu::new([
+            MenuEntry::item("Cut"),
+            MenuEntry::item("Copy").disabled(),
+            MenuEntry::item("Paste"),
+        ]);
+        let selected = Rc::new(RefCell::new(Vec::new()));
+        let _subscription = menu.selected().subscribe({
+            let selected = Rc::clone(&selected);
+            move |index| selected.borrow_mut().push(*index)
+        });
+        let mut runtime = UiRuntime::new(menu);
+        runtime
+            .layout(Constraints::loose(size(400.0, 400.0)))
+            .expect("layout succeeds");
+        let root = runtime.root();
+
+        assert!(runtime.perform_accessibility_action(root, &AccessibilityAction::Increment));
+        assert_eq!(
+            runtime.widget_as::<Menu>(root).expect("menu").active(),
+            Some(0)
+        );
+        // Increment skips the disabled Copy and lands on Paste.
+        assert!(runtime.perform_accessibility_action(root, &AccessibilityAction::Increment));
+        assert_eq!(
+            runtime.widget_as::<Menu>(root).expect("menu").active(),
+            Some(2)
+        );
+        // The node value names the highlighted item.
+        let tree = runtime.semantic_tree();
+        assert_eq!(tree.node(root).expect("menu is semantic").value(), Some("Paste"));
+        // Click activates the highlighted item.
+        assert!(runtime.perform_accessibility_action(root, &AccessibilityAction::Click));
+        assert_eq!(*selected.borrow(), vec![2]);
+        // Decrement steps back over the disabled row to Cut.
+        assert!(runtime.perform_accessibility_action(root, &AccessibilityAction::Decrement));
+        assert_eq!(
+            runtime.widget_as::<Menu>(root).expect("menu").active(),
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn accessibility_click_with_no_highlight_picks_the_first_enabled_row() {
+        let menu = Menu::new([
+            MenuEntry::item("Unavailable").disabled(),
+            MenuEntry::item("Ready"),
+        ]);
+        let selected = Rc::new(RefCell::new(Vec::new()));
+        let _subscription = menu.selected().subscribe({
+            let selected = Rc::clone(&selected);
+            move |index| selected.borrow_mut().push(*index)
+        });
+        let mut runtime = UiRuntime::new(menu);
+        runtime
+            .layout(Constraints::loose(size(400.0, 400.0)))
+            .expect("layout succeeds");
+        let root = runtime.root();
+        assert!(runtime.perform_accessibility_action(root, &AccessibilityAction::Click));
+        assert_eq!(*selected.borrow(), vec![1]);
     }
 }
