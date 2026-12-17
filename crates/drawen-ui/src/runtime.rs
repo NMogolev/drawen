@@ -3889,6 +3889,21 @@ impl UiRuntime {
 
     fn hit_test(&self, position: Point) -> Option<WidgetId> {
         self.layout.as_ref()?;
+        // Floating painters sit above overlays and the tree. Those that opt in
+        // through `hit_test_floating` own their painted regions; the topmost
+        // (painted last) wins.
+        for &id in self.floating_painters.iter().rev() {
+            if !self.is_visible(id) {
+                continue;
+            }
+            if self
+                .node(id)
+                .and_then(|node| node.widget.as_ref())
+                .is_some_and(|widget| widget.hit_test_floating(position))
+            {
+                return Some(id);
+            }
+        }
         for id in self.overlay_roots.iter().rev().copied() {
             if !self.is_visible(id) {
                 continue;
@@ -5074,6 +5089,69 @@ mod tests {
             tree.node(anchor).expect("anchor is semantic").description(),
             Some("Refresh the list")
         );
+    }
+
+    /// A zero-size floating painter that owns a fixed window-space card.
+    struct FloatingCard {
+        hits: Rc<RefCell<Vec<Point>>>,
+    }
+
+    impl Widget for FloatingCard {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+
+        fn layout(&mut self, _: &mut LayoutContext<'_>, _: Constraints) -> LayoutResult {
+            LayoutResult::new(Size::ZERO)
+        }
+
+        fn paints_floating(&self) -> bool {
+            true
+        }
+
+        fn hit_test_floating(&self, position: Point) -> bool {
+            Rect::new(Point::new(10.0, 10.0), size(50.0, 20.0)).contains(position)
+        }
+
+        fn handle_event(
+            &mut self,
+            _: &mut EventContext<'_>,
+            event: &InputEvent,
+        ) -> EventStatus {
+            if let InputEvent::PointerDown(pointer) = event {
+                self.hits.borrow_mut().push(pointer.position);
+                EventStatus::Handled
+            } else {
+                EventStatus::Ignored
+            }
+        }
+    }
+
+    #[test]
+    fn floating_hit_test_owns_pointer_input_over_a_zero_size_node() {
+        let hits = Rc::new(RefCell::new(Vec::new()));
+        let mut runtime = UiRuntime::new(FloatingCard {
+            hits: Rc::clone(&hits),
+        });
+        runtime
+            .layout(Constraints::UNBOUNDED)
+            .expect("layout succeeds");
+        // Inside the painted card: the zero-size node still receives the click.
+        assert_eq!(
+            runtime.dispatch_event(&pointer(Point::new(20.0, 15.0), true)),
+            EventStatus::Handled
+        );
+        assert_eq!(*hits.borrow(), vec![Point::new(20.0, 15.0)]);
+        // Outside the card: nothing is hit.
+        assert_eq!(
+            runtime.dispatch_event(&pointer(Point::new(200.0, 200.0), true)),
+            EventStatus::Ignored
+        );
+        assert_eq!(hits.borrow().len(), 1);
     }
 
     /// On any key press, forwards focus to a target handle supplied later.

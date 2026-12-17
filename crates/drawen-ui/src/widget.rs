@@ -1,6 +1,6 @@
 use std::{any::Any, rc::Rc, time::Duration};
 
-use drawen_core::{Affine, Constraints, InputEvent, Rect};
+use drawen_core::{Affine, Constraints, InputEvent, Point, Rect};
 use drawen_render::PaintContext;
 
 use crate::{
@@ -102,7 +102,8 @@ pub trait Widget {
     /// The runtime calls this after the tree and floating overlay subtrees are
     /// painted, so content can extend beyond `bounds` without being clipped or
     /// covered by later siblings. Tooltips use this hook for their bubble; the
-    /// painted region is intentionally outside hit testing and focus traversal.
+    /// painted region stays outside focus traversal and, unless the widget opts
+    /// in through [`Widget::hit_test_floating`], outside hit testing.
     fn paint_floating(
         &self,
         _context: &mut PaintContext<'_>,
@@ -118,6 +119,18 @@ pub trait Widget {
     /// Override this alongside `paint_floating`; the default `false` matches the
     /// no-op hook.
     fn paints_floating(&self) -> bool {
+        false
+    }
+
+    /// Returns whether this widget's floating paint covers `position`.
+    ///
+    /// `position` is in window coordinates. The runtime consults this hook for
+    /// widgets that paint floating, topmost first, before overlay and tree hit
+    /// testing, so a viewport-anchored surface such as a toast card can receive
+    /// pointer input even though its node is zero-sized. The default `false`
+    /// keeps floating paint decorative and outside hit testing, like a tooltip
+    /// bubble.
+    fn hit_test_floating(&self, _position: Point) -> bool {
         false
     }
 
@@ -403,6 +416,10 @@ where
 
     fn paints_floating(&self) -> bool {
         (**self).paints_floating()
+    }
+
+    fn hit_test_floating(&self, position: Point) -> bool {
+        (**self).hit_test_floating(position)
     }
 
     fn paint_above_children(
