@@ -4222,7 +4222,7 @@ fn append_media_page(
             "Video and AudioPlayer expose configurable native controls. These previews use local frames and manual clocks, so they need no decoder or external media file.",
         );
         let video_frame = runtime
-            .append_child(media_card, FixedHeight::new(210.0))
+            .append_child(media_card, FixedHeight::new(420.0))
             .expect("media card exists");
         let media_preview = runtime
             .append_child(
@@ -4238,7 +4238,7 @@ fn append_media_page(
             )
             .expect("video frame exists");
         let full_frame = runtime
-            .append_child(media_card, FixedHeight::new(210.0))
+            .append_child(media_card, FixedHeight::new(420.0))
             .expect("media card exists");
         runtime
             .append_child(
