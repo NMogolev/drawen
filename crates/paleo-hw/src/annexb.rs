@@ -40,6 +40,9 @@ impl AvcConfig {
     }
 
     /// Returns the parameter sets to prepend before a keyframe.
+    // The Windows and macOS backends prepend sets in band; VA-API ingests
+    // them directly, so this helper is unused on Linux.
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
     pub(crate) fn parameter_sets(&self) -> Vec<&[u8]> {
         self.sps
             .iter()
@@ -50,6 +53,9 @@ impl AvcConfig {
 }
 
 /// Parsed `HEVCDecoderConfigurationRecord`.
+// HEVC stays software-only on Linux for now; the record helpers serve the
+/// Windows and macOS backends.
+#[cfg_attr(target_os = "linux", allow(dead_code))]
 pub(crate) struct HevcConfig {
     /// Parameter-set NAL units (VPS, SPS, PPS), in record order.
     pub(crate) arrays: Vec<Vec<u8>>,
@@ -57,6 +63,7 @@ pub(crate) struct HevcConfig {
     pub(crate) length_size: usize,
 }
 
+#[cfg_attr(target_os = "linux", allow(dead_code))]
 impl HevcConfig {
     /// Parses an `hvcC` record, returning `None` when it is malformed.
     pub(crate) fn parse(record: &[u8]) -> Option<Self> {
@@ -181,6 +188,7 @@ pub(crate) fn h264_is_keyframe(data: &[u8], length_size: usize) -> bool {
 }
 
 /// Reports whether an HEVC packet contains an IRAP picture (BLA, IDR, CRA).
+#[cfg_attr(target_os = "linux", allow(dead_code))]
 pub(crate) fn hevc_is_keyframe(data: &[u8], length_size: usize) -> bool {
     for_each_nal(data, length_size, |nal| {
         nal.first()
@@ -190,7 +198,14 @@ pub(crate) fn hevc_is_keyframe(data: &[u8], length_size: usize) -> bool {
 
 /// Visits every NAL unit of a packet in either framing, stopping early when
 /// `visit` returns `true`. Returns whether `visit` stopped the walk.
-fn for_each_nal(data: &[u8], length_size: usize, mut visit: impl FnMut(&[u8]) -> bool) -> bool {
+///
+/// The callback receives slices that live as long as `data`, so a caller can
+/// collect them without copying.
+pub(crate) fn for_each_nal<'a>(
+    data: &'a [u8],
+    length_size: usize,
+    mut visit: impl FnMut(&'a [u8]) -> bool,
+) -> bool {
     if is_annexb(data) {
         let mut start = None;
         let mut index = 0;

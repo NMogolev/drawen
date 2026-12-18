@@ -2843,7 +2843,10 @@ dependencies = [
 name = "paleo-hw"
 version = "0.6.0"
 dependencies = [
+ "libloading",
  "paleo",
+ "rusty_h264-common",
+ "rusty_h264-decoder",
  "windows",
  "windows-core",
  "windows-implement",

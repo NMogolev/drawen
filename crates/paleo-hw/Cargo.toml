@@ -19,6 +19,27 @@ pedantic = { level = "warn", priority = -1 }
 [dependencies]
 paleo = { version = "0.6", path = "../paleo" }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+libloading = "0.8"
+# The VA-API backend drives the hardware itself, so it parses parameter sets
+# and slice headers with the same pinned parser the software backend uses.
+rusty_h264-common = { version = "=0.17.2", default-features = false, features = [
+    "std",
+] }
+rusty_h264-decoder = { version = "=0.17.2", default-features = false, features = [
+    "std",
+] }
+
+# The bookkeeping modules (`h264`, `va`) compile under `cfg(test)` on every
+# host, so their unit tests need the parser off Linux too.
+[dev-dependencies]
+rusty_h264-common = { version = "=0.17.2", default-features = false, features = [
+    "std",
+] }
+rusty_h264-decoder = { version = "=0.17.2", default-features = false, features = [
+    "std",
+] }
+
 [target.'cfg(windows)'.dependencies]
 windows-core = "0.62"
 windows-implement = "0.60"

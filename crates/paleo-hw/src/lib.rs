@@ -9,8 +9,8 @@
 //! (see `docs/HW_DECODE.md`):
 //!
 //! - Windows: a Media Foundation hardware MFT bound to a D3D11 device.
-//! - Linux: VA-API through a runtime-loaded `libva` (milestone 4).
-//! - macOS: a `VideoToolbox` decompression session (milestone 5).
+//! - Linux: VA-API through a runtime-loaded `libva`.
+//! - macOS: a `VideoToolbox` decompression session.
 //!
 //! [`probe`] answers whether this machine can decode a codec in hardware;
 //! [`open`] creates the session. Both failures are ordinary
@@ -25,10 +25,16 @@
 mod annexb;
 mod convert;
 
+// The VA-API bookkeeping (bitstream parsing and buffer layouts) is plain
+// data and logic, so it compiles under `cfg(test)` on every host too.
+#[cfg(any(target_os = "linux", test))]
+mod h264;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(any(target_os = "linux", test))]
+mod va;
 #[cfg(windows)]
 mod windows;
 

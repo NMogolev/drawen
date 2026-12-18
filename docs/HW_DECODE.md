@@ -25,7 +25,7 @@ back to software without changing playback behavior.
 | Platform | API | Codecs (driver-dependent) | Output surface |
 | --- | --- | --- | --- |
 | Windows | Media Foundation hardware MFT + D3D11 | H.264, HEVC (VP9/AV1 later) | NV12 `ID3D11Texture2D` |
-| Linux | VA-API through runtime-loaded `libva` | H.264, HEVC, VP9, AV1 | NV12 `VASurface` |
+| Linux | VA-API through runtime-loaded `libva` | H.264 (HEVC/VP9/AV1 fall back to software) | NV12 `VASurface` |
 | macOS | VideoToolbox `VTDecompressionSession` | H.264, HEVC | `CVPixelBuffer` (420v) |
 
 All three follow the same shape:
@@ -79,17 +79,34 @@ All three follow the same shape:
 
 ### Linux: VA-API
 
-- `libva` is loaded at runtime (`libloading`), so a build never links it and a
-  machine without it simply probes "unavailable".
+- `libva` and `libva-drm` are loaded at runtime (`libloading`), so a build
+  never links them and a machine without them simply probes "unavailable".
 - The display comes from a DRM render node (`/dev/dri/renderD*`), not from X11
   or Wayland: decoding works headless and under any compositor.
-- `vaCreateConfig`/`vaCreateContext` with the profile matched to the codec,
-  one surface pool sized to the reorder window, and
-  `vaBeginPicture`/`vaRenderPicture`/`vaEndPicture` per packet.
-- `vaSyncSurface` plus `vaMapBuffer` reads the NV12 image; conversion matches
-  the other backends.
-- Seek: destroy and recreate the context (the cheap, driver-safe flush) and
-  return to awaiting-keyframe.
+- The supported subset is progressive 4:2:0 8-bit H.264. Streams the software
+  parser already refuses (MBAFF, FMO, SP/SI, >8-bit, non-4:2:0) plus POC type
+  1, field coding, and transform-bypass are rejected at open, so the session
+  falls back to software instead of misdecoding. HEVC, VP9, and AV1 probe
+  unavailable for now.
+- VA-API decodes macroblocks but leaves the bitstream plumbing to the caller.
+  `paleo-hw` parses slice headers and derives POC, the DPB, reference lists,
+  and adaptive marking with the same algorithms as the software decoder
+  (parameter sets come from its pinned parser), then fills the `va.h` picture,
+  slice, weight, and IQ-matrix buffers exactly like FFmpeg's `vaapi_h264.c`.
+  The layouts and fills are plain data with no FFI, so their tests run on
+  every host.
+- The profile is matched to the SPS (`vaQueryConfigEntrypoints` +
+  `vaGetConfigAttributes` for VLD with YUV420 render targets), with the common
+  profile fallbacks; one surface pool is sized to the DPB plus the reorder
+  window, and one `vaBeginPicture`/`vaRenderPicture`/`vaEndPicture` submission
+  carries every slice of a picture, followed by `vaSyncSurface`.
+- Output order mirrors the software backend: a depth-4 reorder window assigns
+  the smallest unassigned container pts to the earliest `PicOrderCnt`.
+- `vaDeriveImage` reads the NV12 surface zero-copy; drivers that cannot derive
+  an NV12 image fall back to `vaCreateImage` + `vaGetImage`. The crop is
+  applied during conversion, which matches the other backends.
+- Seek: destroy and recreate the context (the cheap, driver-safe flush; the
+  surface pool survives) and return to awaiting-keyframe.
 
 ### macOS: VideoToolbox
 
@@ -167,7 +184,10 @@ texture is an additional capability, not a replacement.
    implemented behind the opt-in `hardware` feature, with ffmpeg-gated
    selection tests and a verified software fallback on machines without a
    hardware decode MFT.
-4. Linux VA-API backend.
+4. Linux VA-API backend (H.264) — implemented and cross-checked against
+   `x86_64-unknown-linux-gnu`; the bitstream bookkeeping and buffer fills are
+   host-tested against the software decoder's algorithms and FFmpeg's fills.
+   Live verification needs a Linux machine with a VA-API driver.
 5. macOS VideoToolbox backend — implemented and cross-checked against
    `x86_64-apple-darwin`; live verification needs a Mac.
 6. Zero-copy presentation into the GPU backends.
