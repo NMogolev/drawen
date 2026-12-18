@@ -309,6 +309,15 @@ pub trait Widget {
         Accessibility::new(AccessibilityRole::GenericContainer)
     }
 
+    /// Returns the plain text this widget displays, if any.
+    ///
+    /// The runtime names an unlabeled focusable control from its label
+    /// children: a button whose label is a `Text` child takes that text as
+    /// its accessible name. Widgets without displayed text return `None`.
+    fn accessible_text(&self) -> Option<String> {
+        None
+    }
+
     /// Returns this widget's position in the sequential tab order.
     ///
     /// Positive values are visited before zero or unspecified values. A
@@ -477,6 +486,10 @@ where
 
     fn accessibility(&self) -> Accessibility {
         (**self).accessibility()
+    }
+
+    fn accessible_text(&self) -> Option<String> {
+        (**self).accessible_text()
     }
 
     fn tab_index(&self) -> Option<i32> {

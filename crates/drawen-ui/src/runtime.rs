@@ -2555,6 +2555,15 @@ impl UiRuntime {
         {
             accessibility.description = Some(hint.to_owned());
         }
+        if accessibility.label.is_none() && node.accepts_focus {
+            // A control whose label is a child widget (a button with a Text
+            // child) takes the child text as its accessible name.
+            let mut name = String::new();
+            self.collect_label_text(id, &mut name);
+            if !name.is_empty() {
+                accessibility.label = Some(name);
+            }
+        }
         if accessibility.role == AccessibilityRole::GenericContainer
             && accessibility.label.is_none()
             && accessibility.value.is_none()
@@ -2593,6 +2602,31 @@ impl UiRuntime {
         builder.push(id, parent, node.bounds, accessibility);
         for child in &node.children {
             self.collect_semantics(*child, Some(id), hint, builder);
+        }
+    }
+
+    /// Concatenates the displayed text of visible non-focusable descendants
+    /// in tree order. Focusable subtrees keep their text for their own name.
+    fn collect_label_text(&self, id: WidgetId, name: &mut String) {
+        let Some(node) = self.node(id) else {
+            return;
+        };
+        for child in &node.children {
+            let Some(child_node) = self.node(*child) else {
+                continue;
+            };
+            if !child_node.visible || child_node.accepts_focus {
+                continue;
+            }
+            if let Some(widget) = child_node.widget.as_ref()
+                && let Some(text) = widget.accessible_text()
+            {
+                if !name.is_empty() {
+                    name.push(' ');
+                }
+                name.push_str(&text);
+            }
+            self.collect_label_text(*child, name);
         }
     }
 
@@ -5172,6 +5206,111 @@ mod tests {
             accessibility.hidden = self.hidden;
             accessibility
         }
+    }
+
+    /// A label-like widget that displays plain text for name collection.
+    struct TextMock {
+        text: &'static str,
+    }
+
+    impl Widget for TextMock {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+
+        fn layout(
+            &mut self,
+            _context: &mut LayoutContext<'_>,
+            constraints: Constraints,
+        ) -> LayoutResult {
+            LayoutResult::new(constraints.constrain(size(10.0, 10.0)))
+        }
+
+        fn accessibility(&self) -> Accessibility {
+            Accessibility::new(AccessibilityRole::Label).with_value(self.text)
+        }
+
+        fn accessible_text(&self) -> Option<String> {
+            Some(self.text.to_owned())
+        }
+    }
+
+    #[test]
+    fn unlabeled_control_takes_its_child_text_as_name() {
+        let mut runtime = UiRuntime::new(SemanticMock {
+            role: AccessibilityRole::GenericContainer,
+            label: None,
+            hidden: false,
+        });
+        let root = runtime.root();
+        let button = runtime
+            .append_child(
+                root,
+                SemanticMock {
+                    role: AccessibilityRole::Button,
+                    label: None,
+                    hidden: false,
+                },
+            )
+            .expect("add button");
+        runtime
+            .append_child(button, TextMock { text: "Save" })
+            .expect("add label");
+        runtime
+            .append_child(button, TextMock { text: "now" })
+            .expect("add second label");
+        runtime
+            .layout(Constraints::UNBOUNDED)
+            .expect("layout succeeds");
+        let tree = runtime.semantic_tree();
+        assert_eq!(
+            tree.node(button).expect("button is semantic").label(),
+            Some("Save now")
+        );
+        // A plain container stays unnamed: collection only names controls.
+        assert_eq!(tree.node(root).expect("root is semantic").label(), None);
+    }
+
+    #[test]
+    fn name_collection_skips_focusable_subtrees_and_explicit_labels_win() {
+        let mut runtime = UiRuntime::new(SemanticMock {
+            role: AccessibilityRole::Button,
+            label: Some("Explicit"),
+            hidden: false,
+        });
+        let root = runtime.root();
+        runtime
+            .append_child(root, TextMock { text: "Ignored" })
+            .expect("add label");
+        let inner = runtime
+            .append_child(
+                root,
+                SemanticMock {
+                    role: AccessibilityRole::Button,
+                    label: None,
+                    hidden: false,
+                },
+            )
+            .expect("add inner button");
+        runtime
+            .append_child(inner, TextMock { text: "Inner" })
+            .expect("add inner label");
+        runtime
+            .layout(Constraints::UNBOUNDED)
+            .expect("layout succeeds");
+        let tree = runtime.semantic_tree();
+        assert_eq!(
+            tree.node(root).expect("root is semantic").label(),
+            Some("Explicit")
+        );
+        assert_eq!(
+            tree.node(inner).expect("inner is semantic").label(),
+            Some("Inner")
+        );
     }
 
     #[test]

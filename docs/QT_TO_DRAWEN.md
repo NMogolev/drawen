@@ -858,7 +858,7 @@ top-level windows into one runtime.
 | `QTimer` / `QPropertyAnimation` | `advance_animation(delta, settle)` + `is_animating()` + `next_frame_in()`; `Easing` / `Spring` / `Progress` are plain data. |
 | `QScreen::devicePixelRatio` | `UiEnvironment::set_scale_factor` / `set_logical_dpi`; everything stays in logical coordinates. |
 | `QPainter` effects / `QGraphicsEffect` | `draw_elevation`, `opacity` (offscreen layer), DSS `transition` / `elevation`, `PaintTransition`. |
-| `QAccessible` / `QAccessibleInterface` | `Widget::accessibility()` -> `Accessibility` + `accessibility_action`; the runtime builds an accesskit tree. |
+| `QAccessible` / `QAccessibleInterface` | `Widget::accessibility()` -> `Accessibility` + `accessibility_action`; the runtime builds an accesskit tree and names unlabeled controls from their text children (`Widget::accessible_text`). |
 | `QDockWidget` | `DockArea` and the workspace (`docs/DOCKING.md`). |
 | `QSqlDatabase` / `QSqlQuery` | `drawen-sql` + a driver (the bundled `drawen-sql-gluesql` is `:memory:` only); run queries on a worker. |
 | `QMediaPlayer` | Media widgets/sessions (`MediaSession`, `MediaDirector`, Paleo/FFmpeg; `docs/MEDIA.md`). |
