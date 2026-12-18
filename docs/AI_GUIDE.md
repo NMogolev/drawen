@@ -812,7 +812,7 @@ let tree = TreeView::new().with_roots(vec![
 ]);
 let selected = tree.selected(); // Property<Option<String>>
 let tree = runtime.append_child(parent, tree)?;
-let _binding = runtime.bind(&selected, &state.current_node);
+let _binding = runtime.bind_layout(&selected, &state.current_node);
 ```
 
 Click a twisty to expand or collapse (`toggled()`), click a row to select

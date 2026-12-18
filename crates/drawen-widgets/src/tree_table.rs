@@ -141,7 +141,9 @@ struct VisibleRow {
 /// children); the application owns the order and writes replacements through
 /// the cloneable [`TreeTableHandle`] followed by `runtime.invalidate_layout()`.
 /// The selection is a [`Property<Option<String>>`] addressed by row id: bind
-/// application state with `runtime.bind(&table.selected(), &state.node)`.
+/// application state with `runtime.bind_layout(&table.selected(), &state.node)`,
+/// because a bound write prunes vanished ids and moves the cursor during
+/// layout.
 /// [`Self::changed`] fires on user picks only, [`Self::activated`] on
 /// double-click or Enter, and [`Self::toggled`] on user expand/collapse only.
 ///

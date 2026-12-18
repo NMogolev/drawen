@@ -238,6 +238,29 @@ impl NavSelection {
             self.cursor = None;
         }
     }
+
+    /// Reconciles a property write (setter or bind copy) with the rows:
+    /// prunes vanished ids and moves the cursor to the selected row. Returns
+    /// whether the cursor moved, so the caller scrolls only on a real change
+    /// and never snaps a user-scrolled viewport back on an unrelated layout.
+    fn reconcile(&mut self, entries: &[NavigationItem]) -> bool {
+        self.prune(entries);
+        let selected = self.selected.get();
+        let cursor_id = self
+            .cursor
+            .and_then(|cursor| entries.get(cursor))
+            .filter(|entry| entry.is_enabled())
+            .map(|entry| entry.id().to_owned());
+        if cursor_id == selected {
+            return false;
+        }
+        self.cursor = selected.and_then(|id| {
+            entries
+                .iter()
+                .position(|entry| entry.is_enabled() && entry.id() == id)
+        });
+        true
+    }
 }
 
 /// Shaped row texts, rebuilt only when the entries or the text style change.
@@ -281,10 +304,11 @@ impl RowTexts {
 /// widgets. Section headers group rows; disabled rows stay visible but muted.
 ///
 /// The selection is a [`Property`]: bind application state to it with
-/// `runtime.bind(&sidebar.selected(), &state.page)`. [`Self::changed`] fires
-/// only on user interaction; programmatic [`Self::set_selected`] and binding
-/// copies emit the property signal alone. Content taller than the sidebar
-/// scrolls with the wheel.
+/// `runtime.bind_layout(&sidebar.selected(), &state.page)`, because a bound
+/// write reconciles the cursor and prunes vanished ids during layout.
+/// [`Self::changed`] fires only on user interaction; programmatic
+/// [`Self::set_selected`] and binding copies emit the property signal alone.
+/// Content taller than the sidebar scrolls with the wheel.
 pub struct Sidebar {
     entries: Vec<NavigationItem>,
     selection: NavSelection,
@@ -417,7 +441,9 @@ impl Widget for Sidebar {
     }
 
     fn register_properties(&self, properties: &PropertyRegistration<'_>) {
-        properties.paint(&self.selection.selected);
+        // Layout, not paint: a bound write reconciles the cursor and prunes
+        // vanished ids during the layout pass (see `NavSelection::reconcile`).
+        properties.layout(&self.selection.selected);
     }
 
     fn style_target(&self) -> StyleTarget {
@@ -444,6 +470,9 @@ impl Widget for Sidebar {
         };
         self.size = constraints.constrain(size(width, height));
         self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll_y());
+        if self.selection.reconcile(&self.entries) {
+            self.ensure_cursor_visible();
+        }
         let text_style = TextStyle::new_with_font(
             environment.font_for(&style),
             style.foreground_or(environment.theme().foreground()),
@@ -837,7 +866,9 @@ impl Widget for NavigationRail {
     }
 
     fn register_properties(&self, properties: &PropertyRegistration<'_>) {
-        properties.paint(&self.selection.selected);
+        // Layout, not paint: a bound write reconciles the cursor and prunes
+        // vanished ids during the layout pass (see `NavSelection::reconcile`).
+        properties.layout(&self.selection.selected);
     }
 
     fn style_target(&self) -> StyleTarget {
@@ -866,6 +897,9 @@ impl Widget for NavigationRail {
         };
         self.size = constraints.constrain(size(width, height));
         self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll_y());
+        if self.selection.reconcile(&self.entries) {
+            self.ensure_cursor_visible();
+        }
         let text_style = TextStyle::new_with_font(
             environment.font_for(&style),
             style.foreground_or(environment.theme().foreground()),
@@ -1565,6 +1599,109 @@ mod tests {
         assert_eq!(sidebar.selected().get(), None);
         sidebar.set_selected(Some("home"));
         assert_eq!(sidebar.selected().get().as_deref(), Some("home"));
+    }
+
+    #[test]
+    fn sidebar_bound_write_prunes_stale_ids_and_moves_the_cursor() {
+        let sidebar = Sidebar::new().with_items(items());
+        let selected = sidebar.selected();
+        let user_changes = Rc::new(RefCell::new(Vec::new()));
+        let _subscription = sidebar.changed().subscribe({
+            let user_changes = Rc::clone(&user_changes);
+            move |id| user_changes.borrow_mut().push(id.clone())
+        });
+        let state = Property::new(Some("ghost".to_owned()));
+        let mut runtime = UiRuntime::new(sidebar);
+        let _binding = runtime.bind_layout(&selected, &state);
+        // Content is 172 tall in an 80 viewport: films must scroll into view.
+        runtime
+            .layout(viewport(200.0, 80.0))
+            .expect("layout succeeds");
+        // A bound id that no longer exists prunes to no selection on layout.
+        assert_eq!(selected.get(), None);
+        state.set(Some("films".to_owned()));
+        // The frame drains the property damage and relays out, reconciling
+        // the cursor and scrolling films into view.
+        runtime
+            .paint(&mut PaintContext::new(&mut DisplayList::new()))
+            .expect("bound paint succeeds");
+        assert_eq!(selected.get().as_deref(), Some("films"));
+        assert!(user_changes.borrow().is_empty());
+        runtime
+            .focus_widget(runtime.root())
+            .expect("sidebar accepts focus");
+        // The cursor followed the bound id: films is scrolled into view, so a
+        // press near the top lands on it, and ArrowUp continues from it.
+        assert!(
+            runtime
+                .dispatch_event(&pointer_down(50.0, 50.0))
+                .is_handled()
+        );
+        assert_eq!(selected.get().as_deref(), Some("films"));
+        assert!(runtime.dispatch_event(&key(NamedKey::ArrowUp)).is_handled());
+        assert_eq!(selected.get().as_deref(), Some("books"));
+        assert_eq!(*user_changes.borrow(), vec![Some("books".to_owned())]);
+        runtime
+            .layout(viewport(200.0, 80.0))
+            .expect("relayout succeeds");
+
+        // An unrelated relayout never snaps a user-scrolled viewport back to
+        // the selected row: the cursor already matches the selection.
+        let wheel = InputEvent::Wheel(WheelEvent {
+            position: Point::new(50.0, 40.0),
+            delta: WheelDelta::Pixels(Point::new(0.0, -60.0)),
+            modifiers: Modifiers::NONE,
+        });
+        assert!(runtime.dispatch_event(&wheel).is_handled());
+        let home_y = |runtime: &mut UiRuntime| -> f32 {
+            let mut list = DisplayList::new();
+            runtime
+                .paint(&mut PaintContext::new(&mut list))
+                .expect("paint succeeds");
+            list.commands()
+                .iter()
+                .find_map(|command| match command {
+                    drawen_render::DisplayCommand::DrawText { layout, origin }
+                        if layout.text() == "Home" =>
+                    {
+                        Some(origin.y)
+                    }
+                    _ => None,
+                })
+                .expect("home label is painted")
+        };
+        let before = home_y(&mut runtime);
+        runtime.invalidate_layout();
+        runtime
+            .layout(viewport(200.0, 80.0))
+            .expect("relayout succeeds");
+        assert_eq!(home_y(&mut runtime), before);
+    }
+
+    #[test]
+    fn rail_bound_write_prunes_stale_ids_and_moves_the_cursor() {
+        let rail = NavigationRail::new().with_items(items()).with_labels(false);
+        let selected = rail.selected();
+        let state = Property::new(Some("ghost".to_owned()));
+        let mut runtime = UiRuntime::new(rail);
+        let _binding = runtime.bind_layout(&selected, &state);
+        runtime
+            .layout(viewport(200.0, 300.0))
+            .expect("layout succeeds");
+        assert_eq!(selected.get(), None);
+        state.set(Some("films".to_owned()));
+        // The frame drains the property damage and relays out, running the
+        // cursor sync.
+        runtime
+            .paint(&mut PaintContext::new(&mut DisplayList::new()))
+            .expect("bound paint succeeds");
+        assert_eq!(selected.get().as_deref(), Some("films"));
+        runtime
+            .focus_widget(runtime.root())
+            .expect("rail accepts focus");
+        // The cursor followed the bound id: ArrowUp continues from films.
+        assert!(runtime.dispatch_event(&key(NamedKey::ArrowUp)).is_handled());
+        assert_eq!(selected.get().as_deref(), Some("books"));
     }
 
     #[test]

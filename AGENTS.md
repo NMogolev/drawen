@@ -181,8 +181,10 @@ Non-negotiables:
   scrollable bodies expose a bindable `offset()` — bind it with `bind_layout`.
 - Navigation surfaces (`Sidebar`, `NavigationRail`, `NavigationSplitView`) are
   data-driven by stable ids: `selected()` is `Property<Option<String>>`,
-  `changed()` fires on user picks only, and `set_items` prunes a vanished
-  selection. Bind the split view's `sidebar_width()` with `bind_layout`;
+  `changed()` fires on user picks only, and every write path — `set_items`,
+  `set_selected`, or a `bind_layout` copy — prunes a vanished id and follows
+  the selection with the keyboard cursor. Bind the split view's
+  `sidebar_width()` with `bind_layout`;
   `resized()` fires only on user resizes (pointer drag, keyboard, or
   accessibility). `Breadcrumbs` treats the last item as
   the current page (never clickable) and reports `navigated(id)`/`overflow()`

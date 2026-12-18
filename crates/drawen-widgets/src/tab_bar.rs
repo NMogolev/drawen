@@ -73,18 +73,12 @@ impl TabBar {
 
     /// Selects a tab.
     ///
-    /// Emits `selected().changed()` when the value differs, but not the
-    /// user-only [`Self::changed`] signal. The caller is responsible for
-    /// requesting a layout pass, or bind the property with `bind_layout`.
-    ///
-    /// # Panics
-    ///
-    /// Panics when `selected` refers to no tab label.
+    /// Emits `selected().changed()` when the normalized value differs, but not
+    /// the user-only [`Self::changed`] signal. An out-of-range index resolves
+    /// to no selection, exactly like a `UiRuntime::bind` copy. The caller is
+    /// responsible for requesting a layout pass, or bind the property with
+    /// `bind_layout`.
     pub fn set_selected(&mut self, selected: Option<usize>) {
-        assert!(
-            selected.is_none_or(|index| index < self.tabs.len()),
-            "selected tab index must refer to an existing tab"
-        );
         self.selected.set(selected);
     }
 
@@ -624,6 +618,19 @@ mod tests {
         selected.set(Some(1));
         assert_eq!(*property_changes.borrow(), vec![Some(1)]);
         assert!(user_changes.borrow().is_empty());
+    }
+
+    #[test]
+    fn set_selected_normalizes_like_a_binding_copy() {
+        let mut tab_bar = TabBar::new(["First", "Second"]);
+        // The setter writes the same normalized property as a bind copy: an
+        // out-of-range index resolves to no selection instead of panicking.
+        tab_bar.set_selected(Some(99));
+        assert_eq!(tab_bar.selected().get(), None);
+        tab_bar.set_selected(Some(1));
+        assert_eq!(tab_bar.selected().get(), Some(1));
+        tab_bar.set_selected(None);
+        assert_eq!(tab_bar.selected().get(), None);
     }
 
     fn key(named: NamedKey) -> InputEvent {

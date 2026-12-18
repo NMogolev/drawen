@@ -93,7 +93,8 @@ struct Row {
 /// The tree flattens to the rows whose ancestors are all expanded; selection
 /// addresses nodes by id, so it survives expanding and collapsing. The
 /// selection is a [`Property<Option<String>>`]: bind application state with
-/// `runtime.bind(&tree.selected(), &state.current_node)`. [`Self::changed`]
+/// `runtime.bind_layout(&tree.selected(), &state.current_node)`, because a
+/// bound write moves the keyboard cursor during layout. [`Self::changed`]
 /// fires only on user selection, [`Self::activated`] on double-click or Enter,
 /// and [`Self::toggled`] on user expand/collapse.
 ///

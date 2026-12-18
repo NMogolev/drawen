@@ -1452,7 +1452,7 @@ let tree = TreeView::new().with_roots(vec![
 ]);
 let selected = tree.selected(); // Property<Option<String>>, a node id
 let tree = runtime.append_child(parent, tree)?;
-let _binding = runtime.bind(&selected, &state.current_node);
+let _binding = runtime.bind_layout(&selected, &state.current_node);
 ```
 
 Ids must be unique across the tree; they survive expanding, collapsing, and
@@ -2103,7 +2103,9 @@ Rules for navigation surfaces:
   dims and skips an entry. `set_items` prunes a selection whose id disappeared.
 - `selected()` is a `Property<Option<String>>`; `changed()` fires only on user
   interaction. `set_selected` restores a saved page without emitting. Bind with
-  `bind` for `Sidebar`/`NavigationRail` (selection only repaints).
+  `bind_layout` for `Sidebar`/`NavigationRail`: every write path, including a
+  binding copy, prunes a vanished id and moves the keyboard cursor to the
+  selected row during layout.
 - `NavigationRail::with_labels(false)` narrows the rail to a glyph column;
   section headers are skipped in the rail. Both surfaces scroll with the wheel
   when their content overflows, and keyboard navigation (or `set_selected`)
@@ -2744,7 +2746,7 @@ let tree = TreeTable::new(
 );
 let selected = tree.selected(); // Property<Option<String>> of row ids
 let tree = runtime.append_child(parent, tree)?;
-let _binding = runtime.bind(&selected, &state.row);
+let _binding = runtime.bind_layout(&selected, &state.row);
 // tree.toggled() emits (id, expanded); tree.activated() on Enter/double-click.
 
 // An inspector: typed values pick their own editors.
