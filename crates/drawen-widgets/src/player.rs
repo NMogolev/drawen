@@ -853,8 +853,15 @@ impl PlayerCore {
     pub(crate) fn set_playing(&mut self, playing: bool) {
         if let Some(session) = self.session.as_mut() {
             if playing {
+                let before = session.clock().position();
                 if let Err(error) = session.play() {
                     self.error = Some(error.message().to_owned());
+                }
+                // A restart from the end rewinds the clock; drop frames queued
+                // for the old position so the new epoch is not judged expired.
+                let after = session.clock().position();
+                if after < before {
+                    self.scheduler.seek(after);
                 }
             } else {
                 session.pause();

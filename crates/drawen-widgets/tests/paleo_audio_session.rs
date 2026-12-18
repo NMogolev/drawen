@@ -174,3 +174,63 @@ fn follows_the_audio_clock_and_seeks() {
     drop(video);
     let _ = std::fs::remove_file(clip);
 }
+
+#[test]
+fn restarting_a_finished_clip_keeps_presenting_pictures() {
+    let Some(ffmpeg) = ffmpeg() else {
+        eprintln!("skipping: set DRAWEN_FFMPEG or install ffmpeg to run this test");
+        return;
+    };
+    if std::env::var_os("DRAWEN_AUDIO_DEVICE_TEST").is_none() {
+        eprintln!("skipping: set DRAWEN_AUDIO_DEVICE_TEST to open the default output device");
+        return;
+    }
+    let clip =
+        std::env::temp_dir().join(format!("drawen-paleo-restart-{}.mp4", std::process::id()));
+    generate(&ffmpeg, &clip);
+
+    let mut video = Video::open_paleo_audio(&clip).expect("the clip opens with audio");
+    video.set_playing(true);
+    for _ in 0..300 {
+        video.advance_animation(Duration::from_millis(10), false);
+        if !video.is_playing() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(!video.is_playing(), "the clip reaches its end");
+    let last_frame = video
+        .frame()
+        .expect("a frame is presented")
+        .pixels()
+        .to_vec();
+
+    // Restarting must present fresh pictures, not freeze on the first frame
+    // while the audio clock runs on.
+    video.set_playing(true);
+    assert!(video.is_playing(), "the finished clip restarts");
+    let mut restarted_frames = 0;
+    for _ in 0..60 {
+        video.advance_animation(Duration::from_millis(10), false);
+        if video.frame().expect("a frame is presented").pixels() != last_frame.as_slice() {
+            restarted_frames += 1;
+        }
+        if video.position() >= Duration::from_millis(400) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        restarted_frames >= 3,
+        "video keeps presenting pictures after a restart, saw {restarted_frames}"
+    );
+    assert!(
+        video.position() < Duration::from_millis(700),
+        "the restart begins near zero, got {:?}",
+        video.position()
+    );
+    assert_eq!(video.decoder_error(), None);
+
+    drop(video);
+    let _ = std::fs::remove_file(clip);
+}
