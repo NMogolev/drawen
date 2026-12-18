@@ -40,6 +40,11 @@
 //! [`paleo::Error::UnsupportedCodec`], naming both the codec and the backends
 //! that are present, so the failure is actionable instead of a silent black
 //! frame.
+//!
+//! The optional `hardware` feature adds platform hardware decoding through
+//! `paleo-hw`. [`open_decoder_with`] honors [`DecoderOptions::with_hardware`]
+//! by probing the platform decoder first and falling back to the software
+//! selection on any failure; [`open_decoder`] stays software-only.
 
 #![forbid(unsafe_code)]
 
@@ -69,6 +74,96 @@ pub fn open_decoder(info: &VideoTrackInfo) -> Result<Box<dyn VideoDecoder>> {
         VideoCodec::Av1 => Ok(Box::new(open_av1(info).map_err(av1_error)?)),
         codec => Err(unsupported(codec)),
     }
+}
+
+/// Options for [`open_decoder_with`].
+///
+/// The default selects a software backend, exactly like [`open_decoder`].
+#[derive(Clone, Copy, Debug, Default)]
+pub struct DecoderOptions {
+    hardware: bool,
+}
+
+impl DecoderOptions {
+    /// Creates the default options: software decode only.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self { hardware: false }
+    }
+
+    /// Prefers a platform hardware decoder for the track's codec.
+    ///
+    /// Any probe or open failure falls back to the software backend, so the
+    /// option never turns a playable file into an error. Without the
+    /// `hardware` feature the flag is ignored and selection stays software.
+    #[must_use]
+    pub const fn with_hardware(mut self, hardware: bool) -> Self {
+        self.hardware = hardware;
+        self
+    }
+
+    /// Returns whether hardware decode is requested.
+    #[must_use]
+    pub const fn hardware(&self) -> bool {
+        self.hardware
+    }
+}
+
+/// The decoder a selection opened, and which path produced it.
+///
+/// A player reports the path to the application (hardware or software) while
+/// driving the decoder through the ordinary [`VideoDecoder`] contract.
+pub struct SelectedDecoder {
+    decoder: Box<dyn VideoDecoder>,
+    hardware: bool,
+}
+
+impl SelectedDecoder {
+    /// Returns whether a platform hardware decoder produced this session.
+    #[must_use]
+    pub const fn is_hardware(&self) -> bool {
+        self.hardware
+    }
+
+    /// Consumes the selection and returns the decoder.
+    #[must_use]
+    pub fn into_decoder(self) -> Box<dyn VideoDecoder> {
+        self.decoder
+    }
+}
+
+/// Opens a decoder for the codec of `info`, honoring `options`.
+///
+/// With hardware requested, the platform backend is probed first and opened
+/// when this machine can decode the codec; any probe or open failure falls
+/// through to the software selection, so the result plays wherever
+/// [`open_decoder`] plays.
+///
+/// # Errors
+///
+/// Returns [`paleo::Error::UnsupportedCodec`] when no backend in this build
+/// decodes the track's codec, and [`paleo::Error::Decode`] when the backend
+/// cannot be configured from the track metadata.
+pub fn open_decoder_with(
+    info: &VideoTrackInfo,
+    options: &DecoderOptions,
+) -> Result<SelectedDecoder> {
+    #[cfg(feature = "hardware")]
+    if options.hardware()
+        && paleo_hw::probe(info.codec())
+        && let Ok(decoder) = paleo_hw::open(info)
+    {
+        return Ok(SelectedDecoder {
+            decoder,
+            hardware: true,
+        });
+    }
+    #[cfg(not(feature = "hardware"))]
+    let _ = options;
+    Ok(SelectedDecoder {
+        decoder: open_decoder(info)?,
+        hardware: false,
+    })
 }
 
 /// Returns every codec this build can decode.
@@ -182,6 +277,19 @@ mod tests {
         ] {
             assert_eq!(supports(codec), codecs().contains(&codec));
         }
+    }
+
+    #[test]
+    fn decoder_options_default_to_software() {
+        assert!(!DecoderOptions::new().hardware());
+        assert!(!DecoderOptions::default().hardware());
+        assert!(DecoderOptions::new().with_hardware(true).hardware());
+        assert!(
+            !DecoderOptions::new()
+                .with_hardware(true)
+                .with_hardware(false)
+                .hardware()
+        );
     }
 
     #[test]

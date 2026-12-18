@@ -2866,6 +2866,7 @@ dependencies = [
  "paleo-av1",
  "paleo-h264",
  "paleo-hevc",
+ "paleo-hw",
  "paleo-vp9",
 ]
 

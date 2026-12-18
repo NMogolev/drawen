@@ -16,6 +16,9 @@ default = ["device"]
 # Opens a real output device through `paleo-audio`. A test or server build can
 # still decode audio and video without linking a native audio API.
 device = ["paleo-audio/device"]
+# Prefers platform hardware video decoders when asked through
+# `PlayerOptions::with_hardware_acceleration`; falls back to software.
+hardware = ["paleo-video/hardware"]
 
 [dependencies]
 paleo = { version = "0.6", path = "../paleo" }

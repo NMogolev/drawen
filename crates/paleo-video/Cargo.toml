@@ -17,10 +17,14 @@ h264 = ["dep:paleo-h264"]
 hevc = ["dep:paleo-hevc"]
 vp9 = ["dep:paleo-vp9"]
 av1 = ["dep:paleo-av1"]
+# Prefers platform hardware decoders when asked through `DecoderOptions`; any
+# probe or open failure falls back to the software backends.
+hardware = ["dep:paleo-hw"]
 
 [dependencies]
 paleo = { version = "0.6", path = "../paleo" }
 paleo-av1 = { version = "0.6", path = "../paleo-av1", optional = true }
 paleo-h264 = { version = "0.6", path = "../paleo-h264", optional = true }
 paleo-hevc = { version = "0.6", path = "../paleo-hevc", optional = true }
+paleo-hw = { version = "0.6", path = "../paleo-hw", optional = true }
 paleo-vp9 = { version = "0.6", path = "../paleo-vp9", optional = true }

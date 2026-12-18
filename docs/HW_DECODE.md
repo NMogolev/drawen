@@ -107,20 +107,24 @@ All three follow the same shape:
 `paleo-video` grows one optional feature, `hardware`, and one entry point:
 
 ```rust
-pub struct DecoderOptions { pub hardware: bool }
+pub struct DecoderOptions { /* with_hardware(bool) builder */ }
+pub struct SelectedDecoder { /* is_hardware(), into_decoder() */ }
 pub fn open_decoder_with(info: &VideoTrackInfo, options: &DecoderOptions)
-    -> Result<Box<dyn VideoDecoder>>;
+    -> Result<SelectedDecoder>;
 ```
 
-With `hardware: true` the selector probes `paleo-hw` first and opens it when
+With hardware requested the selector probes `paleo-hw` first and opens it when
 the probe succeeds; any probe or open failure falls through to the software
-match. `open_decoder` keeps its current meaning: software only.
+match. `open_decoder` keeps its current meaning: software only. The selection
+reports which path produced the decoder so a player can surface it without
+inspecting the decoder itself.
 
 `paleo-player` exposes the choice as `PlayerOptions::with_hardware_acceleration`
 (default `false`, opt-in) and reports the active path through
 `PlayerInfo::is_hardware_video`. A mid-stream hardware failure surfaces as a
-decode error like any other decoder failure; reopening on a new position
-re-runs selection, so a seek recovers through software when the driver died.
+decode error like any other decoder failure; the session is selected once at
+open, so a driver that dies mid-playback keeps reporting its error until the
+file is reopened.
 
 ## Frugality and threading
 
@@ -151,7 +155,10 @@ texture is an additional capability, not a replacement.
    pts preservation, flush, reset, staging reuse) plus an NV12 readback test,
    because a machine whose driver installs no hardware decode MFT cannot run
    the live path; probe/open there fall back to software by design.
-3. Selection in `paleo-video` and `paleo-player`, `PlayerInfo` reporting.
+3. Selection in `paleo-video` and `paleo-player`, `PlayerInfo` reporting —
+   implemented behind the opt-in `hardware` feature, with ffmpeg-gated
+   selection tests and a verified software fallback on machines without a
+   hardware decode MFT.
 4. Linux VA-API backend.
 5. macOS VideoToolbox backend (compiled through the cross-check target).
 6. Zero-copy presentation into the GPU backends.

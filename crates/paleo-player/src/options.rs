@@ -20,6 +20,7 @@ pub struct PlayerOptions {
     pub(crate) muted: bool,
     pub(crate) audio_device: Option<String>,
     pub(crate) audio_latency: Option<Duration>,
+    pub(crate) hardware_acceleration: bool,
 }
 
 impl Default for PlayerOptions {
@@ -34,6 +35,7 @@ impl Default for PlayerOptions {
             muted: false,
             audio_device: None,
             audio_latency: None,
+            hardware_acceleration: false,
         }
     }
 }
@@ -119,6 +121,19 @@ impl PlayerOptions {
         self.audio_latency = Some(latency);
         self
     }
+
+    /// Prefers a platform hardware video decoder when the build and machine
+    /// have one for the file's codec.
+    ///
+    /// Any probe or open failure falls back to the software decoder, so the
+    /// option never prevents playback. [`PlayerInfo::is_hardware_video`]
+    /// reports which path is active. Without the `hardware` feature the flag
+    /// is ignored.
+    #[must_use]
+    pub const fn with_hardware_acceleration(mut self, hardware: bool) -> Self {
+        self.hardware_acceleration = hardware;
+        self
+    }
 }
 
 /// The tracks a player found when it opened a file, and what it can do with
@@ -135,6 +150,7 @@ pub struct PlayerInfo {
     pub(crate) audio: Option<AudioTrackInfo>,
     pub(crate) video_enabled: bool,
     pub(crate) audio_enabled: bool,
+    pub(crate) hardware_video: bool,
     pub(crate) video_error: Option<String>,
     pub(crate) audio_error: Option<String>,
 }
@@ -194,6 +210,17 @@ impl PlayerInfo {
     #[must_use]
     pub const fn has_audio(&self) -> bool {
         self.audio_enabled
+    }
+
+    /// Returns whether the video track is decoded by a platform hardware
+    /// decoder.
+    ///
+    /// This is `false` for software decode, for audio-only files, and whenever
+    /// [`crate::PlayerOptions::with_hardware_acceleration`] was not requested
+    /// or the platform decoder fell back to software.
+    #[must_use]
+    pub const fn is_hardware_video(&self) -> bool {
+        self.hardware_video
     }
 
     /// Returns why the video track is not played, if it is not.

@@ -241,11 +241,18 @@ reader, the decoder chosen by `paleo-video`, and the bounded picture queue:
 - H.264 B-pictures are ordered by the decoder's `PicOrderCnt`, because Symphonia
   0.6 does not implement the ISO/MP4 `ctts` composition offsets. See
   [PALEO.md](PALEO.md) for the framing and timestamp details.
+- The player carries an opt-in hardware path: with the `hardware` feature,
+  `PlayerOptions::with_hardware_acceleration(true)` asks `paleo-video` to probe
+  the platform decoder (`paleo-hw`) first and fall back to software on any
+  failure; `PlayerInfo::is_hardware_video` reports the active path. The widget
+  sessions still open with the software default. See
+  [HW_DECODE.md](HW_DECODE.md).
 
 Known limits:
 
-- decoding is software-only on the calling thread; there is no hardware decode
-  or zero-copy texture path;
+- the widget sessions decode software-only on the calling thread; the player's
+  optional hardware path is not exposed through `Video` yet, and there is no
+  zero-copy texture path;
 - H.264 supports 4:2:0 frame pictures, HEVC and VP9 cover the profiles their
   pure-Rust decoders implement, and AV1 uses `rusty_av1d` without its assembly
   kernels, so high-bitrate 4K playback is CPU-bound;

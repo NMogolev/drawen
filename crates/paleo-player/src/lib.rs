@@ -229,14 +229,20 @@ impl Player {
             audio: info.audio().copied(),
             video_enabled: false,
             audio_enabled: false,
+            hardware_video: false,
             video_error: None,
             audio_error,
         };
 
         let mut decoder = None;
         if let Some(track) = info.video.as_ref() {
-            match paleo_video::open_decoder(track) {
-                Ok(opened) => decoder = Some(opened),
+            let decoder_options = paleo_video::DecoderOptions::new()
+                .with_hardware(options.hardware_acceleration);
+            match paleo_video::open_decoder_with(track, &decoder_options) {
+                Ok(selected) => {
+                    info.hardware_video = selected.is_hardware();
+                    decoder = Some(selected.into_decoder());
+                }
                 Err(error) => info.video_error = Some(error.to_string()),
             }
         }
@@ -257,6 +263,7 @@ impl Player {
         }
 
         info.video_enabled = options.video && decoder.is_some();
+        info.hardware_video &= options.video;
         info.audio_enabled = output.is_some();
 
         if decoder.is_none() && output.is_none() {
