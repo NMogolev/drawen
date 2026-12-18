@@ -543,6 +543,7 @@ file import controls.
   for copyable patterns: buttons, forms, state, stylesheets, lists, docking, and
   media.
 - [Tutorial: build, lay out, paint, and test a Drawen UI](https://github.com/NMogolev/drawen/blob/main/docs/TUTORIAL.md)
+- [From Qt thinking to Drawen thinking](https://github.com/NMogolev/drawen/blob/main/docs/QT_TO_DRAWEN.md)
 - [Fonts and text shaping](https://github.com/NMogolev/drawen/blob/main/docs/FONTS.md)
 - [Drawen Style Sheets (DSS)](https://github.com/NMogolev/drawen/blob/main/docs/DSS.md)
 - [The visual system: tokens, depth, and motion](https://github.com/NMogolev/drawen/blob/main/docs/VISUAL_SYSTEM.md)

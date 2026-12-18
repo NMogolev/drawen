@@ -397,6 +397,21 @@ in the headings because the version itself must stay valid semver; see
   DSS has no styling vocabulary.
 - The README documentation list links the new guide.
 
+### Documentation: coming from Qt
+
+- `docs/QT_TO_DRAWEN.md` explains the mental model for developers moving from
+  Qt Widgets or QML: the ownership inversion (the application owns state and
+  connections, `UiRuntime` owns the retained tree, a widget is a value in it),
+  twelve shifts covering mounted widgets and `WidgetId`, composition and
+  `Stratagem`, `Property` versus user-intent `Signal`, the layout protocol,
+  `DisplayList` recording, explicit invalidation and damage, event phases,
+  typed DSS and theme tokens, overlays in place of nested modal loops,
+  data-driven collections, thread and animation boundaries, and the platform
+  adapter; a Qt-to-Drawen phrasebook; what Drawen deliberately lacks; a
+  symptom-cause-fix migration table; a porting checklist; and a reading map
+  with links to the canonical examples and guides.
+- The README documentation list links the guide.
+
 ### Showcase: the visual foundations page
 
 - `style_showcase` gains a twentieth page, "Visuals", that demonstrates the
