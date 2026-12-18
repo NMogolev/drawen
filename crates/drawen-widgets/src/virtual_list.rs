@@ -1005,14 +1005,14 @@ impl<D: VirtualDataSource> VirtualList<D> {
                 self.move_focus(context, Some(row), extend);
                 EventStatus::Handled
             }
-            Key::Named(NamedKey::Space) => {
+            Key::Named(NamedKey::Space) if !key.repeat => {
                 if let Some(row) = focused {
                     let changed = self.selection.toggle(row);
                     self.set_selection(context, changed);
                 }
                 EventStatus::Handled
             }
-            Key::Named(NamedKey::Enter) => {
+            Key::Named(NamedKey::Enter) if !key.repeat => {
                 if let Some(row) = focused {
                     self.activated.emit(&row);
                 }
@@ -2123,7 +2123,7 @@ impl<D: VirtualTableSource> VirtualTable<D> {
                 self.move_focus(context, row, extend);
                 EventStatus::Handled
             }
-            Key::Named(NamedKey::Space) => {
+            Key::Named(NamedKey::Space) if !key.repeat => {
                 if count > 0 {
                     let changed = self.selection.toggle(focused.min(count - 1));
                     if changed {
@@ -2133,7 +2133,7 @@ impl<D: VirtualTableSource> VirtualTable<D> {
                 }
                 EventStatus::Handled
             }
-            Key::Named(NamedKey::Enter) => {
+            Key::Named(NamedKey::Enter) if !key.repeat => {
                 if count > 0 {
                     let row = focused.min(count - 1);
                     if self
@@ -3361,6 +3361,15 @@ mod tests {
         })
     }
 
+    fn repeat_key(named: NamedKey) -> InputEvent {
+        InputEvent::KeyDown(drawen_core::KeyEvent {
+            key: Key::Named(named),
+            code: KeyCode::Unidentified,
+            repeat: true,
+            modifiers: Modifiers::NONE,
+        })
+    }
+
     fn draw_text_count(list: &DisplayList) -> usize {
         list.commands()
             .iter()
@@ -3687,6 +3696,97 @@ mod tests {
             repeat: false,
             modifiers: Modifiers::SHIFT,
         })
+    }
+
+    #[test]
+    fn list_activation_keys_ignore_auto_repeat() {
+        let list = VirtualList::new(Rows(10), 10.0);
+        let activated = list.activated();
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let _subscription = activated.subscribe({
+            let seen = Rc::clone(&seen);
+            move |row| seen.borrow_mut().push(*row)
+        });
+        let mut runtime = UiRuntime::new(list);
+        runtime
+            .layout(viewport(100.0, 100.0))
+            .expect("layout succeeds");
+        runtime
+            .focus_widget(runtime.root())
+            .expect("list accepts focus");
+
+        assert!(
+            runtime
+                .dispatch_event(&key(NamedKey::ArrowDown))
+                .is_handled()
+        );
+        assert!(runtime.dispatch_event(&key(NamedKey::Enter)).is_handled());
+        assert_eq!(*seen.borrow(), vec![0]);
+        // A held Enter must not activate the row again.
+        assert!(
+            !runtime
+                .dispatch_event(&repeat_key(NamedKey::Enter))
+                .is_handled()
+        );
+        assert_eq!(*seen.borrow(), vec![0]);
+        // Space toggles the focused row once; repeat must not toggle it back.
+        assert!(runtime.dispatch_event(&key(NamedKey::Space)).is_handled());
+        assert!(list_selection(&runtime).is_empty());
+        assert!(
+            !runtime
+                .dispatch_event(&repeat_key(NamedKey::Space))
+                .is_handled()
+        );
+        assert!(list_selection(&runtime).is_empty());
+    }
+
+    #[test]
+    fn table_activation_keys_ignore_auto_repeat() {
+        let table = VirtualTable::new(Rows(10), vec![Column::new("A", 60.0)]);
+        let activated = table.activated();
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let _subscription = activated.subscribe({
+            let seen = Rc::clone(&seen);
+            move |cell| seen.borrow_mut().push(*cell)
+        });
+        let mut runtime = UiRuntime::new(table);
+        runtime
+            .layout(viewport(180.0, 120.0))
+            .expect("layout succeeds");
+        runtime
+            .focus_widget(runtime.root())
+            .expect("table accepts focus");
+
+        assert!(runtime.dispatch_event(&key(NamedKey::Enter)).is_handled());
+        assert_eq!(*seen.borrow(), vec![(0, 0)]);
+        // A held Enter must not activate the cell again.
+        assert!(
+            !runtime
+                .dispatch_event(&repeat_key(NamedKey::Enter))
+                .is_handled()
+        );
+        assert_eq!(*seen.borrow(), vec![(0, 0)]);
+        // Space selects the focused row once; repeat must not deselect it.
+        assert!(runtime.dispatch_event(&key(NamedKey::Space)).is_handled());
+        let selected = runtime
+            .widget_as::<VirtualTable<Rows>>(runtime.root())
+            .expect("root is the table")
+            .selection()
+            .selected()
+            .clone();
+        assert_eq!(selected, BTreeSet::from([0]));
+        assert!(
+            !runtime
+                .dispatch_event(&repeat_key(NamedKey::Space))
+                .is_handled()
+        );
+        let selected = runtime
+            .widget_as::<VirtualTable<Rows>>(runtime.root())
+            .expect("root is the table")
+            .selection()
+            .selected()
+            .clone();
+        assert_eq!(selected, BTreeSet::from([0]));
     }
 
     #[test]

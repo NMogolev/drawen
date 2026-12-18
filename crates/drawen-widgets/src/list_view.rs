@@ -1,12 +1,13 @@
 use drawen_core::{
-    Constraints, InputEvent, Point, PointerButton, PointerEvent, Rect, Size, WheelDelta, WheelEvent,
+    Constraints, InputEvent, Key, KeyEvent, NamedKey, Point, PointerButton, PointerEvent, Rect,
+    Size, WheelDelta, WheelEvent,
 };
 use drawen_render::PaintContext;
 use drawen_ui::{
-    Accessibility, AccessibilityAction, AccessibilityActions, AccessibilityRole, ChildLayout,
-    EventContext, EventPhase, EventStatus, LayoutContext, LayoutResult, Property,
-    PropertyRegistration, Scrollbar, ScrollbarAxis, ScrollbarGeometry, ScrollbarMetrics,
-    ScrollbarPress, StyleTarget, UiEnvironment, Widget,
+    Accessibility, AccessibilityAction, AccessibilityActions, AccessibilityRole,
+    AccessibilityState, ChildLayout, EventContext, EventPhase, EventStatus, LayoutContext,
+    LayoutResult, Property, PropertyRegistration, Scrollbar, ScrollbarAxis, ScrollbarGeometry,
+    ScrollbarMetrics, ScrollbarPress, StyleTarget, UiEnvironment, Widget,
 };
 
 /// A clipped, vertically scrolling list that lays out only the visible rows.
@@ -25,6 +26,8 @@ use drawen_ui::{
 ///
 /// When the rows overflow, an overlay scrollbar appears along the trailing
 /// edge: drag its thumb to scroll or click the track to page by a viewport.
+/// An overflowing list is also a focus stop: arrow keys step by one row,
+/// Page Up/Page Down step by a viewport, and Home/End jump to the edges.
 pub struct ListView {
     item_extent: f32,
     offset: Property<f32>,
@@ -89,11 +92,49 @@ impl ListView {
     }
 
     /// Applies a user scroll, requesting layout only on a real change.
-    fn scroll_user(&mut self, offset: f32, context: &mut EventContext<'_>) {
+    /// Returns whether the offset moved.
+    fn scroll_user(&mut self, offset: f32, context: &mut EventContext<'_>) -> bool {
         let old = self.offset.get();
         self.set_offset(offset);
         if (self.offset.get() - old).abs() > f32::EPSILON {
             context.request_layout();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Arrow auto-repeat keeps scrolling; Home and End are absolute jumps,
+    /// so they ignore repeat. Arrows step by one row, paging by a viewport.
+    fn handle_key(&mut self, key: &KeyEvent, context: &mut EventContext<'_>) -> EventStatus {
+        let step = match &key.key {
+            Key::Named(NamedKey::ArrowUp) => -self.item_extent,
+            Key::Named(NamedKey::ArrowDown) => self.item_extent,
+            Key::Named(NamedKey::PageUp) => -self.viewport,
+            Key::Named(NamedKey::PageDown) => self.viewport,
+            Key::Named(NamedKey::Home) if !key.repeat => {
+                return Self::finish_key_scroll(self.scroll_user(0.0, context), context);
+            }
+            Key::Named(NamedKey::End) if !key.repeat => {
+                return Self::finish_key_scroll(
+                    self.scroll_user(self.max_offset(), context),
+                    context,
+                );
+            }
+            _ => return EventStatus::Ignored,
+        };
+        let moved = self.scroll_user(self.offset.get() + step, context);
+        Self::finish_key_scroll(moved, context)
+    }
+
+    /// Consumes a key scroll only when the offset moved, so a list at its
+    /// bound lets an ancestor scroll container take over.
+    fn finish_key_scroll(moved: bool, context: &mut EventContext<'_>) -> EventStatus {
+        if moved {
+            context.stop_propagation();
+            EventStatus::Handled
+        } else {
+            EventStatus::Ignored
         }
     }
 
@@ -143,6 +184,7 @@ impl ListView {
                 self.max_offset(),
             )
         {
+            context.request_focus();
             match press {
                 ScrollbarPress::Grab => {
                     context.capture_pointer(pointer.pointer_id);
@@ -286,6 +328,7 @@ impl Widget for ListView {
                 EventStatus::Handled
             }
             InputEvent::Wheel(wheel) => self.handle_wheel(wheel, context),
+            InputEvent::KeyDown(key) => self.handle_key(key, context),
             _ => EventStatus::Ignored,
         }
     }
@@ -306,17 +349,56 @@ impl Widget for ListView {
         true
     }
 
+    fn accepts_focus(&self) -> bool {
+        // Only an overflowing list is a tab stop; the runtime re-queries this
+        // after every layout, so the answer follows the measured content.
+        self.max_offset() > 0.0
+    }
+
     fn accessibility(&self) -> Accessibility {
-        Accessibility::new(AccessibilityRole::List).with_actions(AccessibilityActions::SCROLL)
+        let mut accessibility =
+            Accessibility::new(AccessibilityRole::List).with_actions(AccessibilityActions::SCROLL);
+        if self.max_offset() > 0.0 {
+            accessibility = accessibility
+                .with_numeric_value(
+                    f64::from(self.offset.get()),
+                    0.0,
+                    f64::from(self.max_offset()),
+                )
+                .with_states(AccessibilityState::FOCUSABLE)
+                .with_actions(
+                    AccessibilityActions::FOCUS
+                        | AccessibilityActions::INCREMENT
+                        | AccessibilityActions::DECREMENT
+                        | AccessibilityActions::SET_VALUE,
+                );
+        }
+        accessibility
     }
 
     fn accessibility_action(&mut self, action: &AccessibilityAction) -> bool {
-        if let AccessibilityAction::ScrollBy(delta) = action {
-            let old = self.offset.get();
-            self.set_offset(old + delta.y);
-            (self.offset.get() - old).abs() > f32::EPSILON
-        } else {
-            false
+        match action {
+            AccessibilityAction::ScrollBy(delta) => {
+                let old = self.offset.get();
+                self.set_offset(old + delta.y);
+                (self.offset.get() - old).abs() > f32::EPSILON
+            }
+            AccessibilityAction::Increment if self.max_offset() > 0.0 => {
+                self.set_offset(self.offset.get() + self.item_extent);
+                true
+            }
+            AccessibilityAction::Decrement if self.max_offset() > 0.0 => {
+                self.set_offset(self.offset.get() - self.item_extent);
+                true
+            }
+            AccessibilityAction::SetValue(value) if self.max_offset() > 0.0 => {
+                let Ok(offset) = value.parse::<f32>() else {
+                    return false;
+                };
+                self.set_offset(offset);
+                true
+            }
+            _ => false,
         }
     }
 }
@@ -344,7 +426,7 @@ mod tests {
     use std::{cell::Cell, rc::Rc};
 
     use drawen_core::{
-        Modifiers, PointerButton, PointerButtons, PointerEvent, PointerId, WheelEvent,
+        KeyCode, Modifiers, PointerButton, PointerButtons, PointerEvent, PointerId, WheelEvent,
     };
     use drawen_render::{DisplayCommand, DisplayList, PaintContext};
     use drawen_ui::UiRuntime;
@@ -637,5 +719,91 @@ mod tests {
                 .iter()
                 .any(|command| matches!(command, DisplayCommand::FillRoundedRect { .. }))
         );
+    }
+
+    fn key(named: NamedKey) -> InputEvent {
+        InputEvent::KeyDown(drawen_core::KeyEvent {
+            key: Key::Named(named),
+            code: KeyCode::Unidentified,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        })
+    }
+
+    fn repeat_key(named: NamedKey) -> InputEvent {
+        InputEvent::KeyDown(drawen_core::KeyEvent {
+            key: Key::Named(named),
+            code: KeyCode::Unidentified,
+            repeat: true,
+            modifiers: Modifiers::NONE,
+        })
+    }
+
+    #[test]
+    fn keyboard_scrolls_by_row_and_page_and_honors_repeat() {
+        let (mut runtime, offset, _) = bar_runtime();
+        runtime
+            .focus_widget(runtime.root())
+            .expect("focus call succeeds");
+
+        // Arrows step by one row; auto-repeat keeps scrolling.
+        assert!(
+            runtime
+                .dispatch_event(&key(NamedKey::ArrowDown))
+                .is_handled()
+        );
+        assert!((offset.get() - 10.0).abs() <= f32::EPSILON);
+        assert!(
+            runtime
+                .dispatch_event(&repeat_key(NamedKey::ArrowDown))
+                .is_handled()
+        );
+        assert!((offset.get() - 20.0).abs() <= f32::EPSILON);
+        let _ = runtime.dispatch_event(&key(NamedKey::ArrowUp));
+        assert!((offset.get() - 10.0).abs() <= f32::EPSILON);
+        // Page keys step by a viewport.
+        let _ = runtime.dispatch_event(&key(NamedKey::PageDown));
+        assert!((offset.get() - 110.0).abs() <= f32::EPSILON);
+        let _ = runtime.dispatch_event(&key(NamedKey::PageUp));
+        assert!((offset.get() - 10.0).abs() <= f32::EPSILON);
+        let _ = runtime.dispatch_event(&key(NamedKey::Home));
+        assert!(offset.get().abs() <= f32::EPSILON);
+        let _ = runtime.dispatch_event(&key(NamedKey::End));
+        assert!((offset.get() - 200.0).abs() <= f32::EPSILON);
+        // At the bound the key is left for an ancestor container.
+        assert!(
+            !runtime
+                .dispatch_event(&key(NamedKey::ArrowDown))
+                .is_handled()
+        );
+        // Home and End are absolute jumps, so repeat is ignored.
+        assert!(
+            !runtime
+                .dispatch_event(&repeat_key(NamedKey::End))
+                .is_handled()
+        );
+        // Keys across the axis do not scroll a vertical list.
+        assert!(
+            !runtime
+                .dispatch_event(&key(NamedKey::ArrowRight))
+                .is_handled()
+        );
+    }
+
+    #[test]
+    fn only_an_overflowing_list_accepts_focus() {
+        let layouts = Rc::new(Cell::new(0));
+        let targets = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let mut runtime = UiRuntime::new(ListView::new(10.0));
+        append_rows(&mut runtime, &layouts, &targets);
+        let viewport = Constraints::tight(size(100.0, 100.0)).expect("viewport is finite");
+        runtime.layout(viewport).expect("layout succeeds");
+        let _ = runtime.focus_widget(runtime.root());
+        assert_eq!(runtime.focused_widget(), None);
+
+        // Rows past the viewport make the list a tab stop.
+        let (mut runtime, _, _) = bar_runtime();
+        let _ = runtime.focus_widget(runtime.root());
+        assert_eq!(runtime.focused_widget(), Some(runtime.root()));
     }
 }

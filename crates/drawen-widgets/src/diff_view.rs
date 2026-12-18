@@ -150,8 +150,9 @@ struct VisibleRow {
 /// and unchanged line counts. The selection is a
 /// [`Property<Option<usize>>`] over the current mode's rows with user-only
 /// [`Self::selection_changed`]; Ctrl/Cmd+C copies the selected row's text.
-/// Up/Down move the selection, Home/End jump, and the wheel scrolls a
-/// bindable `offset()` (bind it with `bind_layout`).
+/// Up/Down move the selection, PageUp/PageDown move it by a viewport,
+/// Home/End jump, and the wheel scrolls a bindable `offset()` (bind it with
+/// `bind_layout`).
 pub struct DiffView {
     data: Rc<RefCell<DiffData>>,
     mode: Property<DiffMode>,
@@ -546,7 +547,6 @@ impl DiffView {
             .cursor
             .filter(|&cursor| cursor < self.row_count())
             .unwrap_or(0);
-        self.select_row(cursor, context, true);
         match key.key {
             Key::Named(NamedKey::ArrowUp) => {
                 self.select_row(cursor.saturating_sub(1), context, true);
@@ -562,6 +562,18 @@ impl DiffView {
             }
             Key::Named(NamedKey::End) => {
                 self.select_row(self.row_count() - 1, context, true);
+                EventStatus::Handled
+            }
+            Key::Named(NamedKey::PageUp | NamedKey::PageDown) => {
+                let page = (self.viewport.height() / self.row_height).floor().max(1.0);
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                let page = page as usize;
+                let row = if matches!(key.key, Key::Named(NamedKey::PageUp)) {
+                    cursor.saturating_sub(page)
+                } else {
+                    (cursor + page).min(self.row_count() - 1)
+                };
+                self.select_row(row, context, true);
                 EventStatus::Handled
             }
             _ => EventStatus::Ignored,
@@ -1304,6 +1316,82 @@ mod tests {
         });
         assert_eq!(runtime.dispatch_event(&copy), EventStatus::Handled);
         assert_eq!(clipboard.read_text().as_deref(), Some("b"));
+    }
+
+    #[test]
+    fn page_keys_move_the_selection_by_a_viewport() {
+        let lines = numbered_lines("line ", 100);
+        let view = DiffView::new(lines.clone(), lines);
+        let selection = view.selection();
+        let offset = view.offset();
+        let (mut runtime, _) = painted(view, 560.0, 100.0);
+        runtime
+            .focus_widget(runtime.root())
+            .expect("diff view accepts focus");
+
+        // A 100-pixel viewport with 22-pixel rows pages four rows at a time.
+        assert!(
+            runtime
+                .dispatch_event(&key_event(NamedKey::PageDown))
+                .is_handled()
+        );
+        assert_eq!(selection.get(), Some(4));
+        assert!(
+            runtime
+                .dispatch_event(&key_event(NamedKey::PageDown))
+                .is_handled()
+        );
+        assert_eq!(selection.get(), Some(8));
+        assert!(
+            runtime
+                .dispatch_event(&key_event(NamedKey::PageUp))
+                .is_handled()
+        );
+        assert_eq!(selection.get(), Some(4));
+        assert!(
+            runtime
+                .dispatch_event(&key_event(NamedKey::End))
+                .is_handled()
+        );
+        assert_eq!(selection.get(), Some(99));
+        // The jumped-to row is scrolled into view.
+        let max = 100.0 * DEFAULT_ROW_HEIGHT_COMPACT - 100.0;
+        assert!((offset.get() - max).abs() < f32::EPSILON);
+        assert!(
+            runtime
+                .dispatch_event(&key_event(NamedKey::PageUp))
+                .is_handled()
+        );
+        assert_eq!(selection.get(), Some(95));
+        assert!(
+            runtime
+                .dispatch_event(&key_event(NamedKey::Home))
+                .is_handled()
+        );
+        assert_eq!(selection.get(), Some(0));
+        // Paging clamps at the ends.
+        assert!(
+            runtime
+                .dispatch_event(&key_event(NamedKey::PageUp))
+                .is_handled()
+        );
+        assert_eq!(selection.get(), Some(0));
+    }
+
+    #[test]
+    fn unrelated_keys_leave_the_selection_untouched() {
+        let view = DiffView::new("a\nb\nc", "a\nB\nc");
+        let selection = view.selection();
+        let (mut runtime, _) = painted(view, 560.0, 280.0);
+        runtime
+            .focus_widget(runtime.root())
+            .expect("diff view accepts focus");
+        assert!(
+            !runtime
+                .dispatch_event(&key_event(NamedKey::ArrowRight))
+                .is_handled()
+        );
+        assert_eq!(selection.get(), None);
     }
 
     #[test]

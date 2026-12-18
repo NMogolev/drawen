@@ -598,6 +598,35 @@ mod tests {
     }
 
     #[test]
+    fn space_and_enter_select_the_focused_radio_once() {
+        let group = RadioGroup::new();
+        let changes = Rc::new(RefCell::new(Vec::new()));
+        let _subscription = group.changed().subscribe({
+            let changes = Rc::clone(&changes);
+            move |value| changes.borrow_mut().push(*value)
+        });
+        let (mut runtime, ids) = three_radios(&group);
+        runtime.focus_widget(ids[1]).expect("focus second radio");
+
+        assert!(runtime.dispatch_event(&key(NamedKey::Space)).is_handled());
+        assert_eq!(group.selected().get(), Some(2));
+        // A held Space must not re-emit the selection.
+        let repeat = InputEvent::KeyDown(KeyEvent {
+            key: Key::Named(NamedKey::Space),
+            code: KeyCode::Unidentified,
+            repeat: true,
+            modifiers: Modifiers::NONE,
+        });
+        assert!(!runtime.dispatch_event(&repeat).is_handled());
+        assert_eq!(*changes.borrow(), vec![2]);
+
+        runtime.focus_widget(ids[2]).expect("focus third radio");
+        assert!(runtime.dispatch_event(&key(NamedKey::Enter)).is_handled());
+        assert_eq!(group.selected().get(), Some(3));
+        assert_eq!(*changes.borrow(), vec![2, 3]);
+    }
+
+    #[test]
     fn radio_group_is_a_single_roving_tab_stop() {
         let group = RadioGroup::new();
         let (mut runtime, ids) = three_radios(&group);

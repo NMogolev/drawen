@@ -306,6 +306,8 @@ when its content overflows: drag the thumb to scroll, click the track to page
 by a viewport. The bar reserves no layout space, takes its geometry and tints
 from the theme's scrollbar tokens, and intercepts presses before the content
 underneath, so a bar press never selects a row or activates a link.
+An overflowing `ScrollView` or `ListView` is also a focus stop: arrow keys
+step, PageUp/PageDown page by a viewport, and Home/End jump to the edges.
 
 ### Variable-height chat history
 
@@ -2823,7 +2825,8 @@ Notes:
   `DiffMode::Unified`/`SideBySide` is a bindable property; side-by-side pairs
   delete/insert runs into change rows. `stats()` reports
   `DiffStats { added, removed, unchanged }`. Texts replace through
-  `DiffViewHandle::set_texts`; Ctrl/Cmd+C copies the selected row.
+  `DiffViewHandle::set_texts`; Ctrl/Cmd+C copies the selected row. Up/Down
+  move the selection, PageUp/PageDown move it by a viewport, Home/End jump.
 - `MarkdownView` renders a modest subset: ATX headings, paragraphs with soft
   breaks, fenced code, single-level lists, quotes, rules, and inline bold,
   italic, code, and links with backslash escapes — no tables, nested lists,

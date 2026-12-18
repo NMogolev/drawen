@@ -434,6 +434,36 @@ mod tests {
     }
 
     #[test]
+    fn activation_keys_ignore_auto_repeat() {
+        let menu_bar = MenuBar::new(["File", "Edit"]);
+        let activated = Rc::new(RefCell::new(Vec::new()));
+        let _subscription = menu_bar.activated().subscribe({
+            let activated = Rc::clone(&activated);
+            move |index| activated.borrow_mut().push(*index)
+        });
+        let mut runtime = focused_menu_bar(menu_bar);
+        assert!(runtime.dispatch_event(&key(NamedKey::Enter)).is_handled());
+        assert_eq!(*activated.borrow(), vec![0]);
+        // A held activation key must not fire the menu again.
+        assert!(
+            !runtime
+                .dispatch_event(&repeat_key(NamedKey::Enter))
+                .is_handled()
+        );
+        assert!(
+            !runtime
+                .dispatch_event(&repeat_key(NamedKey::Space))
+                .is_handled()
+        );
+        assert!(
+            !runtime
+                .dispatch_event(&repeat_key(NamedKey::ArrowDown))
+                .is_handled()
+        );
+        assert_eq!(*activated.borrow(), vec![0]);
+    }
+
+    #[test]
     fn home_and_end_jump_to_the_edges() {
         let mut runtime = focused_menu_bar(MenuBar::new(["File", "Edit", "View"]));
         let _ = runtime.dispatch_event(&key(NamedKey::End));
