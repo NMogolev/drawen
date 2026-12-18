@@ -250,8 +250,8 @@ struct VisibleLine {
 /// The selection is a [`Property<Option<usize>>`] over line indices with
 /// user-only [`Self::selection_changed`]; Ctrl/Cmd+C copies the selected
 /// line. Up/Down move the selection, Home/End jump, PageUp/PageDown scroll
-/// a page, and the wheel scrolls a bindable `offset()` (bind it with
-/// `bind_layout`).
+/// a page without moving the selection, and the wheel scrolls a bindable
+/// `offset()` (bind it with `bind_layout`).
 pub struct CodeView {
     data: Rc<RefCell<CodeData>>,
     language: Property<CodeLanguage>,
@@ -549,6 +549,17 @@ impl CodeView {
         if self.lines.is_empty() {
             return EventStatus::Ignored;
         }
+        // Page keys scroll the viewport without moving the selection or
+        // snapping back to the cursor row, so paging can travel past it.
+        match key.key {
+            Key::Named(NamedKey::PageUp) => {
+                return self.scroll_page(-self.viewport.height(), context);
+            }
+            Key::Named(NamedKey::PageDown) => {
+                return self.scroll_page(self.viewport.height(), context);
+            }
+            _ => {}
+        }
         let cursor = self
             .cursor
             .filter(|&cursor| cursor < self.lines.len())
@@ -572,8 +583,6 @@ impl CodeView {
                 self.select_row(self.lines.len() - 1, context, true);
                 EventStatus::Handled
             }
-            Key::Named(NamedKey::PageUp) => self.scroll_page(-self.viewport.height(), context),
-            Key::Named(NamedKey::PageDown) => self.scroll_page(self.viewport.height(), context),
             _ => EventStatus::Ignored,
         }
     }
@@ -1380,6 +1389,50 @@ mod tests {
         });
         assert_eq!(runtime.dispatch_event(&copy), EventStatus::Handled);
         assert_eq!(clipboard.read_text().as_deref(), Some("second"));
+    }
+
+    #[test]
+    fn page_keys_scroll_by_a_viewport_and_honor_repeat() {
+        let view = CodeView::new(numbered_lines(100));
+        let offset = view.offset();
+        let (mut runtime, _) = painted(view, 560.0, 100.0);
+        runtime
+            .focus_widget(runtime.root())
+            .expect("code view accepts focus");
+        assert_eq!(
+            runtime.dispatch_event(&key_event(NamedKey::PageDown)),
+            EventStatus::Handled
+        );
+        assert!((offset.get() - 100.0).abs() < f32::EPSILON);
+        // An auto-repeated page key keeps scrolling.
+        let repeated = InputEvent::KeyDown(drawen_core::KeyEvent {
+            key: Key::Named(NamedKey::PageDown),
+            code: KeyCode::Unidentified,
+            repeat: true,
+            modifiers: Modifiers::NONE,
+        });
+        assert_eq!(runtime.dispatch_event(&repeated), EventStatus::Handled);
+        assert!((offset.get() - 200.0).abs() < f32::EPSILON);
+        runtime
+            .layout(viewport(560.0, 100.0))
+            .expect("code view relayout succeeds");
+        assert_eq!(
+            runtime.dispatch_event(&key_event(NamedKey::PageUp)),
+            EventStatus::Handled
+        );
+        assert!((offset.get() - 100.0).abs() < f32::EPSILON);
+        runtime
+            .layout(viewport(560.0, 100.0))
+            .expect("code view relayout succeeds");
+        let _ = runtime.dispatch_event(&key_event(NamedKey::Home));
+        runtime
+            .layout(viewport(560.0, 100.0))
+            .expect("code view relayout succeeds");
+        // At the top there is nowhere left to page up.
+        assert_eq!(
+            runtime.dispatch_event(&key_event(NamedKey::PageUp)),
+            EventStatus::Ignored
+        );
     }
 
     #[test]

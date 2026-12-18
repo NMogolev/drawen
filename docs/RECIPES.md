@@ -2825,13 +2825,15 @@ Notes:
   to the visible window. Links paint accent-colored with an underline and
   emit user-only `link_activated()` with the raw URL — the application owns
   navigation. Ctrl/Cmd+C copies the raw source; there is no text selection.
+  PageUp/PageDown scroll a page and Home/End jump to the ends.
 - `CodeView` tokenizes per `CodeLanguage` (Rust, Python, JavaScript, JSON,
   TOML, plain): keywords, strings, numbers, comments (block comments carry
   across lines), and capitalized type names; multi-line strings are not
   tracked. Rows are fixed-height and virtualized with a right-aligned muted
   line-number gutter and a monospace family request with fallback; long
   lines clip. The selection emits user-only `selection_changed()`, Ctrl/Cmd+C
-  copies the selected line, and Up/Down/Home/End/PageUp/PageDown navigate.
+  copies the selected line, and Up/Down/Home/End navigate; PageUp/PageDown
+  scroll a page without moving the selection.
 - Every scrollable body here exposes a bindable `offset()` — bind it with
   `bind_layout` because the offset selects the visible window and the upper
   bound clamps at layout.

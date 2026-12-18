@@ -1415,6 +1415,37 @@ mod tests {
     }
 
     #[test]
+    fn page_keys_scroll_by_a_viewport() {
+        let view = MarkdownView::new(long_document(100));
+        let offset = view.offset();
+        let (mut runtime, _) = painted(view, 480.0, 120.0);
+        runtime
+            .focus_widget(runtime.root())
+            .expect("markdown view accepts focus");
+        assert_eq!(
+            runtime.dispatch_event(&key_event(NamedKey::PageDown)),
+            EventStatus::Handled
+        );
+        assert!((offset.get() - 120.0).abs() < f32::EPSILON);
+        runtime
+            .layout(viewport(480.0, 120.0))
+            .expect("markdown view relayout succeeds");
+        assert_eq!(
+            runtime.dispatch_event(&key_event(NamedKey::PageDown)),
+            EventStatus::Handled
+        );
+        assert!((offset.get() - 240.0).abs() < f32::EPSILON);
+        runtime
+            .layout(viewport(480.0, 120.0))
+            .expect("markdown view relayout succeeds");
+        assert_eq!(
+            runtime.dispatch_event(&key_event(NamedKey::PageUp)),
+            EventStatus::Handled
+        );
+        assert!((offset.get() - 120.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
     fn ctrl_c_copies_the_raw_source() {
         let source = "# Title\n\nBody text.";
         let view = MarkdownView::new(source);
