@@ -2840,6 +2840,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "paleo-hw"
+version = "0.6.0"
+dependencies = [
+ "paleo",
+ "windows",
+ "windows-core",
+ "windows-implement",
+]
+
+[[package]]
 name = "paleo-player"
 version = "0.6.0"
 dependencies = [

@@ -48,20 +48,34 @@ All three follow the same shape:
 
 ### Windows: Media Foundation
 
-- `MFTEnumEx` with `MFT_ENUM_FLAG_HARDWARE` finds the driver's decoder MFT;
-  `MFCreateDXGIDeviceManager` binds a D3D11 device created with
+- `MFTEnumEx` with `MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_ASYNCMFT` and **no
+  input/output type filters**: hardware MFTs negotiate codecs dynamically, and
+  type filters wrongly exclude them. Each candidate is activated and tested
+  with `SetInputType(TEST_ONLY)` for the track's codec instead.
+- Every activation sets `MF_TRANSFORM_ASYNC_UNLOCK = 1` **before**
+  `ActivateObject`; a locked async MFT rejects every type negotiation with
+  `MF_E_TRANSFORM_ASYNC_LOCKED`.
+- `MFCreateDXGIDeviceManager` binds a D3D11 device created with
   `D3D11_CREATE_DEVICE_VIDEO_SUPPORT` and multithread protection.
 - Hardware MFTs are asynchronous. `paleo-hw` implements `IMFAsyncCallback` and
   bridges `METransformNeedInput` / `METransformHaveOutput` events through a
   bounded channel; `decode` feeds one sample and collects outputs until the
   MFT asks for input again. The caller never sees a callback thread.
+- One `BeginGetEvent` request is outstanding at a time, tracked by an `armed`
+  flag shared with the callback. The flag is never held across
+  `BeginGetEvent`: an MFT may deliver a queued event synchronously from that
+  call, and a held lock would deadlock the re-entrant callback. Every received
+  event re-arms; a failed arm clears the flag.
 - MP4 packets arrive with length-prefixed NAL units; the backend converts them
   to Annex B and prepends the parameter sets from `avcC`/`hvcC` on keyframes,
   which is the framing every hardware MFT accepts.
 - Output samples carry an `IMFDXGIBuffer`; the backend copies the decoder
   subresource into a staging texture, maps it, and converts NV12 to RGBA.
-- Seek: `MFT_MESSAGE_COMMAND_FLUSH`, then end/begin/start-of-stream so the
-  event flow restarts cleanly; stale events are discarded.
+- Flush drains the event channel (with a conditional re-arm) and issues
+  `MFT_MESSAGE_COMMAND_FLUSH`; reset only restarts the stream messages and
+  keeps queued events — a stale `HaveOutput` answers `NEED_MORE_INPUT` and a
+  stale input credit is retried, while discarding the fresh post-start
+  `NeedInput` would stall the session.
 
 ### Linux: VA-API
 
@@ -132,8 +146,11 @@ texture is an additional capability, not a replacement.
 ## Milestones
 
 1. Design (this document) and the `paleo-hw` crate boundary.
-2. Windows Media Foundation backend (H.264, HEVC) — the primary tested
-   platform, verified end to end with the player restart and seek tests.
+2. Windows Media Foundation backend (H.264, HEVC) — implemented. The async
+   bridge is verified end to end by a mock async MFT integration test (decode,
+   pts preservation, flush, reset, staging reuse) plus an NV12 readback test,
+   because a machine whose driver installs no hardware decode MFT cannot run
+   the live path; probe/open there fall back to software by design.
 3. Selection in `paleo-video` and `paleo-player`, `PlayerInfo` reporting.
 4. Linux VA-API backend.
 5. macOS VideoToolbox backend (compiled through the cross-check target).

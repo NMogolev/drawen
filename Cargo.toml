@@ -9,6 +9,7 @@ members = [
     "crates/paleo-hevc",
     "crates/paleo-vp9",
     "crates/paleo-video",
+    "crates/paleo-hw",
     "crates/paleo-player",
     "crates/drawen-core",
     "crates/drawen-render",
