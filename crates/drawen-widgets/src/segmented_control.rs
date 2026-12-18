@@ -29,6 +29,7 @@ pub struct SegmentedControl {
     segment_bounds: Vec<Rect>,
     size: Size,
     height: f32,
+    enabled: Property<bool>,
 }
 
 impl SegmentedControl {
@@ -50,6 +51,7 @@ impl SegmentedControl {
             segment_bounds: Vec::new(),
             size: Size::ZERO,
             height: MIN_HEIGHT,
+            enabled: Property::new(true),
         }
     }
 
@@ -93,6 +95,37 @@ impl SegmentedControl {
     #[must_use]
     pub fn changed(&self) -> Signal<usize> {
         self.changed.clone()
+    }
+
+    /// Returns the enabled property shared with this control.
+    ///
+    /// A disabled control ignores pointer and keyboard selection, skips
+    /// sequential focus, reports the disabled accessibility state (styled as
+    /// `segmented-control:disabled` in DSS), and paints muted colors. Bind
+    /// application state with `runtime.bind(&control.enabled(), &state.allow_edit)`.
+    pub fn enabled(&self) -> Property<bool> {
+        self.enabled.clone()
+    }
+
+    /// Returns whether the control accepts selection input.
+    #[must_use]
+    pub fn is_enabled(&self) -> bool {
+        self.enabled.get()
+    }
+
+    /// Sets whether the control accepts selection input.
+    ///
+    /// When the property is watched or bound through the runtime, the change
+    /// invalidates paint.
+    pub fn set_enabled(&mut self, enabled: bool) {
+        self.enabled.set(enabled);
+    }
+
+    /// Returns this control with the supplied enabled state.
+    #[must_use]
+    pub fn with_enabled(mut self, enabled: bool) -> Self {
+        self.set_enabled(enabled);
+        self
     }
 
     /// Selects a segment.
@@ -185,6 +218,7 @@ impl Widget for SegmentedControl {
 
     fn register_properties(&self, properties: &PropertyRegistration<'_>) {
         properties.paint(&self.selected);
+        properties.paint(&self.enabled);
     }
 
     fn layout(
@@ -271,6 +305,12 @@ impl Widget for SegmentedControl {
 
         let accent = style.accent_or(theme.accent());
         let foreground = style.foreground_or(theme.foreground());
+        let (accent, foreground) = if self.is_enabled() {
+            (accent, foreground)
+        } else {
+            let muted = theme.disabled_foreground();
+            (accent.mix(muted, 0.5), foreground.mix(muted, 0.5))
+        };
         let selected_text = contrast_color(accent);
         context.with_clip(bounds, |context| {
             for (index, segment) in self.segment_bounds.iter().enumerate() {
@@ -301,7 +341,7 @@ impl Widget for SegmentedControl {
     }
 
     fn handle_event(&mut self, context: &mut EventContext<'_>, event: &InputEvent) -> EventStatus {
-        if context.phase() != EventPhase::Target {
+        if context.phase() != EventPhase::Target || !self.is_enabled() {
             return EventStatus::Ignored;
         }
         match event {
@@ -338,27 +378,33 @@ impl Widget for SegmentedControl {
     }
 
     fn accepts_focus(&self) -> bool {
-        true
+        self.is_enabled()
     }
 
     fn accessibility(&self) -> Accessibility {
-        let mut accessibility = Accessibility::new(AccessibilityRole::TabList)
+        let mut accessibility = Accessibility::new(AccessibilityRole::TabList);
+        if let Some(index) = self.selected.get()
+            && let Some(label) = self.labels.get(index)
+        {
+            accessibility = accessibility.with_value(label);
+        }
+        if !self.is_enabled() {
+            return accessibility.with_states(AccessibilityState::DISABLED);
+        }
+        accessibility
             .with_states(AccessibilityState::FOCUSABLE)
             .with_actions(
                 AccessibilityActions::FOCUS
                     | AccessibilityActions::SET_VALUE
                     | AccessibilityActions::INCREMENT
                     | AccessibilityActions::DECREMENT,
-            );
-        if let Some(index) = self.selected.get()
-            && let Some(label) = self.labels.get(index)
-        {
-            accessibility = accessibility.with_value(label);
-        }
-        accessibility
+            )
     }
 
     fn accessibility_action(&mut self, action: &AccessibilityAction) -> bool {
+        if !self.is_enabled() {
+            return false;
+        }
         match action {
             AccessibilityAction::SetValue(value) => self.accept_accessibility_value(value),
             AccessibilityAction::Increment => self.accept_accessibility_step(1),
@@ -480,6 +526,42 @@ mod tests {
         let _ = runtime.dispatch_event(&arrow(true));
         let _ = runtime.dispatch_event(&arrow(true));
         assert_eq!(*changes.borrow(), vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn disabled_control_ignores_selection_and_reports_disabled() {
+        let control = SegmentedControl::new(["One", "Two", "Three"]).with_enabled(false);
+        let selected = control.selected();
+        let changes = Rc::new(RefCell::new(Vec::new()));
+        let _subscription = control.changed().subscribe({
+            let changes = Rc::clone(&changes);
+            move |index| changes.borrow_mut().push(*index)
+        });
+        assert!(!control.accepts_focus());
+        assert!(
+            control
+                .accessibility()
+                .states
+                .contains(AccessibilityState::DISABLED)
+        );
+        let mut runtime = UiRuntime::new(control);
+        runtime
+            .layout(Constraints::tight(size(160.0, 32.0)).expect("valid constraints"))
+            .expect("segmented control layout succeeds");
+
+        let _ = runtime.dispatch_event(&InputEvent::PointerDown(PointerEvent {
+            pointer_id: PointerId(1),
+            position: Point::new(100.0, 5.0),
+            button: Some(PointerButton::Primary),
+            buttons: PointerButtons::PRIMARY,
+            modifiers: Modifiers::NONE,
+        }));
+        assert_eq!(selected.get(), Some(0));
+        assert!(changes.borrow().is_empty());
+        assert!(!runtime.perform_accessibility_action(
+            runtime.root(),
+            &AccessibilityAction::SetValue("Two".to_string())
+        ));
     }
 
     #[test]

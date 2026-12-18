@@ -938,9 +938,12 @@ Rules that keep bindings thin:
   `TextEdit::text()`, `Autocomplete::query()`, and `CommandPalette::query()`
   return `Property<String>`; `Text::styled`/`Text::wrapping` expose
   `text() -> Option<Property<String>>` (`None` for a pre-shaped label).
-  A disabled button, checkbox, switch, or text field ignores user input, skips
-  focus, and matches `:disabled` in DSS (`button:disabled`, `checkbox:disabled`,
-  `switch:disabled`, `text-field:disabled`).
+  A disabled control ignores user input, skips focus, and matches `:disabled`
+  in DSS. `Button`, `Checkbox`, `Switch`, `TextField`, `Dropdown`, `Slider`,
+  `NumberInput`, `DatePicker`, `DateRangePicker`, `TreeView`, `TabBar`, and
+  `SegmentedControl` expose `enabled() -> Property<bool>` with
+  `with_enabled`/`set_enabled`; a disabled control paints muted colors from the
+  theme's `disabled_foreground`.
 
 ### Binding toggles and sliders
 

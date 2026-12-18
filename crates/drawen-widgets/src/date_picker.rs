@@ -189,6 +189,7 @@ pub struct DatePicker {
     header: Option<TextLayout>,
     weekdays: Vec<TextLayout>,
     days: Vec<TextLayout>,
+    enabled: Property<bool>,
 }
 
 impl DatePicker {
@@ -217,6 +218,7 @@ impl DatePicker {
             header: None,
             weekdays: Vec::new(),
             days: Vec::new(),
+            enabled: Property::new(true),
         }
     }
 
@@ -242,6 +244,38 @@ impl DatePicker {
     #[must_use]
     pub fn changed(&self) -> Signal<Option<Date>> {
         self.changed.clone()
+    }
+
+    /// Returns the enabled property shared with this picker.
+    ///
+    /// A disabled picker ignores pointer and keyboard input, skips sequential
+    /// focus, reports the disabled accessibility state (styled as
+    /// `date-picker:disabled` in DSS), and paints muted colors. Bind
+    /// application state with `runtime.bind(&picker.enabled(), &state.allow_edit)`.
+    pub fn enabled(&self) -> Property<bool> {
+        self.enabled.clone()
+    }
+
+    /// Returns whether the picker accepts input.
+    #[must_use]
+    pub fn is_enabled(&self) -> bool {
+        self.enabled.get()
+    }
+
+    /// Sets whether the picker accepts input.
+    ///
+    /// Disabling stops an in-flight press from picking a day; the captured
+    /// pointer is still released on its up event. The day labels re-shape in
+    /// muted colors, so the change invalidates layout.
+    pub fn set_enabled(&mut self, enabled: bool) {
+        self.enabled.set(enabled);
+    }
+
+    /// Returns this picker with the supplied enabled state.
+    #[must_use]
+    pub fn with_enabled(mut self, enabled: bool) -> Self {
+        self.set_enabled(enabled);
+        self
     }
 
     /// Returns the displayed month property, `(year, month)`.
@@ -377,7 +411,12 @@ impl DatePicker {
     )]
     fn relayout(&mut self, environment: &UiEnvironment, style: &DssStyle) {
         let font = environment.font_for(style);
-        let foreground = style.foreground_or(environment.theme().foreground());
+        let theme = environment.theme();
+        let foreground = if self.is_enabled() {
+            style.foreground_or(theme.foreground())
+        } else {
+            style.foreground_or(theme.disabled_foreground())
+        };
         let text_style = TextStyle::new_with_font(font.clone(), foreground);
         let muted_style = TextStyle::new_with_font(font, foreground.with_alpha(0.55));
         let (year, month) = self.month.get();
@@ -427,6 +466,7 @@ impl Widget for DatePicker {
     fn register_properties(&self, properties: &PropertyRegistration<'_>) {
         properties.paint(&self.selected);
         properties.layout(&self.month);
+        properties.layout(&self.enabled);
     }
 
     fn layout(
@@ -473,8 +513,15 @@ impl Widget for DatePicker {
         style: &DssStyle,
     ) {
         let theme = environment.theme();
+        let enabled = self.is_enabled();
         let accent = style.accent_or(theme.accent());
         let foreground = style.foreground_or(theme.foreground());
+        let (accent, foreground) = if enabled {
+            (accent, foreground)
+        } else {
+            let muted = theme.disabled_foreground();
+            (accent.mix(muted, 0.5), foreground.mix(muted, 0.5))
+        };
         context.fill_rounded_rect(
             bounds,
             style.corner_radius_or(theme.corner_radius()),
@@ -544,7 +591,12 @@ impl Widget for DatePicker {
                 let date = Date::new(self.month.get().0, self.month.get().1, number as u8)
                     .expect("in-month day exists");
                 if selected == Some(date) {
-                    context.fill_rounded_rect(cell, 4.0, theme.selection());
+                    let tint = if enabled {
+                        theme.selection()
+                    } else {
+                        theme.selection().mix(theme.disabled_foreground(), 0.5)
+                    };
+                    context.fill_rounded_rect(cell, 4.0, tint);
                 } else if self.focused && self.cursor == date {
                     context.stroke_rounded_rect(cell, 4.0, 1.0, accent.with_alpha(0.6));
                 }
@@ -564,7 +616,9 @@ impl Widget for DatePicker {
             return EventStatus::Ignored;
         }
         match event {
-            InputEvent::PointerDown(pointer) if pointer.button == Some(PointerButton::Primary) => {
+            InputEvent::PointerDown(pointer)
+                if pointer.button == Some(PointerButton::Primary) && self.is_enabled() =>
+            {
                 context.request_focus();
                 context.capture_pointer(pointer.pointer_id);
                 self.pressed = Some((pointer.pointer_id, self.cell_at(pointer.position)));
@@ -576,6 +630,10 @@ impl Widget for DatePicker {
                     return EventStatus::Ignored;
                 };
                 context.release_pointer(pointer.pointer_id);
+                if !self.is_enabled() {
+                    context.request_redraw();
+                    return EventStatus::Handled;
+                }
                 let Some(cell) = cell else {
                     context.request_redraw();
                     return EventStatus::Handled;
@@ -603,7 +661,7 @@ impl Widget for DatePicker {
                 context.request_redraw();
                 EventStatus::Handled
             }
-            InputEvent::KeyDown(key) => self.handle_key(context, key),
+            InputEvent::KeyDown(key) if self.is_enabled() => self.handle_key(context, key),
             InputEvent::FocusChanged(focus) => {
                 self.focused = focus.focused == Some(context.current_target());
                 context.request_redraw();
@@ -614,22 +672,28 @@ impl Widget for DatePicker {
     }
 
     fn accepts_focus(&self) -> bool {
-        true
+        self.is_enabled()
     }
 
     fn accessibility(&self) -> Accessibility {
-        Accessibility::new(AccessibilityRole::Table)
-            .with_value(
-                self.selected
-                    .get()
-                    .map(|date| date.to_string())
-                    .unwrap_or_default(),
-            )
+        let accessibility = Accessibility::new(AccessibilityRole::Table).with_value(
+            self.selected
+                .get()
+                .map(|date| date.to_string())
+                .unwrap_or_default(),
+        );
+        if !self.is_enabled() {
+            return accessibility.with_states(AccessibilityState::DISABLED);
+        }
+        accessibility
             .with_states(AccessibilityState::FOCUSABLE)
             .with_actions(AccessibilityActions::FOCUS | AccessibilityActions::SET_VALUE)
     }
 
     fn accessibility_action(&mut self, action: &AccessibilityAction) -> bool {
+        if !self.is_enabled() {
+            return false;
+        }
         match action {
             AccessibilityAction::SetValue(value) => {
                 let mut parts = value.split('-').map(str::parse::<i32>);
@@ -875,6 +939,35 @@ mod tests {
         let _ = runtime.dispatch_event(&repeat_key(NamedKey::Enter));
         assert_eq!(selected.get(), Date::new(2026, 1, 4));
         assert_eq!(*user_changes.borrow(), 1, "Enter auto-repeat must not re-select");
+    }
+
+    #[test]
+    fn disabled_picker_ignores_input_and_reports_disabled() {
+        let picker = DatePicker::with_month(2026, 1).with_enabled(false);
+        let selected = picker.selected();
+        let user_changes = Rc::new(RefCell::new(0));
+        let _subscription = picker.changed().subscribe({
+            let user_changes = Rc::clone(&user_changes);
+            move |_| *user_changes.borrow_mut() += 1
+        });
+        assert!(!picker.accepts_focus());
+        assert!(
+            picker
+                .accessibility()
+                .states
+                .contains(AccessibilityState::DISABLED)
+        );
+        let mut runtime = UiRuntime::new(picker);
+        runtime.layout(viewport()).expect("layout succeeds");
+
+        let _ = runtime.dispatch_event(&key(NamedKey::ArrowRight));
+        let _ = runtime.dispatch_event(&key(NamedKey::Enter));
+        assert_eq!(selected.get(), None);
+        assert_eq!(*user_changes.borrow(), 0);
+        assert!(!runtime.perform_accessibility_action(
+            runtime.root(),
+            &AccessibilityAction::SetValue("2026-01-04".to_string())
+        ));
     }
 
     #[test]

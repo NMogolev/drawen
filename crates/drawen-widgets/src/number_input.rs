@@ -71,6 +71,7 @@ pub struct NumberInput {
     last_click: Option<(Instant, Point)>,
     /// The in-progress text does not parse as a finite number.
     invalid: bool,
+    enabled: Property<bool>,
 }
 
 impl NumberInput {
@@ -126,6 +127,7 @@ impl NumberInput {
             pressed_pointer: None,
             last_click: None,
             invalid: false,
+            enabled: Property::new(true),
         }
     }
 
@@ -136,7 +138,9 @@ impl NumberInput {
     #[must_use]
     pub fn with_range(self, minimum: f64, maximum: f64) -> Self {
         let value = self.value.get();
-        Self::build(value, minimum, maximum, self.step)
+        let mut input = Self::build(value, minimum, maximum, self.step);
+        input.enabled = self.enabled;
+        input
     }
 
     /// Returns this input with an explicit positive step.
@@ -153,7 +157,9 @@ impl NumberInput {
     /// Returns this input with `value` as its initial number, clamped to the range.
     #[must_use]
     pub fn with_value(self, value: f64) -> Self {
-        Self::build(value, self.minimum, self.maximum, self.step)
+        let mut input = Self::build(value, self.minimum, self.maximum, self.step);
+        input.enabled = self.enabled;
+        input
     }
 
     /// Returns the value property shared with this input.
@@ -170,6 +176,38 @@ impl NumberInput {
     #[must_use]
     pub fn changed(&self) -> Signal<f64> {
         self.changed.clone()
+    }
+
+    /// Returns the enabled property shared with this input.
+    ///
+    /// A disabled input ignores pointer, keyboard, and wheel stepping, skips
+    /// sequential focus, reports the disabled accessibility state (styled as
+    /// `number-input:disabled` in DSS), and paints muted colors. Bind
+    /// application state with `runtime.bind(&input.enabled(), &state.allow_edit)`.
+    pub fn enabled(&self) -> Property<bool> {
+        self.enabled.clone()
+    }
+
+    /// Returns whether the input accepts editing.
+    #[must_use]
+    pub fn is_enabled(&self) -> bool {
+        self.enabled.get()
+    }
+
+    /// Sets whether the input accepts editing.
+    ///
+    /// Disabling stops an in-flight drag selection; the captured pointer is
+    /// still released on its up event. When the property is watched or bound
+    /// through the runtime, the change invalidates paint.
+    pub fn set_enabled(&mut self, enabled: bool) {
+        self.enabled.set(enabled);
+    }
+
+    /// Returns this input with the supplied enabled state.
+    #[must_use]
+    pub fn with_enabled(mut self, enabled: bool) -> Self {
+        self.set_enabled(enabled);
+        self
     }
 
     /// Returns the inclusive lower bound.
@@ -378,6 +416,7 @@ impl Widget for NumberInput {
 
     fn register_properties(&self, properties: &PropertyRegistration<'_>) {
         properties.layout(&self.value);
+        properties.paint(&self.enabled);
     }
 
     fn layout(
@@ -428,16 +467,29 @@ impl Widget for NumberInput {
     ) {
         let theme = environment.theme();
         let radius = style.corner_radius_or(theme.corner_radius());
-        let foreground = style.foreground_or(theme.foreground());
+        let enabled = self.is_enabled();
+        let foreground = if enabled {
+            style.foreground_or(theme.foreground())
+        } else {
+            style.foreground_or(theme.disabled_foreground())
+        };
         let accent = style.accent_or(theme.accent());
         let transition = context.transition();
-        context.fill_rounded_rect(bounds, radius, style.background_or(theme.surface()));
+        let background = style.background_or(theme.surface());
+        let background = if enabled {
+            background
+        } else {
+            background.mix(theme.disabled_foreground(), 0.25)
+        };
+        context.fill_rounded_rect(bounds, radius, background);
         let border = style.border.map_or_else(
             || {
                 if self.invalid {
                     theme.danger()
-                } else {
+                } else if enabled {
                     transition.focus_color(theme.border(), accent)
+                } else {
+                    theme.border()
                 }
             },
             |border| border.color,
@@ -497,7 +549,9 @@ impl Widget for NumberInput {
         }
         self.reconcile_value();
         match event {
-            InputEvent::PointerDown(pointer) if pointer.button == Some(PointerButton::Primary) => {
+            InputEvent::PointerDown(pointer)
+                if pointer.button == Some(PointerButton::Primary) && self.is_enabled() =>
+            {
                 context.request_focus();
                 context.capture_pointer(pointer.pointer_id);
                 if let Some(stepper) = self.stepper_at(pointer.position) {
@@ -526,7 +580,10 @@ impl Widget for NumberInput {
                 EventStatus::Handled
             }
             InputEvent::PointerMove(pointer) => {
-                if self.dragging && pointer.buttons.contains_button(PointerButton::Primary) {
+                if self.dragging
+                    && self.is_enabled()
+                    && pointer.buttons.contains_button(PointerButton::Primary)
+                {
                     self.editor
                         .move_to(self.hit_test_caret(pointer.position), true);
                     context.request_redraw();
@@ -540,6 +597,7 @@ impl Widget for NumberInput {
                     self.pressed_pointer = None;
                     context.release_pointer(pointer.pointer_id);
                     if let Some(stepper) = pressed
+                        && self.is_enabled()
                         && self.stepper_at(pointer.position) == Some(stepper)
                     {
                         self.step_by(if stepper == Stepper::Up { 1.0 } else { -1.0 }, context);
@@ -562,7 +620,7 @@ impl Widget for NumberInput {
                 context.request_redraw();
                 EventStatus::Handled
             }
-            InputEvent::TextInput(text) => {
+            InputEvent::TextInput(text) if self.is_enabled() => {
                 let filtered = filter_insertion(self.editor.text(), &self.editor.selection(), text);
                 self.apply_text_edit(context, |editor| editor.insert(&filtered));
                 EventStatus::Handled
@@ -572,7 +630,7 @@ impl Widget for NumberInput {
                     WheelDelta::Pixels(delta) => delta,
                     WheelDelta::Lines(delta) => Point::new(delta.x * 24.0, delta.y * 24.0),
                 };
-                if self.focused && delta.y != 0.0 {
+                if self.focused && self.is_enabled() && delta.y != 0.0 {
                     // A focused input steps its value; an unfocused one leaves
                     // the wheel to ancestors unless the text needs scrolling.
                     self.step_by(if delta.y > 0.0 { 1.0 } else { -1.0 }, context);
@@ -592,7 +650,7 @@ impl Widget for NumberInput {
                 }
                 EventStatus::Handled
             }
-            InputEvent::KeyDown(key) => self.handle_key(context, key),
+            InputEvent::KeyDown(key) if self.is_enabled() => self.handle_key(context, key),
             InputEvent::FocusChanged(FocusChanged { focused }) => {
                 self.focused = *focused == Some(context.current_target());
                 if !self.focused {
@@ -612,12 +670,19 @@ impl Widget for NumberInput {
     }
 
     fn accepts_focus(&self) -> bool {
-        true
+        self.is_enabled()
     }
 
     fn accessibility(&self) -> Accessibility {
-        let mut accessibility = Accessibility::new(AccessibilityRole::TextField)
-            .with_value(self.editor.text())
+        let mut accessibility =
+            Accessibility::new(AccessibilityRole::TextField).with_value(self.editor.text());
+        if self.invalid {
+            accessibility = accessibility.with_states(AccessibilityState::INVALID);
+        }
+        if !self.is_enabled() {
+            return accessibility.with_states(AccessibilityState::DISABLED);
+        }
+        accessibility = accessibility
             .with_states(AccessibilityState::FOCUSABLE)
             .with_actions(
                 AccessibilityActions::FOCUS
@@ -628,13 +693,13 @@ impl Widget for NumberInput {
             accessibility =
                 accessibility.with_text_selection(self.editor.anchor(), self.editor.focus());
         }
-        if self.invalid {
-            accessibility = accessibility.with_states(AccessibilityState::INVALID);
-        }
         accessibility
     }
 
     fn accessibility_action(&mut self, action: &AccessibilityAction) -> bool {
+        if !self.is_enabled() {
+            return false;
+        }
         match action {
             AccessibilityAction::SetValue(value) => {
                 if let Ok(parsed) = value.trim().parse::<f64>() {
@@ -991,6 +1056,37 @@ mod tests {
         let _ = runtime.dispatch_event(&key(NamedKey::ArrowDown));
         assert_eq!(value.get(), 2.0);
         assert_eq!(*changes.borrow(), vec![3.0, 2.0]);
+    }
+
+    #[test]
+    fn disabled_input_ignores_stepping_and_reports_disabled() {
+        let input = NumberInput::new().with_value(5.0).with_enabled(false);
+        let value = input.value();
+        let changes = Rc::new(RefCell::new(Vec::new()));
+        let _subscription = input.changed().subscribe({
+            let changes = Rc::clone(&changes);
+            move |number| changes.borrow_mut().push(*number)
+        });
+        assert!(!input.accepts_focus());
+        assert!(
+            input
+                .accessibility()
+                .states
+                .contains(AccessibilityState::DISABLED)
+        );
+        let mut runtime = UiRuntime::new(input);
+        runtime.layout(viewport()).expect("layout succeeds");
+
+        let up = stepper_point(&runtime, true);
+        let _ = runtime.dispatch_event(&pointer(up, false));
+        let _ = runtime.dispatch_event(&pointer(up, true));
+        let _ = runtime.dispatch_event(&key(NamedKey::ArrowUp));
+        assert_eq!(value.get(), 5.0);
+        assert!(changes.borrow().is_empty());
+        assert!(!runtime.perform_accessibility_action(
+            runtime.root(),
+            &drawen_ui::AccessibilityAction::SetValue("9".to_string())
+        ));
     }
 
     #[test]

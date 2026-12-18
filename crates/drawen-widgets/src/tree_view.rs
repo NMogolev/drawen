@@ -122,6 +122,7 @@ pub struct TreeView {
     focused: bool,
     pressed_pointer: Option<PointerId>,
     last_click: Option<(Instant, Point)>,
+    enabled: Property<bool>,
 }
 
 impl TreeView {
@@ -145,6 +146,7 @@ impl TreeView {
             focused: false,
             pressed_pointer: None,
             last_click: None,
+            enabled: Property::new(true),
         }
     }
 
@@ -180,6 +182,39 @@ impl TreeView {
     #[must_use]
     pub fn changed(&self) -> Signal<Option<String>> {
         self.changed.clone()
+    }
+
+    /// Returns the enabled property shared with this tree.
+    ///
+    /// A disabled tree ignores selection and activation input, skips
+    /// sequential focus, reports the disabled accessibility state (styled as
+    /// `tree-view:disabled` in DSS), and paints muted colors. Wheel scrolling
+    /// keeps working so the content stays readable. Bind application state
+    /// with `runtime.bind(&tree.enabled(), &state.allow_edit)`.
+    pub fn enabled(&self) -> Property<bool> {
+        self.enabled.clone()
+    }
+
+    /// Returns whether the tree accepts selection input.
+    #[must_use]
+    pub fn is_enabled(&self) -> bool {
+        self.enabled.get()
+    }
+
+    /// Sets whether the tree accepts selection input.
+    ///
+    /// Disabling stops an in-flight press from selecting; the captured
+    /// pointer is still released on its up event. When the property is
+    /// watched or bound through the runtime, the change invalidates paint.
+    pub fn set_enabled(&mut self, enabled: bool) {
+        self.enabled.set(enabled);
+    }
+
+    /// Returns this tree with the supplied enabled state.
+    #[must_use]
+    pub fn with_enabled(mut self, enabled: bool) -> Self {
+        self.set_enabled(enabled);
+        self
     }
 
     /// Returns a signal emitted when the user activates a row with a
@@ -462,6 +497,7 @@ impl Widget for TreeView {
         // Layout, not paint: a write to the selection must re-run layout so the
         // cursor can follow the bound id (see `sync_cursor_to_selection`).
         properties.layout(&self.selected);
+        properties.paint(&self.enabled);
     }
 
     fn layout(
@@ -526,8 +562,18 @@ impl Widget for TreeView {
         style: &DssStyle,
     ) {
         let theme = environment.theme();
-        let foreground = style.foreground_or(theme.foreground());
+        let enabled = self.is_enabled();
+        let foreground = if enabled {
+            style.foreground_or(theme.foreground())
+        } else {
+            style.foreground_or(theme.disabled_foreground())
+        };
         let accent = style.accent_or(theme.accent());
+        let accent = if enabled {
+            accent
+        } else {
+            accent.mix(theme.disabled_foreground(), 0.5)
+        };
         context.fill_rounded_rect(
             bounds,
             style.corner_radius_or(theme.corner_radius()),
@@ -545,7 +591,12 @@ impl Widget for TreeView {
                     size(self.size.width(), self.row_height),
                 );
                 if selected.as_deref() == Some(node.id.as_str()) {
-                    context.fill_rect(row_rect, theme.selection());
+                    let tint = if enabled {
+                        theme.selection()
+                    } else {
+                        theme.selection().mix(theme.disabled_foreground(), 0.5)
+                    };
+                    context.fill_rect(row_rect, tint);
                 } else if self.focused && self.cursor == Some(row) {
                     context.stroke_rect(row_rect, 1.0, accent.with_alpha(0.5));
                 }
@@ -585,7 +636,9 @@ impl Widget for TreeView {
             return EventStatus::Ignored;
         }
         match event {
-            InputEvent::PointerDown(pointer) if pointer.button == Some(PointerButton::Primary) => {
+            InputEvent::PointerDown(pointer)
+                if pointer.button == Some(PointerButton::Primary) && self.is_enabled() =>
+            {
                 context.request_focus();
                 context.capture_pointer(pointer.pointer_id);
                 self.pressed_pointer = Some(pointer.pointer_id);
@@ -637,7 +690,7 @@ impl Widget for TreeView {
                 }
                 EventStatus::Handled
             }
-            InputEvent::KeyDown(key) => self.handle_key(context, key),
+            InputEvent::KeyDown(key) if self.is_enabled() => self.handle_key(context, key),
             InputEvent::FocusChanged(focus) => {
                 self.focused = focus.focused == Some(context.current_target());
                 context.request_redraw();
@@ -648,7 +701,7 @@ impl Widget for TreeView {
     }
 
     fn accepts_focus(&self) -> bool {
-        true
+        self.is_enabled()
     }
 
     fn accessibility(&self) -> Accessibility {
@@ -658,8 +711,11 @@ impl Widget for TreeView {
             .and_then(|id| self.rows.iter().find(|row| row.id == id))
             .map(|row| row.label.clone())
             .unwrap_or_default();
-        Accessibility::new(AccessibilityRole::List)
-            .with_value(label)
+        let accessibility = Accessibility::new(AccessibilityRole::List).with_value(label);
+        if !self.is_enabled() {
+            return accessibility.with_states(AccessibilityState::DISABLED);
+        }
+        accessibility
             .with_states(AccessibilityState::FOCUSABLE)
             .with_actions(
                 AccessibilityActions::FOCUS
@@ -670,6 +726,9 @@ impl Widget for TreeView {
     }
 
     fn accessibility_action(&mut self, action: &AccessibilityAction) -> bool {
+        if !self.is_enabled() {
+            return false;
+        }
         let Some(cursor) = self.cursor else {
             return false;
         };
@@ -994,6 +1053,31 @@ mod tests {
         let _ = runtime.dispatch_event(&key(NamedKey::Enter));
         let _ = runtime.dispatch_event(&repeat_key(NamedKey::Enter));
         assert_eq!(*activated.borrow(), vec!["r3".to_string()]);
+    }
+
+    #[test]
+    fn disabled_tree_ignores_selection_and_reports_disabled() {
+        let tree = sample_tree().with_enabled(false);
+        let selected = tree.selected();
+        let changes = Rc::new(RefCell::new(Vec::new()));
+        let _subscription = tree.changed().subscribe({
+            let changes = Rc::clone(&changes);
+            move |id| changes.borrow_mut().push(id.clone())
+        });
+        assert!(!tree.accepts_focus());
+        assert!(
+            tree.accessibility()
+                .states
+                .contains(AccessibilityState::DISABLED)
+        );
+        let mut runtime = UiRuntime::new(tree);
+        runtime.layout(viewport(400.0)).expect("layout succeeds");
+
+        let _ = runtime.dispatch_event(&key(NamedKey::ArrowDown));
+        let _ = runtime.dispatch_event(&key(NamedKey::Enter));
+        assert_eq!(selected.get(), None);
+        assert!(changes.borrow().is_empty());
+        assert!(!runtime.perform_accessibility_action(runtime.root(), &AccessibilityAction::Select));
     }
 
     #[test]

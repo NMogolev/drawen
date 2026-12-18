@@ -27,6 +27,7 @@ pub struct TabBar {
     tab_bounds: Vec<Rect>,
     size: Size,
     tab_height: f32,
+    enabled: Property<bool>,
 }
 
 impl TabBar {
@@ -47,6 +48,7 @@ impl TabBar {
             tab_bounds: Vec::new(),
             size: Size::ZERO,
             tab_height: tab_strip::MIN_TAB_HEIGHT,
+            enabled: Property::new(true),
         }
     }
 
@@ -90,6 +92,38 @@ impl TabBar {
     #[must_use]
     pub fn changed(&self) -> Signal<usize> {
         self.changed.clone()
+    }
+
+    /// Returns the enabled property shared with this tab bar.
+    ///
+    /// A disabled tab bar ignores pointer and keyboard selection, skips
+    /// sequential focus, reports the disabled accessibility state (styled as
+    /// `tab-bar:disabled` in DSS), and paints muted colors. The active page
+    /// stays visible. Bind application state with
+    /// `runtime.bind(&tabs.enabled(), &state.allow_switch)`.
+    pub fn enabled(&self) -> Property<bool> {
+        self.enabled.clone()
+    }
+
+    /// Returns whether the tab bar accepts selection input.
+    #[must_use]
+    pub fn is_enabled(&self) -> bool {
+        self.enabled.get()
+    }
+
+    /// Sets whether the tab bar accepts selection input.
+    ///
+    /// When the property is watched or bound through the runtime, the change
+    /// invalidates paint.
+    pub fn set_enabled(&mut self, enabled: bool) {
+        self.enabled.set(enabled);
+    }
+
+    /// Returns this tab bar with the supplied enabled state.
+    #[must_use]
+    pub fn with_enabled(mut self, enabled: bool) -> Self {
+        self.set_enabled(enabled);
+        self
     }
 
     fn select_user(&mut self, index: usize, context: &mut EventContext<'_>) {
@@ -152,6 +186,7 @@ impl Widget for TabBar {
 
     fn register_properties(&self, properties: &PropertyRegistration<'_>) {
         properties.layout(&self.selected);
+        properties.paint(&self.enabled);
     }
 
     fn layout(
@@ -236,6 +271,16 @@ impl Widget for TabBar {
         let accent = style.accent.unwrap_or_else(|| theme.accent());
         let foreground = style.foreground_or(theme.foreground());
         let muted = theme.muted_foreground();
+        let (accent, foreground, muted) = if self.is_enabled() {
+            (accent, foreground, muted)
+        } else {
+            let disabled = theme.disabled_foreground();
+            (
+                accent.mix(disabled, 0.5),
+                foreground.mix(disabled, 0.5),
+                muted.mix(disabled, 0.5),
+            )
+        };
         let font = environment.font_for(style);
         context.fill_rect(bounds, background);
         let divider = style
@@ -277,7 +322,7 @@ impl Widget for TabBar {
     }
 
     fn handle_event(&mut self, context: &mut EventContext<'_>, event: &InputEvent) -> EventStatus {
-        if context.phase() != EventPhase::Target {
+        if context.phase() != EventPhase::Target || !self.is_enabled() {
             return EventStatus::Ignored;
         }
         match event {
@@ -319,27 +364,33 @@ impl Widget for TabBar {
     }
 
     fn accepts_focus(&self) -> bool {
-        true
+        self.is_enabled()
     }
 
     fn accessibility(&self) -> Accessibility {
-        let mut accessibility = Accessibility::new(AccessibilityRole::TabList)
+        let mut accessibility = Accessibility::new(AccessibilityRole::TabList);
+        if let Some(index) = self.selected.get()
+            && let Some(tab) = self.tabs.get(index)
+        {
+            accessibility = accessibility.with_value(tab);
+        }
+        if !self.is_enabled() {
+            return accessibility.with_states(AccessibilityState::DISABLED);
+        }
+        accessibility
             .with_states(AccessibilityState::FOCUSABLE)
             .with_actions(
                 AccessibilityActions::FOCUS
                     | AccessibilityActions::SET_VALUE
                     | AccessibilityActions::INCREMENT
                     | AccessibilityActions::DECREMENT,
-            );
-        if let Some(index) = self.selected.get()
-            && let Some(tab) = self.tabs.get(index)
-        {
-            accessibility = accessibility.with_value(tab);
-        }
-        accessibility
+            )
     }
 
     fn accessibility_action(&mut self, action: &AccessibilityAction) -> bool {
+        if !self.is_enabled() {
+            return false;
+        }
         match action {
             AccessibilityAction::SetValue(value) => self.accept_accessibility_value(value),
             AccessibilityAction::Increment => self.accept_accessibility_step(1),
@@ -399,6 +450,42 @@ mod tests {
         }));
 
         assert_eq!(*changes.borrow(), vec![1]);
+    }
+
+    #[test]
+    fn disabled_tab_bar_ignores_selection_and_reports_disabled() {
+        let tab_bar = TabBar::new(["First", "Second"]).with_enabled(false);
+        let selected = tab_bar.selected();
+        let changes = Rc::new(RefCell::new(Vec::new()));
+        let _subscription = tab_bar.changed().subscribe({
+            let changes = Rc::clone(&changes);
+            move |index| changes.borrow_mut().push(*index)
+        });
+        assert!(!tab_bar.accepts_focus());
+        assert!(
+            tab_bar
+                .accessibility()
+                .states
+                .contains(AccessibilityState::DISABLED)
+        );
+        let mut runtime = UiRuntime::new(tab_bar);
+        runtime
+            .layout(Constraints::tight(size(100.0, 50.0)).expect("valid constraints"))
+            .expect("tab bar layout succeeds");
+
+        let _ = runtime.dispatch_event(&InputEvent::PointerDown(PointerEvent {
+            pointer_id: PointerId(1),
+            position: Point::new(75.0, 5.0),
+            button: Some(PointerButton::Primary),
+            buttons: PointerButtons::PRIMARY,
+            modifiers: Modifiers::NONE,
+        }));
+        assert_eq!(selected.get(), Some(0));
+        assert!(changes.borrow().is_empty());
+        assert!(!runtime.perform_accessibility_action(
+            runtime.root(),
+            &AccessibilityAction::SetValue("Second".to_string())
+        ));
     }
 
     #[test]

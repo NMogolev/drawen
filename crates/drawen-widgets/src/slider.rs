@@ -27,6 +27,7 @@ pub struct Slider {
     dragging: Option<PointerId>,
     size: Size,
     label: Option<String>,
+    enabled: Property<bool>,
 }
 
 impl Slider {
@@ -64,6 +65,7 @@ impl Slider {
             dragging: None,
             size: Size::ZERO,
             label: None,
+            enabled: Property::new(true),
         }
     }
 
@@ -123,6 +125,38 @@ impl Slider {
         self.changed.clone()
     }
 
+    /// Returns the enabled property shared with this slider.
+    ///
+    /// A disabled slider ignores pointer and keyboard input, skips sequential
+    /// focus, reports the disabled accessibility state (styled as
+    /// `slider:disabled` in DSS), and paints muted colors. Bind application
+    /// state with `runtime.bind(&slider.enabled(), &state.allow_edit)`.
+    pub fn enabled(&self) -> Property<bool> {
+        self.enabled.clone()
+    }
+
+    /// Returns whether the slider accepts input.
+    #[must_use]
+    pub fn is_enabled(&self) -> bool {
+        self.enabled.get()
+    }
+
+    /// Sets whether the slider accepts input.
+    ///
+    /// Disabling stops an in-flight drag from moving the value; the captured
+    /// pointer is still released on its up event. When the property is watched
+    /// or bound through the runtime, the change invalidates paint.
+    pub fn set_enabled(&mut self, enabled: bool) {
+        self.enabled.set(enabled);
+    }
+
+    /// Returns this slider with the supplied enabled state.
+    #[must_use]
+    pub fn with_enabled(mut self, enabled: bool) -> Self {
+        self.set_enabled(enabled);
+        self
+    }
+
     fn set_user_value(&mut self, value: f32, context: &mut EventContext<'_>) {
         let value = value.clamp(self.minimum, self.maximum);
         if (self.value.get() - value).abs() <= f32::EPSILON {
@@ -167,6 +201,7 @@ impl Widget for Slider {
 
     fn register_properties(&self, properties: &PropertyRegistration<'_>) {
         properties.paint(&self.value);
+        properties.paint(&self.enabled);
     }
 
     fn layout(&mut self, _: &mut LayoutContext<'_>, constraints: Constraints) -> LayoutResult {
@@ -197,6 +232,11 @@ impl Widget for Slider {
     ) {
         let theme = environment.theme();
         let accent = style.accent.unwrap_or_else(|| theme.accent());
+        let accent = if self.is_enabled() {
+            accent
+        } else {
+            accent.mix(theme.disabled_foreground(), 0.5)
+        };
         let transition = context.transition();
         let track = track_bounds(bounds.size);
         let track = offset_rect(track, bounds.origin);
@@ -258,19 +298,25 @@ impl Widget for Slider {
             return EventStatus::Ignored;
         }
         match event {
-            InputEvent::PointerDown(pointer) if pointer.button == Some(PointerButton::Primary) => {
+            InputEvent::PointerDown(pointer)
+                if pointer.button == Some(PointerButton::Primary) && self.is_enabled() =>
+            {
                 self.dragging = Some(pointer.pointer_id);
                 self.set_value_from_position(pointer.position, context);
                 context.capture_pointer(pointer.pointer_id);
                 context.request_focus();
                 EventStatus::Handled
             }
-            InputEvent::PointerMove(pointer) if self.dragging == Some(pointer.pointer_id) => {
+            InputEvent::PointerMove(pointer)
+                if self.dragging == Some(pointer.pointer_id) && self.is_enabled() =>
+            {
                 self.set_value_from_position(pointer.position, context);
                 EventStatus::Handled
             }
             InputEvent::PointerUp(pointer) if self.dragging == Some(pointer.pointer_id) => {
-                self.set_value_from_position(pointer.position, context);
+                if self.is_enabled() {
+                    self.set_value_from_position(pointer.position, context);
+                }
                 self.dragging = None;
                 context.release_pointer(pointer.pointer_id);
                 EventStatus::Handled
@@ -282,7 +328,7 @@ impl Widget for Slider {
             }
             // Arrow auto-repeat is honored so a held key keeps stepping; the
             // value dedup makes repeats at a bound a no-op.
-            InputEvent::KeyDown(key) => match key.key {
+            InputEvent::KeyDown(key) if self.is_enabled() => match key.key {
                 Key::Named(NamedKey::ArrowLeft | NamedKey::ArrowDown) => {
                     self.set_user_value(self.value.get() - self.keyboard_step(), context);
                     EventStatus::Handled
@@ -314,30 +360,35 @@ impl Widget for Slider {
     }
 
     fn accepts_focus(&self) -> bool {
-        true
+        self.is_enabled()
     }
 
     fn accessibility(&self) -> Accessibility {
-        let mut accessibility = Accessibility::new(AccessibilityRole::Slider)
-            .with_numeric_value(
-                f64::from(self.value.get()),
-                f64::from(self.minimum),
-                f64::from(self.maximum),
-            )
+        let mut accessibility = Accessibility::new(AccessibilityRole::Slider).with_numeric_value(
+            f64::from(self.value.get()),
+            f64::from(self.minimum),
+            f64::from(self.maximum),
+        );
+        if let Some(label) = &self.label {
+            accessibility = accessibility.with_label(label.clone());
+        }
+        if !self.is_enabled() {
+            return accessibility.with_states(AccessibilityState::DISABLED);
+        }
+        accessibility
             .with_states(AccessibilityState::FOCUSABLE)
             .with_actions(
                 AccessibilityActions::FOCUS
                     | AccessibilityActions::SET_VALUE
                     | AccessibilityActions::INCREMENT
                     | AccessibilityActions::DECREMENT,
-            );
-        if let Some(label) = &self.label {
-            accessibility = accessibility.with_label(label.clone());
-        }
-        accessibility
+            )
     }
 
     fn accessibility_action(&mut self, action: &AccessibilityAction) -> bool {
+        if !self.is_enabled() {
+            return false;
+        }
         match action {
             AccessibilityAction::SetValue(value) => {
                 let Ok(value) = value.parse::<f32>() else {
@@ -436,6 +487,36 @@ mod tests {
         let _ = runtime.dispatch_event(&key(NamedKey::ArrowLeft));
 
         assert_eq!(*changes.borrow(), vec![100.0, 99.0]);
+    }
+
+    #[test]
+    fn disabled_slider_ignores_input_and_reports_disabled() {
+        let slider = Slider::new(0.0, 100.0).with_enabled(false);
+        let changes = Rc::new(RefCell::new(Vec::new()));
+        let _subscription = slider.changed().subscribe({
+            let changes = Rc::clone(&changes);
+            move |value| changes.borrow_mut().push(*value)
+        });
+        assert!(!slider.accepts_focus());
+        assert!(
+            slider
+                .accessibility()
+                .states
+                .contains(AccessibilityState::DISABLED)
+        );
+        let mut runtime = UiRuntime::new(slider);
+        runtime
+            .layout(Constraints::tight(size(100.0, CONTROL_HEIGHT)).expect("valid constraints"))
+            .expect("slider layout succeeds");
+
+        let _ = runtime.dispatch_event(&pointer(InputEventKind::Down, 92.0));
+        let _ = runtime.dispatch_event(&pointer(InputEventKind::Up, 92.0));
+        let _ = runtime.dispatch_event(&key(NamedKey::ArrowRight));
+        assert!(changes.borrow().is_empty());
+        assert!(!runtime.perform_accessibility_action(
+            runtime.root(),
+            &AccessibilityAction::Increment
+        ));
     }
 
     #[test]
