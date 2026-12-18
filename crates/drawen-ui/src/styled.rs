@@ -161,6 +161,14 @@ where
         self.inner.accessibility_action(action)
     }
 
+    fn accessibility_children(&self) -> Vec<Accessibility> {
+        self.inner.accessibility_children()
+    }
+
+    fn accessibility_child_action(&mut self, index: usize, action: &AccessibilityAction) -> bool {
+        self.inner.accessibility_child_action(index, action)
+    }
+
     fn participates_in_hit_test(&self) -> bool {
         self.inner.participates_in_hit_test()
     }
@@ -310,6 +318,20 @@ mod tests {
             true
         }
 
+        fn accessibility_children(&self) -> Vec<Accessibility> {
+            vec![Accessibility::new(AccessibilityRole::MenuItem).with_label("Child")]
+        }
+
+        fn accessibility_child_action(
+            &mut self,
+            index: usize,
+            action: &AccessibilityAction,
+        ) -> bool {
+            self.counters.action.set(self.counters.action.get() + 1);
+            *self.last_action.borrow_mut() = Some(action.clone());
+            index == 0
+        }
+
         fn participates_in_hit_test(&self) -> bool {
             false
         }
@@ -362,6 +384,14 @@ mod tests {
         assert!(styled.accessibility_action(&AccessibilityAction::Click));
         assert_eq!(counters.action.get(), 1);
         assert_eq!(*last_action.borrow(), Some(AccessibilityAction::Click));
+
+        let children = styled.accessibility_children();
+        assert_eq!(children.len(), 1);
+        assert_eq!(children[0].label.as_deref(), Some("Child"));
+        assert!(styled.accessibility_child_action(0, &AccessibilityAction::Select));
+        assert!(!styled.accessibility_child_action(1, &AccessibilityAction::Select));
+        assert_eq!(counters.action.get(), 3);
+        assert_eq!(*last_action.borrow(), Some(AccessibilityAction::Select));
 
         let clipboard: Rc<RefCell<Box<dyn Clipboard>>> =
             Rc::new(RefCell::new(Box::new(MemoryClipboard::new())));

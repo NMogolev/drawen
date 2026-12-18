@@ -1344,7 +1344,12 @@ impl<D: VirtualDataSource + 'static> Widget for VirtualList<D> {
         let mut accessibility = Accessibility::new(AccessibilityRole::List)
             .with_value(format!("{selected} of {count} selected"))
             .with_states(AccessibilityState::FOCUSABLE)
-            .with_actions(AccessibilityActions::FOCUS | AccessibilityActions::SELECT);
+            .with_actions(
+                AccessibilityActions::FOCUS
+                    | AccessibilityActions::SELECT
+                    | AccessibilityActions::INCREMENT
+                    | AccessibilityActions::DECREMENT,
+            );
         if self.selection.mode() == SelectionMode::Multiple {
             accessibility = accessibility.with_states(AccessibilityState::MULTISELECTABLE);
         }
@@ -1368,6 +1373,75 @@ impl<D: VirtualDataSource + 'static> Widget for VirtualList<D> {
                     }
                     changed
                 })
+            }
+            AccessibilityAction::Increment | AccessibilityAction::Decrement => {
+                let count = self.data.row_count();
+                if count == 0 {
+                    return false;
+                }
+                let focused = self.selection.focused().unwrap_or(0);
+                let row = if matches!(action, AccessibilityAction::Increment) {
+                    (focused + 1).min(count - 1)
+                } else {
+                    focused.saturating_sub(1)
+                };
+                let changed = self.selection.focus(row, false);
+                self.ensure_visible(row);
+                if changed {
+                    self.announce_selection();
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn accessibility_children(&self) -> Vec<Accessibility> {
+        // Only the visible window becomes semantic children; a huge source
+        // must not materialize a node per row.
+        let count = self.data.row_count();
+        let mut buffer = String::new();
+        (self.first_visible()..self.last_visible())
+            .map(|row| {
+                buffer.clear();
+                self.data.row_text(row, &mut buffer);
+                let top = self.row_offset(row) - self.offset.get();
+                let mut child = Accessibility::new(AccessibilityRole::ListItem)
+                    .with_label(buffer.clone())
+                    .with_pos_in_set(row + 1, count)
+                    .with_actions(AccessibilityActions::CLICK | AccessibilityActions::SELECT)
+                    .with_bounds(Rect::new(
+                        Point::new(0.0, top),
+                        size(self.viewport.width(), self.row_height_of(row)),
+                    ));
+                if self.selection.contains(row) {
+                    child.states |= AccessibilityState::SELECTED;
+                }
+                child
+            })
+            .collect()
+    }
+
+    fn accessibility_child_action(&mut self, index: usize, action: &AccessibilityAction) -> bool {
+        // Children cover the same visible window the snapshot was built from.
+        let row = self.first_visible() + index;
+        if row >= self.last_visible() {
+            return false;
+        }
+        match action {
+            AccessibilityAction::Select => {
+                let changed = self.selection.select_only(row);
+                if changed {
+                    self.announce_selection();
+                }
+                changed
+            }
+            AccessibilityAction::Click => {
+                if self.selection.select_only(row) {
+                    self.announce_selection();
+                }
+                self.activated.emit(&row);
+                true
             }
             _ => false,
         }
@@ -2680,7 +2754,12 @@ impl<D: VirtualTableSource + 'static> Widget for VirtualTable<D> {
         let mut accessibility = Accessibility::new(AccessibilityRole::Table)
             .with_value(format!("{selected} of {count} selected"))
             .with_states(AccessibilityState::FOCUSABLE)
-            .with_actions(AccessibilityActions::FOCUS | AccessibilityActions::SELECT);
+            .with_actions(
+                AccessibilityActions::FOCUS
+                    | AccessibilityActions::SELECT
+                    | AccessibilityActions::INCREMENT
+                    | AccessibilityActions::DECREMENT,
+            );
         if self.selection.mode() == SelectionMode::Multiple {
             accessibility = accessibility.with_states(AccessibilityState::MULTISELECTABLE);
         }
@@ -2704,6 +2783,78 @@ impl<D: VirtualTableSource + 'static> Widget for VirtualTable<D> {
                     }
                     changed
                 })
+            }
+            AccessibilityAction::Increment | AccessibilityAction::Decrement => {
+                let count = self.data.row_count();
+                if count == 0 {
+                    return false;
+                }
+                let focused = self.selection.focused().unwrap_or(0);
+                let row = if matches!(action, AccessibilityAction::Increment) {
+                    (focused + 1).min(count - 1)
+                } else {
+                    focused.saturating_sub(1)
+                };
+                let changed = self.selection.focus(row, false);
+                self.ensure_visible(row);
+                if changed {
+                    self.announce_selection();
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn accessibility_children(&self) -> Vec<Accessibility> {
+        // Only the visible window becomes semantic children; a huge source
+        // must not materialize a node per row.
+        let count = self.data.row_count();
+        let columns = self.data.column_count();
+        (self.first_visible()..self.last_visible())
+            .map(|row| {
+                let label = (0..columns)
+                    .map(|column| self.data.cell_text(row, column))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let top =
+                    self.header_height + index_offset(row, self.row_height) - self.offset.get();
+                let mut child = Accessibility::new(AccessibilityRole::Row)
+                    .with_label(label)
+                    .with_pos_in_set(row + 1, count)
+                    .with_actions(AccessibilityActions::CLICK | AccessibilityActions::SELECT)
+                    .with_bounds(Rect::new(
+                        Point::new(0.0, top),
+                        size(self.viewport.width(), self.row_height),
+                    ));
+                if self.selection.contains(row) {
+                    child.states |= AccessibilityState::SELECTED;
+                }
+                child
+            })
+            .collect()
+    }
+
+    fn accessibility_child_action(&mut self, index: usize, action: &AccessibilityAction) -> bool {
+        // Children cover the same visible window the snapshot was built from.
+        let row = self.first_visible() + index;
+        if row >= self.last_visible() {
+            return false;
+        }
+        match action {
+            AccessibilityAction::Select => {
+                let changed = self.selection.select_only(row);
+                if changed {
+                    self.announce_selection();
+                }
+                changed
+            }
+            AccessibilityAction::Click => {
+                if self.selection.select_only(row) {
+                    self.announce_selection();
+                }
+                self.activated.emit(&(row, self.focused_column));
+                true
             }
             _ => false,
         }
@@ -3862,6 +4013,117 @@ mod tests {
                 BTreeSet::from([1])
             ]
         );
+    }
+
+    #[test]
+    fn visible_rows_are_named_list_items_that_select_and_activate() {
+        let list = VirtualList::new(Rows(100), 20.0);
+        let activated = list.activated();
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let _subscription = activated.subscribe({
+            let seen = Rc::clone(&seen);
+            move |row| seen.borrow_mut().push(*row)
+        });
+        let mut runtime = UiRuntime::new(list);
+        runtime
+            .layout(viewport(200.0, 100.0))
+            .expect("layout succeeds");
+        let root = runtime.root();
+        let tree = runtime.semantic_tree();
+        let children = tree
+            .node(root)
+            .expect("list is semantic")
+            .children()
+            .to_vec();
+        // A 100-pixel viewport of 20-pixel rows exposes only the visible
+        // window plus overscan, never all 100 rows.
+        assert_eq!(children.len(), 7);
+        let row = tree.node(children[2]).expect("row exists");
+        assert_eq!(row.label(), Some("Row 2"));
+        assert_eq!(row.role(), AccessibilityRole::ListItem);
+        assert!(!row.states().contains(AccessibilityState::SELECTED));
+
+        assert!(runtime.perform_accessibility_action(children[2], &AccessibilityAction::Select));
+        let selected = runtime
+            .widget_as::<VirtualList<Rows>>(root)
+            .expect("root is the list")
+            .selection()
+            .selected()
+            .clone();
+        assert_eq!(selected, BTreeSet::from([2]));
+        let tree = runtime.semantic_tree();
+        assert!(
+            tree.node(children[2])
+                .expect("row exists")
+                .states()
+                .contains(AccessibilityState::SELECTED)
+        );
+
+        assert!(runtime.perform_accessibility_action(children[3], &AccessibilityAction::Click));
+        assert_eq!(*seen.borrow(), vec![3]);
+        // Increment/Decrement walk the focus like the arrow keys.
+        assert!(runtime.perform_accessibility_action(root, &AccessibilityAction::Increment));
+        let selected = runtime
+            .widget_as::<VirtualList<Rows>>(root)
+            .expect("root is the list")
+            .selection()
+            .selected()
+            .clone();
+        assert_eq!(selected, BTreeSet::from([4]));
+        assert!(runtime.perform_accessibility_action(root, &AccessibilityAction::Decrement));
+        // Unrelated actions are declined.
+        assert!(
+            !runtime.perform_accessibility_action(
+                children[3],
+                &AccessibilityAction::SetValue("x".into())
+            )
+        );
+    }
+
+    #[test]
+    fn visible_rows_are_named_table_rows_that_select_and_activate() {
+        let table = VirtualTable::new(Rows(100), vec![Column::new("A", 60.0)]);
+        let activated = table.activated();
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let _subscription = activated.subscribe({
+            let seen = Rc::clone(&seen);
+            move |cell| seen.borrow_mut().push(*cell)
+        });
+        let mut runtime = UiRuntime::new(table);
+        runtime
+            .layout(viewport(180.0, 120.0))
+            .expect("layout succeeds");
+        let root = runtime.root();
+        let tree = runtime.semantic_tree();
+        let children = tree
+            .node(root)
+            .expect("table is semantic")
+            .children()
+            .to_vec();
+        assert!(children.len() < 100, "only the visible window is exposed");
+        let row = tree.node(children[0]).expect("row exists");
+        assert_eq!(row.label(), Some("0:0 0:1 0:2"));
+        assert_eq!(row.role(), AccessibilityRole::Row);
+
+        assert!(runtime.perform_accessibility_action(children[1], &AccessibilityAction::Select));
+        let selected = runtime
+            .widget_as::<VirtualTable<Rows>>(root)
+            .expect("root is the table")
+            .selection()
+            .selected()
+            .clone();
+        assert_eq!(selected, BTreeSet::from([1]));
+        assert!(runtime.perform_accessibility_action(children[2], &AccessibilityAction::Click));
+        assert_eq!(*seen.borrow(), vec![(2, 0)]);
+        // Increment walks the focused row like ArrowDown.
+        assert!(runtime.perform_accessibility_action(root, &AccessibilityAction::Increment));
+        let selected = runtime
+            .widget_as::<VirtualTable<Rows>>(root)
+            .expect("root is the table")
+            .selection()
+            .selected()
+            .clone();
+        assert_eq!(selected, BTreeSet::from([3]));
     }
 
     #[test]

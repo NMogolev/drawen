@@ -12,9 +12,9 @@ use drawen_core::{
 };
 use drawen_render::{PaintContext, TextLayout, TextStyle};
 use drawen_ui::{
-    Accessibility, AccessibilityRole, AccessibilityState, DssStyle, EventContext, EventPhase,
-    EventStatus, FocusStyle, LayoutContext, LayoutResult, Property, PropertyRegistration, Signal,
-    StyleTarget, UiEnvironment, Widget,
+    Accessibility, AccessibilityAction, AccessibilityActions, AccessibilityRole,
+    AccessibilityState, DssStyle, EventContext, EventPhase, EventStatus, FocusStyle, LayoutContext,
+    LayoutResult, Property, PropertyRegistration, Signal, StyleTarget, UiEnvironment, Widget,
 };
 
 use crate::row_focus::{focus_tint, paint_focus_bar};
@@ -524,6 +524,17 @@ impl TreeTable {
     }
 
     fn select_row(&mut self, index: usize, context: &mut EventContext<'_>, user: bool) {
+        let scrolled = self.select_row_inner(index, user);
+        if scrolled {
+            context.request_layout();
+        } else {
+            context.request_redraw();
+        }
+    }
+
+    /// Selection without an event context, shared with accessibility actions.
+    /// Returns whether scrolling changed the offset.
+    fn select_row_inner(&mut self, index: usize, user: bool) -> bool {
         self.cursor = Some(index);
         let id = self.flat[index].id.clone();
         if self.selected.get().as_deref() != Some(id.as_str()) {
@@ -532,11 +543,7 @@ impl TreeTable {
                 self.changed.emit(&self.selected.get());
             }
         }
-        if self.ensure_visible(index) {
-            context.request_layout();
-        } else {
-            context.request_redraw();
-        }
+        self.ensure_visible(index)
     }
 
     fn toggle_row(&mut self, index: usize, context: &mut EventContext<'_>, user: bool) {
@@ -876,7 +883,9 @@ impl Widget for TreeTable {
             return EventStatus::Ignored;
         }
         match event {
-            InputEvent::PointerDown(pointer) if pointer.button == Some(PointerButton::Secondary) => {
+            InputEvent::PointerDown(pointer)
+                if pointer.button == Some(PointerButton::Secondary) =>
+            {
                 context.request_focus();
                 if let Some(index) = self.row_at(pointer.position) {
                     self.select_row(index, context, true);
@@ -974,10 +983,141 @@ impl Widget for TreeTable {
             .unwrap_or_default();
         let accessibility = Accessibility::new(AccessibilityRole::Table)
             .with_value(value)
-            .with_states(AccessibilityState::FOCUSABLE);
+            .with_states(AccessibilityState::FOCUSABLE)
+            .with_actions(
+                AccessibilityActions::FOCUS
+                    | AccessibilityActions::SELECT
+                    | AccessibilityActions::EXPAND
+                    | AccessibilityActions::COLLAPSE
+                    | AccessibilityActions::INCREMENT
+                    | AccessibilityActions::DECREMENT,
+            );
         match &self.label {
             Some(label) => accessibility.with_label(label.clone()),
             None => accessibility,
+        }
+    }
+
+    fn accessibility_action(&mut self, action: &AccessibilityAction) -> bool {
+        if self.flat.is_empty() {
+            return false;
+        }
+        if matches!(
+            action,
+            AccessibilityAction::Increment | AccessibilityAction::Decrement
+        ) {
+            // Like the arrow keys: walk the flattened rows from the cursor.
+            let cursor = self
+                .cursor
+                .filter(|&cursor| cursor < self.flat.len())
+                .unwrap_or(0);
+            let next = if matches!(action, AccessibilityAction::Increment) {
+                (cursor + 1).min(self.flat.len() - 1)
+            } else {
+                cursor.saturating_sub(1)
+            };
+            self.select_row_inner(next, true);
+            return true;
+        }
+        let Some(cursor) = self.cursor else {
+            return false;
+        };
+        let Some(row) = self.flat.get(cursor) else {
+            return false;
+        };
+        match action {
+            AccessibilityAction::Select => {
+                let id = row.id.clone();
+                if self.selected.get().as_deref() != Some(id.as_str()) {
+                    self.selected.set(Some(id));
+                }
+                true
+            }
+            AccessibilityAction::Expand => {
+                if !row.has_children || row.expanded {
+                    return false;
+                }
+                let id = row.id.clone();
+                self.expand(&id);
+                true
+            }
+            AccessibilityAction::Collapse => {
+                if !row.has_children || !row.expanded {
+                    return false;
+                }
+                let id = row.id.clone();
+                self.collapse(&id);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn accessibility_children(&self) -> Vec<Accessibility> {
+        // Only the visible window becomes semantic children; a huge source
+        // must not materialize a node per row.
+        let selected = self.selected.get();
+        let data = self.data.borrow();
+        let count = self.flat.len();
+        (self.first_visible()..self.last_visible())
+            .map(|index| {
+                let row = &self.flat[index];
+                let cells = data
+                    .rows
+                    .get(row.source)
+                    .map_or(&[] as &[String], |row| row.cells.as_slice());
+                let top = self.header_height + self.index_offset(index) - self.offset.get();
+                let mut child = Accessibility::new(AccessibilityRole::Row)
+                    .with_label(cells.join(", "))
+                    .with_pos_in_set(index + 1, count)
+                    .with_actions(AccessibilityActions::SELECT | AccessibilityActions::CLICK)
+                    .with_bounds(Rect::new(
+                        Point::new(0.0, top),
+                        size(self.viewport.width(), self.row_height),
+                    ));
+                if selected.as_deref() == Some(row.id.as_str()) {
+                    child.states |= AccessibilityState::SELECTED;
+                }
+                if row.has_children {
+                    if row.expanded {
+                        child.states |= AccessibilityState::EXPANDED;
+                        child.actions |= AccessibilityActions::COLLAPSE;
+                    } else {
+                        child.states |= AccessibilityState::COLLAPSED;
+                        child.actions |= AccessibilityActions::EXPAND;
+                    }
+                }
+                child
+            })
+            .collect()
+    }
+
+    fn accessibility_child_action(&mut self, index: usize, action: &AccessibilityAction) -> bool {
+        // Children cover the same visible window the snapshot was built from.
+        let index = self.first_visible() + index;
+        let Some(row) = self.flat.get(index) else {
+            return false;
+        };
+        match action {
+            AccessibilityAction::Select | AccessibilityAction::Click => {
+                self.select_row_inner(index, matches!(action, AccessibilityAction::Click));
+                true
+            }
+            AccessibilityAction::Expand | AccessibilityAction::Collapse => {
+                let expand = matches!(action, AccessibilityAction::Expand);
+                if !row.has_children || row.expanded == expand {
+                    return false;
+                }
+                let id = row.id.clone();
+                if expand {
+                    self.expand(&id);
+                } else {
+                    self.collapse(&id);
+                }
+                self.cursor = self.flat.iter().position(|row| row.id == id);
+                true
+            }
+            _ => false,
         }
     }
 }
@@ -1521,6 +1661,62 @@ mod tests {
         let accessibility = table.accessibility();
         assert_eq!(accessibility.label.as_deref(), Some("Files"));
         assert_eq!(accessibility.value.as_deref(), Some("docs: Docs, —"));
+    }
+
+    #[test]
+    fn rows_are_named_tree_rows_with_expand_and_select_actions() {
+        let table = sample_table();
+        let selected = table.selected();
+        let changes = Rc::new(RefCell::new(Vec::new()));
+        let _subscription = table.changed().subscribe({
+            let changes = Rc::clone(&changes);
+            move |id| changes.borrow_mut().push(id.clone())
+        });
+        let mut runtime = UiRuntime::new(table);
+        runtime
+            .layout(viewport(320.0, 240.0))
+            .expect("tree table layout succeeds");
+        let root = runtime.root();
+        let snapshot = runtime.semantic_tree();
+        let children = snapshot.node(root).expect("table").children().to_vec();
+        // Collapsed branches expose only the two roots.
+        assert_eq!(children.len(), 2);
+        let src = snapshot.node(children[0]).expect("branch row");
+        assert_eq!(src.label(), Some("Source, —"));
+        assert!(src.states().contains(AccessibilityState::COLLAPSED));
+        assert!(src.actions().contains(AccessibilityActions::EXPAND));
+
+        // Expanding the branch reveals its child rows.
+        assert!(runtime.perform_accessibility_action(children[0], &AccessibilityAction::Expand));
+        let snapshot = runtime.semantic_tree();
+        let children = snapshot.node(root).expect("table").children().to_vec();
+        assert_eq!(children.len(), 4);
+        assert_eq!(
+            snapshot.node(children[1]).expect("child row").label(),
+            Some("main.rs, 2 KB")
+        );
+        assert!(
+            snapshot
+                .node(children[0])
+                .expect("branch row")
+                .states()
+                .contains(AccessibilityState::EXPANDED)
+        );
+
+        // Clicking a row selects it and emits the user-only signal.
+        assert!(runtime.perform_accessibility_action(children[1], &AccessibilityAction::Click));
+        assert_eq!(selected.get().as_deref(), Some("main"));
+        assert_eq!(*changes.borrow(), vec![Some("main".to_owned())]);
+        // Increment walks the flattened rows like ArrowDown.
+        assert!(runtime.perform_accessibility_action(root, &AccessibilityAction::Increment));
+        assert_eq!(selected.get().as_deref(), Some("lib"));
+
+        // Collapsing hides the children again; a leaf declines Expand.
+        assert!(runtime.perform_accessibility_action(children[0], &AccessibilityAction::Collapse));
+        let snapshot = runtime.semantic_tree();
+        let children = snapshot.node(root).expect("table").children().to_vec();
+        assert_eq!(children.len(), 2);
+        assert!(!runtime.perform_accessibility_action(children[1], &AccessibilityAction::Expand));
     }
 
     #[test]

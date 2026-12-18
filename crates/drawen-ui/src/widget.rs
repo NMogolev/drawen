@@ -336,6 +336,29 @@ pub trait Widget {
         false
     }
 
+    /// Describes items this widget paints itself as semantic child nodes.
+    ///
+    /// Data-driven surfaces (menus, virtual lists, tab bars, trees) keep their
+    /// items as plain data instead of child widgets. Returning one
+    /// [`Accessibility`] per visible item exposes those items to assistive
+    /// technologies without materializing widgets. Use
+    /// [`Accessibility::with_bounds`] for widget-local item bounds; children
+    /// never join the tab order — the owning widget keeps keyboard focus.
+    /// Actions on a child route to [`Self::accessibility_child_action`].
+    fn accessibility_children(&self) -> Vec<Accessibility> {
+        Vec::new()
+    }
+
+    /// Performs an action on a synthetic child from [`Self::accessibility_children`].
+    ///
+    /// `index` is the child's position in the most recent
+    /// `accessibility_children` snapshot; implementations must bounds-check it
+    /// because the data may have changed since the snapshot. Returning `true`
+    /// invalidates layout and paint like [`Self::accessibility_action`].
+    fn accessibility_child_action(&mut self, _index: usize, _action: &AccessibilityAction) -> bool {
+        false
+    }
+
     /// Returns whether this widget itself may be selected as a pointer hit-test target.
     ///
     /// Decorative widgets should return `false` so an interactive ancestor can
@@ -498,6 +521,14 @@ where
 
     fn accessibility_action(&mut self, action: &AccessibilityAction) -> bool {
         (**self).accessibility_action(action)
+    }
+
+    fn accessibility_children(&self) -> Vec<Accessibility> {
+        (**self).accessibility_children()
+    }
+
+    fn accessibility_child_action(&mut self, index: usize, action: &AccessibilityAction) -> bool {
+        (**self).accessibility_child_action(index, action)
     }
 
     fn participates_in_hit_test(&self) -> bool {

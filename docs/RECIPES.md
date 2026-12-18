@@ -622,10 +622,12 @@ Use `PopoverTrigger::Secondary` for a context menu: the same menu opens at the
 pointer instead of the anchor's edge. Selecting a row emits `selected(index)` and
 asks the runtime to dismiss the surrounding overlay, so the application does not
 close it manually. Separators and disabled rows are skipped by keyboard
-navigation and the pointer hover highlight, and never emit. The menu exposes one
-accessible node whose value names the highlighted row; Increment/Decrement step
-the highlight over disabled rows and Click activates it, so assistive tech can
-pick an item without a pointer.
+navigation and the pointer hover highlight, and never emit. The menu's value
+names the highlighted row, and every entry is also a named `MenuItem` child
+node (separators stay hidden, disabled entries report `DISABLED`, shortcuts
+become descriptions): Click or Select on a child activates that entry, and
+Increment/Decrement on the menu step the highlight over disabled rows, so
+assistive tech can pick an item without a pointer.
 
 Rules that keep overlays predictable:
 

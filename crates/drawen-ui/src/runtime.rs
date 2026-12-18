@@ -2509,15 +2509,19 @@ impl UiRuntime {
     /// Focus requests are handled by the runtime; the result reports whether
     /// focus actually landed on the target, so a disabled or non-focusable
     /// widget declines just like any other refused action. Other actions are
-    /// offered to the target widget. Returns whether the runtime or widget
-    /// handled the action.
+    /// offered to the target widget. A `Click` the widget declines is retried
+    /// as `Select` when the widget declares [`AccessibilityActions::SELECT`]:
+    /// AccessKit models selection through its default Click action. Synthetic
+    /// child handles route to the owning widget's
+    /// [`crate::Widget::accessibility_child_action`]. Returns whether the
+    /// runtime or widget handled the action.
     pub fn perform_accessibility_action(
         &mut self,
         node: WidgetId,
         action: &AccessibilityAction,
     ) -> bool {
         if self.node(node).is_none() {
-            return false;
+            return self.perform_synthetic_accessibility_action(node, action);
         }
         self.note_animation_discovery();
         if matches!(action, AccessibilityAction::Focus) {
@@ -2526,7 +2530,45 @@ impl UiRuntime {
         let handled = self
             .node_mut(node)
             .and_then(|node| node.widget.as_deref_mut())
-            .is_some_and(|widget| widget.accessibility_action(action));
+            .is_some_and(|widget| {
+                if widget.accessibility_action(action) {
+                    return true;
+                }
+                matches!(action, AccessibilityAction::Click)
+                    && widget
+                        .accessibility()
+                        .actions
+                        .contains(AccessibilityActions::SELECT)
+                    && widget.accessibility_action(&AccessibilityAction::Select)
+            });
+        if handled {
+            self.invalidate_layout();
+        }
+        handled
+    }
+
+    /// Routes an action on a synthetic child node to its owning widget.
+    fn perform_synthetic_accessibility_action(
+        &mut self,
+        node: WidgetId,
+        action: &AccessibilityAction,
+    ) -> bool {
+        let owner = self.cached_semantics().tree.synthetic_owner(node);
+        let Some((owner, ordinal)) = owner else {
+            return false;
+        };
+        if self.node(owner).is_none() {
+            return false;
+        }
+        self.note_animation_discovery();
+        if matches!(action, AccessibilityAction::Focus) {
+            // Synthetic items never take focus themselves; their owner does.
+            return self.focus_widget(owner).is_ok() && self.focused == Some(owner);
+        }
+        let handled = self
+            .node_mut(owner)
+            .and_then(|node| node.widget.as_deref_mut())
+            .is_some_and(|widget| widget.accessibility_child_action(ordinal, action));
         if handled {
             self.invalidate_layout();
         }
@@ -2602,6 +2644,9 @@ impl UiRuntime {
         builder.push(id, parent, node.bounds, accessibility);
         for child in &node.children {
             self.collect_semantics(*child, Some(id), hint, builder);
+        }
+        for (ordinal, child) in widget.accessibility_children().into_iter().enumerate() {
+            builder.push_synthetic(id, node.bounds, ordinal, child);
         }
     }
 
@@ -4893,10 +4938,11 @@ mod tests {
     use drawen_render::{DisplayCommand, DisplayList, Easing, FrameDamage, PaintContext};
 
     use crate::{
-        Accessibility, AccessibilityRole, ChildLayout, DismissPolicy, EventContext, EventPhase,
-        EventStatus, FocusStyle, LayoutContext, LayoutResult, LightTheme, Property,
-        PropertyRegistration, PseudoClass, Row, Signal, StyleTarget, Styled, Theme,
-        TransitionStyle, UiEnvironment, UiRuntime, UiRuntimeError, Widget, event,
+        Accessibility, AccessibilityAction, AccessibilityActions, AccessibilityRole,
+        AccessibilityState, ChildLayout, DismissPolicy, EventContext, EventPhase, EventStatus,
+        FocusStyle, LayoutContext, LayoutResult, LightTheme, Property, PropertyRegistration,
+        PseudoClass, Row, Signal, StyleTarget, Styled, Theme, TransitionStyle, UiEnvironment,
+        UiRuntime, UiRuntimeError, Widget, event,
     };
 
     type EventRecord = (&'static str, EventPhase, Point);
@@ -5398,6 +5444,170 @@ mod tests {
             tree.node(anchor).expect("anchor is semantic").description(),
             Some("Refresh the list")
         );
+    }
+
+    /// A selection container that paints two items itself and records the
+    /// child actions routed to it.
+    struct SyntheticMenu {
+        selected: Rc<RefCell<Option<usize>>>,
+        child_actions: Rc<RefCell<Vec<(usize, AccessibilityAction)>>>,
+    }
+
+    impl Widget for SyntheticMenu {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+
+        fn layout(&mut self, _: &mut LayoutContext<'_>, constraints: Constraints) -> LayoutResult {
+            LayoutResult::new(constraints.constrain(size(100.0, 40.0)))
+        }
+
+        fn accepts_focus(&self) -> bool {
+            true
+        }
+
+        fn accessibility(&self) -> Accessibility {
+            Accessibility::new(AccessibilityRole::List)
+                .with_label("Menu")
+                .with_actions(AccessibilityActions::FOCUS | AccessibilityActions::SELECT)
+        }
+
+        fn accessibility_children(&self) -> Vec<Accessibility> {
+            (0..2)
+                .map(|index| {
+                    #[allow(clippy::cast_precision_loss)]
+                    let top = index as f32 * 20.0;
+                    let mut child = Accessibility::new(AccessibilityRole::MenuItem)
+                        .with_label(format!("Item {index}"))
+                        .with_actions(AccessibilityActions::CLICK)
+                        .with_bounds(Rect::new(Point::new(0.0, top), size(100.0, 20.0)));
+                    if *self.selected.borrow() == Some(index) {
+                        child.states |= AccessibilityState::SELECTED;
+                    }
+                    child
+                })
+                .collect()
+        }
+
+        fn accessibility_child_action(
+            &mut self,
+            index: usize,
+            action: &AccessibilityAction,
+        ) -> bool {
+            if index >= 2 {
+                return false;
+            }
+            self.child_actions
+                .borrow_mut()
+                .push((index, action.clone()));
+            if matches!(
+                action,
+                AccessibilityAction::Click | AccessibilityAction::Select
+            ) {
+                *self.selected.borrow_mut() = Some(index);
+                return true;
+            }
+            false
+        }
+    }
+
+    #[test]
+    fn synthetic_children_route_actions_and_focus_to_the_owner() {
+        let selected = Rc::new(RefCell::new(None));
+        let child_actions = Rc::new(RefCell::new(Vec::new()));
+        let mut runtime = UiRuntime::new(SyntheticMenu {
+            selected: Rc::clone(&selected),
+            child_actions: Rc::clone(&child_actions),
+        });
+        let root = runtime.root();
+        runtime
+            .layout(Constraints::UNBOUNDED)
+            .expect("layout succeeds");
+        let tree = runtime.semantic_tree();
+        let children = tree
+            .node(root)
+            .expect("menu is semantic")
+            .children()
+            .to_vec();
+        assert_eq!(children.len(), 2);
+        assert_eq!(
+            tree.node(children[1]).expect("item exists").label(),
+            Some("Item 1")
+        );
+        // Synthetic children stay out of the tab order; the owner keeps focus.
+        assert_eq!(runtime.tab_order(), vec![root]);
+
+        // A Click on the second item routes to the owner and selects it.
+        assert!(runtime.perform_accessibility_action(children[1], &AccessibilityAction::Click));
+        assert_eq!(*selected.borrow(), Some(1));
+        assert_eq!(
+            *child_actions.borrow(),
+            vec![(1, AccessibilityAction::Click)]
+        );
+        // Focus on a synthetic child lands on the owning widget.
+        assert!(runtime.perform_accessibility_action(children[0], &AccessibilityAction::Focus));
+        assert_eq!(runtime.focused_widget(), Some(root));
+        // An out-of-range ordinal is declined, not panicked.
+        let stale = WidgetId::new(99, u32::MAX - 1);
+        assert!(!runtime.perform_accessibility_action(stale, &AccessibilityAction::Click));
+    }
+
+    /// A container that declares SELECT and only handles the Select action.
+    struct SelectOnly {
+        seen: Rc<RefCell<Vec<AccessibilityAction>>>,
+    }
+
+    impl Widget for SelectOnly {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+
+        fn layout(&mut self, _: &mut LayoutContext<'_>, constraints: Constraints) -> LayoutResult {
+            LayoutResult::new(constraints.constrain(Size::ZERO))
+        }
+
+        fn accepts_focus(&self) -> bool {
+            true
+        }
+
+        fn accessibility(&self) -> Accessibility {
+            Accessibility::new(AccessibilityRole::List).with_actions(AccessibilityActions::SELECT)
+        }
+
+        fn accessibility_action(&mut self, action: &AccessibilityAction) -> bool {
+            self.seen.borrow_mut().push(action.clone());
+            matches!(action, AccessibilityAction::Select)
+        }
+    }
+
+    #[test]
+    fn click_falls_back_to_select_for_selection_containers() {
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let mut runtime = UiRuntime::new(SelectOnly {
+            seen: Rc::clone(&seen),
+        });
+        let root = runtime.root();
+        runtime
+            .layout(Constraints::UNBOUNDED)
+            .expect("layout succeeds");
+        // AccessKit models selection through its default Click action; the
+        // runtime retries a declined Click as Select for SELECT containers.
+        assert!(runtime.perform_accessibility_action(root, &AccessibilityAction::Click));
+        assert_eq!(
+            *seen.borrow(),
+            vec![AccessibilityAction::Click, AccessibilityAction::Select]
+        );
+        // Unrelated actions are offered once and declined.
+        assert!(!runtime.perform_accessibility_action(root, &AccessibilityAction::Increment));
+        assert_eq!(seen.borrow().len(), 3);
     }
 
     /// A zero-size floating painter that owns a fixed window-space card.

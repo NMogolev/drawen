@@ -780,10 +780,14 @@ impl Widget for Autocomplete {
             .with_actions(
                 AccessibilityActions::FOCUS
                     | AccessibilityActions::SET_VALUE
-                    | AccessibilityActions::SELECT,
+                    | AccessibilityActions::SELECT
+                    | AccessibilityActions::EXPAND
+                    | AccessibilityActions::COLLAPSE,
             );
         if self.open {
             accessibility = accessibility.with_states(AccessibilityState::EXPANDED);
+        } else {
+            accessibility = accessibility.with_states(AccessibilityState::COLLAPSED);
         }
         accessibility
     }
@@ -794,6 +798,20 @@ impl Widget for Autocomplete {
                 self.set_query(value.clone());
                 true
             }
+            AccessibilityAction::Select => self
+                .active
+                .is_some_and(|position| self.commit_inner(position)),
+            AccessibilityAction::Expand => {
+                if self.open || self.filtered.is_empty() {
+                    return false;
+                }
+                self.open = true;
+                if self.active.is_none() {
+                    self.active = Some(0);
+                }
+                true
+            }
+            AccessibilityAction::Collapse => self.dismiss_overlay(),
             _ => false,
         }
     }
@@ -957,7 +975,49 @@ impl Widget for AutocompletePopup {
     }
 
     fn accessibility(&self) -> Accessibility {
-        Accessibility::new(AccessibilityRole::List)
+        Accessibility::new(AccessibilityRole::ListBox)
+    }
+
+    fn accessibility_children(&self) -> Vec<Accessibility> {
+        // Only the scrolled window becomes semantic children, matching paint.
+        let shared = self.shared.borrow();
+        let count = shared.rows.len();
+        let visible = count.min(MAX_POPUP_ROWS);
+        (shared.scroll..shared.scroll + visible)
+            .map(|slot| {
+                #[allow(clippy::cast_precision_loss)]
+                let top = (slot - shared.scroll) as f32 * self.row_height;
+                let mut child = Accessibility::new(AccessibilityRole::ListItem)
+                    .with_label(shared.rows[slot].1.clone())
+                    .with_pos_in_set(slot + 1, count)
+                    .with_actions(AccessibilityActions::CLICK | AccessibilityActions::SELECT)
+                    .with_bounds(Rect::new(
+                        Point::new(0.0, top),
+                        size(self.size.width(), self.row_height),
+                    ));
+                if shared.active == Some(slot) {
+                    child.states |= AccessibilityState::SELECTED;
+                }
+                child
+            })
+            .collect()
+    }
+
+    fn accessibility_child_action(&mut self, index: usize, action: &AccessibilityAction) -> bool {
+        if !matches!(
+            action,
+            AccessibilityAction::Click | AccessibilityAction::Select
+        ) {
+            return false;
+        }
+        let mut shared = self.shared.borrow_mut();
+        let slot = shared.scroll + index;
+        if slot >= shared.rows.len() {
+            return false;
+        }
+        // The field commits the recorded row on its next layout pass.
+        shared.click = Some(slot);
+        true
     }
 }
 
@@ -1296,6 +1356,69 @@ mod tests {
         runtime.layout(viewport()).expect("layout succeeds");
 
         assert_eq!(*observed.borrow(), vec![1]);
+        assert!(!expanded(&runtime));
+        drop(selected);
+    }
+
+    #[test]
+    fn accessibility_expand_exposes_named_suggestion_rows() {
+        let (mut runtime, selected, observed, _subscription) = setup();
+        let root = runtime.root();
+        // The closed popup stays out of the semantic tree entirely.
+        assert!(
+            runtime
+                .semantic_tree()
+                .nodes()
+                .iter()
+                .all(|node| node.role() != AccessibilityRole::ListBox)
+        );
+        assert!(runtime.perform_accessibility_action(root, &AccessibilityAction::Focus));
+        runtime.layout(viewport()).expect("layout succeeds");
+        assert!(runtime.perform_accessibility_action(root, &AccessibilityAction::Expand));
+        runtime.layout(viewport()).expect("layout succeeds");
+        assert!(expanded(&runtime));
+
+        let tree = runtime.semantic_tree();
+        let popup = tree
+            .nodes()
+            .iter()
+            .find(|node| node.role() == AccessibilityRole::ListBox)
+            .expect("open popup is semantic");
+        let children = popup.children().to_vec();
+        assert_eq!(children.len(), 3);
+        assert_eq!(tree.node(children[0]).expect("row").label(), Some("alice"));
+        assert_eq!(tree.node(children[1]).expect("row").label(), Some("bob"));
+        assert!(
+            tree.node(children[0])
+                .expect("row")
+                .states()
+                .contains(AccessibilityState::SELECTED),
+            "the active highlight is the selected row"
+        );
+
+        // Clicking a suggestion row commits it on the next layout pass.
+        assert!(runtime.perform_accessibility_action(children[1], &AccessibilityAction::Click));
+        runtime.layout(viewport()).expect("layout succeeds");
+        assert_eq!(*observed.borrow(), vec![1]);
+        assert!(!expanded(&runtime));
+        // Collapsing an already-closed list is a silent no-op.
+        assert!(!runtime.perform_accessibility_action(root, &AccessibilityAction::Collapse));
+        drop(selected);
+    }
+
+    #[test]
+    fn accessibility_select_commits_the_highlighted_suggestion() {
+        let (mut runtime, selected, observed, _subscription) = setup();
+        let root = runtime.root();
+        // Without a highlight Select is declined.
+        assert!(!runtime.perform_accessibility_action(root, &AccessibilityAction::Select));
+        assert!(runtime.perform_accessibility_action(root, &AccessibilityAction::Focus));
+        runtime.layout(viewport()).expect("layout succeeds");
+        assert!(runtime.perform_accessibility_action(root, &AccessibilityAction::Expand));
+        runtime.layout(viewport()).expect("layout succeeds");
+        assert!(runtime.perform_accessibility_action(root, &AccessibilityAction::Select));
+        runtime.layout(viewport()).expect("layout succeeds");
+        assert_eq!(*observed.borrow(), vec![0]);
         assert!(!expanded(&runtime));
         drop(selected);
     }

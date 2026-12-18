@@ -398,6 +398,42 @@ impl Widget for TabBar {
             _ => false,
         }
     }
+
+    fn accessibility_children(&self) -> Vec<Accessibility> {
+        self.tabs
+            .iter()
+            .zip(&self.tab_bounds)
+            .enumerate()
+            .map(|(index, (tab, bounds))| {
+                let mut child = Accessibility::new(AccessibilityRole::Tab)
+                    .with_label(tab)
+                    .with_pos_in_set(index + 1, self.tabs.len())
+                    .with_bounds(*bounds);
+                if self.selected.get() == Some(index) {
+                    child.states |= AccessibilityState::SELECTED;
+                }
+                if self.is_enabled() {
+                    child.actions |= AccessibilityActions::CLICK;
+                } else {
+                    child.states |= AccessibilityState::DISABLED;
+                }
+                child
+            })
+            .collect()
+    }
+
+    fn accessibility_child_action(&mut self, index: usize, action: &AccessibilityAction) -> bool {
+        if !self.is_enabled()
+            || !matches!(
+                action,
+                AccessibilityAction::Click | AccessibilityAction::Select
+            )
+            || index >= self.tabs.len()
+        {
+            return false;
+        }
+        self.select_without_context(index)
+    }
 }
 
 fn offset_rect(rect: Rect, offset: Point) -> Rect {
@@ -486,6 +522,61 @@ mod tests {
             runtime.root(),
             &AccessibilityAction::SetValue("Second".to_string())
         ));
+    }
+
+    #[test]
+    fn tabs_are_named_tab_children_that_select_on_click() {
+        let tab_bar = TabBar::new(["First", "Second"]);
+        let selected = tab_bar.selected();
+        let changes = Rc::new(RefCell::new(Vec::new()));
+        let _subscription = tab_bar.changed().subscribe({
+            let changes = Rc::clone(&changes);
+            move |index| changes.borrow_mut().push(*index)
+        });
+        let mut runtime = UiRuntime::new(tab_bar);
+        runtime
+            .layout(Constraints::tight(size(100.0, 50.0)).expect("valid constraints"))
+            .expect("tab bar layout succeeds");
+        let root = runtime.root();
+        let tree = runtime.semantic_tree();
+        // Synthetic tab children follow the runtime-owned page children.
+        let tabs: Vec<_> = tree
+            .node(root)
+            .expect("tab list is semantic")
+            .children()
+            .iter()
+            .copied()
+            .filter(|&id| {
+                tree.node(id)
+                    .is_some_and(|node| node.role() == AccessibilityRole::Tab)
+            })
+            .collect();
+        assert_eq!(tabs.len(), 2);
+        assert_eq!(tree.node(tabs[0]).expect("tab").label(), Some("First"));
+        assert!(
+            tree.node(tabs[0])
+                .expect("tab")
+                .states()
+                .contains(AccessibilityState::SELECTED)
+        );
+        assert!(
+            !tree
+                .node(tabs[1])
+                .expect("tab")
+                .states()
+                .contains(AccessibilityState::SELECTED)
+        );
+        // Clicking the second tab selects it and emits the user signal.
+        assert!(runtime.perform_accessibility_action(tabs[1], &AccessibilityAction::Click));
+        assert_eq!(selected.get(), Some(1));
+        assert_eq!(*changes.borrow(), vec![1]);
+        let tree = runtime.semantic_tree();
+        assert!(
+            tree.node(tabs[1])
+                .expect("tab")
+                .states()
+                .contains(AccessibilityState::SELECTED)
+        );
     }
 
     #[test]

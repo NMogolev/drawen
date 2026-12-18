@@ -4,9 +4,9 @@ use drawen_core::{
 };
 use drawen_render::{PaintContext, TextLayout, TextStyle};
 use drawen_ui::{
-    Accessibility, AccessibilityAction, AccessibilityActions, AccessibilityRole, AccessibilityState,
-    EventContext, EventPhase, EventStatus, LayoutContext, LayoutResult, Signal, StyleTarget,
-    UiEnvironment, Widget,
+    Accessibility, AccessibilityAction, AccessibilityActions, AccessibilityRole,
+    AccessibilityState, EventContext, EventPhase, EventStatus, LayoutContext, LayoutResult, Signal,
+    StyleTarget, UiEnvironment, Widget,
 };
 
 const MIN_WIDTH: f32 = 160.0;
@@ -587,9 +587,9 @@ impl Widget for Menu {
     }
 
     fn accessibility(&self) -> Accessibility {
-        // The menu is one semantic node; its value names the highlighted item so
-        // assistive tech reads the current row, and Increment/Decrement/Click
-        // move and activate it without a pointer.
+        // The menu's value names the highlighted item so assistive tech reads
+        // the current row, and Increment/Decrement/Click move and activate it
+        // without a pointer. Each entry is also a synthetic MenuItem child.
         let value = self
             .active
             .and_then(|index| self.entries.get(index))
@@ -620,6 +620,53 @@ impl Widget for Menu {
             }
             _ => false,
         }
+    }
+
+    fn accessibility_children(&self) -> Vec<Accessibility> {
+        let item_count = self
+            .entries
+            .iter()
+            .filter(|entry| !entry.is_separator())
+            .count();
+        let mut y = self.padding.top - self.scroll_y;
+        let mut position = 0;
+        self.entries
+            .iter()
+            .map(|entry| {
+                let height = self.entry_height(entry);
+                let bounds = Rect::new(Point::new(0.0, y), size(self.size.width(), height));
+                y += height;
+                let mut child = Accessibility::new(AccessibilityRole::MenuItem).with_bounds(bounds);
+                if entry.is_separator() {
+                    // Separators keep their ordinal but stay out of the way.
+                    child.hidden = true;
+                    return child;
+                }
+                position += 1;
+                child = child
+                    .with_label(entry.label())
+                    .with_pos_in_set(position, item_count);
+                if let Some(shortcut) = entry.shortcut() {
+                    child = child.with_description(shortcut);
+                }
+                if entry.is_enabled() {
+                    child.actions |= AccessibilityActions::CLICK;
+                } else {
+                    child.states |= AccessibilityState::DISABLED;
+                }
+                child
+            })
+            .collect()
+    }
+
+    fn accessibility_child_action(&mut self, index: usize, action: &AccessibilityAction) -> bool {
+        if !matches!(
+            action,
+            AccessibilityAction::Click | AccessibilityAction::Select
+        ) {
+            return false;
+        }
+        self.activate_index(index)
     }
 
     fn style_target(&self) -> StyleTarget {
@@ -940,7 +987,10 @@ mod tests {
         );
         // The node value names the highlighted item.
         let tree = runtime.semantic_tree();
-        assert_eq!(tree.node(root).expect("menu is semantic").value(), Some("Paste"));
+        assert_eq!(
+            tree.node(root).expect("menu is semantic").value(),
+            Some("Paste")
+        );
         // Click activates the highlighted item.
         assert!(runtime.perform_accessibility_action(root, &AccessibilityAction::Click));
         assert_eq!(*selected.borrow(), vec![2]);
@@ -973,6 +1023,52 @@ mod tests {
     }
 
     #[test]
+    fn entries_are_named_menu_items_and_separators_stay_hidden() {
+        let menu = Menu::new([
+            MenuEntry::item("Cut").with_shortcut("Ctrl+X"),
+            MenuEntry::separator(),
+            MenuEntry::item("Paste").disabled(),
+            MenuEntry::item("Done"),
+        ]);
+        let selected = Rc::new(RefCell::new(Vec::new()));
+        let _subscription = menu.selected().subscribe({
+            let selected = Rc::clone(&selected);
+            move |index| selected.borrow_mut().push(*index)
+        });
+        let mut runtime = UiRuntime::new(menu);
+        runtime
+            .layout(Constraints::loose(size(400.0, 400.0)))
+            .expect("layout succeeds");
+        let root = runtime.root();
+        let tree = runtime.semantic_tree();
+        let children = tree
+            .node(root)
+            .expect("menu is semantic")
+            .children()
+            .to_vec();
+        assert_eq!(children.len(), 4);
+        let cut = tree.node(children[0]).expect("cut exists");
+        assert_eq!(cut.label(), Some("Cut"));
+        assert_eq!(cut.description(), Some("Ctrl+X"));
+        assert!(
+            tree.node(children[1])
+                .expect("separator")
+                .states()
+                .contains(drawen_ui::AccessibilityState::HIDDEN)
+        );
+        assert!(
+            tree.node(children[2])
+                .expect("paste")
+                .states()
+                .contains(drawen_ui::AccessibilityState::DISABLED)
+        );
+        // Clicking the disabled row is declined; the enabled row activates.
+        assert!(!runtime.perform_accessibility_action(children[2], &AccessibilityAction::Click));
+        assert!(runtime.perform_accessibility_action(children[3], &AccessibilityAction::Click));
+        assert_eq!(*selected.borrow(), vec![3]);
+    }
+
+    #[test]
     fn arrow_repeat_keeps_stepping_while_activation_ignores_repeat() {
         let menu = Menu::new([
             MenuEntry::item("Cut"),
@@ -1002,7 +1098,10 @@ mod tests {
         let _ = runtime.dispatch_event(&key(NamedKey::ArrowDown));
         let _ = runtime.dispatch_event(&repeat_key(NamedKey::ArrowDown));
         assert_eq!(
-            runtime.widget_as::<Menu>(runtime.root()).expect("menu").active(),
+            runtime
+                .widget_as::<Menu>(runtime.root())
+                .expect("menu")
+                .active(),
             Some(1)
         );
         // Enter activates once; auto-repeat must not re-fire it.

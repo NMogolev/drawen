@@ -13,9 +13,10 @@ use drawen_core::{
 };
 use drawen_render::{PaintContext, TextLayout, TextStyle};
 use drawen_ui::{
-    Accessibility, AccessibilityActions, AccessibilityRole, AccessibilityState, ChildLayout,
-    DssStyle, EventContext, EventPhase, EventStatus, LayoutContext, LayoutResult, Property,
-    PropertyRegistration, Signal, StyleTarget, UiEnvironment, Widget,
+    Accessibility, AccessibilityAction, AccessibilityActions, AccessibilityRole,
+    AccessibilityState, ChildLayout, DssStyle, EventContext, EventPhase, EventStatus,
+    LayoutContext, LayoutResult, Property, PropertyRegistration, Signal, StyleTarget,
+    UiEnvironment, Widget,
 };
 
 const CIRCLE: f32 = 24.0;
@@ -576,7 +577,55 @@ impl Widget for Stepper {
         Accessibility::new(AccessibilityRole::List)
             .with_value(value)
             .with_states(AccessibilityState::FOCUSABLE)
-            .with_actions(AccessibilityActions::FOCUS)
+            .with_actions(AccessibilityActions::FOCUS | AccessibilityActions::SELECT)
+    }
+
+    fn accessibility_action(&mut self, action: &AccessibilityAction) -> bool {
+        match action {
+            AccessibilityAction::Select => {
+                let Some(cursor) = self.cursor else {
+                    return false;
+                };
+                self.step_clicked.emit(&cursor);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn accessibility_children(&self) -> Vec<Accessibility> {
+        let current = self.current.get();
+        self.steps
+            .iter()
+            .enumerate()
+            .map(|(index, step)| {
+                let mut child = Accessibility::new(AccessibilityRole::ListItem)
+                    .with_label(step.label())
+                    .with_pos_in_set(index + 1, self.steps.len())
+                    .with_actions(AccessibilityActions::CLICK);
+                if let Some(description) = step.description() {
+                    child = child.with_description(description);
+                }
+                if index == current {
+                    child.states |= AccessibilityState::SELECTED;
+                }
+                if let Some(&bounds) = self.step_bounds.get(index) {
+                    child = child.with_bounds(bounds);
+                }
+                child
+            })
+            .collect()
+    }
+
+    fn accessibility_child_action(&mut self, index: usize, action: &AccessibilityAction) -> bool {
+        if !matches!(action, AccessibilityAction::Click) || index >= self.steps.len() {
+            return false;
+        }
+        // Like a pointer click: move the cursor and report jump intent; the
+        // application decides whether `current` advances.
+        self.cursor = Some(index);
+        self.step_clicked.emit(&index);
+        true
     }
 }
 
@@ -941,6 +990,47 @@ mod tests {
         assert!(runtime.dispatch_event(&key(NamedKey::End)).is_handled());
         assert!(runtime.dispatch_event(&key(NamedKey::Space)).is_handled());
         assert_eq!(*observed.borrow(), vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn steps_are_named_items_that_report_click_intent() {
+        let stepper = Stepper::new(steps());
+        let current = stepper.current();
+        let observed = Rc::new(RefCell::new(Vec::new()));
+        let _subscription = stepper.step_clicked().subscribe({
+            let observed = Rc::clone(&observed);
+            move |index| observed.borrow_mut().push(*index)
+        });
+        let mut runtime = UiRuntime::new(stepper);
+        runtime
+            .layout(Constraints::loose(size(300.0, 80.0)))
+            .expect("layout succeeds");
+        let root = runtime.root();
+        let tree = runtime.semantic_tree();
+        let children = tree.node(root).expect("stepper").children().to_vec();
+        assert_eq!(children.len(), 3);
+        let first = tree.node(children[0]).expect("step");
+        assert_eq!(first.label(), Some("Account"));
+        assert!(first.states().contains(AccessibilityState::SELECTED));
+        assert!(
+            !tree
+                .node(children[2])
+                .expect("step")
+                .states()
+                .contains(AccessibilityState::SELECTED)
+        );
+
+        // Clicking a step reports intent without advancing `current`.
+        assert!(runtime.perform_accessibility_action(children[2], &AccessibilityAction::Click));
+        assert_eq!(*observed.borrow(), vec![2]);
+        assert_eq!(current.get(), 0);
+        // Select on the container activates the cursor step, like Enter.
+        assert!(runtime.perform_accessibility_action(root, &AccessibilityAction::Select));
+        assert_eq!(*observed.borrow(), vec![2, 2]);
+        // Unrelated actions are declined.
+        assert!(
+            !runtime.perform_accessibility_action(children[0], &AccessibilityAction::Increment)
+        );
     }
 
     #[test]

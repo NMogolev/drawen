@@ -185,6 +185,8 @@ impl AccessibilityState {
     pub const TOUCH_TRANSPARENT: Self = Self(1 << 15);
     /// A control stays visible but is not interactive.
     pub const HIDDEN: Self = Self(1 << 16);
+    /// An expandable node is collapsed.
+    pub const COLLAPSED: Self = Self(1 << 17);
 
     /// Returns an empty state set.
     #[must_use]
@@ -202,6 +204,12 @@ impl AccessibilityState {
     #[must_use]
     pub const fn union(self, other: Self) -> Self {
         Self(self.0 | other.0)
+    }
+
+    /// Returns this state set without the states in `other`.
+    #[must_use]
+    pub const fn without(self, other: Self) -> Self {
+        Self(self.0 & !other.0)
     }
 
     /// Returns whether no state is set.
@@ -355,6 +363,12 @@ pub struct Accessibility {
     pub tab_index: Option<i32>,
     /// Whether the node should be exposed in the semantic tree.
     pub hidden: bool,
+    /// Widget-local bounds for a synthetic child node.
+    ///
+    /// Only [`crate::Widget::accessibility_children`] descriptions use this;
+    /// the runtime offsets it by the owner's bounds. Real widget nodes take
+    /// their bounds from layout and ignore the field.
+    pub bounds: Option<Rect>,
 }
 
 impl Accessibility {
@@ -376,7 +390,15 @@ impl Accessibility {
             set_size: None,
             tab_index: None,
             hidden: false,
+            bounds: None,
         }
+    }
+
+    /// Returns this description with widget-local bounds (synthetic children).
+    #[must_use]
+    pub const fn with_bounds(mut self, bounds: Rect) -> Self {
+        self.bounds = Some(bounds);
+        self
     }
 
     /// Returns this description with an accessible name.
@@ -588,6 +610,7 @@ impl SemanticNode {
 pub struct SemanticTree {
     nodes: Vec<SemanticNode>,
     indices: HashMap<WidgetId, usize>,
+    synthetic: HashMap<WidgetId, (WidgetId, usize)>,
     root: Option<WidgetId>,
     focused: Option<WidgetId>,
 }
@@ -615,6 +638,16 @@ impl SemanticTree {
     #[must_use]
     pub fn node(&self, id: WidgetId) -> Option<&SemanticNode> {
         self.indices.get(&id).map(|index| &self.nodes[*index])
+    }
+
+    /// Resolves a synthetic child handle to its owner widget and child ordinal.
+    ///
+    /// Synthetic nodes describe items a widget paints itself (menu entries,
+    /// list rows, tabs); they have no arena slot of their own. Actions on them
+    /// route to [`crate::Widget::accessibility_child_action`] on the owner.
+    #[must_use]
+    pub fn synthetic_owner(&self, id: WidgetId) -> Option<(WidgetId, usize)> {
+        self.synthetic.get(&id).copied()
     }
 
     /// Returns the node that should receive focus for sequential traversal.
@@ -805,6 +838,9 @@ fn accesskit_node(node: &SemanticNode) -> accesskit::Node {
     if node.states.contains(AccessibilityState::EXPANDED) {
         result.set_expanded(true);
     }
+    if node.states.contains(AccessibilityState::COLLAPSED) {
+        result.set_expanded(false);
+    }
     if node.states.contains(AccessibilityState::SELECTED) {
         result.set_selected(true);
     }
@@ -818,6 +854,11 @@ fn accesskit_node(node: &SemanticNode) -> accesskit::Node {
         result.add_action(accesskit::Action::Click);
     }
     if node.actions.contains(AccessibilityActions::TOGGLE) {
+        result.add_action(accesskit::Action::Click);
+    }
+    if node.actions.contains(AccessibilityActions::SELECT) {
+        // AccessKit has no Select action; Click is its default activation and
+        // the runtime translates it back to Select for selection containers.
         result.add_action(accesskit::Action::Click);
     }
     if node.actions.contains(AccessibilityActions::SET_VALUE) {
@@ -857,9 +898,17 @@ fn accesskit_node(node: &SemanticNode) -> accesskit::Node {
     result
 }
 
+/// Generation reserved for synthetic child handles. Real arena generations
+/// start at zero and only grow when a slot is reused, so they never collide
+/// with this value in practice; keeping one below `u32::MAX` also leaves room
+/// for the `+1` in the AccessKit identifier encoding.
+const SYNTHETIC_GENERATION: u32 = u32::MAX - 1;
+
 pub(crate) struct SemanticsBuilder {
     nodes: Vec<SemanticNode>,
     indices: HashMap<WidgetId, usize>,
+    synthetic: HashMap<WidgetId, (WidgetId, usize)>,
+    next_synthetic: u32,
     focused: Option<WidgetId>,
 }
 
@@ -868,6 +917,8 @@ impl SemanticsBuilder {
         Self {
             nodes: Vec::new(),
             indices: HashMap::new(),
+            synthetic: HashMap::new(),
+            next_synthetic: 0,
             focused,
         }
     }
@@ -909,6 +960,37 @@ impl SemanticsBuilder {
         });
     }
 
+    /// Appends a synthetic child node owned by `parent`.
+    ///
+    /// The child takes a reserved handle instead of an arena slot; actions on
+    /// it route back to the owner with the child's ordinal. Synthetic children
+    /// never join the tab order — the owning widget keeps keyboard focus.
+    pub(crate) fn push_synthetic(
+        &mut self,
+        parent: WidgetId,
+        parent_bounds: Rect,
+        ordinal: usize,
+        mut accessibility: Accessibility,
+    ) {
+        let id = WidgetId::new(self.next_synthetic, SYNTHETIC_GENERATION);
+        self.next_synthetic += 1;
+        self.synthetic.insert(id, (parent, ordinal));
+        accessibility.states = accessibility
+            .states
+            .without(AccessibilityState::FOCUSABLE | AccessibilityState::FOCUSED);
+        accessibility.tab_index = None;
+        let bounds = accessibility.bounds.take().map_or(parent_bounds, |local| {
+            Rect::new(
+                Point::new(
+                    parent_bounds.origin.x + local.origin.x,
+                    parent_bounds.origin.y + local.origin.y,
+                ),
+                local.size,
+            )
+        });
+        self.push(id, Some(parent), bounds, accessibility);
+    }
+
     pub(crate) fn finish(mut self, root: Option<WidgetId>) -> SemanticTree {
         // Children are recorded after their parent. Link them in the same pass
         // once all identities are known.
@@ -945,6 +1027,7 @@ impl SemanticsBuilder {
         SemanticTree {
             nodes: self.nodes,
             indices: self.indices,
+            synthetic: self.synthetic,
             root,
             focused: self.focused,
         }
@@ -982,5 +1065,145 @@ fn collect_labels(
     }
     for child in &node.children {
         collect_labels(nodes, indices, *child, parts, depth + 1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use drawen_core::Size;
+
+    use super::*;
+
+    /// A list container with two synthetic menu-item children.
+    fn synthetic_tree() -> (SemanticTree, WidgetId, WidgetId, WidgetId) {
+        let parent = WidgetId::new(0, 0);
+        let bounds = Rect::new(
+            Point::new(10.0, 20.0),
+            Size::new(100.0, 40.0).expect("size"),
+        );
+        let mut builder = SemanticsBuilder::new(None);
+        builder.push(
+            parent,
+            None,
+            bounds,
+            Accessibility::new(AccessibilityRole::List)
+                .with_label("Menu")
+                .with_states(AccessibilityState::FOCUSABLE)
+                .with_actions(AccessibilityActions::FOCUS | AccessibilityActions::SELECT),
+        );
+        builder.push_synthetic(
+            parent,
+            bounds,
+            0,
+            Accessibility::new(AccessibilityRole::MenuItem)
+                .with_label("Open")
+                .with_actions(AccessibilityActions::CLICK)
+                .with_bounds(Rect::new(
+                    Point::ZERO,
+                    Size::new(100.0, 20.0).expect("size"),
+                )),
+        );
+        builder.push_synthetic(
+            parent,
+            bounds,
+            1,
+            Accessibility::new(AccessibilityRole::MenuItem)
+                .with_label("Save")
+                .with_states(AccessibilityState::SELECTED)
+                .with_actions(AccessibilityActions::CLICK)
+                .with_bounds(Rect::new(
+                    Point::new(0.0, 20.0),
+                    Size::new(100.0, 20.0).expect("size"),
+                )),
+        );
+        let tree = builder.finish(Some(parent));
+        let children = tree.node(parent).expect("parent exists").children();
+        let (first, second) = (children[0], children[1]);
+        (tree, parent, first, second)
+    }
+
+    #[test]
+    fn synthetic_children_get_absolute_bounds_and_stay_out_of_tab_order() {
+        let (tree, parent, first, second) = synthetic_tree();
+        let first_node = tree.node(first).expect("first child exists");
+        assert_eq!(first_node.label(), Some("Open"));
+        assert_eq!(first_node.bounds().origin, Point::new(10.0, 20.0));
+        let second_node = tree.node(second).expect("second child exists");
+        assert_eq!(second_node.bounds().origin, Point::new(10.0, 40.0));
+        assert!(second_node.states().contains(AccessibilityState::SELECTED));
+        assert!(!first_node.states().contains(AccessibilityState::FOCUSABLE));
+        assert_eq!(tree.synthetic_owner(first), Some((parent, 0)));
+        assert_eq!(tree.synthetic_owner(second), Some((parent, 1)));
+        assert_eq!(tree.synthetic_owner(parent), None);
+        assert_eq!(tree.next_focusable(None, false), Some(parent));
+        assert_eq!(tree.next_focusable(Some(parent), false), Some(parent));
+    }
+
+    #[test]
+    fn synthetic_handles_round_trip_through_accesskit_ids() {
+        let (tree, parent, first, _) = synthetic_tree();
+        for id in [parent, first] {
+            let node = tree.node(id).expect("node exists");
+            assert_eq!(widget_id_from_accesskit(node.accesskit_id()), Some(id));
+        }
+    }
+
+    #[test]
+    fn select_actions_surface_as_the_accesskit_default_click() {
+        let (tree, parent, _, _) = synthetic_tree();
+        let update = tree.to_accesskit();
+        let node_id = tree.node(parent).expect("parent exists").accesskit_id();
+        let node = update
+            .nodes
+            .iter()
+            .find(|(id, _)| *id == node_id)
+            .map(|(_, node)| node)
+            .expect("parent is published");
+        assert!(node.supports_action(accesskit::Action::Click));
+        // The incoming direction keeps Click; the runtime retries it as Select
+        // for containers that declare selection.
+        let request = accesskit::ActionRequest {
+            action: accesskit::Action::Click,
+            target_tree: accesskit::TreeId::ROOT,
+            target_node: node_id,
+            data: None,
+        };
+        let (target, action) = accessibility_action_from_accesskit(&request).expect("request maps");
+        assert_eq!(target, parent);
+        assert_eq!(action, AccessibilityAction::Click);
+    }
+
+    #[test]
+    fn collapsed_state_publishes_expanded_false() {
+        let id = WidgetId::new(0, 0);
+        let mut builder = SemanticsBuilder::new(None);
+        builder.push(
+            id,
+            None,
+            Rect::ZERO,
+            Accessibility::new(AccessibilityRole::ListItem)
+                .with_states(AccessibilityState::COLLAPSED)
+                .with_actions(AccessibilityActions::EXPAND),
+        );
+        let tree = builder.finish(Some(id));
+        let update = tree.to_accesskit();
+        let (_, node) = update.nodes.first().expect("one node");
+        assert_eq!(node.is_expanded(), Some(false));
+        assert!(node.supports_action(accesskit::Action::Expand));
+
+        let mut builder = SemanticsBuilder::new(None);
+        builder.push(
+            id,
+            None,
+            Rect::ZERO,
+            Accessibility::new(AccessibilityRole::ListItem)
+                .with_states(AccessibilityState::EXPANDED)
+                .with_actions(AccessibilityActions::COLLAPSE),
+        );
+        let tree = builder.finish(Some(id));
+        let update = tree.to_accesskit();
+        let (_, node) = update.nodes.first().expect("one node");
+        assert_eq!(node.is_expanded(), Some(true));
+        assert!(node.supports_action(accesskit::Action::Collapse));
     }
 }

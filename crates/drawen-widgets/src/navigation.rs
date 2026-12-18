@@ -617,6 +617,57 @@ impl Widget for Sidebar {
             _ => false,
         }
     }
+
+    fn accessibility_children(&self) -> Vec<Accessibility> {
+        let selected = self.selection.selected.get();
+        let item_count = self
+            .entries
+            .iter()
+            .filter(|entry| entry.is_enabled())
+            .count();
+        let mut position = 0;
+        self.entries
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| {
+                let bounds = Rect::new(
+                    Point::new(0.0, self.row_top(index) - self.scroll_y),
+                    size(self.size.width(), Self::row_height(entry)),
+                );
+                if entry.is_section() {
+                    return Accessibility::new(AccessibilityRole::Label)
+                        .with_label(entry.label())
+                        .with_bounds(bounds);
+                }
+                let mut child =
+                    Accessibility::new(AccessibilityRole::ListItem).with_label(entry.label());
+                if entry.is_enabled() {
+                    position += 1;
+                    child = child
+                        .with_pos_in_set(position, item_count)
+                        .with_actions(AccessibilityActions::SELECT | AccessibilityActions::CLICK);
+                } else {
+                    child.states |= AccessibilityState::DISABLED;
+                }
+                if selected.as_deref() == Some(entry.id()) {
+                    child.states |= AccessibilityState::SELECTED;
+                }
+                child.with_bounds(bounds)
+            })
+            .collect()
+    }
+
+    fn accessibility_child_action(&mut self, index: usize, action: &AccessibilityAction) -> bool {
+        if !matches!(
+            action,
+            AccessibilityAction::Click | AccessibilityAction::Select
+        ) {
+            return false;
+        }
+        let changed = self.selection.select(&self.entries, index);
+        self.ensure_cursor_visible();
+        changed
+    }
 }
 
 /// A compact vertical navigation rail of glyphs with optional labels.
@@ -992,6 +1043,53 @@ impl Widget for NavigationRail {
             }
             _ => false,
         }
+    }
+
+    fn accessibility_children(&self) -> Vec<Accessibility> {
+        let selected = self.selection.selected.get();
+        let visible = self.visible();
+        let item_height = self.item_height();
+        visible
+            .iter()
+            .enumerate()
+            .map(|(slot, &index)| {
+                let entry = &self.entries[index];
+                #[allow(clippy::cast_precision_loss)]
+                let top = slot as f32 * item_height - self.scroll_y;
+                let mut child = Accessibility::new(AccessibilityRole::ListItem)
+                    .with_label(entry.label())
+                    .with_pos_in_set(slot + 1, visible.len())
+                    .with_bounds(Rect::new(
+                        Point::new(0.0, top),
+                        size(self.size.width(), item_height),
+                    ));
+                if entry.is_enabled() {
+                    child.actions |= AccessibilityActions::SELECT | AccessibilityActions::CLICK;
+                } else {
+                    child.states |= AccessibilityState::DISABLED;
+                }
+                if selected.as_deref() == Some(entry.id()) {
+                    child.states |= AccessibilityState::SELECTED;
+                }
+                child
+            })
+            .collect()
+    }
+
+    fn accessibility_child_action(&mut self, index: usize, action: &AccessibilityAction) -> bool {
+        if !matches!(
+            action,
+            AccessibilityAction::Click | AccessibilityAction::Select
+        ) {
+            return false;
+        }
+        // Children cover the painted slots; sections never become slots.
+        let Some(&entry_index) = self.visible().get(index) else {
+            return false;
+        };
+        let changed = self.selection.select(&self.entries, entry_index);
+        self.ensure_cursor_visible();
+        changed
     }
 }
 
@@ -1647,6 +1745,67 @@ mod tests {
         assert_eq!(selected.get().as_deref(), Some("books"));
         assert!(!runtime.perform_accessibility_action(root, &AccessibilityAction::Select));
         assert_eq!(observed.borrow().len(), 2);
+    }
+
+    #[test]
+    fn sidebar_rows_are_named_items_and_sections_are_labels() {
+        let sidebar = Sidebar::new().with_items(items());
+        let selected = sidebar.selected();
+        let observed = Rc::new(RefCell::new(Vec::new()));
+        let _subscription = sidebar.changed().subscribe({
+            let observed = Rc::clone(&observed);
+            move |id| observed.borrow_mut().push(id.clone())
+        });
+        let mut runtime = UiRuntime::new(sidebar);
+        runtime
+            .layout(viewport(200.0, 300.0))
+            .expect("layout succeeds");
+        let root = runtime.root();
+        let tree = runtime.semantic_tree();
+        let children = tree.node(root).expect("sidebar").children().to_vec();
+        assert_eq!(children.len(), 5);
+        assert_eq!(tree.node(children[0]).expect("row").label(), Some("Home"));
+        let section = tree.node(children[1]).expect("section");
+        assert_eq!(section.label(), Some("Library"));
+        assert_eq!(section.role(), AccessibilityRole::Label);
+        assert!(
+            tree.node(children[3])
+                .expect("disabled row")
+                .states()
+                .contains(AccessibilityState::DISABLED)
+        );
+        // Clicking a disabled row is declined; an enabled row selects it.
+        assert!(!runtime.perform_accessibility_action(children[3], &AccessibilityAction::Click));
+        assert!(runtime.perform_accessibility_action(children[4], &AccessibilityAction::Click));
+        assert_eq!(selected.get().as_deref(), Some("films"));
+        assert_eq!(*observed.borrow(), vec![Some("films".to_owned())]);
+        let tree = runtime.semantic_tree();
+        assert!(
+            tree.node(children[4])
+                .expect("row")
+                .states()
+                .contains(AccessibilityState::SELECTED)
+        );
+    }
+
+    #[test]
+    fn rail_items_skip_sections_and_select_on_click() {
+        let rail = NavigationRail::new().with_items(items());
+        let selected = rail.selected();
+        let mut runtime = UiRuntime::new(rail);
+        runtime
+            .layout(viewport(200.0, 300.0))
+            .expect("layout succeeds");
+        let root = runtime.root();
+        let tree = runtime.semantic_tree();
+        let children = tree.node(root).expect("rail").children().to_vec();
+        // The section header never becomes a rail slot.
+        assert_eq!(children.len(), 4);
+        assert_eq!(tree.node(children[0]).expect("item").label(), Some("Home"));
+        assert_eq!(tree.node(children[3]).expect("item").label(), Some("Films"));
+        assert!(!runtime.perform_accessibility_action(children[2], &AccessibilityAction::Click));
+        assert!(runtime.perform_accessibility_action(children[3], &AccessibilityAction::Click));
+        assert_eq!(selected.get().as_deref(), Some("films"));
     }
 
     #[test]

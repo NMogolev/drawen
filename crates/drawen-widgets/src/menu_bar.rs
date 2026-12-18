@@ -315,6 +315,35 @@ impl Widget for MenuBar {
             _ => false,
         }
     }
+
+    fn accessibility_children(&self) -> Vec<Accessibility> {
+        self.menus
+            .iter()
+            .zip(&self.item_bounds)
+            .enumerate()
+            .map(|(index, (menu, bounds))| {
+                Accessibility::new(AccessibilityRole::MenuItem)
+                    .with_label(menu)
+                    .with_actions(AccessibilityActions::CLICK)
+                    .with_pos_in_set(index + 1, self.menus.len())
+                    .with_bounds(*bounds)
+            })
+            .collect()
+    }
+
+    fn accessibility_child_action(&mut self, index: usize, action: &AccessibilityAction) -> bool {
+        if !matches!(
+            action,
+            AccessibilityAction::Click | AccessibilityAction::Select
+        ) {
+            return false;
+        }
+        if index >= self.menus.len() {
+            return false;
+        }
+        self.activate_inner(index);
+        true
+    }
 }
 
 fn offset_rect(rect: Rect, offset: Point) -> Rect {
@@ -461,6 +490,41 @@ mod tests {
                 .is_handled()
         );
         assert_eq!(*activated.borrow(), vec![0]);
+    }
+
+    #[test]
+    fn headings_are_named_menu_items_that_activate_on_click() {
+        let menu_bar = MenuBar::new(["File", "Edit"]);
+        let activated = Rc::new(RefCell::new(Vec::new()));
+        let _subscription = menu_bar.activated().subscribe({
+            let activated = Rc::clone(&activated);
+            move |index| activated.borrow_mut().push(*index)
+        });
+        let mut runtime = UiRuntime::new(menu_bar);
+        runtime
+            .layout(Constraints::UNBOUNDED)
+            .expect("menu bar layout succeeds");
+        let root = runtime.root();
+        let tree = runtime.semantic_tree();
+        let children = tree
+            .node(root)
+            .expect("menu bar is semantic")
+            .children()
+            .to_vec();
+        assert_eq!(children.len(), 2);
+        assert_eq!(tree.node(children[0]).expect("item").label(), Some("File"));
+        assert_eq!(tree.node(children[1]).expect("item").label(), Some("Edit"));
+        assert_eq!(
+            tree.node(children[1]).expect("item").role(),
+            AccessibilityRole::MenuItem
+        );
+        // Clicking the second heading activates it through the owner.
+        assert!(runtime.perform_accessibility_action(children[1], &AccessibilityAction::Click));
+        assert_eq!(*activated.borrow(), vec![1]);
+        // An out-of-range ordinal is declined.
+        assert!(
+            !runtime.perform_accessibility_action(children[1], &AccessibilityAction::Increment)
+        );
     }
 
     #[test]

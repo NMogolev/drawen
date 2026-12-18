@@ -292,4 +292,9 @@ with socket.create_connection(("127.0.0.1", 9870)) as sock:
 `SemanticTree::to_accesskit` publishes through UI Automation, AT-SPI, and the
 macOS Accessibility API. Custom widgets participate automatically by
 implementing `Widget::accessibility` and `Widget::accessibility_action`; no
-agent-specific code is needed in widgets.
+agent-specific code is needed in widgets. Composite widgets (menus, tab
+strips, lists, trees, navigation) additionally expose their items as synthetic
+child nodes through `Widget::accessibility_children` and route item actions
+through `Widget::accessibility_child_action`, so individual rows are named and
+actionable without a widget per row; virtualized widgets expose only the
+visible window.
