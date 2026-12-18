@@ -95,6 +95,7 @@ pub(crate) fn is_annexb(data: &[u8]) -> bool {
 }
 
 /// Appends `nal` behind a four-byte start code.
+#[cfg_attr(not(windows), allow(dead_code))]
 fn push_nal(out: &mut Vec<u8>, nal: &[u8]) {
     out.extend_from_slice(&[0, 0, 0, 1]);
     out.extend_from_slice(nal);
@@ -106,6 +107,7 @@ fn push_nal(out: &mut Vec<u8>, nal: &[u8]) {
 /// Annex B pass through. On a keyframe the parameter sets are prepended so a
 /// decoder reset mid-stream can start from any random-access point. Returns
 /// `false` when a length prefix runs past the packet.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn packet_to_annexb(
     data: &[u8],
     length_size: usize,
@@ -139,6 +141,36 @@ pub(crate) fn packet_to_annexb(
         rest = &tail[length..];
     }
     true
+}
+
+/// Converts one packet into length-prefixed framing in `out`.
+///
+/// Annex B packets are rewritten with `length_size`-byte length prefixes;
+/// packets already length-framed pass through untouched. Returns `false` when
+/// a NAL unit is too large for the prefix width.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn packet_to_length_prefixed(
+    data: &[u8],
+    length_size: usize,
+    out: &mut Vec<u8>,
+) -> bool {
+    out.clear();
+    if !is_annexb(data) {
+        out.extend_from_slice(data);
+        return true;
+    }
+    let mut ok = true;
+    for_each_nal(data, length_size, |nal| {
+        if nal.len() >= 1usize << (length_size * 8) {
+            ok = false;
+            return true;
+        }
+        let bytes = (nal.len() as u64).to_be_bytes();
+        out.extend_from_slice(&bytes[8 - length_size..]);
+        out.extend_from_slice(nal);
+        false
+    });
+    ok
 }
 
 /// Reports whether an H.264 packet contains an IDR picture.
@@ -322,6 +354,33 @@ mod tests {
         assert!(hevc_is_keyframe(&length_framed, 4));
         // TRAIL_R (1): not a random-access point.
         assert!(!hevc_is_keyframe(&[0, 0, 0, 1, 0x02, 0x01], 4));
+    }
+
+    #[test]
+    fn annexb_converts_to_length_framing_and_back() {
+        let annexb = [0, 0, 0, 1, 0x67, 0x42, 0, 0, 0, 1, 0x65, 0x88, 0x84];
+        let mut length_framed = Vec::new();
+        assert!(packet_to_length_prefixed(&annexb, 4, &mut length_framed));
+        assert_eq!(
+            length_framed,
+            [0, 0, 0, 2, 0x67, 0x42, 0, 0, 0, 3, 0x65, 0x88, 0x84]
+        );
+        assert!(h264_is_keyframe(&length_framed, 4));
+
+        let mut round_trip = Vec::new();
+        assert!(packet_to_annexb(
+            &length_framed,
+            4,
+            &[],
+            false,
+            &mut round_trip
+        ));
+        assert_eq!(round_trip, annexb);
+
+        // Length-framed packets pass through untouched.
+        let mut pass = Vec::new();
+        assert!(packet_to_length_prefixed(&length_framed, 4, &mut pass));
+        assert_eq!(pass, length_framed);
     }
 
     #[test]

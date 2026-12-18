@@ -26,7 +26,7 @@ back to software without changing playback behavior.
 | --- | --- | --- | --- |
 | Windows | Media Foundation hardware MFT + D3D11 | H.264, HEVC (VP9/AV1 later) | NV12 `ID3D11Texture2D` |
 | Linux | VA-API through runtime-loaded `libva` | H.264, HEVC, VP9, AV1 | NV12 `VASurface` |
-| macOS | VideoToolbox `VTDecompressionSession` | H.264, HEVC (AV1 on M3+) | `CVPixelBuffer` (420v/BGRA) |
+| macOS | VideoToolbox `VTDecompressionSession` | H.264, HEVC | `CVPixelBuffer` (420v) |
 
 All three follow the same shape:
 
@@ -93,14 +93,22 @@ All three follow the same shape:
 
 ### macOS: VideoToolbox
 
-- `CMVideoFormatDescription` is built from the `avcC`/`hvcC` record;
-  `VTDecompressionSessionCreate` requests a 420v or BGRA pixel format.
-- Packets become `CMBlockBuffer`/`CMSampleBuffer` with the pts attached; the
-  session's output callback is bridged through the same bounded-channel shape
-  as the Windows backend.
-- `CVPixelBufferLockBaseAddress` reads the planes; conversion matches the
-  other backends.
-- Seek: `VTDecompressionSessionFlush` and return to awaiting-keyframe.
+- Probe is `VTIsHardwareDecodeSupported` for the codec's Core Media fourcc.
+- `CMVideoFormatDescription` is built from the `avcC`/`hvcC` parameter sets;
+  `VTDecompressionSessionCreate` requires the hardware decoder and requests
+  420v (limited-range NV12) output.
+- Packets keep the length-prefixed framing MP4 carries (Annex B packets are
+  rewritten into it) and become `CMBlockBuffer`/`CMSampleBuffer` values with
+  the pts attached as a nanosecond `CMTime`.
+- Frames are submitted synchronously and settled with
+  `VTDecompressionSessionWaitForAsynchronousFrames` before the outputs are
+  drained, so the callback only retains each `CVPixelBuffer` into a
+  mutex-guarded collection — no event channel is needed because the session
+  is quiet by the time the caller collects.
+- `CVPixelBufferLockBaseAddress` reads the two NV12 planes; conversion matches
+  the other backends.
+- Seek: `VTDecompressionSessionFlush`, drop queued outputs, and return to
+  awaiting-keyframe.
 
 ## Selection and fallback
 
@@ -160,5 +168,6 @@ texture is an additional capability, not a replacement.
    selection tests and a verified software fallback on machines without a
    hardware decode MFT.
 4. Linux VA-API backend.
-5. macOS VideoToolbox backend (compiled through the cross-check target).
+5. macOS VideoToolbox backend — implemented and cross-checked against
+   `x86_64-apple-darwin`; live verification needs a Mac.
 6. Zero-copy presentation into the GPU backends.
