@@ -164,7 +164,7 @@ both passes; that class of bug needs a correct cache key, not a runtime check.
 | Transient corner notifications | `ToastHost` + `ToastHandle::show(Toast::new("..."))`; cards paint above the tree and expire on their own |
 | OS-level notification outside the window | `Notifier` installed via `attach_notifier`; `show(SystemNotification::new(...).with_id(...))`, clicks arrive as `WindowEvent::Notification` |
 | A primary action plus a dropdown | `SplitButton::new("Save")` with one `Menu` child; `activated()` runs the action, the arrow floats the menu |
-| Copyable read-only text | `Text::styled("...", style).selectable()`; drag or double-click to select, Ctrl+C copies, the text is never edited |
+| Copyable read-only text | `Text::styled("...", style).selectable()`; drag, double-click, or Shift+arrows to select, Ctrl+C copies, the text is never edited |
 | A numeric field with steppers | `NumberInput::new().with_range(min, max).with_step(s)`; `value()` is a `Property<f64>`, arrows and steppers step, Enter commits |
 | An interval with two thumbs | `RangeSlider::with_value(min, max, lo, hi)`; `value()` is a `Property<(f32, f32)>`, thumbs stop at each other, arrows select and step |
 | A hierarchical tree with selection | `TreeView::new().with_roots(vec![TreeNode::new(id, label).child(...)])`; `selected()` is a `Property<Option<String>>` of node ids, twisties expand, Enter/double-click activates |
@@ -580,10 +580,12 @@ let label = runtime.append_child(parent, label)?;
 ```
 
 The reader can drag a range, double-click a word, Shift-click to extend, press
-Ctrl+C to copy, Ctrl+A to select everything, and Escape to clear. The selection
-paints with the theme selection color; the text is never edited and the widget
-reports a read-only, focusable label to accessibility. Use a `TextEdit` instead
-when the user must change the text.
+Ctrl+C to copy, Ctrl+A to select everything, and Escape to clear. Arrow keys
+move the selection focus — Shift extends from the anchor, a plain arrow
+collapses to the selection edge, Home/End jump to the text ends — and honor
+auto-repeat. The selection paints with the theme selection color; the text is
+never edited and the widget reports a read-only, focusable label to
+accessibility. Use a `TextEdit` instead when the user must change the text.
 
 The application can also drive the selection programmatically — for example to
 highlight a search match. After mounting, reach the label through

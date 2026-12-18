@@ -60,8 +60,8 @@ impl TextLink {
 ///
 /// By default the text is decorative: it ignores pointer input and focus. Call
 /// [`Self::selectable`] to let the reader drag a selection, double-click a word,
-/// and copy it with Ctrl+C (Ctrl+A selects everything). A selectable label still
-/// never edits its text.
+/// extend it with Shift and the arrow keys, and copy it with Ctrl+C (Ctrl+A
+/// selects everything). A selectable label still never edits its text.
 ///
 /// The string of a [`Self::styled`] or [`Self::wrapping`] label is a
 /// [`Property`]: bind application state to it with
@@ -227,8 +227,9 @@ impl Text {
     ///
     /// A selectable label accepts focus and pointer input: drag to select a
     /// range, double-click to select a word, Shift-click to extend, Ctrl+C to
-    /// copy, Ctrl+A to select everything, and Escape to clear. The text itself
-    /// is never edited.
+    /// copy, Ctrl+A to select everything, and Escape to clear. Arrow keys move
+    /// the selection focus (Shift extends, Home/End jump to the text ends),
+    /// honoring auto-repeat. The text itself is never edited.
     #[must_use]
     pub const fn selectable(mut self) -> Self {
         self.selectable = true;
@@ -441,6 +442,50 @@ impl Text {
         } else {
             focus..anchor
         };
+    }
+
+    /// The moving end of the selection; the anchor stays fixed while extending.
+    fn selection_focus(&self) -> usize {
+        if self.selection.start == self.anchor {
+            self.selection.end
+        } else {
+            self.selection.start
+        }
+    }
+
+    /// Moves the selection focus with an arrow, Home, or End. Shift extends
+    /// from the anchor; a plain arrow first collapses an existing selection to
+    /// the edge it points at, matching text editors.
+    fn move_selection(&mut self, key: NamedKey, extend: bool) {
+        let text = self.layout.text();
+        let target = match key {
+            NamedKey::Home => 0,
+            NamedKey::End => text.len(),
+            NamedKey::ArrowLeft | NamedKey::ArrowRight => {
+                let forward = key == NamedKey::ArrowRight;
+                if !extend && !self.selection.is_empty() {
+                    let edge = if forward {
+                        self.selection.end
+                    } else {
+                        self.selection.start
+                    };
+                    self.set_selection(edge, edge);
+                    return;
+                }
+                let focus = self.selection_focus();
+                if forward {
+                    next_boundary(text, focus)
+                } else {
+                    previous_boundary(text, focus)
+                }
+            }
+            _ => return,
+        };
+        if extend {
+            self.set_selection(self.anchor, target);
+        } else {
+            self.set_selection(target, target);
+        }
     }
 
     fn select_word_at(&mut self, byte: usize) {
@@ -694,22 +739,39 @@ impl Widget for Text {
                 context.request_redraw();
                 EventStatus::Handled
             }
-            InputEvent::KeyDown(key) if !key.repeat => {
+            InputEvent::KeyDown(key) => {
                 let command = key.modifiers.contains(Modifiers::CONTROL)
                     || key.modifiers.contains(Modifiers::META);
+                let extend = key.modifiers.contains(Modifiers::SHIFT);
                 match &key.key {
-                    Key::Character(character) if command && character.eq_ignore_ascii_case("c") => {
+                    // Selection movement honors auto-repeat like other
+                    // navigational keys; clipboard commands stay one-shot.
+                    Key::Named(
+                        named @ (NamedKey::ArrowLeft
+                        | NamedKey::ArrowRight
+                        | NamedKey::Home
+                        | NamedKey::End),
+                    ) if !command => {
+                        self.move_selection(*named, extend);
+                        context.request_redraw();
+                        EventStatus::Handled
+                    }
+                    Key::Character(character)
+                        if !key.repeat && command && character.eq_ignore_ascii_case("c") =>
+                    {
                         if let Some(selection) = self.selected_text() {
                             context.write_clipboard(selection);
                         }
                         EventStatus::Handled
                     }
-                    Key::Character(character) if command && character.eq_ignore_ascii_case("a") => {
+                    Key::Character(character)
+                        if !key.repeat && command && character.eq_ignore_ascii_case("a") =>
+                    {
                         self.set_selection(0, self.layout.text().len());
                         context.request_redraw();
                         EventStatus::Handled
                     }
-                    Key::Named(NamedKey::Escape) => {
+                    Key::Named(NamedKey::Escape) if !key.repeat => {
                         self.set_selection(0, 0);
                         context.request_redraw();
                         EventStatus::Handled
@@ -1127,6 +1189,15 @@ mod selection_tests {
         })
     }
 
+    fn shifted(key: NamedKey) -> InputEvent {
+        InputEvent::KeyDown(drawen_core::KeyEvent {
+            key: Key::Named(key),
+            code: KeyCode::Unidentified,
+            repeat: false,
+            modifiers: Modifiers::SHIFT,
+        })
+    }
+
     fn sample() -> (TextLayout, UiRuntime, SharedClipboard) {
         let layout = FontdueTextShaper::ubuntu_light().layout(
             "hello world",
@@ -1185,6 +1256,108 @@ mod selection_tests {
         let _ = runtime.dispatch_event(&named(NamedKey::Escape));
         let _ = runtime.dispatch_event(&command("c"));
         assert!(clipboard.0.borrow().is_empty());
+    }
+
+    #[test]
+    fn shift_arrows_extend_the_selection_from_the_caret() {
+        let (_layout, mut runtime, clipboard) = sample();
+        runtime
+            .focus_widget(runtime.root())
+            .expect("selectable text accepts focus");
+        for _ in 0..5 {
+            assert!(
+                runtime
+                    .dispatch_event(&shifted(NamedKey::ArrowRight))
+                    .is_handled()
+            );
+        }
+        let _ = runtime.dispatch_event(&command("c"));
+        assert_eq!(*clipboard.0.borrow(), "hello");
+
+        // Shift+Left shrinks the selection back toward the anchor.
+        clipboard.0.borrow_mut().clear();
+        let _ = runtime.dispatch_event(&shifted(NamedKey::ArrowLeft));
+        let _ = runtime.dispatch_event(&command("c"));
+        assert_eq!(*clipboard.0.borrow(), "hell");
+    }
+
+    #[test]
+    fn plain_arrows_collapse_to_the_selection_edge() {
+        let (_layout, mut runtime, clipboard) = sample();
+        runtime
+            .focus_widget(runtime.root())
+            .expect("selectable text accepts focus");
+        let _ = runtime.dispatch_event(&command("a"));
+        let _ = runtime.dispatch_event(&named(NamedKey::ArrowLeft));
+        for _ in 0..5 {
+            let _ = runtime.dispatch_event(&shifted(NamedKey::ArrowRight));
+        }
+        let _ = runtime.dispatch_event(&command("c"));
+        assert_eq!(*clipboard.0.borrow(), "hello");
+
+        // ArrowRight from a full selection lands at the end, so Shift+Left
+        // grows the selection backward from there.
+        clipboard.0.borrow_mut().clear();
+        let _ = runtime.dispatch_event(&command("a"));
+        let _ = runtime.dispatch_event(&named(NamedKey::ArrowRight));
+        for _ in 0..5 {
+            let _ = runtime.dispatch_event(&shifted(NamedKey::ArrowLeft));
+        }
+        let _ = runtime.dispatch_event(&command("c"));
+        assert_eq!(*clipboard.0.borrow(), "world");
+    }
+
+    #[test]
+    fn home_and_end_jump_and_shift_extends_to_the_ends() {
+        let (_layout, mut runtime, clipboard) = sample();
+        runtime
+            .focus_widget(runtime.root())
+            .expect("selectable text accepts focus");
+        let _ = runtime.dispatch_event(&command("a"));
+        let _ = runtime.dispatch_event(&named(NamedKey::Home));
+        assert!(
+            runtime
+                .widget_as::<Text>(runtime.root())
+                .expect("root is the label")
+                .selection()
+                .is_empty()
+        );
+        let _ = runtime.dispatch_event(&shifted(NamedKey::End));
+        let _ = runtime.dispatch_event(&command("c"));
+        assert_eq!(*clipboard.0.borrow(), "hello world");
+    }
+
+    #[test]
+    fn repeated_shift_arrows_step_whole_utf8_characters() {
+        let layout = FontdueTextShaper::ubuntu_light().layout(
+            "héllo",
+            &TextStyle::new(16.0, Color::BLACK),
+            None,
+        );
+        let mut runtime = UiRuntime::new(Text::new(layout).selectable());
+        runtime
+            .layout(Constraints::loose(
+                Size::new(400.0, 100.0).expect("valid constraints"),
+            ))
+            .expect("layout succeeds");
+        runtime
+            .focus_widget(runtime.root())
+            .expect("selectable text accepts focus");
+        let _ = runtime.dispatch_event(&shifted(NamedKey::ArrowRight));
+        // An auto-repeated press steps one more whole character: "é" is two
+        // bytes, so the selection covers three.
+        let repeated = InputEvent::KeyDown(drawen_core::KeyEvent {
+            key: Key::Named(NamedKey::ArrowRight),
+            code: KeyCode::Unidentified,
+            repeat: true,
+            modifiers: Modifiers::SHIFT,
+        });
+        assert!(runtime.dispatch_event(&repeated).is_handled());
+        let label = runtime
+            .widget_as::<Text>(runtime.root())
+            .expect("root is the label");
+        assert_eq!(label.selection(), 0..3);
+        assert_eq!(label.selected_text(), Some("hé"));
     }
 
     #[test]

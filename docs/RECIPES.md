@@ -1241,6 +1241,9 @@ A selectable label accepts focus and pointer input:
 
 - Drag to select a range; the selection paints with the theme selection color.
 - Double-click to select a word; Shift-click to extend from the anchor.
+- Arrow keys move the selection focus: Shift extends from the anchor, a plain
+  arrow collapses to the selection edge, Home/End jump to the text ends.
+  Auto-repeat is honored, and steps never split a UTF-8 character.
 - Ctrl+C copies the selection to the clipboard, Ctrl+A selects everything, and
   Escape clears it.
 
