@@ -1,0 +1,140 @@
+# Hardware video decoding
+
+Paleo's default video path is pure Rust: `paleo-video` maps a track's codec to
+a software decoder crate. This document defines the optional hardware path:
+one new low-level crate, `paleo-hw`, that implements the existing
+[`paleo::VideoDecoder`] contract on the platform decoders of all three targets
+Drawen supports — Windows, Linux, and macOS — and a selection layer that falls
+back to software without changing playback behavior.
+
+## Goals
+
+- Hardware decode is an option, not a dependency of the default build. A build
+  without the `hardware` feature behaves byte-for-byte as before.
+- The `VideoDecoder` contract is unchanged: synchronous, single-threaded from
+  the caller's point of view, RGBA pictures out. Platform asynchrony stays
+  inside `paleo-hw`.
+- Every failure to probe, open, or configure a hardware decoder falls back to
+  the software backend. The application learns which path is active through
+  `PlayerInfo`, never through a black frame.
+- Widgets keep their contract: no platform APIs in widget code. `Video` asks
+  for a session; the session asks the player; the player asks `paleo-video`.
+
+## Platform backends
+
+| Platform | API | Codecs (driver-dependent) | Output surface |
+| --- | --- | --- | --- |
+| Windows | Media Foundation hardware MFT + D3D11 | H.264, HEVC (VP9/AV1 later) | NV12 `ID3D11Texture2D` |
+| Linux | VA-API through runtime-loaded `libva` | H.264, HEVC, VP9, AV1 | NV12 `VASurface` |
+| macOS | VideoToolbox `VTDecompressionSession` | H.264, HEVC (AV1 on M3+) | `CVPixelBuffer` (420v/BGRA) |
+
+All three follow the same shape:
+
+1. **Probe.** Enumerate the platform's decoder capabilities for the track's
+   codec without opening a session. A probe answers "can this machine decode
+   this codec in hardware", which is a driver question, not a build question.
+2. **Open.** Create the platform session from `VideoTrackInfo`: dimensions,
+   frame rate, and the container configuration record (`avcC`, `hvcC`, `av1C`).
+3. **Decode.** Feed one `VideoPacket`, collect the pictures that are ready.
+   Reorder windows mean a packet can produce zero pictures, exactly as the
+   software backends do.
+4. **Convert.** Read the decoded surface back and convert to tightly packed
+   RGBA with the same color math as `paleo-h264` (limited-range BT.601 below
+   720 lines, BT.709 at or above). Readback is the first milestone; zero-copy
+   is a later one (below).
+5. **Reset and flush.** Seek maps to the platform flush plus a fresh
+   start-of-stream, and the decoder returns to the awaiting-keyframe state.
+   End of stream maps to the platform drain.
+
+### Windows: Media Foundation
+
+- `MFTEnumEx` with `MFT_ENUM_FLAG_HARDWARE` finds the driver's decoder MFT;
+  `MFCreateDXGIDeviceManager` binds a D3D11 device created with
+  `D3D11_CREATE_DEVICE_VIDEO_SUPPORT` and multithread protection.
+- Hardware MFTs are asynchronous. `paleo-hw` implements `IMFAsyncCallback` and
+  bridges `METransformNeedInput` / `METransformHaveOutput` events through a
+  bounded channel; `decode` feeds one sample and collects outputs until the
+  MFT asks for input again. The caller never sees a callback thread.
+- MP4 packets arrive with length-prefixed NAL units; the backend converts them
+  to Annex B and prepends the parameter sets from `avcC`/`hvcC` on keyframes,
+  which is the framing every hardware MFT accepts.
+- Output samples carry an `IMFDXGIBuffer`; the backend copies the decoder
+  subresource into a staging texture, maps it, and converts NV12 to RGBA.
+- Seek: `MFT_MESSAGE_COMMAND_FLUSH`, then end/begin/start-of-stream so the
+  event flow restarts cleanly; stale events are discarded.
+
+### Linux: VA-API
+
+- `libva` is loaded at runtime (`libloading`), so a build never links it and a
+  machine without it simply probes "unavailable".
+- The display comes from a DRM render node (`/dev/dri/renderD*`), not from X11
+  or Wayland: decoding works headless and under any compositor.
+- `vaCreateConfig`/`vaCreateContext` with the profile matched to the codec,
+  one surface pool sized to the reorder window, and
+  `vaBeginPicture`/`vaRenderPicture`/`vaEndPicture` per packet.
+- `vaSyncSurface` plus `vaMapBuffer` reads the NV12 image; conversion matches
+  the other backends.
+- Seek: destroy and recreate the context (the cheap, driver-safe flush) and
+  return to awaiting-keyframe.
+
+### macOS: VideoToolbox
+
+- `CMVideoFormatDescription` is built from the `avcC`/`hvcC` record;
+  `VTDecompressionSessionCreate` requests a 420v or BGRA pixel format.
+- Packets become `CMBlockBuffer`/`CMSampleBuffer` with the pts attached; the
+  session's output callback is bridged through the same bounded-channel shape
+  as the Windows backend.
+- `CVPixelBufferLockBaseAddress` reads the planes; conversion matches the
+  other backends.
+- Seek: `VTDecompressionSessionFlush` and return to awaiting-keyframe.
+
+## Selection and fallback
+
+`paleo-video` grows one optional feature, `hardware`, and one entry point:
+
+```rust
+pub struct DecoderOptions { pub hardware: bool }
+pub fn open_decoder_with(info: &VideoTrackInfo, options: &DecoderOptions)
+    -> Result<Box<dyn VideoDecoder>>;
+```
+
+With `hardware: true` the selector probes `paleo-hw` first and opens it when
+the probe succeeds; any probe or open failure falls through to the software
+match. `open_decoder` keeps its current meaning: software only.
+
+`paleo-player` exposes the choice as `PlayerOptions::with_hardware_acceleration`
+(default `false`, opt-in) and reports the active path through
+`PlayerInfo::is_hardware_video`. A mid-stream hardware failure surfaces as a
+decode error like any other decoder failure; reopening on a new position
+re-runs selection, so a seek recovers through software when the driver died.
+
+## Frugality and threading
+
+- One hardware session per player, created lazily on the first open with the
+  option set; probing allocates nothing persistent.
+- The event bridge is a bounded channel; a stalled driver times out into a
+  decode error instead of hanging the UI thread forever.
+- Staging textures and surface pools are sized to the reorder window and
+  reused across frames; nothing grows with playback time.
+- `MFStartup` runs once per process behind `Once`; the VA-API handle and the
+  VideoToolbox session are owned by the decoder and released on drop.
+
+## Zero-copy roadmap (later milestone)
+
+Readback costs one GPU→CPU copy per frame. The servo interop crates already
+show the shared-texture path for each platform: D3D11 NT handles on Windows,
+Vulkan dmabuf/EGL on Linux, IOSurface on macOS. A later milestone presents the
+decoder's NV12 surface as a backend-neutral shared texture that the `wgpu`
+backend samples directly, with the software renderer keeping the readback
+path. The `VideoDecoder` contract stays RGBA for the CPU path; the shared
+texture is an additional capability, not a replacement.
+
+## Milestones
+
+1. Design (this document) and the `paleo-hw` crate boundary.
+2. Windows Media Foundation backend (H.264, HEVC) — the primary tested
+   platform, verified end to end with the player restart and seek tests.
+3. Selection in `paleo-video` and `paleo-player`, `PlayerInfo` reporting.
+4. Linux VA-API backend.
+5. macOS VideoToolbox backend (compiled through the cross-check target).
+6. Zero-copy presentation into the GPU backends.

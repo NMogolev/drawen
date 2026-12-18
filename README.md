@@ -551,6 +551,7 @@ file import controls.
 - [Custom window chrome](https://github.com/NMogolev/drawen/blob/main/docs/WINDOW_CHROME.md)
 - [Media pipeline and backends](https://github.com/NMogolev/drawen/blob/main/docs/MEDIA.md)
 - [Paleo media layer](https://github.com/NMogolev/drawen/blob/main/docs/PALEO.md)
+- [Hardware video decoding](https://github.com/NMogolev/drawen/blob/main/docs/HW_DECODE.md)
 - [SQL data access](https://github.com/NMogolev/drawen/blob/main/docs/SQL.md)
 - [CubeX 3D layer](https://github.com/NMogolev/drawen/blob/main/docs/CUBEX.md)
 - [Performance and frame diagnostics](https://github.com/NMogolev/drawen/blob/main/docs/PERFORMANCE.md)
