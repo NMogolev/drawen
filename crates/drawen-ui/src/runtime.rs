@@ -2945,16 +2945,25 @@ impl UiRuntime {
             return handled;
         }
         if let InputEvent::KeyDown(key) = event
-            && (self.dispatch_tab_navigation(key) || self.dispatch_command(key))
+            && self.dispatch_command(key)
         {
             return EventStatus::Handled;
         }
+        // Tab reaches the focused widget first; a handler that stops
+        // propagation consumes it, otherwise sequential focus advances after
+        // routing.
+        let tab_navigation = Self::tab_navigation_direction(event);
         // Resolve the pointer hit once; hover tracking and target selection both
         // reuse it instead of walking the tree twice per pointer move.
         let pointer_hit =
             event::pointer_position(event).and_then(|position| self.hit_test(position));
         self.update_hover(event, pointer_hit);
         let Some(target) = self.select_target(event, pointer_hit) else {
+            if let Some(backward) = tab_navigation
+                && self.advance_tab_focus(backward)
+            {
+                return EventStatus::Handled;
+            }
             return EventStatus::Ignored;
         };
         let mut route = std::mem::take(&mut self.route_buffer);
@@ -3001,7 +3010,14 @@ impl UiRuntime {
             }
         }
         self.route_buffer = route;
+        let tab_consumed = effects.propagation_stopped;
         self.finish_event(event, effects);
+        if let Some(backward) = tab_navigation
+            && !tab_consumed
+            && self.advance_tab_focus(backward)
+        {
+            handled = EventStatus::Handled;
+        }
         if !capture_stopped && handled.is_handled() {
             // A handler that acted on the event may have changed pixels without
             // an explicit redraw request; `Ignored` means it did not act.
@@ -3980,13 +3996,25 @@ impl UiRuntime {
         true
     }
 
-    fn dispatch_tab_navigation(&mut self, key: &drawen_core::KeyEvent) -> bool {
-        if key.repeat || key.key != Key::Named(NamedKey::Tab) {
-            return false;
+    /// Returns the traversal direction of a navigational Tab press:
+    /// `Some(true)` for Shift+Tab (backward), `Some(false)` for Tab, and
+    /// `None` for any other event.
+    fn tab_navigation_direction(event: &InputEvent) -> Option<bool> {
+        match event {
+            InputEvent::KeyDown(key)
+                if !key.repeat
+                    && key.key == Key::Named(NamedKey::Tab)
+                    && (key.modifiers == Modifiers::NONE || key.modifiers == Modifiers::SHIFT) =>
+            {
+                Some(key.modifiers == Modifiers::SHIFT)
+            }
+            _ => None,
         }
-        if key.modifiers != Modifiers::NONE && key.modifiers != Modifiers::SHIFT {
-            return false;
-        }
+    }
+
+    /// Moves sequential focus to the next (or previous) focusable node.
+    /// Returns false when nothing can take focus.
+    fn advance_tab_focus(&mut self, backward: bool) -> bool {
         // A roving tabindex may have moved since the last frame; drain pending
         // property damage so the order reflects the current selection.
         self.drain_property_damage();
@@ -3997,7 +4025,7 @@ impl UiRuntime {
         let current = self
             .focused
             .and_then(|focused| focusable.iter().position(|id| *id == focused));
-        let index = match (current, key.modifiers == Modifiers::SHIFT) {
+        let index = match (current, backward) {
             (Some(index), false) => (index + 1) % focusable.len(),
             (Some(0), true) => focusable.len() - 1,
             (Some(index), true) => index - 1,
@@ -7143,6 +7171,83 @@ mod tests {
             bounds.bottom() <= 170.0,
             "shrunk overlay does not cover its anchor"
         );
+    }
+
+    /// A focusable widget that can consume Tab instead of letting focus advance.
+    struct TabConsumer {
+        consume: bool,
+    }
+
+    impl Widget for TabConsumer {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+
+        fn layout(&mut self, _: &mut LayoutContext<'_>, constraints: Constraints) -> LayoutResult {
+            LayoutResult::new(constraints.constrain(size(10.0, 10.0)))
+        }
+
+        fn handle_event(
+            &mut self,
+            context: &mut EventContext<'_>,
+            event: &InputEvent,
+        ) -> EventStatus {
+            if self.consume
+                && context.phase() == EventPhase::Target
+                && matches!(event, InputEvent::KeyDown(key) if key.key == Key::Named(NamedKey::Tab))
+            {
+                context.stop_propagation();
+                return EventStatus::Handled;
+            }
+            EventStatus::Ignored
+        }
+
+        fn accepts_focus(&self) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn a_widget_that_stops_tab_propagation_consumes_the_key() {
+        let mut runtime = UiRuntime::new(Row::new());
+        let root = runtime.root();
+        let first = runtime
+            .append_child(root, TabConsumer { consume: true })
+            .expect("add first stop");
+        let second = runtime
+            .append_child(root, TabConsumer { consume: false })
+            .expect("add second stop");
+        runtime
+            .layout(Constraints::UNBOUNDED)
+            .expect("layout succeeds");
+        let tab = |modifiers| {
+            InputEvent::KeyDown(drawen_core::KeyEvent {
+                key: Key::Named(NamedKey::Tab),
+                code: drawen_core::KeyCode::Unidentified,
+                repeat: false,
+                modifiers,
+            })
+        };
+
+        // With nothing focused, Tab still lands on the first stop.
+        assert!(runtime.dispatch_event(&tab(Modifiers::NONE)).is_handled());
+        assert_eq!(runtime.focused_widget(), Some(first));
+        // The focused consumer keeps the key; sequential focus stays put.
+        assert!(runtime.dispatch_event(&tab(Modifiers::NONE)).is_handled());
+        assert_eq!(runtime.focused_widget(), Some(first));
+        assert!(runtime.dispatch_event(&tab(Modifiers::SHIFT)).is_handled());
+        assert_eq!(runtime.focused_widget(), Some(first));
+        // Once the widget lets Tab through, focus advances again.
+        runtime
+            .widget_mut_as::<TabConsumer>(first)
+            .expect("first stop")
+            .consume = false;
+        assert!(runtime.dispatch_event(&tab(Modifiers::NONE)).is_handled());
+        assert_eq!(runtime.focused_widget(), Some(second));
     }
 
     #[test]

@@ -351,7 +351,11 @@ so a million-row history never grows memory without bound.
 ### Autocomplete and mentions
 
 `Autocomplete` is an editable combobox: typing filters options into a floating
-list, `Enter` or a click commits one. Append its popup as the single child:
+list, `Enter` or a click commits one. With the list closed, `Enter` still
+accepts an unambiguous query — an exact option match or the only filtered
+option; an ambiguous query keeps the text as typed. `Tab` accepts the active
+suggestion and then moves sequential focus onward. Append its popup as the
+single child:
 
 ```rust
 use drawen::Autocomplete;

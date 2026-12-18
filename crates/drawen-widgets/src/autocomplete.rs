@@ -62,8 +62,11 @@ struct PopupState {
 ///
 /// `ArrowUp`/`ArrowDown` move the active suggestion, `Enter` and pointer clicks
 /// commit it (setting the query to the option and emitting [`Self::selected`]),
-/// and `Escape` or an outside click closes the list. Filtering defaults to a
-/// case-insensitive substring match; override it with [`Self::with_filter`].
+/// and `Escape` or an outside click closes the list. With the list closed,
+/// `Enter` still accepts an unambiguous query — an exact option match or the
+/// only filtered option. `Tab` accepts the active suggestion and then moves
+/// sequential focus onward. Filtering defaults to a case-insensitive substring
+/// match; override it with [`Self::with_filter`].
 ///
 /// The query is a [`Property`]: bind application state to it with
 /// `runtime.bind_layout(&field.query(), &state.query)`. A binding copy replaces
@@ -319,6 +322,30 @@ impl Autocomplete {
         }
     }
 
+    /// Commits the highlighted suggestion while the list is open.
+    fn accept_active(&mut self, context: &mut EventContext<'_>) -> bool {
+        self.open
+            && self
+                .active
+                .is_some_and(|active| self.commit(active, context))
+    }
+
+    /// Enter without an active highlight still accepts an unambiguous query:
+    /// an option equal to the query (case-insensitive), or the only filtered
+    /// option. An ambiguous query keeps the text as typed.
+    fn accept_unambiguous_match(&mut self, context: &mut EventContext<'_>) -> bool {
+        if self.open && self.active.is_some() {
+            return false;
+        }
+        let query = self.editor.text().to_lowercase();
+        let position = self
+            .filtered
+            .iter()
+            .position(|&index| self.options[index].to_lowercase() == query)
+            .or_else(|| (self.filtered.len() == 1).then_some(0));
+        position.is_some_and(|position| self.commit(position, context))
+    }
+
     fn commit_inner(&mut self, position: usize) -> bool {
         let Some(&index) = self.filtered.get(position) else {
             return false;
@@ -393,12 +420,14 @@ impl Autocomplete {
                 self.step(false, context);
                 EventStatus::Handled
             }
-            Key::Named(NamedKey::Enter) if !key.repeat => {
-                if self.open
-                    && self
-                        .active
-                        .is_some_and(|active| self.commit(active, context))
-                {
+            Key::Named(NamedKey::Enter | NamedKey::Tab) if !key.repeat => {
+                // Tab accepts the highlight and keeps propagating, so the
+                // runtime still moves sequential focus to the next stop.
+                // Enter additionally accepts an unambiguous closed query.
+                let accepted = self.accept_active(context)
+                    || (key.key == Key::Named(NamedKey::Enter)
+                        && self.accept_unambiguous_match(context));
+                if accepted {
                     EventStatus::Handled
                 } else {
                     EventStatus::Ignored
@@ -1066,6 +1095,154 @@ mod tests {
         assert_eq!(*observed.borrow(), vec![1]);
         assert!(!expanded(&runtime), "commit closes the list");
         drop(selected);
+    }
+
+    #[test]
+    fn enter_after_escape_accepts_a_unique_match() {
+        let (mut runtime, _selected, observed, _subscription) = setup();
+        assert!(
+            runtime
+                .dispatch_event(&pointer_down(10.0, 5.0))
+                .is_handled()
+        );
+        runtime.layout(viewport()).expect("layout succeeds");
+        assert!(
+            runtime
+                .dispatch_event(&InputEvent::TextInput("ali".into()))
+                .is_handled()
+        );
+        runtime.layout(viewport()).expect("layout succeeds");
+        assert!(runtime.dispatch_event(&key(NamedKey::Escape)).is_handled());
+        runtime.layout(viewport()).expect("layout succeeds");
+        assert!(!expanded(&runtime));
+
+        // The list is closed and nothing is highlighted, but "ali" filters to
+        // exactly one option, so Enter still accepts it.
+        assert!(runtime.dispatch_event(&key(NamedKey::Enter)).is_handled());
+        runtime.layout(viewport()).expect("layout succeeds");
+        assert_eq!(*observed.borrow(), vec![0]);
+        assert_eq!(
+            runtime
+                .widget_as::<Autocomplete>(runtime.root())
+                .expect("root is the field")
+                .query()
+                .get(),
+            "alice"
+        );
+    }
+
+    #[test]
+    fn enter_with_an_ambiguous_closed_query_keeps_the_text() {
+        let (mut runtime, _selected, observed, _subscription) = setup();
+        assert!(
+            runtime
+                .dispatch_event(&pointer_down(10.0, 5.0))
+                .is_handled()
+        );
+        runtime.layout(viewport()).expect("layout succeeds");
+        assert!(
+            runtime
+                .dispatch_event(&InputEvent::TextInput("a".into()))
+                .is_handled()
+        );
+        runtime.layout(viewport()).expect("layout succeeds");
+        assert!(runtime.dispatch_event(&key(NamedKey::Escape)).is_handled());
+        runtime.layout(viewport()).expect("layout succeeds");
+
+        // "a" matches both alice and carol: Enter must not guess.
+        assert!(!runtime.dispatch_event(&key(NamedKey::Enter)).is_handled());
+        assert!(observed.borrow().is_empty());
+        assert_eq!(
+            runtime
+                .widget_as::<Autocomplete>(runtime.root())
+                .expect("root is the field")
+                .query()
+                .get(),
+            "a"
+        );
+    }
+
+    #[test]
+    fn enter_prefers_an_exact_match_over_other_filtered_options() {
+        let field = Autocomplete::new(["alice", "alice in wonderland"]);
+        let selected = field.selected();
+        let observed = Rc::new(RefCell::new(Vec::new()));
+        let _subscription = selected.subscribe({
+            let observed = Rc::clone(&observed);
+            move |index| observed.borrow_mut().push(*index)
+        });
+        let popup = field.popup();
+        let mut runtime = UiRuntime::new(field);
+        let root = runtime.root();
+        runtime.append_child(root, popup).expect("popup appends");
+        runtime.layout(viewport()).expect("layout succeeds");
+        assert!(
+            runtime
+                .dispatch_event(&pointer_down(10.0, 5.0))
+                .is_handled()
+        );
+        runtime.layout(viewport()).expect("layout succeeds");
+        assert!(
+            runtime
+                .dispatch_event(&InputEvent::TextInput("alice".into()))
+                .is_handled()
+        );
+        runtime.layout(viewport()).expect("layout succeeds");
+        assert!(runtime.dispatch_event(&key(NamedKey::Escape)).is_handled());
+        runtime.layout(viewport()).expect("layout succeeds");
+
+        assert!(runtime.dispatch_event(&key(NamedKey::Enter)).is_handled());
+        runtime.layout(viewport()).expect("layout succeeds");
+        assert_eq!(*observed.borrow(), vec![0]);
+    }
+
+    #[test]
+    fn tab_accepts_the_active_suggestion_and_moves_focus() {
+        let field = Autocomplete::new(["alice", "bob", "carol"]);
+        let selected = field.selected();
+        let observed = Rc::new(RefCell::new(Vec::new()));
+        let _subscription = selected.subscribe({
+            let observed = Rc::clone(&observed);
+            move |index| observed.borrow_mut().push(*index)
+        });
+        let popup = field.popup();
+        let mut runtime = UiRuntime::new(drawen_ui::Row::new());
+        let root = runtime.root();
+        let field_id = runtime.append_child(root, field).expect("field appends");
+        runtime
+            .append_child(field_id, popup)
+            .expect("popup appends");
+        let next = runtime
+            .append_child(root, crate::TextField::new())
+            .expect("next stop appends");
+        runtime.layout(viewport()).expect("layout succeeds");
+
+        assert!(
+            runtime
+                .dispatch_event(&pointer_down(10.0, 5.0))
+                .is_handled()
+        );
+        runtime.layout(viewport()).expect("layout succeeds");
+        assert!(expanded(&runtime));
+        // The first ArrowDown highlights the first suggestion, the second
+        // moves to "bob".
+        assert!(
+            runtime
+                .dispatch_event(&key(NamedKey::ArrowDown))
+                .is_handled()
+        );
+        assert!(
+            runtime
+                .dispatch_event(&key(NamedKey::ArrowDown))
+                .is_handled()
+        );
+        runtime.layout(viewport()).expect("layout succeeds");
+
+        assert!(runtime.dispatch_event(&key(NamedKey::Tab)).is_handled());
+        runtime.layout(viewport()).expect("layout succeeds");
+        assert_eq!(*observed.borrow(), vec![1]);
+        assert!(!expanded(&runtime), "Tab commits and closes the list");
+        assert_eq!(runtime.focused_widget(), Some(next));
     }
 
     #[test]

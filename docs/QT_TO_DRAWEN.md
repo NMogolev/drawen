@@ -519,7 +519,10 @@ or timers.
 Focus:
 
 - `Widget::accepts_focus()` and `tab_index()` determine participation in Tab
-  traversal; the runtime owns the focus order and handles Tab/Shift+Tab.
+  traversal; the runtime owns the focus order. Tab/Shift+Tab reach the focused
+  widget first: a handler that calls `stop_propagation()` consumes the key,
+  otherwise the runtime advances focus after routing. `Autocomplete` accepts
+  its highlighted suggestion on Tab and lets focus move on.
 - `runtime.focus_widget(id)` moves focus programmatically; `clear_focus()`
   clears it.
 - `FocusStyle` selects the indicator; override it per node with DSS
