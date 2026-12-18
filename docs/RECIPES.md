@@ -33,6 +33,10 @@ Why this shape:
   child paints its content.
 - `activated()` is a typed `Signal<()>`. Keep the returned `Subscription` alive
   for as long as the handler should run.
+- The runtime names the button for assistive technology from its text children,
+  so the `Text` label doubles as the accessible name. The same automatic naming
+  applies to `Checkbox` and `RadioButton`; controls without text children (such
+  as `Slider`) take an explicit `with_label`.
 
 For a button that should be styled by DSS, wrap it without changing the child:
 

@@ -752,6 +752,31 @@ mod tests {
     }
 
     #[test]
+    fn semantic_name_comes_from_the_text_child() {
+        let mut runtime = UiRuntime::new(Button::new());
+        runtime
+            .append_child(
+                runtime.root(),
+                Text::new(FontdueTextShaper::ubuntu_light().layout(
+                    "Save",
+                    &TextStyle::new(16.0, Color::BLACK),
+                    None,
+                )),
+            )
+            .expect("button exists");
+        runtime
+            .layout(Constraints::UNBOUNDED)
+            .expect("button layout succeeds");
+        let tree = runtime.semantic_tree();
+        assert_eq!(
+            tree.node(runtime.root())
+                .expect("button is semantic")
+                .label(),
+            Some("Save")
+        );
+    }
+
+    #[test]
     fn disabled_button_ignores_pointer_and_keyboard_activation() {
         let activations = Rc::new(Cell::new(0));
         let button = Button::new().with_enabled(false);

@@ -398,11 +398,40 @@ fn size(width: f32, height: f32) -> Size {
 mod tests {
     use std::{cell::RefCell, rc::Rc};
 
-    use drawen_core::{KeyCode, Modifiers, PointerButtons, PointerEvent, PointerId};
-    use drawen_render::{DisplayCommand, DisplayList, PaintContext};
+    use drawen_core::{Color, KeyCode, Modifiers, PointerButtons, PointerEvent, PointerId};
+    use drawen_render::{
+        DisplayCommand, DisplayList, FontdueTextShaper, PaintContext, TextStyle,
+    };
     use drawen_ui::UiRuntime;
 
+    use crate::Text;
+
     use super::*;
+
+    #[test]
+    fn semantic_name_comes_from_the_text_child() {
+        let mut runtime = UiRuntime::new(Checkbox::new());
+        runtime
+            .append_child(
+                runtime.root(),
+                Text::new(FontdueTextShaper::ubuntu_light().layout(
+                    "Remember me",
+                    &TextStyle::new(16.0, Color::BLACK),
+                    None,
+                )),
+            )
+            .expect("checkbox exists");
+        runtime
+            .layout(Constraints::UNBOUNDED)
+            .expect("checkbox layout succeeds");
+        let tree = runtime.semantic_tree();
+        assert_eq!(
+            tree.node(runtime.root())
+                .expect("checkbox is semantic")
+                .label(),
+            Some("Remember me")
+        );
+    }
 
     #[test]
     fn mark_fades_and_scales_in() {

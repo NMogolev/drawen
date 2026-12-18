@@ -738,6 +738,10 @@ impl Widget for Text {
             accessibility
         }
     }
+
+    fn accessible_text(&self) -> Option<String> {
+        Some(self.layout.text().to_owned())
+    }
 }
 
 #[cfg(test)]

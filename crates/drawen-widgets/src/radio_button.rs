@@ -463,8 +463,13 @@ fn size(width: f32, height: f32) -> Size {
 mod tests {
     use std::{cell::RefCell, rc::Rc};
 
-    use drawen_core::{KeyCode, KeyEvent, Modifiers, PointerButtons, PointerEvent, PointerId};
+    use drawen_core::{
+        Color, KeyCode, KeyEvent, Modifiers, PointerButtons, PointerEvent, PointerId,
+    };
+    use drawen_render::{FontdueTextShaper, TextStyle};
     use drawen_ui::{Column, UiRuntime};
+
+    use crate::Text;
 
     use super::*;
 
@@ -493,6 +498,32 @@ mod tests {
             .layout(Constraints::UNBOUNDED)
             .expect("radio layout succeeds");
         (runtime, ids)
+    }
+
+    #[test]
+    fn semantic_name_comes_from_the_text_child_and_group_label_describes() {
+        let group = RadioGroup::new().with_label("Channel");
+        let mut runtime = UiRuntime::new(Column::new());
+        let radio = runtime
+            .append_child(runtime.root(), RadioButton::new(group, 1_u8))
+            .expect("root exists");
+        runtime
+            .append_child(
+                radio,
+                Text::new(FontdueTextShaper::ubuntu_light().layout(
+                    "Email",
+                    &TextStyle::new(16.0, Color::BLACK),
+                    None,
+                )),
+            )
+            .expect("radio exists");
+        runtime
+            .layout(Constraints::UNBOUNDED)
+            .expect("radio layout succeeds");
+        let tree = runtime.semantic_tree();
+        let node = tree.node(radio).expect("radio is semantic");
+        assert_eq!(node.label(), Some("Email"));
+        assert_eq!(node.description(), Some("Channel"));
     }
 
     #[test]
