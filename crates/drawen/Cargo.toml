@@ -42,6 +42,9 @@ cubex = [
 media = ["drawen-widgets/media"]
 # Enables audio-mastered Paleo playback through the cpal output backend.
 audio = ["media", "drawen-widgets/audio"]
+# Requests platform hardware video decoders for Paleo playback, with software
+# fallback; enables `Video::open_paleo_hardware`.
+hardware = ["media", "drawen-widgets/hardware"]
 # Enables the optional media director runtime.
 director = ["dep:drawen-director", "media"]
 # Enables the LLM agent bridge and `drawen::agent`.

@@ -245,14 +245,16 @@ reader, the decoder chosen by `paleo-video`, and the bounded picture queue:
   `PlayerOptions::with_hardware_acceleration(true)` asks `paleo-video` to probe
   the platform decoder (`paleo-hw`) first and fall back to software on any
   failure; `PlayerInfo::is_hardware_video` reports the active path. The widget
-  sessions still open with the software default. See
+  sessions expose it as `Video::open_paleo_hardware` and
+  `PaleoSession::open_hardware` (feature `hardware`, forwarded by the `drawen`
+  facade); `PaleoSession::is_hardware_video` reports which path is active. See
   [HW_DECODE.md](HW_DECODE.md).
 
 Known limits:
 
-- the widget sessions decode software-only on the calling thread; the player's
-  optional hardware path is not exposed through `Video` yet, and there is no
-  zero-copy texture path;
+- the widget sessions decode on the calling thread; the optional hardware path
+  still reads decoded pictures back into CPU memory, and there is no zero-copy
+  texture path;
 - H.264 supports 4:2:0 frame pictures, HEVC and VP9 cover the profiles their
   pure-Rust decoders implement, and AV1 uses `rusty_av1d` without its assembly
   kernels, so high-bitrate 4K playback is CPU-bound;
@@ -273,7 +275,9 @@ Paleo audio ──► PcmConverter ──► AudioOutput ring ──► device
 ```
 
 - `Video::open_paleo_audio(path)` is the convenience entry point; the
-  `drawen` facade forwards the same feature as `drawen/audio`.
+  `drawen` facade forwards the same feature as `drawen/audio`. With the
+  `hardware` feature, `Video::open_paleo_audio_hardware` additionally requests
+  the platform video decoder with software fallback.
 - The device is opened with its default output configuration and the media is
   adapted to it. A file with no audio track, an unsupported audio codec, or no
   usable output device falls back to the wall-clock behavior of `PaleoSession`;

@@ -198,6 +198,22 @@ impl Video {
         Ok(Self::new().with_session(session))
     }
 
+    /// Opens `path` with Paleo and a requested platform hardware decoder.
+    ///
+    /// Requires the `hardware` feature. Any probe or open failure falls back
+    /// to the software decoder of [`Self::open_paleo`], so the option never
+    /// prevents playback.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MediaError`] when the file cannot be opened, has no video
+    /// track, uses a codec this build has no backend for, or fails to decode.
+    #[cfg(feature = "hardware")]
+    pub fn open_paleo_hardware(path: impl AsRef<Path>) -> Result<Self, MediaError> {
+        let session = PaleoSession::open_hardware(path.as_ref())?;
+        Ok(Self::new().with_session(session))
+    }
+
     /// Opens `path` with Paleo audio output and follows video to the audio clock.
     ///
     /// Requires the `audio` feature. Audio is decoded by Paleo and played by
@@ -217,10 +233,27 @@ impl Video {
         Ok(Self::new().with_session(session))
     }
 
+    /// Opens `path` with Paleo audio output and a requested hardware video
+    /// decoder.
+    ///
+    /// Requires the `audio` and `hardware` features. Combines
+    /// [`Self::open_paleo_audio`] with the hardware request and software
+    /// fallback of [`Self::open_paleo_hardware`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MediaError`] when the file cannot be opened, no track can be
+    /// played at all, or a stream is malformed.
+    #[cfg(all(feature = "audio", feature = "hardware"))]
+    pub fn open_paleo_audio_hardware(path: impl AsRef<Path>) -> Result<Self, MediaError> {
+        let session = crate::AudioPaleoSession::open_hardware(path.as_ref())?;
+        Ok(Self::new().with_session(session))
+    }
+
     /// Attaches an externally created [`MediaSession`].
     ///
     /// This is the escape hatch for custom decoders and for backends that are
-    /// not built in, such as a future hardware session.
+    /// not built in.
     #[must_use]
     pub fn with_session(mut self, session: impl MediaSession + 'static) -> Self {
         self.core.attach(session);

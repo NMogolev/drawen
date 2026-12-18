@@ -35,10 +35,31 @@ impl AudioPaleoSession {
         PaleoSession::open_audio(path).map(Self)
     }
 
+    /// Opens `path` with audio output and a requested hardware video decoder.
+    ///
+    /// Requires the `hardware` feature; any probe or open failure falls back
+    /// to the software decoder, so the option never prevents playback.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MediaError`] when the file cannot be opened, the selected audio
+    /// codec has no decoder, no output device can be opened and video is also
+    /// unusable, or a stream is malformed.
+    #[cfg(feature = "hardware")]
+    pub fn open_hardware(path: impl AsRef<Path>) -> Result<Self, MediaError> {
+        PaleoSession::open_audio_hardware(path).map(Self)
+    }
+
     /// Returns the text of a recoverable playback problem, if one occurred.
     #[must_use]
     pub fn warning(&self) -> Option<&str> {
         self.0.warning()
+    }
+
+    /// Returns whether the video decoder is a platform hardware decoder.
+    #[must_use]
+    pub fn is_hardware_video(&self) -> bool {
+        self.0.is_hardware_video()
     }
 }
 

@@ -7,7 +7,9 @@
 //! and converts the current picture into a [`MediaFrame`].
 //!
 //! Every video codec with a backend in the Paleo stack is available here: the
-//! default build decodes H.264, HEVC, VP9, and AV1 in pure Rust.
+//! default build decodes H.264, HEVC, VP9, and AV1 in pure Rust. With the
+//! `hardware` feature, [`PaleoSession::open_hardware`] requests the platform
+//! decoder first and falls back to software on any failure.
 
 use std::path::Path;
 use std::time::Duration;
@@ -47,6 +49,26 @@ impl PaleoSession {
         Self::open_player(path.as_ref(), &PlayerOptions::new().with_audio(false))
     }
 
+    /// Opens `path` and requests a platform hardware video decoder.
+    ///
+    /// Requires the `hardware` feature. Any probe or open failure falls back
+    /// to the software decoder, so the option never prevents playback;
+    /// [`Self::is_hardware_video`] reports which path is active.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MediaError`] when the file cannot be opened, has no video
+    /// track, uses a codec this build cannot decode, or fails to decode.
+    #[cfg(feature = "hardware")]
+    pub fn open_hardware(path: impl AsRef<Path>) -> Result<Self, MediaError> {
+        Self::open_player(
+            path.as_ref(),
+            &PlayerOptions::new()
+                .with_audio(false)
+                .with_hardware_acceleration(true),
+        )
+    }
+
     /// Opens `path` with audio output and follows video to the audio clock.
     ///
     /// If the file has no audio track, or no output device can be opened, the
@@ -58,6 +80,23 @@ impl PaleoSession {
     #[cfg(feature = "audio")]
     pub fn open_audio(path: impl AsRef<Path>) -> Result<Self, MediaError> {
         Self::open_player(path.as_ref(), &PlayerOptions::new())
+    }
+
+    /// Opens `path` with audio output and a requested hardware video decoder.
+    ///
+    /// Requires the `audio` and `hardware` features. Combines the audio-clock
+    /// behavior of [`Self::open_audio`] with the hardware request and software
+    /// fallback of [`Self::open_hardware`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MediaError`] when the file cannot be opened or fails to decode.
+    #[cfg(all(feature = "audio", feature = "hardware"))]
+    pub fn open_audio_hardware(path: impl AsRef<Path>) -> Result<Self, MediaError> {
+        Self::open_player(
+            path.as_ref(),
+            &PlayerOptions::new().with_hardware_acceleration(true),
+        )
     }
 
     /// Opens `path` with explicit player options.
@@ -99,6 +138,15 @@ impl PaleoSession {
             .info()
             .audio_error()
             .or_else(|| self.player.info().video_error())
+    }
+
+    /// Returns whether the video decoder is a platform hardware decoder.
+    ///
+    /// Always `false` without the `hardware` feature or when the session fell
+    /// back to software.
+    #[must_use]
+    pub fn is_hardware_video(&self) -> bool {
+        self.player.info().is_hardware_video()
     }
 
     /// Copies the current picture into a presentable frame.
@@ -258,6 +306,15 @@ mod tests {
     #[test]
     fn reports_a_missing_file() {
         let error = PaleoSession::open("drawen-paleo-missing-file.mp4")
+            .err()
+            .expect("a missing file cannot be opened");
+        assert!(error.message().contains("could not open media"), "{error}");
+    }
+
+    #[test]
+    #[cfg(feature = "hardware")]
+    fn hardware_open_reports_a_missing_file() {
+        let error = PaleoSession::open_hardware("drawen-paleo-missing-file.mp4")
             .err()
             .expect("a missing file cannot be opened");
         assert!(error.message().contains("could not open media"), "{error}");

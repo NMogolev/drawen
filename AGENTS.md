@@ -118,8 +118,10 @@ Non-negotiables:
   recipe 43.
 - Media backends are explicit: `Video::open_paleo` (pure Rust: H.264, HEVC,
   VP9, AV1; no audio), `Video::open_paleo_audio` (feature `audio`),
-  `Video::open` (external FFmpeg, no audio). Background playback after the
-  last window closes requires `MediaDirector::with_background_playback(true)`.
+  `Video::open` (external FFmpeg, no audio). `Video::open_paleo_hardware` /
+  `open_paleo_audio_hardware` (feature `hardware`) request the platform decoder
+  with software fallback. Background playback after the last window closes
+  requires `MediaDirector::with_background_playback(true)`.
 - 3D content goes through `drawen::cubex`: build a `Scene` from indexed meshes
   and a `Camera`, then present it with `CubeXView`. By default the view caches a
   `RasterImage`; `.with_gpu(true)` records a backend-neutral `DrawScene` instead,

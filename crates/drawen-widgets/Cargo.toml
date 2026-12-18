@@ -23,6 +23,9 @@ cubex = ["dep:cubex", "drawen-render/cubex"]
 media = ["dep:image", "dep:paleo-player"]
 # Enables AudioPaleoSession and links the cpal audio output backend.
 audio = ["media", "paleo-player/device"]
+# Requests platform hardware video decoders for Paleo playback, with software
+# fallback on any probe or open failure; see `PaleoSession::open_hardware`.
+hardware = ["media", "paleo-player/hardware"]
 
 [dependencies]
 cubex = { version = "0.6", path = "../cubex", optional = true }
