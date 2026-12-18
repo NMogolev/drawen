@@ -366,6 +366,11 @@ impl SelectionModel {
 
 /// A virtualized, selectable list backed by a [`VirtualDataSource`].
 ///
+/// A secondary press selects the row under the pointer (unless it is already
+/// part of the selection) and reports [`Self::context_menu_requested`]; the
+/// press also bubbles, so wrapping the list in [`crate::ContextMenu`] opens a
+/// menu without extra wiring.
+///
 /// By default every row uses the fixed height passed to [`Self::new`].
 /// [`Self::with_variable_heights`] switches to measured, wrapped rows: the
 /// height given at construction becomes the estimate for rows that have not
@@ -395,6 +400,7 @@ pub struct VirtualList<D> {
     selection: SelectionModel,
     selection_changed: Signal<BTreeSet<usize>>,
     activated: Signal<usize>,
+    context_menu_requested: Signal<Point>,
     keyboard_focus: bool,
     dragging: bool,
     hovered_row: Option<usize>,
@@ -449,6 +455,7 @@ impl<D: VirtualDataSource> VirtualList<D> {
             selection: SelectionModel::new(),
             selection_changed: Signal::new(),
             activated: Signal::new(),
+            context_menu_requested: Signal::new(),
             keyboard_focus: false,
             dragging: false,
             hovered_row: None,
@@ -525,6 +532,18 @@ impl<D: VirtualDataSource> VirtualList<D> {
     #[must_use]
     pub fn activated(&self) -> Signal<usize> {
         self.activated.clone()
+    }
+
+    /// Returns a signal emitted when a secondary press requests a context
+    /// menu, with the press position in the list's local coordinates.
+    ///
+    /// The row under the press becomes selected unless it is already part of
+    /// the selection. The event keeps bubbling, so a [`crate::ContextMenu`]
+    /// wrapper opens its own menu; subscribe to this signal only for a custom
+    /// overlay.
+    #[must_use]
+    pub fn context_menu_requested(&self) -> Signal<Point> {
+        self.context_menu_requested.clone()
     }
 
     /// Returns the scroll offset property shared with this list.
@@ -747,6 +766,26 @@ impl<D: VirtualDataSource> VirtualList<D> {
             self.announce_selection();
             context.request_redraw();
         }
+    }
+
+    /// A secondary press selects the row under the pointer unless it is
+    /// already part of the selection, and reports the menu request. The event
+    /// keeps bubbling so a `ContextMenu` wrapper can open its own menu.
+    fn request_context_menu(
+        &mut self,
+        context: &mut EventContext<'_>,
+        pointer: &drawen_core::PointerEvent,
+    ) -> EventStatus {
+        context.request_focus();
+        if let Some(row) = self.row_at(pointer.position)
+            && !self.selection.selected().contains(&row)
+        {
+            let changed = self.selection.select_only(row);
+            self.set_selection(context, changed);
+        }
+        self.context_menu_requested.emit(&pointer.position);
+        context.request_redraw();
+        EventStatus::Handled
     }
 
     fn ensure_visible(&mut self, row: usize) {
@@ -1066,6 +1105,9 @@ impl<D: VirtualDataSource + 'static> Widget for VirtualList<D> {
         }
         match event {
             InputEvent::PointerDown(pointer) => {
+                if pointer.button == Some(PointerButton::Secondary) {
+                    return self.request_context_menu(context, pointer);
+                }
                 if pointer.button != Some(PointerButton::Primary) {
                     return EventStatus::Ignored;
                 }
@@ -1221,6 +1263,11 @@ impl<D: VirtualDataSource> VirtualList<D> {
 
 /// A virtualized, selectable table backed by a [`VirtualTableSource`].
 ///
+/// A secondary press selects the row under the pointer (unless it is already
+/// part of the selection) and reports [`Self::context_menu_requested`]; the
+/// press also bubbles, so wrapping the table in [`crate::ContextMenu`] opens a
+/// menu without extra wiring.
+///
 /// The header stays pinned above the scrolling body. Clicking a sortable
 /// header cycles its sort state (ascending, descending, unsorted) and emits
 /// [`Self::sort_changed`]; the table owns no row order, so the application
@@ -1264,6 +1311,7 @@ pub struct VirtualTable<D> {
     focused_column: usize,
     selection_changed: Signal<BTreeSet<usize>>,
     activated: Signal<(usize, usize)>,
+    context_menu_requested: Signal<Point>,
     sort: Option<TableSort>,
     sort_changed: Signal<Option<TableSort>>,
     keyboard_focus: bool,
@@ -1476,6 +1524,7 @@ impl<D: VirtualTableSource> VirtualTable<D> {
             focused_column: 0,
             selection_changed: Signal::new(),
             activated: Signal::new(),
+            context_menu_requested: Signal::new(),
             sort: None,
             sort_changed: Signal::new(),
             keyboard_focus: false,
@@ -1535,6 +1584,18 @@ impl<D: VirtualTableSource> VirtualTable<D> {
     #[must_use]
     pub fn activated(&self) -> Signal<(usize, usize)> {
         self.activated.clone()
+    }
+
+    /// Returns a signal emitted when a secondary press requests a context
+    /// menu, with the press position in the table's local coordinates.
+    ///
+    /// The row under the press becomes selected unless it is already part of
+    /// the selection; a press on the header keeps the selection. The event
+    /// keeps bubbling, so a [`crate::ContextMenu`] wrapper opens its own menu;
+    /// subscribe to this signal only for a custom overlay.
+    #[must_use]
+    pub fn context_menu_requested(&self) -> Signal<Point> {
+        self.context_menu_requested.clone()
     }
 
     /// Returns the sort state most recently requested by the user.
@@ -2054,6 +2115,20 @@ impl<D: VirtualTableSource> VirtualTable<D> {
         context: &mut EventContext<'_>,
         pointer: &drawen_core::PointerEvent,
     ) -> EventStatus {
+        if pointer.button == Some(PointerButton::Secondary) {
+            context.request_focus();
+            if let Some(row) = self.row_at(pointer.position)
+                && !self.selection.selected().contains(&row)
+            {
+                let changed = self.selection.select_only(row);
+                if changed {
+                    self.announce_selection();
+                }
+            }
+            self.context_menu_requested.emit(&pointer.position);
+            context.request_redraw();
+            return EventStatus::Handled;
+        }
         if pointer.button != Some(PointerButton::Primary) {
             return EventStatus::Ignored;
         }
@@ -3068,6 +3143,7 @@ mod tests {
     use drawen_ui::{LightTheme, Theme, UiRuntime};
 
     use super::*;
+    use crate::{ContextMenu, Menu, MenuEntry};
 
     struct Rows(usize);
 
@@ -3123,6 +3199,16 @@ mod tests {
             position: Point::new(x, y),
             button: Some(PointerButton::Primary),
             buttons: PointerButtons::PRIMARY,
+            modifiers: Modifiers::NONE,
+        })
+    }
+
+    fn secondary_down(x: f32, y: f32) -> InputEvent {
+        InputEvent::PointerDown(PointerEvent {
+            pointer_id: PointerId(1),
+            position: Point::new(x, y),
+            button: Some(PointerButton::Secondary),
+            buttons: PointerButtons::SECONDARY,
             modifiers: Modifiers::NONE,
         })
     }
@@ -3421,6 +3507,152 @@ mod tests {
                 BTreeSet::from([1])
             ]
         );
+    }
+
+    #[test]
+    fn secondary_press_selects_the_row_and_requests_a_context_menu() {
+        let list = VirtualList::new(Rows(10), 20.0);
+        let requests = Rc::new(RefCell::new(Vec::new()));
+        let _subscription = list.context_menu_requested().subscribe({
+            let requests = Rc::clone(&requests);
+            move |point| requests.borrow_mut().push(*point)
+        });
+        let observed = Rc::new(RefCell::new(Vec::new()));
+        let _selection_subscription = list.selection_changed().subscribe({
+            let observed = Rc::clone(&observed);
+            move |rows| observed.borrow_mut().push(rows.clone())
+        });
+        let mut runtime = UiRuntime::new(list);
+        runtime
+            .layout(viewport(200.0, 100.0))
+            .expect("layout succeeds");
+        let root = runtime.root();
+
+        // Right-clicking row 2 makes it the only selected row.
+        assert!(
+            runtime
+                .dispatch_event(&secondary_down(50.0, 45.0))
+                .is_handled()
+        );
+        assert_eq!(
+            runtime
+                .widget_as::<VirtualList<Rows>>(root)
+                .expect("root is the list")
+                .selection()
+                .selected(),
+            &BTreeSet::from([2])
+        );
+        assert_eq!(*requests.borrow(), vec![Point::new(50.0, 45.0)]);
+        assert_eq!(*observed.borrow(), vec![BTreeSet::from([2])]);
+
+        // Right-clicking a row already inside a multi-selection keeps the set.
+        runtime
+            .widget_mut_as::<VirtualList<Rows>>(root)
+            .expect("root is the list")
+            .selection_mut()
+            .toggle(4);
+        runtime
+            .layout(viewport(200.0, 100.0))
+            .expect("relayout succeeds");
+        assert!(
+            runtime
+                .dispatch_event(&secondary_down(50.0, 85.0))
+                .is_handled()
+        );
+        assert_eq!(
+            runtime
+                .widget_as::<VirtualList<Rows>>(root)
+                .expect("root is the list")
+                .selection()
+                .selected(),
+            &BTreeSet::from([2, 4])
+        );
+        assert_eq!(requests.borrow().len(), 2);
+        assert_eq!(observed.borrow().len(), 1);
+    }
+
+    #[test]
+    fn context_menu_wrapper_opens_on_a_secondary_press_over_the_list() {
+        let menu = ContextMenu::new();
+        let opened = Rc::new(RefCell::new(0));
+        let _subscription = menu.opened().subscribe({
+            let opened = Rc::clone(&opened);
+            move |()| *opened.borrow_mut() += 1
+        });
+        let mut runtime = UiRuntime::new(menu);
+        let root = runtime.root();
+        let list = runtime
+            .append_child(root, VirtualList::new(Rows(10), 20.0))
+            .expect("list child");
+        runtime
+            .append_child(root, Menu::new([MenuEntry::item("Copy")]))
+            .expect("menu child");
+        runtime
+            .layout(viewport(200.0, 100.0))
+            .expect("layout succeeds");
+
+        assert!(
+            runtime
+                .dispatch_event(&secondary_down(50.0, 45.0))
+                .is_handled()
+        );
+        runtime
+            .layout(viewport(200.0, 100.0))
+            .expect("relayout succeeds");
+        assert_eq!(*opened.borrow(), 1);
+        assert_eq!(
+            runtime
+                .widget_as::<VirtualList<Rows>>(list)
+                .expect("list child")
+                .selection()
+                .selected(),
+            &BTreeSet::from([2])
+        );
+    }
+
+    #[test]
+    fn table_secondary_press_selects_the_row_and_requests_a_context_menu() {
+        let table = VirtualTable::new(Rows(10), vec![Column::new("A", 60.0)]);
+        let requests = Rc::new(RefCell::new(Vec::new()));
+        let _subscription = table.context_menu_requested().subscribe({
+            let requests = Rc::clone(&requests);
+            move |point| requests.borrow_mut().push(*point)
+        });
+        let mut runtime = UiRuntime::new(table);
+        runtime
+            .layout(viewport(180.0, 120.0))
+            .expect("layout succeeds");
+        let root = runtime.root();
+
+        // Row 1 sits below the 30px header at the theme's 28px row height.
+        assert!(
+            runtime
+                .dispatch_event(&secondary_down(10.0, 72.0))
+                .is_handled()
+        );
+        assert_eq!(
+            runtime
+                .widget_as::<VirtualTable<Rows>>(root)
+                .expect("root is the table")
+                .selection()
+                .selected(),
+            &BTreeSet::from([1])
+        );
+        // A press on the header keeps the selection but still reports the request.
+        assert!(
+            runtime
+                .dispatch_event(&secondary_down(10.0, 10.0))
+                .is_handled()
+        );
+        assert_eq!(
+            runtime
+                .widget_as::<VirtualTable<Rows>>(root)
+                .expect("root is the table")
+                .selection()
+                .selected(),
+            &BTreeSet::from([1])
+        );
+        assert_eq!(requests.borrow().len(), 2);
     }
 
     #[test]

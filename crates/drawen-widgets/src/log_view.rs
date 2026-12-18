@@ -204,7 +204,10 @@ type RowVisual = (Arc<TextLayout>, Option<Arc<TextLayout>>, Arc<TextLayout>);
 /// [`Self::selection_changed`] fires on user picks only, and Ctrl/Cmd+C
 /// copies the selected message to the clipboard. Up/Down move the selection,
 /// Home/End jump, PageUp/PageDown scroll a page, and the wheel scrolls a
-/// bindable `offset()` (bind it with `bind_layout`).
+/// bindable `offset()` (bind it with `bind_layout`). A secondary press selects
+/// the row under the pointer and reports [`Self::context_menu_requested`]; the
+/// press also bubbles, so wrapping the console in [`crate::ContextMenu`] opens
+/// a menu without extra wiring.
 pub struct LogView {
     data: Rc<RefCell<LogData>>,
     min_level: Property<LogLevel>,
@@ -212,6 +215,7 @@ pub struct LogView {
     follow: Property<bool>,
     selection: Property<Option<usize>>,
     selection_changed: Signal<Option<usize>>,
+    context_menu_requested: Signal<Point>,
     offset: Property<f32>,
     viewport: Size,
     row_height: f32,
@@ -245,6 +249,7 @@ impl LogView {
             follow: Property::new(true),
             selection: Property::new(None),
             selection_changed: Signal::new(),
+            context_menu_requested: Signal::new(),
             offset: Property::normalized(0.0, normalize_offset),
             viewport: Size::ZERO,
             row_height: DEFAULT_ROW_HEIGHT_COMPACT,
@@ -328,6 +333,17 @@ impl LogView {
     #[must_use]
     pub fn selection_changed(&self) -> Signal<Option<usize>> {
         self.selection_changed.clone()
+    }
+
+    /// Returns a signal emitted when a secondary press requests a context
+    /// menu, with the press position in the console's local coordinates.
+    ///
+    /// The row under the press becomes selected. The event keeps bubbling, so
+    /// a [`crate::ContextMenu`] wrapper opens its own menu; subscribe to this
+    /// signal only for a custom overlay.
+    #[must_use]
+    pub fn context_menu_requested(&self) -> Signal<Point> {
+        self.context_menu_requested.clone()
     }
 
     /// Returns the scroll offset property shared with this console.
@@ -770,6 +786,15 @@ impl Widget for LogView {
             return EventStatus::Ignored;
         }
         match event {
+            InputEvent::PointerDown(pointer) if pointer.button == Some(PointerButton::Secondary) => {
+                context.request_focus();
+                if let Some(index) = self.row_at(pointer.position) {
+                    self.select_row(index, context, true);
+                }
+                self.context_menu_requested.emit(&pointer.position);
+                context.request_redraw();
+                EventStatus::Handled
+            }
             InputEvent::PointerDown(pointer) if pointer.button == Some(PointerButton::Primary) => {
                 context.request_focus();
                 let Some(index) = self.row_at(pointer.position) else {
@@ -1129,6 +1154,36 @@ mod tests {
         });
         assert_eq!(runtime.dispatch_event(&copy), EventStatus::Handled);
         assert_eq!(clipboard.read_text().as_deref(), Some("disk nearly full"));
+    }
+
+    #[test]
+    fn secondary_press_selects_the_row_and_requests_a_context_menu() {
+        let view = LogView::with_entries(sample_entries());
+        let requests = Rc::new(RefCell::new(Vec::new()));
+        let _subscription = view.context_menu_requested().subscribe({
+            let requests = Rc::clone(&requests);
+            move |point| requests.borrow_mut().push(*point)
+        });
+        let selection = view.selection();
+        let observed = Rc::new(RefCell::new(Vec::new()));
+        let _selection_subscription = view.selection_changed().subscribe({
+            let observed = Rc::clone(&observed);
+            move |row| observed.borrow_mut().push(*row)
+        });
+        let (mut runtime, _) = painted(view, 420.0, 240.0);
+        // The second row at the theme's 22px compact row height.
+        let position = Point::new(100.0, 25.0);
+        let event = InputEvent::PointerDown(drawen_core::PointerEvent {
+            pointer_id: drawen_core::PointerId(1),
+            position,
+            button: Some(PointerButton::Secondary),
+            buttons: drawen_core::PointerButtons::SECONDARY,
+            modifiers: Modifiers::NONE,
+        });
+        assert_eq!(runtime.dispatch_event(&event), EventStatus::Handled);
+        assert_eq!(selection.get(), Some(1));
+        assert_eq!(*observed.borrow(), vec![Some(1)]);
+        assert_eq!(*requests.borrow(), vec![position]);
     }
 
     #[test]

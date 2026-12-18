@@ -157,7 +157,7 @@ both passes; that class of bug needs a correct cache key, not a runtime check.
 | `tooltip.attach(widget)` | `Tooltip` is a one-child container; append the anchor as its child |
 | `popover.set_content(...)` | `Popover` has exactly two children: anchor first, floating content second |
 | `menu.add_item(...)` | `Menu::new([MenuEntry::item("...")])`, placed in a `Popover` content slot |
-| Hand-built context menu | `ContextMenu` with a target child and a `Menu` child; right-click floats the menu at the pointer |
+| Hand-built context menu | `ContextMenu` with a target child and a `Menu` child; right-click floats the menu at the pointer, and selectable targets (`VirtualList`, `VirtualTable`, `TreeView`, `TreeTable`, `LogView`) first select the row under the press |
 | A centered modal dialog | `Modal` + `Dialog`; the runtime adds the scrim, input blocking, and focus trap |
 | `dialog.show()` that also lays out | `ModalHandle::open()`, then `runtime.invalidate_layout()`; focus after the next layout |
 | A searchable command palette | `Modal` + `CommandPalette::new([PaletteCommand::new("...")])`; `executed(index)` dismisses the modal |

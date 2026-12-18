@@ -1896,6 +1896,11 @@ Rules for context menus:
 - A secondary press anywhere inside the target — including on interactive
   descendants, whose events bubble up — opens the menu anchored at the pointer.
   A primary press outside, Escape, or losing window focus closes it.
+- Selectable targets (`VirtualList`, `VirtualTable`, `TreeView`, `TreeTable`,
+  `LogView`) select the row under the press before the event bubbles — a press
+  on an already-selected row keeps a multi-selection intact — and emit their
+  own user-only `context_menu_requested(Point)`, so menu commands can act on
+  the current selection.
 - The wrapper only reports `opened()` and `closed()`; subscribe to the menu's
   `selected()` for commands. `open_at(point)`, `set_open`, and `close` drive it
   programmatically.

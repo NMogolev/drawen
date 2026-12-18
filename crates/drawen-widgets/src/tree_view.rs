@@ -97,7 +97,10 @@ struct Row {
 /// and [`Self::toggled`] on user expand/collapse.
 ///
 /// Clicking a row selects it; clicking its twisty expands or collapses the
-/// branch. `ArrowUp`/`ArrowDown` move the selection, `ArrowRight` expands or
+/// branch. A secondary press selects the row and reports
+/// [`Self::context_menu_requested`]; the press also bubbles, so wrapping the
+/// tree in [`crate::ContextMenu`] opens a menu without extra wiring.
+/// `ArrowUp`/`ArrowDown` move the selection, `ArrowRight` expands or
 /// enters a branch, `ArrowLeft` collapses or leaves it, `Home`/`End` jump to the
 /// ends, and `Enter` activates the selected row. `Space` expands or collapses
 /// a branch and activates a leaf. Content taller than the control scrolls with
@@ -111,6 +114,7 @@ pub struct TreeView {
     changed: Signal<Option<String>>,
     activated: Signal<String>,
     toggled: Signal<(String, bool)>,
+    context_menu_requested: Signal<Point>,
     cursor: Option<usize>,
     /// The selection value the cursor was last aligned to. Lets layout tell an
     /// external property write (which must move the cursor) from a twisty
@@ -138,6 +142,7 @@ impl TreeView {
             changed: Signal::new(),
             activated: Signal::new(),
             toggled: Signal::new(),
+            context_menu_requested: Signal::new(),
             cursor: None,
             last_selected: None,
             row_height: 22.0,
@@ -229,6 +234,17 @@ impl TreeView {
     #[must_use]
     pub fn toggled(&self) -> Signal<(String, bool)> {
         self.toggled.clone()
+    }
+
+    /// Returns a signal emitted when a secondary press requests a context
+    /// menu, with the press position in the tree's local coordinates.
+    ///
+    /// The row under the press becomes selected. The event keeps bubbling, so
+    /// a [`crate::ContextMenu`] wrapper opens its own menu; subscribe to this
+    /// signal only for a custom overlay.
+    #[must_use]
+    pub fn context_menu_requested(&self) -> Signal<Point> {
+        self.context_menu_requested.clone()
     }
 
     /// Selects a node by id without emitting the user-only [`Self::changed`].
@@ -636,6 +652,17 @@ impl Widget for TreeView {
             return EventStatus::Ignored;
         }
         match event {
+            InputEvent::PointerDown(pointer)
+                if pointer.button == Some(PointerButton::Secondary) && self.is_enabled() =>
+            {
+                context.request_focus();
+                if let Some(row) = self.row_at(pointer.position) {
+                    self.select_row(row, context, true);
+                }
+                self.context_menu_requested.emit(&pointer.position);
+                context.request_redraw();
+                EventStatus::Handled
+            }
             InputEvent::PointerDown(pointer)
                 if pointer.button == Some(PointerButton::Primary) && self.is_enabled() =>
             {
@@ -1078,6 +1105,39 @@ mod tests {
         assert_eq!(selected.get(), None);
         assert!(changes.borrow().is_empty());
         assert!(!runtime.perform_accessibility_action(runtime.root(), &AccessibilityAction::Select));
+    }
+
+    #[test]
+    fn secondary_press_selects_the_row_and_requests_a_context_menu() {
+        let tree = sample_tree();
+        let requests = Rc::new(RefCell::new(Vec::new()));
+        let _subscription = tree.context_menu_requested().subscribe({
+            let requests = Rc::clone(&requests);
+            move |point| requests.borrow_mut().push(*point)
+        });
+        let selected = tree.selected();
+        let mut runtime = UiRuntime::new(tree);
+        runtime.layout(viewport(400.0)).expect("layout succeeds");
+
+        let secondary = InputEvent::PointerDown(PointerEvent {
+            pointer_id: PointerId(1),
+            position: Point::new(100.0, 10.0),
+            button: Some(PointerButton::Secondary),
+            buttons: PointerButtons::SECONDARY,
+            modifiers: Modifiers::NONE,
+        });
+        assert!(runtime.dispatch_event(&secondary).is_handled());
+        assert_eq!(selected.get().as_deref(), Some("src"));
+        assert_eq!(*requests.borrow(), vec![Point::new(100.0, 10.0)]);
+
+        // A disabled tree neither selects nor reports the request.
+        runtime
+            .widget_mut_as::<TreeView>(runtime.root())
+            .expect("root is the tree")
+            .set_enabled(false);
+        runtime.layout(viewport(400.0)).expect("relayout succeeds");
+        let _ = runtime.dispatch_event(&secondary);
+        assert_eq!(requests.borrow().len(), 1);
     }
 
     #[test]

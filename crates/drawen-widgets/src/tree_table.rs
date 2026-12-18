@@ -148,6 +148,9 @@ struct VisibleRow {
 /// Keyboard: Up/Down move the selection, `Home`/`End` jump to the ends,
 /// Right expands a closed branch or steps into an open one, Left collapses
 /// an open branch or steps to the parent, Space toggles, and Enter activates.
+/// A secondary press selects the row under the pointer and reports
+/// [`Self::context_menu_requested`]; the press also bubbles, so wrapping the
+/// table in [`crate::ContextMenu`] opens a menu without extra wiring.
 /// The wheel scrolls the body; the offset is a [`Property`] — bind it with
 /// `bind_layout` because it selects the visible rows.
 ///
@@ -162,6 +165,7 @@ pub struct TreeTable {
     changed: Signal<Option<String>>,
     activated: Signal<String>,
     toggled: Signal<(String, bool)>,
+    context_menu_requested: Signal<Point>,
     expanded_ids: BTreeSet<String>,
     expansion_revision: u64,
     flat: Vec<FlatRow>,
@@ -191,6 +195,7 @@ impl TreeTable {
             changed: Signal::new(),
             activated: Signal::new(),
             toggled: Signal::new(),
+            context_menu_requested: Signal::new(),
             expanded_ids: BTreeSet::new(),
             expansion_revision: 0,
             flat: Vec::new(),
@@ -247,6 +252,18 @@ impl TreeTable {
     #[must_use]
     pub fn toggled(&self) -> Signal<(String, bool)> {
         self.toggled.clone()
+    }
+
+    /// Returns a signal emitted when a secondary press requests a context
+    /// menu, with the press position in the table's local coordinates.
+    ///
+    /// The row under the press becomes selected; a press on the header keeps
+    /// the selection. The event keeps bubbling, so a [`crate::ContextMenu`]
+    /// wrapper opens its own menu; subscribe to this signal only for a custom
+    /// overlay.
+    #[must_use]
+    pub fn context_menu_requested(&self) -> Signal<Point> {
+        self.context_menu_requested.clone()
     }
 
     /// Returns the scroll offset property shared with this table.
@@ -859,6 +876,15 @@ impl Widget for TreeTable {
             return EventStatus::Ignored;
         }
         match event {
+            InputEvent::PointerDown(pointer) if pointer.button == Some(PointerButton::Secondary) => {
+                context.request_focus();
+                if let Some(index) = self.row_at(pointer.position) {
+                    self.select_row(index, context, true);
+                }
+                self.context_menu_requested.emit(&pointer.position);
+                context.request_redraw();
+                EventStatus::Handled
+            }
             InputEvent::PointerDown(pointer) if pointer.button == Some(PointerButton::Primary) => {
                 context.request_focus();
                 let Some(index) = self.row_at(pointer.position) else {
@@ -1161,6 +1187,29 @@ mod tests {
         assert_eq!(runtime.dispatch_event(&down), EventStatus::Handled);
         assert_eq!(selected.get().as_deref(), Some("docs"));
         assert_eq!(*observed.borrow(), vec![Some("docs".to_string())]);
+    }
+
+    #[test]
+    fn secondary_press_selects_the_row_and_requests_a_context_menu() {
+        let table = sample_table();
+        let requests = Rc::new(RefCell::new(Vec::new()));
+        let _subscription = table.context_menu_requested().subscribe({
+            let requests = Rc::clone(&requests);
+            move |point| requests.borrow_mut().push(*point)
+        });
+        let selected = table.selected();
+        let (mut runtime, _) = painted(table, 320.0, 240.0);
+        // The second root row (docs), well past the twisty zone.
+        let position = Point::new(120.0, DEFAULT_HEADER_HEIGHT + DEFAULT_ROW_HEIGHT * 1.5);
+        let mut event = pointer(position);
+        event.button = Some(PointerButton::Secondary);
+        event.buttons = PointerButtons::SECONDARY;
+        assert_eq!(
+            runtime.dispatch_event(&InputEvent::PointerDown(event)),
+            EventStatus::Handled
+        );
+        assert_eq!(selected.get().as_deref(), Some("docs"));
+        assert_eq!(*requests.borrow(), vec![position]);
     }
 
     #[test]
