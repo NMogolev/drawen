@@ -543,7 +543,9 @@ impl Widget for Menu {
                 }
                 EventStatus::Ignored
             }
-            InputEvent::KeyDown(key) if !key.repeat => match key.key {
+            // Arrow auto-repeat keeps walking the highlight; activation still
+            // requires a fresh Enter or Space press.
+            InputEvent::KeyDown(key) => match key.key {
                 Key::Named(NamedKey::ArrowDown) => {
                     self.step(true, context);
                     EventStatus::Handled
@@ -560,7 +562,7 @@ impl Widget for Menu {
                     self.edge(false, context);
                     EventStatus::Handled
                 }
-                Key::Named(NamedKey::Enter | NamedKey::Space) => {
+                Key::Named(NamedKey::Enter | NamedKey::Space) if !key.repeat => {
                     let Some(index) = self.active else {
                         return EventStatus::Ignored;
                     };
@@ -967,6 +969,45 @@ mod tests {
             .expect("layout succeeds");
         let root = runtime.root();
         assert!(runtime.perform_accessibility_action(root, &AccessibilityAction::Click));
+        assert_eq!(*selected.borrow(), vec![1]);
+    }
+
+    #[test]
+    fn arrow_repeat_keeps_stepping_while_activation_ignores_repeat() {
+        let menu = Menu::new([
+            MenuEntry::item("Cut"),
+            MenuEntry::item("Copy"),
+            MenuEntry::item("Paste"),
+        ]);
+        let selected = Rc::new(RefCell::new(Vec::new()));
+        let _subscription = menu.selected().subscribe({
+            let selected = Rc::clone(&selected);
+            move |index| selected.borrow_mut().push(*index)
+        });
+        let mut runtime = UiRuntime::new(menu);
+        runtime
+            .layout(Constraints::loose(size(400.0, 400.0)))
+            .expect("layout succeeds");
+        runtime.focus_widget(runtime.root()).expect("menu focuses");
+
+        let repeat_key = |key: NamedKey| {
+            InputEvent::KeyDown(drawen_core::KeyEvent {
+                key: Key::Named(key),
+                code: KeyCode::Unidentified,
+                repeat: true,
+                modifiers: Modifiers::NONE,
+            })
+        };
+        // A held ArrowDown walks the highlight row by row.
+        let _ = runtime.dispatch_event(&key(NamedKey::ArrowDown));
+        let _ = runtime.dispatch_event(&repeat_key(NamedKey::ArrowDown));
+        assert_eq!(
+            runtime.widget_as::<Menu>(runtime.root()).expect("menu").active(),
+            Some(1)
+        );
+        // Enter activates once; auto-repeat must not re-fire it.
+        let _ = runtime.dispatch_event(&key(NamedKey::Enter));
+        let _ = runtime.dispatch_event(&repeat_key(NamedKey::Enter));
         assert_eq!(*selected.borrow(), vec![1]);
     }
 }

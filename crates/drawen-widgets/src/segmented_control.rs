@@ -312,7 +312,9 @@ impl Widget for SegmentedControl {
                 }
                 EventStatus::Handled
             }
-            InputEvent::KeyDown(key) if !key.repeat => match key.key {
+            // Arrow auto-repeat keeps moving the selection; a held key walks
+            // segment by segment.
+            InputEvent::KeyDown(key) => match key.key {
                 Key::Named(NamedKey::ArrowLeft | NamedKey::ArrowUp) => {
                     self.select_relative(-1, context);
                     EventStatus::Handled
@@ -450,6 +452,34 @@ mod tests {
         }));
 
         assert_eq!(*changes.borrow(), vec![1]);
+    }
+
+    #[test]
+    fn arrow_auto_repeat_keeps_moving_the_selection() {
+        let control = SegmentedControl::new(["One", "Two", "Three", "Four"]).with_selected(0);
+        let changes = Rc::new(RefCell::new(Vec::new()));
+        let _subscription = control.changed().subscribe({
+            let changes = Rc::clone(&changes);
+            move |index| changes.borrow_mut().push(*index)
+        });
+        let mut runtime = UiRuntime::new(control);
+        runtime
+            .layout(Constraints::tight(size(160.0, 32.0)).expect("valid constraints"))
+            .expect("segmented control layout succeeds");
+        runtime.focus_widget(runtime.root()).expect("root is focusable");
+
+        let arrow = |repeat: bool| {
+            InputEvent::KeyDown(drawen_core::KeyEvent {
+                key: Key::Named(NamedKey::ArrowRight),
+                code: drawen_core::KeyCode::Unidentified,
+                repeat,
+                modifiers: Modifiers::NONE,
+            })
+        };
+        let _ = runtime.dispatch_event(&arrow(false));
+        let _ = runtime.dispatch_event(&arrow(true));
+        let _ = runtime.dispatch_event(&arrow(true));
+        assert_eq!(*changes.borrow(), vec![1, 2, 3]);
     }
 
     #[test]

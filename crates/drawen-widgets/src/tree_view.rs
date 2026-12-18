@@ -637,7 +637,7 @@ impl Widget for TreeView {
                 }
                 EventStatus::Handled
             }
-            InputEvent::KeyDown(key) if !key.repeat => self.handle_key(context, key),
+            InputEvent::KeyDown(key) => self.handle_key(context, key),
             InputEvent::FocusChanged(focus) => {
                 self.focused = focus.focused == Some(context.current_target());
                 context.request_redraw();
@@ -752,12 +752,12 @@ impl TreeView {
                 self.move_cursor(row, context);
                 EventStatus::Handled
             }
-            Key::Named(NamedKey::Enter) => {
+            Key::Named(NamedKey::Enter) if !key.repeat => {
                 let id = self.rows[cursor].id.clone();
                 self.activated.emit(&id);
                 EventStatus::Handled
             }
-            Key::Named(NamedKey::Space) => {
+            Key::Named(NamedKey::Space) if !key.repeat => {
                 if self.rows[cursor].has_children {
                     self.toggle_row(cursor, context, true);
                 } else {
@@ -959,6 +959,41 @@ mod tests {
         );
         let _ = runtime.dispatch_event(&key(NamedKey::Home));
         assert_eq!(selected.get().as_deref(), Some("r0"));
+    }
+
+    #[test]
+    fn arrow_repeat_keeps_moving_while_activation_ignores_repeat() {
+        let roots: Vec<TreeNode> = (0..6)
+            .map(|index| TreeNode::new(format!("r{index}"), format!("Row {index}")))
+            .collect();
+        let tree = TreeView::new().with_roots(roots);
+        let selected = tree.selected();
+        let activated = Rc::new(RefCell::new(Vec::new()));
+        let _subscription = tree.activated().subscribe({
+            let activated = Rc::clone(&activated);
+            move |id| activated.borrow_mut().push(id.clone())
+        });
+        let mut runtime = UiRuntime::new(tree);
+        runtime.layout(viewport(200.0)).expect("layout succeeds");
+        runtime.focus_widget(runtime.root()).expect("tree focuses");
+
+        let repeat_key = |key: NamedKey| {
+            InputEvent::KeyDown(drawen_core::KeyEvent {
+                key: Key::Named(key),
+                code: KeyCode::Unidentified,
+                repeat: true,
+                modifiers: Modifiers::NONE,
+            })
+        };
+        // A held ArrowDown walks the cursor row by row.
+        let _ = runtime.dispatch_event(&key(NamedKey::ArrowDown));
+        let _ = runtime.dispatch_event(&repeat_key(NamedKey::ArrowDown));
+        let _ = runtime.dispatch_event(&repeat_key(NamedKey::ArrowDown));
+        assert_eq!(selected.get().as_deref(), Some("r3"));
+        // Enter activates once; auto-repeat must not re-fire it.
+        let _ = runtime.dispatch_event(&key(NamedKey::Enter));
+        let _ = runtime.dispatch_event(&repeat_key(NamedKey::Enter));
+        assert_eq!(*activated.borrow(), vec!["r3".to_string()]);
     }
 
     #[test]

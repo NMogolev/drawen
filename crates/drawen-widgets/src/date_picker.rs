@@ -603,7 +603,7 @@ impl Widget for DatePicker {
                 context.request_redraw();
                 EventStatus::Handled
             }
-            InputEvent::KeyDown(key) if !key.repeat => self.handle_key(context, key),
+            InputEvent::KeyDown(key) => self.handle_key(context, key),
             InputEvent::FocusChanged(focus) => {
                 self.focused = focus.focused == Some(context.current_target());
                 context.request_redraw();
@@ -676,7 +676,7 @@ impl DatePicker {
                 self.cursor = Date::new(year, month, Date::days_in_month(year, month))
                     .expect("last day of a valid month exists");
             }
-            Key::Named(NamedKey::Enter | NamedKey::Space) => {
+            Key::Named(NamedKey::Enter | NamedKey::Space) if !key.repeat => {
                 self.select_cursor(context);
                 return EventStatus::Handled;
             }
@@ -840,6 +840,41 @@ mod tests {
         let _ = runtime.dispatch_event(&key(NamedKey::ArrowLeft));
         let _ = runtime.dispatch_event(&key(NamedKey::Enter));
         assert_eq!(selected.get(), Date::new(2026, 1, 31));
+    }
+
+    #[test]
+    fn arrow_repeat_keeps_moving_while_enter_ignores_repeat() {
+        let picker = DatePicker::with_month(2026, 1);
+        let selected = picker.selected();
+        let user_changes = Rc::new(RefCell::new(0));
+        let _subscription = picker.changed().subscribe({
+            let user_changes = Rc::clone(&user_changes);
+            move |_| *user_changes.borrow_mut() += 1
+        });
+        let mut runtime = UiRuntime::new(picker);
+        runtime.layout(viewport()).expect("layout succeeds");
+        runtime
+            .focus_widget(runtime.root())
+            .expect("picker focuses");
+
+        let repeat_key = |key: NamedKey| {
+            InputEvent::KeyDown(drawen_core::KeyEvent {
+                key: Key::Named(key),
+                code: KeyCode::Unidentified,
+                repeat: true,
+                modifiers: Modifiers::NONE,
+            })
+        };
+        let _ = runtime.dispatch_event(&key(NamedKey::Home));
+        let _ = runtime.dispatch_event(&key(NamedKey::ArrowRight));
+        let _ = runtime.dispatch_event(&repeat_key(NamedKey::ArrowRight));
+        let _ = runtime.dispatch_event(&repeat_key(NamedKey::ArrowRight));
+        // The cursor walked Jan 1 -> Jan 4; nothing is selected yet.
+        assert_eq!(selected.get(), None);
+        let _ = runtime.dispatch_event(&key(NamedKey::Enter));
+        let _ = runtime.dispatch_event(&repeat_key(NamedKey::Enter));
+        assert_eq!(selected.get(), Date::new(2026, 1, 4));
+        assert_eq!(*user_changes.borrow(), 1, "Enter auto-repeat must not re-select");
     }
 
     #[test]
