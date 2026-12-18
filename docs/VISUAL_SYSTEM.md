@@ -30,6 +30,7 @@ bundled light and dark themes use `spacing() = 8`, `font_size() = 14`, and
 | Tracking | `font_size()` | `letter_spacing_tight`/`normal`/`wide` = −2%/0/+5% of the base size |
 | Motion | `animation_duration()` | `motion_fast`/`normal`/`slow` = 0.5/1/2 × base |
 | Shadow | `shadow()` | `shadow_subtle`/`shadow_strong` = α × 0.5/1.5 |
+| Scrollbar | `scrollbar_thickness()` 6 | `scrollbar_inset()` = base ÷ 3, `scrollbar_min_thumb()` = 4 × base; tints `scrollbar_track()` = `overlay(0.06)`, `scrollbar_thumb()` = `overlay(0.32)`, hover/active × 1.4/1.9 alpha |
 | Rows | — | `row_height()` 28, `row_height_compact()` 22, `header_height()` 30 |
 
 Rules:
@@ -244,6 +245,15 @@ selection uses `theme.selection()`, disabled controls use
 `disabled_foreground()` for text and a muted surface, and checked controls put
 `accent_foreground()` on the accent fill. A new widget that reaches for a
 hardcoded tint is almost always one token away from matching the rest.
+
+Scrolling surfaces share one overlay scrollbar: the plain-data
+`Scrollbar`/`ScrollbarGeometry` in `drawen-ui` compute track and thumb rects
+from the scrollbar tokens, handle thumb drag, track paging, and hover/active
+tints, and paint through `paint_above_children`. `ScrollView`, `ListView`,
+`TextEdit`, `TreeView`, `VirtualList`, `CodeView`, and `MarkdownView` all use
+it; each widget keeps its own offset property and scroll signals. A widget
+that needs different metrics passes a custom `ScrollbarMetrics` (TextEdit
+reserves width for its bar) instead of forking the mechanism.
 
 ## Icons
 

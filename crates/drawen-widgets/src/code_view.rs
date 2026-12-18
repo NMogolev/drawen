@@ -7,12 +7,14 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use drawen_core::{
-    Constraints, InputEvent, Key, Modifiers, NamedKey, Point, PointerButton, Rect, Size, WheelDelta,
+    Constraints, InputEvent, Key, Modifiers, NamedKey, Point, PointerButton, PointerEvent, Rect,
+    Size, WheelDelta,
 };
 use drawen_render::{FontFamily, PaintContext, TextLayout, TextStyle};
 use drawen_ui::{
     Accessibility, AccessibilityRole, AccessibilityState, DssStyle, EventContext, EventPhase,
-    EventStatus, FocusStyle, LayoutContext, LayoutResult, Property, PropertyRegistration, Signal,
+    EventStatus, FocusStyle, LayoutContext, LayoutResult, Property, PropertyRegistration,
+    Scrollbar, ScrollbarAxis, ScrollbarGeometry, ScrollbarMetrics, ScrollbarPress, Signal,
     StyleTarget, UiEnvironment, Widget,
 };
 
@@ -251,7 +253,9 @@ struct VisibleLine {
 /// user-only [`Self::selection_changed`]; Ctrl/Cmd+C copies the selected
 /// line. Up/Down move the selection, Home/End jump, PageUp/PageDown scroll
 /// a page without moving the selection, and the wheel scrolls a bindable
-/// `offset()` (bind it with `bind_layout`).
+/// `offset()` (bind it with `bind_layout`). When the lines overflow, an
+/// overlay scrollbar appears along the trailing edge: drag its thumb to
+/// scroll or click the track to page by a viewport.
 pub struct CodeView {
     data: Rc<RefCell<CodeData>>,
     language: Property<CodeLanguage>,
@@ -270,6 +274,8 @@ pub struct CodeView {
     cursor: Option<usize>,
     keyboard_focus: bool,
     label: Option<String>,
+    bar: Scrollbar,
+    bar_metrics: Option<ScrollbarMetrics>,
 }
 
 impl CodeView {
@@ -297,6 +303,8 @@ impl CodeView {
             cursor: None,
             keyboard_focus: false,
             label: None,
+            bar: Scrollbar::new(),
+            bar_metrics: None,
         };
         view.rebuild();
         view
@@ -416,9 +424,8 @@ impl CodeView {
         }
     }
 
-    #[allow(clippy::cast_precision_loss)]
     fn max_scroll(&self) -> f32 {
-        (self.lines.len() as f32 * self.row_height - self.viewport.height()).max(0.0)
+        (self.content_height() - self.viewport.height()).max(0.0)
     }
 
     #[allow(clippy::cast_precision_loss)]
@@ -596,6 +603,46 @@ impl CodeView {
         context.request_layout();
         EventStatus::Handled
     }
+
+    /// The shared scrollbar geometry along the trailing edge, in local
+    /// coordinates, present only while the lines overflow.
+    fn bar_geometry(&self) -> Option<ScrollbarGeometry> {
+        ScrollbarGeometry::new(
+            Rect::new(Point::ZERO, self.viewport),
+            ScrollbarAxis::Vertical,
+            self.bar_metrics?,
+            self.offset.get(),
+            self.max_scroll(),
+            self.viewport.height(),
+            self.content_height(),
+        )
+    }
+
+    #[allow(clippy::cast_precision_loss)]
+    fn content_height(&self) -> f32 {
+        self.lines.len() as f32 * self.row_height
+    }
+
+    /// Moves the offset with a captured thumb drag.
+    fn drag_bar(&mut self, pointer: &PointerEvent, context: &mut EventContext<'_>) {
+        if !pointer.buttons.contains_button(PointerButton::Primary) {
+            self.bar.release(pointer.pointer_id);
+            context.release_pointer(pointer.pointer_id);
+            context.request_redraw();
+            return;
+        }
+        let Some(geometry) = self.bar_geometry() else {
+            return;
+        };
+        if let Some(offset) = self.bar.drag_offset(
+            pointer,
+            &geometry,
+            ScrollbarAxis::Vertical,
+            self.max_scroll(),
+        ) {
+            self.scroll_page(offset - self.offset.get(), context);
+        }
+    }
 }
 
 impl Widget for CodeView {
@@ -624,6 +671,7 @@ impl Widget for CodeView {
     ) -> LayoutResult {
         let style = context.style();
         let environment = context.environment();
+        self.bar_metrics = Some(ScrollbarMetrics::from_theme(environment.theme()));
         self.row_height = environment.theme().row_height_compact();
         self.rebuild();
 
@@ -732,9 +780,47 @@ impl Widget for CodeView {
         });
     }
 
+    fn paint_above_children(
+        &self,
+        context: &mut PaintContext<'_>,
+        environment: &UiEnvironment,
+        bounds: Rect,
+    ) {
+        if let Some(geometry) = self.bar_geometry() {
+            self.bar
+                .paint(context, bounds.origin, &geometry, environment.theme());
+        }
+    }
+
     fn handle_event(&mut self, context: &mut EventContext<'_>, event: &InputEvent) -> EventStatus {
         if context.phase() != EventPhase::Target {
             return EventStatus::Ignored;
+        }
+        // The bar sits above the lines: a press on it scrolls instead of
+        // selecting.
+        if let InputEvent::PointerDown(pointer) = event
+            && let Some(geometry) = self.bar_geometry()
+            && let Some(press) = self.bar.press(
+                pointer,
+                &geometry,
+                ScrollbarAxis::Vertical,
+                self.max_scroll(),
+            )
+        {
+            context.request_focus();
+            match press {
+                ScrollbarPress::Grab => {
+                    context.capture_pointer(pointer.pointer_id);
+                }
+                ScrollbarPress::Track { direction, .. } => {
+                    // A track click pages toward the click; the drag armed
+                    // by the press is dropped because paging does not grab.
+                    self.bar.cancel();
+                    self.scroll_page(direction * self.viewport.height(), context);
+                }
+            }
+            context.stop_propagation();
+            return EventStatus::Handled;
         }
         match event {
             InputEvent::PointerDown(pointer) if pointer.button == Some(PointerButton::Primary) => {
@@ -743,6 +829,33 @@ impl Widget for CodeView {
                     return EventStatus::Ignored;
                 };
                 self.select_row(index, context, true);
+                EventStatus::Handled
+            }
+            InputEvent::PointerMove(pointer) => {
+                if self.bar.dragging_pointer() == Some(pointer.pointer_id) {
+                    self.drag_bar(pointer, context);
+                    return EventStatus::Handled;
+                }
+                if self
+                    .bar
+                    .update_hover(Some(pointer.position), self.bar_geometry().as_ref())
+                {
+                    context.request_redraw();
+                }
+                EventStatus::Ignored
+            }
+            InputEvent::PointerLeave(_) => {
+                if self.bar.update_hover(None, None) {
+                    context.request_redraw();
+                }
+                EventStatus::Ignored
+            }
+            InputEvent::PointerUp(pointer) | InputEvent::PointerCancel(pointer)
+                if self.bar.dragging_pointer() == Some(pointer.pointer_id) =>
+            {
+                self.bar.release(pointer.pointer_id);
+                context.release_pointer(pointer.pointer_id);
+                context.request_redraw();
                 EventStatus::Handled
             }
             InputEvent::Wheel(wheel) => {
@@ -1132,6 +1245,134 @@ mod tests {
                 _ => None,
             })
             .expect("the text is painted")
+    }
+
+    fn bar_pointer(kind: fn(PointerEvent) -> InputEvent, x: f32, y: f32) -> InputEvent {
+        kind(PointerEvent {
+            pointer_id: drawen_core::PointerId(1),
+            position: Point::new(x, y),
+            button: Some(PointerButton::Primary),
+            buttons: PointerButtons::PRIMARY,
+            modifiers: Modifiers::NONE,
+        })
+    }
+
+    fn lines_source(count: usize) -> String {
+        (0..count)
+            .map(|index| format!("line {index}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// Thirty lines of 22px in a 100x100 viewport: content 660, max scroll
+    /// 560, track y 2..98, thumb clamped to 24px with 72px of travel.
+    fn bar_view() -> UiRuntime {
+        let mut runtime = UiRuntime::new(CodeView::new(lines_source(30)));
+        runtime
+            .layout(viewport(100.0, 100.0))
+            .expect("layout succeeds");
+        runtime
+    }
+
+    fn view_offset(runtime: &UiRuntime) -> f32 {
+        runtime
+            .widget_as::<CodeView>(runtime.root())
+            .expect("root is the view")
+            .offset()
+            .get()
+    }
+
+    #[test]
+    fn scrollbar_thumb_drag_scrolls_without_selecting() {
+        let mut runtime = bar_view();
+
+        // Press the thumb (strip x 92..100, thumb y 2..26 at offset zero).
+        assert!(
+            runtime
+                .dispatch_event(&bar_pointer(InputEvent::PointerDown, 95.0, 10.0))
+                .is_handled()
+        );
+        assert_eq!(
+            runtime
+                .widget_as::<CodeView>(runtime.root())
+                .unwrap()
+                .selection()
+                .get(),
+            None,
+            "the bar press must not select a line"
+        );
+        // Drag so the thumb origin moves from 2 to 74: the full travel.
+        assert!(
+            runtime
+                .dispatch_event(&bar_pointer(InputEvent::PointerMove, 95.0, 82.0))
+                .is_handled()
+        );
+        assert!((view_offset(&runtime) - 560.0).abs() <= f32::EPSILON);
+        assert!(
+            runtime
+                .dispatch_event(&bar_pointer(InputEvent::PointerUp, 95.0, 82.0))
+                .is_handled()
+        );
+
+        // A press outside the bar still selects the line under the pointer.
+        runtime
+            .layout(viewport(100.0, 100.0))
+            .expect("relayout succeeds");
+        assert!(
+            runtime
+                .dispatch_event(&bar_pointer(InputEvent::PointerDown, 50.0, 10.0))
+                .is_handled()
+        );
+        assert_eq!(
+            runtime
+                .widget_as::<CodeView>(runtime.root())
+                .unwrap()
+                .selection()
+                .get(),
+            Some(25)
+        );
+    }
+
+    #[test]
+    fn track_click_pages_toward_the_click() {
+        let mut runtime = bar_view();
+
+        // Click below the thumb: page down by a viewport.
+        assert!(
+            runtime
+                .dispatch_event(&bar_pointer(InputEvent::PointerDown, 95.0, 90.0))
+                .is_handled()
+        );
+        assert!((view_offset(&runtime) - 100.0).abs() <= f32::EPSILON);
+        // Click above the moved thumb: page back up.
+        runtime
+            .layout(viewport(100.0, 100.0))
+            .expect("relayout succeeds");
+        assert!(
+            runtime
+                .dispatch_event(&bar_pointer(InputEvent::PointerDown, 95.0, 5.0))
+                .is_handled()
+        );
+        assert!(view_offset(&runtime).abs() <= f32::EPSILON);
+    }
+
+    #[test]
+    fn scrollbar_paints_only_when_the_lines_overflow() {
+        let (_, list) = painted(CodeView::new(lines_source(30)), 100.0, 100.0);
+        let bars = list
+            .commands()
+            .iter()
+            .filter(|command| matches!(command, DisplayCommand::FillRoundedRect { .. }))
+            .count();
+        assert_eq!(bars, 3, "the background, the track, and the thumb");
+
+        let (_, list) = painted(CodeView::new(lines_source(4)), 100.0, 100.0);
+        let bars = list
+            .commands()
+            .iter()
+            .filter(|command| matches!(command, DisplayCommand::FillRoundedRect { .. }))
+            .count();
+        assert_eq!(bars, 1, "only the background without overflow");
     }
 
     fn colored_texts(list: &DisplayList) -> Vec<(String, drawen_core::Color)> {

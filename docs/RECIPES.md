@@ -300,6 +300,13 @@ lays out only the visible range for a fixed row extent. Use `VirtualList` when
 row count is large or row data is expensive to shape; use `ListView` when each
 row is a real composed widget.
 
+Every scrolling surface — `ScrollView`, `ListView`, `TextEdit`, `TreeView`,
+`VirtualList`, `CodeView`, `MarkdownView` — shows the same overlay scrollbar
+when its content overflows: drag the thumb to scroll, click the track to page
+by a viewport. The bar reserves no layout space, takes its geometry and tints
+from the theme's scrollbar tokens, and intercepts presses before the content
+underneath, so a bar press never selects a row or activates a link.
+
 ### Variable-height chat history
 
 For a messenger timeline, rows wrap to the viewport width and keep different
@@ -1176,8 +1183,8 @@ schedules no frames.
 
 An overflowing `ScrollView` is a focus stop: arrow keys along its axis step by
 one wheel notch, Page Up/Page Down step by a viewport, and Home/End jump to the
-edges. An overlay scrollbar appears along the trailing edge (theme `overlay()`
-tints, no layout space reserved); drag its thumb to scroll or click the track
+edges. An overlay scrollbar appears along the trailing edge (theme scrollbar
+tokens, no layout space reserved); drag its thumb to scroll or click the track
 to page. The bar press is intercepted in the capture phase, so interactive
 content underneath never steals it.
 

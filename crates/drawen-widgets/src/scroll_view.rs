@@ -1,14 +1,15 @@
 use std::time::Duration;
 
 use drawen_core::{
-    Constraints, InputEvent, Key, KeyEvent, NamedKey, Point, PointerButton, PointerEvent,
-    PointerId, Rect, Size, WheelDelta, WheelEvent,
+    Constraints, InputEvent, Key, KeyEvent, NamedKey, Point, PointerButton, PointerEvent, Rect,
+    Size, WheelDelta, WheelEvent,
 };
 use drawen_render::PaintContext;
 use drawen_ui::{
     Accessibility, AccessibilityAction, AccessibilityActions, AccessibilityRole,
     AccessibilityState, ChildLayout, EventContext, EventPhase, EventStatus, LayoutContext,
-    LayoutResult, Property, PropertyRegistration, StyleTarget, UiEnvironment, Widget,
+    LayoutResult, Property, PropertyRegistration, Scrollbar, ScrollbarGeometry, ScrollbarMetrics,
+    ScrollbarPress, StyleTarget, UiEnvironment, Widget,
 };
 
 /// Time constant of the exponential approach to the wheel target: the offset
@@ -17,23 +18,11 @@ const SCROLL_TAU: Duration = Duration::from_millis(120);
 /// Remaining distance below which the offset snaps to the target, so the
 /// glide settles exactly instead of asymptotically.
 const SCROLL_SNAP: f32 = 0.5;
-/// Overlay scrollbar thickness and its inset from the viewport edge.
-const SCROLLBAR_THICKNESS: f32 = 6.0;
-const SCROLLBAR_INSET: f32 = 2.0;
-/// Shortest thumb, so a very long content's scrollbar stays grabbable.
-const MIN_THUMB_LENGTH: f32 = 24.0;
 /// Keyboard arrow step, matching one wheel line notch.
 const KEYBOARD_STEP: f32 = 40.0;
 
 /// Scroll direction supported by [`ScrollView`].
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum ScrollAxis {
-    /// Scroll horizontally.
-    Horizontal,
-    /// Scroll vertically.
-    #[default]
-    Vertical,
-}
+pub use drawen_ui::ScrollbarAxis as ScrollAxis;
 
 /// A clipped single-child viewport scrollable with the wheel, keyboard, and
 /// an overlay scrollbar.
@@ -69,9 +58,8 @@ pub struct ScrollView {
     target: f32,
     last_written: f32,
     reduced_motion: bool,
-    bar_hover: bool,
-    bar_drag: Option<PointerId>,
-    bar_grab: f32,
+    bar: Scrollbar,
+    bar_metrics: Option<ScrollbarMetrics>,
 }
 
 impl ScrollView {
@@ -88,9 +76,8 @@ impl ScrollView {
             target: 0.0,
             last_written: 0.0,
             reduced_motion: false,
-            bar_hover: false,
-            bar_drag: None,
-            bar_grab: 0.0,
+            bar: Scrollbar::new(),
+            bar_metrics: None,
         }
     }
 
@@ -194,26 +181,22 @@ impl ScrollView {
         event: &InputEvent,
     ) -> EventStatus {
         if let InputEvent::PointerDown(pointer) = event
-            && pointer.button == Some(PointerButton::Primary)
-            && self
-                .bar_strip()
-                .is_some_and(|strip| strip.contains(pointer.position))
-            && let Some(track) = self.bar_track()
+            && let Some(geometry) = self.bar_geometry()
+            && let Some(press) = self
+                .bar
+                .press(pointer, &geometry, self.axis, self.max_offset())
         {
             context.request_focus();
-            let thumb = self.bar_thumb(track);
-            if thumb.contains(pointer.position) {
-                self.bar_drag = Some(pointer.pointer_id);
-                self.bar_grab =
-                    axis_coordinate(pointer.position, self.axis) - axis_origin(thumb, self.axis);
-                context.capture_pointer(pointer.pointer_id);
-            } else {
-                // A track click pages toward the click.
-                let coordinate = axis_coordinate(pointer.position, self.axis);
-                let center =
-                    axis_origin(thumb, self.axis) + axis_length(thumb.size, self.axis) / 2.0;
-                let direction = if coordinate < center { -1.0 } else { 1.0 };
-                self.scroll_user(self.offset.get() + direction * self.viewport, context);
+            match press {
+                ScrollbarPress::Grab => {
+                    context.capture_pointer(pointer.pointer_id);
+                }
+                ScrollbarPress::Track { direction, .. } => {
+                    // A track click pages toward the click; the drag armed
+                    // by the press is dropped because paging does not grab.
+                    self.bar.cancel();
+                    self.scroll_user(self.offset.get() + direction * self.viewport, context);
+                }
             }
             context.stop_propagation();
             return EventStatus::Handled;
@@ -224,20 +207,19 @@ impl ScrollView {
     /// Moves the offset with a captured thumb drag.
     fn drag_bar(&mut self, pointer: &PointerEvent, context: &mut EventContext<'_>) {
         if !pointer.buttons.contains_button(PointerButton::Primary) {
-            self.bar_drag = None;
+            self.bar.release(pointer.pointer_id);
             context.release_pointer(pointer.pointer_id);
             context.request_redraw();
             return;
         }
-        let Some(track) = self.bar_track() else {
+        let Some(geometry) = self.bar_geometry() else {
             return;
         };
-        let travel =
-            axis_length(track.size, self.axis) - axis_length(self.bar_thumb(track).size, self.axis);
-        if travel > 0.0 {
-            let origin = axis_coordinate(pointer.position, self.axis) - self.bar_grab;
-            let ratio = (origin - axis_origin(track, self.axis)) / travel;
-            self.scroll_user(ratio * self.max_offset(), context);
+        if let Some(offset) = self
+            .bar
+            .drag_offset(pointer, &geometry, self.axis, self.max_offset())
+        {
+            self.scroll_user(offset, context);
         }
     }
 
@@ -307,74 +289,18 @@ impl ScrollView {
         }
     }
 
-    /// The scrollbar hit strip along the trailing edge, in local coordinates.
-    fn bar_strip(&self) -> Option<Rect> {
-        if self.max_offset() <= 0.0 {
-            return None;
-        }
-        let (x, y, width, height) = match self.axis {
-            ScrollAxis::Horizontal => (
-                0.0,
-                self.size.height() - SCROLLBAR_INSET - SCROLLBAR_THICKNESS,
-                self.size.width(),
-                SCROLLBAR_THICKNESS + SCROLLBAR_INSET,
-            ),
-            ScrollAxis::Vertical => (
-                self.size.width() - SCROLLBAR_INSET - SCROLLBAR_THICKNESS,
-                0.0,
-                SCROLLBAR_THICKNESS + SCROLLBAR_INSET,
-                self.size.height(),
-            ),
-        };
-        Some(rect(x, y, width.max(0.0), height.max(0.0)))
-    }
-
-    /// The painted scrollbar track, in local coordinates.
-    fn bar_track(&self) -> Option<Rect> {
-        self.bar_strip()?;
-        let length = axis_length(self.size, self.axis) - SCROLLBAR_INSET * 2.0;
-        if length <= 0.0 {
-            return None;
-        }
-        let (x, y, width, height) = match self.axis {
-            ScrollAxis::Horizontal => (
-                SCROLLBAR_INSET,
-                self.size.height() - SCROLLBAR_INSET - SCROLLBAR_THICKNESS,
-                length,
-                SCROLLBAR_THICKNESS,
-            ),
-            ScrollAxis::Vertical => (
-                self.size.width() - SCROLLBAR_INSET - SCROLLBAR_THICKNESS,
-                SCROLLBAR_INSET,
-                SCROLLBAR_THICKNESS,
-                length,
-            ),
-        };
-        Some(rect(x, y, width, height))
-    }
-
-    /// The thumb within `track`, sized by the visible fraction and positioned
-    /// by the offset, in local coordinates.
-    fn bar_thumb(&self, track: Rect) -> Rect {
-        let track_length = axis_length(track.size, self.axis);
-        let thumb_length = (track_length * self.viewport / self.content)
-            .max(MIN_THUMB_LENGTH)
-            .min(track_length);
-        let travel = track_length - thumb_length;
-        let max_offset = self.max_offset();
-        let position = if max_offset > 0.0 {
-            axis_origin(track, self.axis) + (self.offset.get() / max_offset) * travel
-        } else {
-            axis_origin(track, self.axis)
-        };
-        match self.axis {
-            ScrollAxis::Horizontal => {
-                rect(position, track.origin.y, thumb_length, track.size.height())
-            }
-            ScrollAxis::Vertical => {
-                rect(track.origin.x, position, track.size.width(), thumb_length)
-            }
-        }
+    /// The shared scrollbar geometry along the trailing edge, in local
+    /// coordinates, present only while the content overflows.
+    fn bar_geometry(&self) -> Option<ScrollbarGeometry> {
+        ScrollbarGeometry::new(
+            Rect::new(Point::ZERO, self.size),
+            self.axis,
+            self.bar_metrics?,
+            self.offset.get(),
+            self.max_offset(),
+            self.viewport,
+            self.content,
+        )
     }
 }
 
@@ -415,6 +341,7 @@ impl Widget for ScrollView {
         constraints: Constraints,
     ) -> LayoutResult {
         self.reduced_motion = !context.environment().animations_enabled();
+        self.bar_metrics = Some(ScrollbarMetrics::from_theme(context.environment().theme()));
         let max = constraints.max();
         let viewport = constraints.constrain(size(
             if max.width().is_finite() {
@@ -473,30 +400,28 @@ impl Widget for ScrollView {
         }
         match event {
             InputEvent::PointerMove(pointer) => {
-                if self.bar_drag == Some(pointer.pointer_id) {
+                if self.bar.dragging_pointer() == Some(pointer.pointer_id) {
                     self.drag_bar(pointer, context);
                     return EventStatus::Handled;
                 }
-                let hovered = self
-                    .bar_strip()
-                    .is_some_and(|strip| strip.contains(pointer.position));
-                if hovered != self.bar_hover {
-                    self.bar_hover = hovered;
+                if self
+                    .bar
+                    .update_hover(Some(pointer.position), self.bar_geometry().as_ref())
+                {
                     context.request_redraw();
                 }
                 EventStatus::Ignored
             }
             InputEvent::PointerLeave(_) => {
-                if self.bar_hover {
-                    self.bar_hover = false;
+                if self.bar.update_hover(None, None) {
                     context.request_redraw();
                 }
                 EventStatus::Ignored
             }
             InputEvent::PointerUp(pointer) | InputEvent::PointerCancel(pointer)
-                if self.bar_drag == Some(pointer.pointer_id) =>
+                if self.bar.dragging_pointer() == Some(pointer.pointer_id) =>
             {
-                self.bar_drag = None;
+                self.bar.release(pointer.pointer_id);
                 context.release_pointer(pointer.pointer_id);
                 context.request_redraw();
                 EventStatus::Handled
@@ -513,29 +438,10 @@ impl Widget for ScrollView {
         environment: &UiEnvironment,
         bounds: Rect,
     ) {
-        let Some(track) = self.bar_track() else {
-            return;
-        };
-        let thumb = self.bar_thumb(track);
-        let theme = environment.theme();
-        let radius = SCROLLBAR_THICKNESS / 2.0;
-        context.fill_rounded_rect(
-            offset_rect(track, bounds.origin),
-            radius,
-            theme.overlay(0.06),
-        );
-        let alpha = if self.bar_drag.is_some() {
-            0.6
-        } else if self.bar_hover {
-            0.45
-        } else {
-            0.32
-        };
-        context.fill_rounded_rect(
-            offset_rect(thumb, bounds.origin),
-            radius,
-            theme.overlay(alpha),
-        );
+        if let Some(geometry) = self.bar_geometry() {
+            self.bar
+                .paint(context, bounds.origin, &geometry, environment.theme());
+        }
     }
 
     fn accepts_focus(&self) -> bool {
@@ -658,24 +564,6 @@ fn cross_axis_coordinate(point: Point, axis: ScrollAxis) -> f32 {
         ScrollAxis::Horizontal => point.y,
         ScrollAxis::Vertical => point.x,
     }
-}
-
-fn axis_origin(rect: Rect, axis: ScrollAxis) -> f32 {
-    match axis {
-        ScrollAxis::Horizontal => rect.origin.x,
-        ScrollAxis::Vertical => rect.origin.y,
-    }
-}
-
-fn offset_rect(rect: Rect, offset: Point) -> Rect {
-    Rect::new(
-        Point::new(rect.origin.x + offset.x, rect.origin.y + offset.y),
-        rect.size,
-    )
-}
-
-fn rect(x: f32, y: f32, width: f32, height: f32) -> Rect {
-    Rect::new(Point::new(x, y), size(width, height))
 }
 
 fn size(width: f32, height: f32) -> Size {
@@ -1297,7 +1185,7 @@ mod tests {
                 }
             })
             .expect("thumb is painted");
-        assert!((thumb_color.alpha - 0.45).abs() <= f32::EPSILON);
+        assert!((thumb_color.alpha - 0.32 * 1.4).abs() <= 0.001);
 
         // Without overflow the bar disappears.
         let mut runtime = UiRuntime::new(ScrollView::vertical());

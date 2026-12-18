@@ -8,13 +8,14 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use drawen_core::{
-    Color, Constraints, InputEvent, Key, Modifiers, NamedKey, Point, PointerButton, Rect, Size,
-    WheelDelta,
+    Color, Constraints, InputEvent, Key, Modifiers, NamedKey, Point, PointerButton, PointerEvent,
+    Rect, Size, WheelDelta,
 };
 use drawen_render::{Font, FontFamily, FontStyle, FontWeight, PaintContext, TextLayout, TextStyle};
 use drawen_ui::{
     Accessibility, AccessibilityRole, AccessibilityState, DssStyle, EventContext, EventPhase,
-    EventStatus, LayoutContext, LayoutResult, Property, PropertyRegistration, Signal, StyleTarget,
+    EventStatus, LayoutContext, LayoutResult, Property, PropertyRegistration, Scrollbar,
+    ScrollbarAxis, ScrollbarGeometry, ScrollbarMetrics, ScrollbarPress, Signal, StyleTarget,
     UiEnvironment, Widget,
 };
 
@@ -173,7 +174,9 @@ struct BlockFonts {
 ///
 /// The wheel scrolls a bindable `offset()` (bind it with `bind_layout`),
 /// PageUp/PageDown scroll a page, Home/End jump, and Ctrl/Cmd+C copies the
-/// raw source to the clipboard. There is no text selection.
+/// raw source to the clipboard. There is no text selection. When the
+/// document overflows, an overlay scrollbar appears along the trailing edge:
+/// drag its thumb to scroll or click the track to page by a viewport.
 pub struct MarkdownView {
     data: Rc<RefCell<MarkdownData>>,
     blocks: Vec<Block>,
@@ -191,6 +194,8 @@ pub struct MarkdownView {
     misses: u64,
     link_activated: Signal<String>,
     label: Option<String>,
+    bar: Scrollbar,
+    bar_metrics: Option<ScrollbarMetrics>,
 }
 
 impl MarkdownView {
@@ -217,6 +222,8 @@ impl MarkdownView {
             misses: 0,
             link_activated: Signal::new(),
             label: None,
+            bar: Scrollbar::new(),
+            bar_metrics: None,
         };
         view.rebuild_blocks();
         view
@@ -446,6 +453,41 @@ impl MarkdownView {
         EventStatus::Handled
     }
 
+    /// The shared scrollbar geometry along the trailing edge, in local
+    /// coordinates, present only while the document overflows.
+    fn bar_geometry(&self) -> Option<ScrollbarGeometry> {
+        ScrollbarGeometry::new(
+            Rect::new(Point::ZERO, self.viewport),
+            ScrollbarAxis::Vertical,
+            self.bar_metrics?,
+            self.offset.get(),
+            self.max_scroll(),
+            self.viewport.height(),
+            self.total_height,
+        )
+    }
+
+    /// Moves the offset with a captured thumb drag.
+    fn drag_bar(&mut self, pointer: &PointerEvent, context: &mut EventContext<'_>) {
+        if !pointer.buttons.contains_button(PointerButton::Primary) {
+            self.bar.release(pointer.pointer_id);
+            context.release_pointer(pointer.pointer_id);
+            context.request_redraw();
+            return;
+        }
+        let Some(geometry) = self.bar_geometry() else {
+            return;
+        };
+        if let Some(offset) = self.bar.drag_offset(
+            pointer,
+            &geometry,
+            ScrollbarAxis::Vertical,
+            self.max_scroll(),
+        ) {
+            self.scroll_to(offset, context);
+        }
+    }
+
     fn handle_key(
         &mut self,
         context: &mut EventContext<'_>,
@@ -499,6 +541,7 @@ impl Widget for MarkdownView {
     ) -> LayoutResult {
         let style = context.style();
         let environment = context.environment();
+        self.bar_metrics = Some(ScrollbarMetrics::from_theme(environment.theme()));
         self.rebuild_blocks();
 
         let max = constraints.max();
@@ -622,9 +665,50 @@ impl Widget for MarkdownView {
         });
     }
 
+    fn paint_above_children(
+        &self,
+        context: &mut PaintContext<'_>,
+        environment: &UiEnvironment,
+        bounds: Rect,
+    ) {
+        if let Some(geometry) = self.bar_geometry() {
+            self.bar
+                .paint(context, bounds.origin, &geometry, environment.theme());
+        }
+    }
+
     fn handle_event(&mut self, context: &mut EventContext<'_>, event: &InputEvent) -> EventStatus {
         if context.phase() != EventPhase::Target {
             return EventStatus::Ignored;
+        }
+        // The bar sits above the document: a press on it scrolls instead of
+        // activating a link underneath.
+        if let InputEvent::PointerDown(pointer) = event
+            && let Some(geometry) = self.bar_geometry()
+            && let Some(press) = self.bar.press(
+                pointer,
+                &geometry,
+                ScrollbarAxis::Vertical,
+                self.max_scroll(),
+            )
+        {
+            context.request_focus();
+            match press {
+                ScrollbarPress::Grab => {
+                    context.capture_pointer(pointer.pointer_id);
+                }
+                ScrollbarPress::Track { direction, .. } => {
+                    // A track click pages toward the click; the drag armed
+                    // by the press is dropped because paging does not grab.
+                    self.bar.cancel();
+                    self.scroll_to(
+                        self.offset.get() + direction * self.viewport.height(),
+                        context,
+                    );
+                }
+            }
+            context.stop_propagation();
+            return EventStatus::Handled;
         }
         match event {
             InputEvent::PointerDown(pointer) if pointer.button == Some(PointerButton::Primary) => {
@@ -635,6 +719,33 @@ impl Widget for MarkdownView {
                     return EventStatus::Handled;
                 }
                 EventStatus::Ignored
+            }
+            InputEvent::PointerMove(pointer) => {
+                if self.bar.dragging_pointer() == Some(pointer.pointer_id) {
+                    self.drag_bar(pointer, context);
+                    return EventStatus::Handled;
+                }
+                if self
+                    .bar
+                    .update_hover(Some(pointer.position), self.bar_geometry().as_ref())
+                {
+                    context.request_redraw();
+                }
+                EventStatus::Ignored
+            }
+            InputEvent::PointerLeave(_) => {
+                if self.bar.update_hover(None, None) {
+                    context.request_redraw();
+                }
+                EventStatus::Ignored
+            }
+            InputEvent::PointerUp(pointer) | InputEvent::PointerCancel(pointer)
+                if self.bar.dragging_pointer() == Some(pointer.pointer_id) =>
+            {
+                self.bar.release(pointer.pointer_id);
+                context.release_pointer(pointer.pointer_id);
+                context.request_redraw();
+                EventStatus::Handled
             }
             InputEvent::Wheel(wheel) => {
                 let vertical = match wheel.delta {
@@ -1292,6 +1403,116 @@ mod tests {
             let _ = write!(source, "Paragraph number {index} with some words.\n\n");
         }
         source
+    }
+
+    fn bar_pointer(kind: fn(PointerEvent) -> InputEvent, x: f32, y: f32) -> InputEvent {
+        kind(PointerEvent {
+            pointer_id: drawen_core::PointerId(1),
+            position: Point::new(x, y),
+            button: Some(PointerButton::Primary),
+            buttons: PointerButtons::PRIMARY,
+            modifiers: Modifiers::NONE,
+        })
+    }
+
+    fn scrolling_document() -> UiRuntime {
+        let mut runtime = UiRuntime::new(MarkdownView::new(long_document(40)));
+        runtime
+            .layout(viewport(480.0, 120.0))
+            .expect("layout succeeds");
+        runtime
+    }
+
+    #[test]
+    fn scrollbar_thumb_drag_scrolls_to_the_pointer() {
+        let mut runtime = scrolling_document();
+        let links = Rc::new(RefCell::new(Vec::new()));
+        let _subscription = runtime
+            .widget_as::<MarkdownView>(runtime.root())
+            .expect("root is the view")
+            .link_activated()
+            .subscribe({
+                let links = Rc::clone(&links);
+                move |url| links.borrow_mut().push(url.clone())
+            });
+        let max = runtime
+            .widget_as::<MarkdownView>(runtime.root())
+            .unwrap()
+            .max_scroll();
+        assert!(
+            max > 120.0,
+            "the document must overflow by more than a page"
+        );
+
+        // Press the thumb (strip x 472..480, thumb starts at y 2) and drag
+        // to the viewport bottom: the ratio clamps to the full scroll.
+        assert!(
+            runtime
+                .dispatch_event(&bar_pointer(InputEvent::PointerDown, 475.0, 5.0))
+                .is_handled()
+        );
+        assert!(
+            runtime
+                .dispatch_event(&bar_pointer(InputEvent::PointerMove, 475.0, 118.0))
+                .is_handled()
+        );
+        let offset = runtime
+            .widget_as::<MarkdownView>(runtime.root())
+            .unwrap()
+            .offset();
+        assert!((offset.get() - max).abs() <= f32::EPSILON);
+        assert!(
+            runtime
+                .dispatch_event(&bar_pointer(InputEvent::PointerUp, 475.0, 118.0))
+                .is_handled()
+        );
+        assert!(links.borrow().is_empty(), "the bar must not activate links");
+    }
+
+    #[test]
+    fn track_click_pages_toward_the_click() {
+        let mut runtime = scrolling_document();
+
+        // Click below the thumb: page down by a viewport.
+        assert!(
+            runtime
+                .dispatch_event(&bar_pointer(InputEvent::PointerDown, 475.0, 110.0))
+                .is_handled()
+        );
+        let offset = runtime
+            .widget_as::<MarkdownView>(runtime.root())
+            .unwrap()
+            .offset();
+        assert!((offset.get() - 120.0).abs() <= f32::EPSILON);
+        // Click above the moved thumb: page back up.
+        runtime
+            .layout(viewport(480.0, 120.0))
+            .expect("relayout succeeds");
+        assert!(
+            runtime
+                .dispatch_event(&bar_pointer(InputEvent::PointerDown, 475.0, 5.0))
+                .is_handled()
+        );
+        assert!(offset.get().abs() <= f32::EPSILON);
+    }
+
+    #[test]
+    fn scrollbar_paints_only_when_the_document_overflows() {
+        let (_, list) = painted(MarkdownView::new(long_document(40)), 480.0, 120.0);
+        let bars = list
+            .commands()
+            .iter()
+            .filter(|command| matches!(command, DisplayCommand::FillRoundedRect { .. }))
+            .count();
+        assert_eq!(bars, 3, "the background, the track, and the thumb");
+
+        let (_, list) = painted(MarkdownView::new("Hello"), 480.0, 320.0);
+        let bars = list
+            .commands()
+            .iter()
+            .filter(|command| matches!(command, DisplayCommand::FillRoundedRect { .. }))
+            .count();
+        assert_eq!(bars, 1, "only the background without overflow");
     }
 
     #[test]

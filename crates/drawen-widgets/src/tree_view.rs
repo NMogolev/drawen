@@ -4,14 +4,15 @@ use std::{
 };
 
 use drawen_core::{
-    Color, Constraints, InputEvent, Key, NamedKey, Point, PointerButton, PointerId, Rect, Size,
-    WheelDelta,
+    Color, Constraints, InputEvent, Key, NamedKey, Point, PointerButton, PointerEvent, PointerId,
+    Rect, Size, WheelDelta,
 };
 use drawen_render::{PaintContext, TextLayout, TextStyle};
 use drawen_ui::{
     Accessibility, AccessibilityAction, AccessibilityActions, AccessibilityRole,
     AccessibilityState, DssStyle, EventContext, EventPhase, EventStatus, LayoutContext,
-    LayoutResult, Property, PropertyRegistration, Signal, StyleTarget, UiEnvironment, Widget,
+    LayoutResult, Property, PropertyRegistration, Scrollbar, ScrollbarAxis, ScrollbarGeometry,
+    ScrollbarMetrics, ScrollbarPress, Signal, StyleTarget, UiEnvironment, Widget,
 };
 
 const DEFAULT_WIDTH: f32 = 240.0;
@@ -104,7 +105,8 @@ struct Row {
 /// enters a branch, `ArrowLeft` collapses or leaves it, `Home`/`End` jump to the
 /// ends, and `Enter` activates the selected row. `Space` expands or collapses
 /// a branch and activates a leaf. Content taller than the control scrolls with
-/// the wheel.
+/// the wheel or the overlay scrollbar: drag its thumb to scroll, click the
+/// track to page by a viewport.
 pub struct TreeView {
     roots: Vec<TreeNode>,
     expanded_ids: BTreeSet<String>,
@@ -123,6 +125,8 @@ pub struct TreeView {
     row_height: f32,
     scroll_y: f32,
     size: Size,
+    bar: Scrollbar,
+    bar_metrics: Option<ScrollbarMetrics>,
     focused: bool,
     pressed_pointer: Option<PointerId>,
     last_click: Option<(Instant, Point)>,
@@ -148,6 +152,8 @@ impl TreeView {
             row_height: 22.0,
             scroll_y: 0.0,
             size: Size::ZERO,
+            bar: Scrollbar::new(),
+            bar_metrics: None,
             focused: false,
             pressed_pointer: None,
             last_click: None,
@@ -415,6 +421,113 @@ impl TreeView {
         (self.content_height() - self.size.height()).max(0.0)
     }
 
+    /// Applies a user scroll, waking paint only on a real change. Returns
+    /// whether the offset moved.
+    fn scroll_user(&mut self, target: f32, context: &mut EventContext<'_>) -> bool {
+        let old = self.scroll_y;
+        self.scroll_y = target.clamp(0.0, self.max_scroll());
+        if (self.scroll_y - old).abs() > f32::EPSILON {
+            context.request_redraw();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// The shared scrollbar geometry along the trailing edge, in local
+    /// coordinates, present only while the rows overflow.
+    fn bar_geometry(&self) -> Option<ScrollbarGeometry> {
+        ScrollbarGeometry::new(
+            Rect::new(Point::ZERO, self.size),
+            ScrollbarAxis::Vertical,
+            self.bar_metrics?,
+            self.scroll_y,
+            self.max_scroll(),
+            self.size.height(),
+            self.content_height(),
+        )
+    }
+
+    /// Handles a primary press on a row: toggles a twisty, selects the row,
+    /// and emits activation on a double click.
+    fn press_row(&mut self, context: &mut EventContext<'_>, pointer: &PointerEvent) -> EventStatus {
+        context.request_focus();
+        context.capture_pointer(pointer.pointer_id);
+        self.pressed_pointer = Some(pointer.pointer_id);
+        let Some(row) = self.row_at(pointer.position) else {
+            return EventStatus::Handled;
+        };
+        if self.twisty_at(row, pointer.position) && self.rows[row].has_children {
+            self.toggle_row(row, context, true);
+            return EventStatus::Handled;
+        }
+        let now = Instant::now();
+        let double_click = self.last_click.is_some_and(|(time, last)| {
+            now.duration_since(time) <= DOUBLE_CLICK_INTERVAL
+                && (last.x - pointer.position.x).abs() <= 4.0
+                && (last.y - pointer.position.y).abs() <= 4.0
+        });
+        self.last_click = Some((now, pointer.position));
+        self.select_row(row, context, true);
+        if double_click {
+            let id = self.rows[row].id.clone();
+            self.activated.emit(&id);
+        }
+        EventStatus::Handled
+    }
+
+    /// Handles a press on the scrollbar, which sits above the rows: it
+    /// scrolls instead of selecting. Like the wheel, it keeps working while
+    /// disabled. Returns `Ignored` off the bar.
+    fn press_bar(&mut self, context: &mut EventContext<'_>, event: &InputEvent) -> EventStatus {
+        if let InputEvent::PointerDown(pointer) = event
+            && let Some(geometry) = self.bar_geometry()
+            && let Some(press) = self.bar.press(
+                pointer,
+                &geometry,
+                ScrollbarAxis::Vertical,
+                self.max_scroll(),
+            )
+        {
+            context.request_focus();
+            match press {
+                ScrollbarPress::Grab => {
+                    context.capture_pointer(pointer.pointer_id);
+                }
+                ScrollbarPress::Track { direction, .. } => {
+                    // A track click pages toward the click; the drag armed
+                    // by the press is dropped because paging does not grab.
+                    self.bar.cancel();
+                    self.scroll_user(self.scroll_y + direction * self.size.height(), context);
+                }
+            }
+            context.stop_propagation();
+            return EventStatus::Handled;
+        }
+        EventStatus::Ignored
+    }
+
+    /// Moves the scroll offset with a captured thumb drag.
+    fn drag_bar(&mut self, pointer: &PointerEvent, context: &mut EventContext<'_>) {
+        if !pointer.buttons.contains_button(PointerButton::Primary) {
+            self.bar.release(pointer.pointer_id);
+            context.release_pointer(pointer.pointer_id);
+            context.request_redraw();
+            return;
+        }
+        let Some(geometry) = self.bar_geometry() else {
+            return;
+        };
+        if let Some(offset) = self.bar.drag_offset(
+            pointer,
+            &geometry,
+            ScrollbarAxis::Vertical,
+            self.max_scroll(),
+        ) {
+            self.scroll_user(offset, context);
+        }
+    }
+
     #[allow(clippy::cast_precision_loss)]
     fn content_height(&self) -> f32 {
         self.rows.len() as f32 * self.row_height
@@ -523,6 +636,7 @@ impl Widget for TreeView {
     ) -> LayoutResult {
         let style = context.style();
         let environment = context.environment();
+        self.bar_metrics = Some(ScrollbarMetrics::from_theme(environment.theme()));
         let font = environment.font_for(&style);
         let font_size = font.pixel_size(environment.logical_dpi());
         self.row_height = font_size + ROW_PADDING * 2.0;
@@ -647,9 +761,25 @@ impl Widget for TreeView {
         });
     }
 
+    fn paint_above_children(
+        &self,
+        context: &mut PaintContext<'_>,
+        environment: &UiEnvironment,
+        bounds: Rect,
+    ) {
+        if let Some(geometry) = self.bar_geometry() {
+            self.bar
+                .paint(context, bounds.origin, &geometry, environment.theme());
+        }
+    }
+
     fn handle_event(&mut self, context: &mut EventContext<'_>, event: &InputEvent) -> EventStatus {
         if context.phase() != EventPhase::Target {
             return EventStatus::Ignored;
+        }
+        let status = self.press_bar(context, event);
+        if status.is_handled() {
+            return status;
         }
         match event {
             InputEvent::PointerDown(pointer)
@@ -666,28 +796,33 @@ impl Widget for TreeView {
             InputEvent::PointerDown(pointer)
                 if pointer.button == Some(PointerButton::Primary) && self.is_enabled() =>
             {
-                context.request_focus();
-                context.capture_pointer(pointer.pointer_id);
-                self.pressed_pointer = Some(pointer.pointer_id);
-                let Some(row) = self.row_at(pointer.position) else {
-                    return EventStatus::Handled;
-                };
-                if self.twisty_at(row, pointer.position) && self.rows[row].has_children {
-                    self.toggle_row(row, context, true);
+                self.press_row(context, pointer)
+            }
+            InputEvent::PointerMove(pointer) => {
+                if self.bar.dragging_pointer() == Some(pointer.pointer_id) {
+                    self.drag_bar(pointer, context);
                     return EventStatus::Handled;
                 }
-                let now = Instant::now();
-                let double_click = self.last_click.is_some_and(|(time, last)| {
-                    now.duration_since(time) <= DOUBLE_CLICK_INTERVAL
-                        && (last.x - pointer.position.x).abs() <= 4.0
-                        && (last.y - pointer.position.y).abs() <= 4.0
-                });
-                self.last_click = Some((now, pointer.position));
-                self.select_row(row, context, true);
-                if double_click {
-                    let id = self.rows[row].id.clone();
-                    self.activated.emit(&id);
+                if self
+                    .bar
+                    .update_hover(Some(pointer.position), self.bar_geometry().as_ref())
+                {
+                    context.request_redraw();
                 }
+                EventStatus::Ignored
+            }
+            InputEvent::PointerLeave(_) => {
+                if self.bar.update_hover(None, None) {
+                    context.request_redraw();
+                }
+                EventStatus::Ignored
+            }
+            InputEvent::PointerUp(pointer) | InputEvent::PointerCancel(pointer)
+                if self.bar.dragging_pointer() == Some(pointer.pointer_id) =>
+            {
+                self.bar.release(pointer.pointer_id);
+                context.release_pointer(pointer.pointer_id);
+                context.request_redraw();
                 EventStatus::Handled
             }
             InputEvent::PointerUp(pointer) if self.pressed_pointer == Some(pointer.pointer_id) => {
@@ -697,6 +832,7 @@ impl Widget for TreeView {
             }
             InputEvent::PointerCancel(pointer) => {
                 self.pressed_pointer = None;
+                self.bar.cancel();
                 context.release_pointer(pointer.pointer_id);
                 EventStatus::Handled
             }
@@ -1104,7 +1240,9 @@ mod tests {
         let _ = runtime.dispatch_event(&key(NamedKey::Enter));
         assert_eq!(selected.get(), None);
         assert!(changes.borrow().is_empty());
-        assert!(!runtime.perform_accessibility_action(runtime.root(), &AccessibilityAction::Select));
+        assert!(
+            !runtime.perform_accessibility_action(runtime.root(), &AccessibilityAction::Select)
+        );
     }
 
     #[test]
@@ -1387,5 +1525,128 @@ mod tests {
         runtime.layout(viewport(400.0)).expect("relayout succeeds");
         let _ = runtime.dispatch_event(&key(NamedKey::Enter));
         assert_eq!(*activated.borrow(), vec!["src".to_owned()]);
+    }
+
+    /// Ten leaves of 22px in a 200x110 viewport: content 220, max scroll
+    /// 110, track y 2..108, thumb 53px tall at y 2..55 when unscrolled.
+    fn scrolling_tree() -> UiRuntime {
+        let roots = (0..10)
+            .map(|index| TreeNode::new(format!("n{index}"), format!("Node {index}")))
+            .collect();
+        let mut runtime = UiRuntime::new(TreeView::new().with_roots(roots));
+        runtime.layout(viewport(110.0)).expect("layout succeeds");
+        runtime
+    }
+
+    fn pointer_move(position: Point) -> InputEvent {
+        InputEvent::PointerMove(PointerEvent {
+            pointer_id: PointerId(1),
+            position,
+            button: None,
+            buttons: PointerButtons::PRIMARY,
+            modifiers: Modifiers::NONE,
+        })
+    }
+
+    fn scroll_y(runtime: &UiRuntime) -> f32 {
+        runtime
+            .widget_as::<TreeView>(runtime.root())
+            .expect("root is the tree")
+            .scroll_y
+    }
+
+    #[test]
+    fn scrollbar_thumb_drag_scrolls_without_selecting() {
+        let mut runtime = scrolling_tree();
+        let selected = runtime
+            .widget_as::<TreeView>(runtime.root())
+            .expect("root is the tree")
+            .selected();
+
+        // Press the thumb (strip x 192..200, thumb y 2..55 at offset zero).
+        assert!(
+            runtime
+                .dispatch_event(&pointer(Point::new(195.0, 10.0), false))
+                .is_handled()
+        );
+        assert_eq!(selected.get(), None, "the bar press must not select a row");
+        // Drag so the thumb origin moves from 2 to 55: the full travel.
+        assert!(
+            runtime
+                .dispatch_event(&pointer_move(Point::new(195.0, 63.0)))
+                .is_handled()
+        );
+        assert!((scroll_y(&runtime) - 110.0).abs() <= f32::EPSILON);
+        assert!(
+            runtime
+                .dispatch_event(&pointer(Point::new(195.0, 63.0), true))
+                .is_handled()
+        );
+
+        // A press outside the bar still selects the row under the pointer.
+        assert!(
+            runtime
+                .dispatch_event(&pointer(Point::new(10.0, 10.0), false))
+                .is_handled()
+        );
+        assert_eq!(selected.get().as_deref(), Some("n5"));
+    }
+
+    #[test]
+    fn track_click_pages_toward_the_click() {
+        let mut runtime = scrolling_tree();
+
+        // Click below the thumb: page down by a viewport (the full scroll).
+        assert!(
+            runtime
+                .dispatch_event(&pointer(Point::new(195.0, 100.0), false))
+                .is_handled()
+        );
+        assert!((scroll_y(&runtime) - 110.0).abs() <= f32::EPSILON);
+        // Click above the moved thumb (now y 55..108): page back up.
+        assert!(
+            runtime
+                .dispatch_event(&pointer(Point::new(195.0, 5.0), false))
+                .is_handled()
+        );
+        assert!(scroll_y(&runtime).abs() <= f32::EPSILON);
+    }
+
+    #[test]
+    fn scrollbar_paints_only_when_the_rows_overflow() {
+        let mut runtime = scrolling_tree();
+        let mut display_list = drawen_render::DisplayList::new();
+        runtime
+            .paint(&mut PaintContext::new(&mut display_list))
+            .expect("paint succeeds");
+        let bars = display_list
+            .commands()
+            .iter()
+            .filter(|command| {
+                matches!(
+                    command,
+                    drawen_render::DisplayCommand::FillRoundedRect { .. }
+                )
+            })
+            .count();
+        assert_eq!(bars, 3, "the background, the track, and the thumb");
+
+        let mut runtime = UiRuntime::new(sample_tree());
+        runtime.layout(viewport(400.0)).expect("layout succeeds");
+        let mut display_list = drawen_render::DisplayList::new();
+        runtime
+            .paint(&mut PaintContext::new(&mut display_list))
+            .expect("paint succeeds");
+        let bars = display_list
+            .commands()
+            .iter()
+            .filter(|command| {
+                matches!(
+                    command,
+                    drawen_render::DisplayCommand::FillRoundedRect { .. }
+                )
+            })
+            .count();
+        assert_eq!(bars, 1, "only the background without overflow");
     }
 }

@@ -8,7 +8,8 @@ use drawen_render::{PaintContext, TextLayout, TextStyle};
 use drawen_ui::{
     Accessibility, AccessibilityAction, AccessibilityActions, AccessibilityRole,
     AccessibilityState, DssStyle, EventContext, EventPhase, EventStatus, FocusStyle, LayoutContext,
-    LayoutResult, Property, PropertyRegistration, PseudoClass, Signal, StyleTarget, UiEnvironment,
+    LayoutResult, Property, PropertyRegistration, PseudoClass, Scrollbar, ScrollbarAxis,
+    ScrollbarGeometry, ScrollbarMetrics, ScrollbarPress, Signal, StyleTarget, UiEnvironment,
     Widget,
 };
 
@@ -75,6 +76,7 @@ pub struct TextEdit {
     scroll_y: f32,
     scrollbar: bool,
     drag: Drag,
+    bar: Scrollbar,
     autoscroll: Option<Autoscroll>,
     last_click: Option<(Instant, Point)>,
     click_count: u32,
@@ -82,13 +84,12 @@ pub struct TextEdit {
     blink_enabled: bool,
 }
 
-/// What a captured primary press is dragging: nothing, a text selection, or
-/// the scrollbar thumb (with the grab offset inside the thumb).
+/// What a captured primary press is dragging: nothing or a text selection.
+/// The scrollbar thumb drag lives in the shared [`Scrollbar`] state.
 #[derive(Clone, Copy)]
 enum Drag {
     None,
     Text,
-    Thumb(f32),
 }
 
 /// A drag-selection scroll running while the pointer rests outside the
@@ -144,6 +145,7 @@ impl TextEdit {
             scroll_y: 0.0,
             scrollbar: false,
             drag: Drag::None,
+            bar: Scrollbar::new(),
             autoscroll: None,
             last_click: None,
             click_count: 0,
@@ -173,6 +175,7 @@ impl TextEdit {
         self.preedit = None;
         self.scroll_y = 0.0;
         self.drag = Drag::None;
+        self.bar.cancel();
         self.autoscroll = None;
         self.refresh_display();
     }
@@ -437,36 +440,45 @@ impl TextEdit {
         (self.text_layout.size().height() - self.content_viewport_height()).max(0.0)
     }
 
+    /// The shared scrollbar geometry. The bar reserves its width in layout,
+    /// so the metrics keep the track flush with the padded viewport edge and
+    /// shrink the thumb one pixel inside the track on each side.
+    fn bar_geometry(&self) -> Option<ScrollbarGeometry> {
+        if !self.scrollbar {
+            return None;
+        }
+        let viewport = Rect::new(
+            Point::new(0.0, self.padding.top),
+            size(self.viewport.width(), self.content_viewport_height()),
+        );
+        ScrollbarGeometry::new(
+            viewport,
+            ScrollbarAxis::Vertical,
+            ScrollbarMetrics {
+                thickness: SCROLLBAR_WIDTH,
+                inset: 0.0,
+                min_thumb: SCROLLBAR_MIN_THUMB,
+                thumb_inset: 1.0,
+            },
+            self.scroll_y,
+            self.max_scroll_y(),
+            self.content_viewport_height(),
+            self.text_layout.size().height().max(1.0),
+        )
+    }
+
     /// The scrollbar track in widget-local coordinates, present only while the
     /// content overflows the viewport.
+    #[cfg(test)]
     fn scrollbar_track(&self) -> Option<Rect> {
-        (self.scrollbar && self.max_scroll_y() > 0.0).then(|| {
-            Rect::new(
-                Point::new(self.viewport.width() - SCROLLBAR_WIDTH, self.padding.top),
-                size(SCROLLBAR_WIDTH, self.content_viewport_height()),
-            )
-        })
+        self.bar_geometry().map(|geometry| geometry.track)
     }
 
     /// The scrollbar thumb in widget-local coordinates, sized by the visible
     /// fraction of the content and positioned by the scroll offset.
+    #[cfg(test)]
     fn scrollbar_thumb(&self) -> Option<Rect> {
-        let track = self.scrollbar_track()?;
-        let content = self.text_layout.size().height().max(1.0);
-        let thumb_height = (track.size.height() * self.content_viewport_height() / content).clamp(
-            SCROLLBAR_MIN_THUMB.min(track.size.height()),
-            track.size.height(),
-        );
-        let travel = track.size.height() - thumb_height;
-        let ratio = if self.max_scroll_y() > 0.0 {
-            self.scroll_y / self.max_scroll_y()
-        } else {
-            0.0
-        };
-        Some(Rect::new(
-            Point::new(track.origin.x + 1.0, track.origin.y + travel * ratio),
-            size(SCROLLBAR_WIDTH - 2.0, thumb_height),
-        ))
+        self.bar_geometry().map(|geometry| geometry.thumb)
     }
 
     /// Arms or disarms the drag-selection autoscroll from a pointer position:
@@ -844,36 +856,8 @@ impl Widget for TextEdit {
                 );
             }
         });
-        if let (Some(track), Some(thumb)) = (self.scrollbar_track(), self.scrollbar_thumb()) {
-            let track = Rect::new(
-                Point::new(
-                    bounds.origin.x + track.origin.x,
-                    bounds.origin.y + track.origin.y,
-                ),
-                track.size,
-            );
-            context.fill_rounded_rect(
-                track,
-                SCROLLBAR_WIDTH / 2.0,
-                theme.border().mix(theme.surface(), 0.5),
-            );
-            let thumb = Rect::new(
-                Point::new(
-                    bounds.origin.x + thumb.origin.x,
-                    bounds.origin.y + thumb.origin.y,
-                ),
-                thumb.size,
-            );
-            let strength = if matches!(self.drag, Drag::Thumb(_)) {
-                0.6
-            } else {
-                0.3
-            };
-            context.fill_rounded_rect(
-                thumb,
-                thumb.size.width() / 2.0,
-                theme.border().mix(theme.foreground(), strength),
-            );
+        if let Some(geometry) = self.bar_geometry() {
+            self.bar.paint(context, bounds.origin, &geometry, theme);
         }
     }
 
@@ -951,57 +935,30 @@ impl Widget for TextEdit {
 }
 
 impl TextEdit {
-    /// Handles a primary press on the scrollbar: grabbing the thumb or paging
-    /// toward a track click. Returns whether the press landed on the track.
+    /// Handles a primary press on the scrollbar: grabbing the thumb or
+    /// jumping toward a track press and continuing the drag from there.
+    /// Returns whether the press landed on the bar.
     fn press_scrollbar(&mut self, context: &mut EventContext<'_>, pointer: &PointerEvent) -> bool {
-        let Some(track) = self.scrollbar_track() else {
+        let Some(geometry) = self.bar_geometry() else {
             return false;
         };
-        if pointer.position.x < track.origin.x
-            || pointer.position.y < track.origin.y
-            || pointer.position.y > track.bottom()
-        {
+        let Some(press) = self.bar.press(
+            pointer,
+            &geometry,
+            ScrollbarAxis::Vertical,
+            self.max_scroll_y(),
+        ) else {
             return false;
-        }
+        };
         context.capture_pointer(pointer.pointer_id);
-        let thumb = self
-            .scrollbar_thumb()
-            .expect("the thumb exists while the track does");
-        if pointer.position.y >= thumb.origin.y && pointer.position.y <= thumb.bottom() {
-            self.drag = Drag::Thumb(pointer.position.y - thumb.origin.y);
-        } else {
-            // Clicking the track pages toward the pointer and grabs the thumb
-            // centered under it.
-            let travel = track.size.height() - thumb.size.height();
-            let top = (pointer.position.y - thumb.size.height() / 2.0 - track.origin.y)
-                .clamp(0.0, travel);
-            self.scroll_y = if travel > 0.0 {
-                top / travel * self.max_scroll_y()
-            } else {
-                0.0
-            };
-            self.drag = Drag::Thumb(
-                (pointer.position.y - track.origin.y - top).clamp(0.0, thumb.size.height()),
-            );
+        if let ScrollbarPress::Track { jump, .. } = press {
+            // A track press centers the thumb under the pointer; the armed
+            // drag keeps scrolling from there while the pointer is captured.
+            self.scroll_y = jump;
         }
         self.autoscroll = None;
         context.request_redraw();
         true
-    }
-
-    /// Moves the grabbed thumb so the scroll offset follows the pointer.
-    fn move_thumb(&mut self, grab: f32, position: Point) {
-        let Some(track) = self.scrollbar_track() else {
-            return;
-        };
-        let thumb = self
-            .scrollbar_thumb()
-            .expect("the thumb exists while the track does");
-        let travel = track.size.height() - thumb.size.height();
-        if travel > 0.0 {
-            let top = (position.y - grab - track.origin.y).clamp(0.0, travel);
-            self.scroll_y = top / travel * self.max_scroll_y();
-        }
     }
 
     /// Handles a primary press in the text area: focus, click counting for
@@ -1072,26 +1029,38 @@ impl TextEdit {
                 self.press_text(context, pointer);
                 EventStatus::Handled
             }
-            InputEvent::PointerMove(pointer) => match self.drag {
-                Drag::Thumb(grab) => {
+            InputEvent::PointerMove(pointer) => {
+                if self.bar.is_dragging() {
                     if !pointer.buttons.contains_button(PointerButton::Primary) {
                         return EventStatus::Ignored;
                     }
-                    self.move_thumb(grab, pointer.position);
+                    if let Some(geometry) = self.bar_geometry()
+                        && let Some(offset) = self.bar.drag_offset(
+                            pointer,
+                            &geometry,
+                            ScrollbarAxis::Vertical,
+                            self.max_scroll_y(),
+                        )
+                    {
+                        self.scroll_y = offset;
+                    }
                     context.request_redraw();
-                    EventStatus::Handled
+                    return EventStatus::Handled;
                 }
-                Drag::Text if pointer.buttons.contains_button(PointerButton::Primary) => {
-                    self.editor
-                        .move_to(self.hit_test_caret(pointer.position), true);
-                    self.update_autoscroll(pointer.position);
-                    context.request_redraw();
-                    EventStatus::Handled
+                match self.drag {
+                    Drag::Text if pointer.buttons.contains_button(PointerButton::Primary) => {
+                        self.editor
+                            .move_to(self.hit_test_caret(pointer.position), true);
+                        self.update_autoscroll(pointer.position);
+                        context.request_redraw();
+                        EventStatus::Handled
+                    }
+                    _ => EventStatus::Ignored,
                 }
-                _ => EventStatus::Ignored,
-            },
+            }
             InputEvent::PointerUp(pointer) => {
-                if matches!(self.drag, Drag::None) {
+                let was_bar = self.bar.release(pointer.pointer_id);
+                if matches!(self.drag, Drag::None) && !was_bar {
                     return EventStatus::Ignored;
                 }
                 self.drag = Drag::None;
@@ -1101,6 +1070,7 @@ impl TextEdit {
             }
             InputEvent::PointerCancel(pointer) => {
                 self.drag = Drag::None;
+                self.bar.cancel();
                 self.autoscroll = None;
                 context.release_pointer(pointer.pointer_id);
                 EventStatus::Handled
@@ -1127,6 +1097,7 @@ impl TextEdit {
                 self.focused = *focused == Some(context.current_target());
                 if !self.focused {
                     self.drag = Drag::None;
+                    self.bar.cancel();
                     self.autoscroll = None;
                     if self.preedit.take().is_some() {
                         context.request_layout();
@@ -1693,7 +1664,7 @@ mod tests {
         let thumb_after = edit.scrollbar_thumb().unwrap();
         // The thumb is grabbed centered under the pointer.
         assert!((thumb_after.origin.y + thumb.size.height() / 2.0 - click.y).abs() <= 1.0);
-        assert!(matches!(edit.drag, Drag::Thumb(_)));
+        assert!(edit.bar.is_dragging());
     }
 
     #[test]

@@ -14,14 +14,14 @@ use std::{
 
 use drawen_core::{
     Color, Constraints, FocusChanged, InputEvent, Key, Modifiers, NamedKey, Point, PointerButton,
-    Rect, Size, WheelDelta,
+    PointerEvent, Rect, Size, WheelDelta,
 };
 use drawen_render::{PaintContext, TextLayout, TextStyle};
 use drawen_ui::{
     Accessibility, AccessibilityAction, AccessibilityActions, AccessibilityRole,
     AccessibilityState, DssStyle, EventContext, EventPhase, EventStatus, FocusStyle, LayoutContext,
-    LayoutResult, Property, PropertyRegistration, Signal, StyleTarget, Theme, UiEnvironment,
-    Widget,
+    LayoutResult, Property, PropertyRegistration, Scrollbar, ScrollbarAxis, ScrollbarGeometry,
+    ScrollbarMetrics, ScrollbarPress, Signal, StyleTarget, Theme, UiEnvironment, Widget,
 };
 
 use crate::row_focus::{focus_tint, paint_focus_bar};
@@ -385,7 +385,9 @@ impl SelectionModel {
 /// and viewport and is applied on the next layout. Read the scalar with
 /// `list.offset().get()`. [`VirtualListHandle`] scroll commands and
 /// [`Self::anchor_prepended`] write the same property, so a bound offset stays
-/// consistent with programmatic scrolling.
+/// consistent with programmatic scrolling. When the rows overflow, an overlay
+/// scrollbar appears along the trailing edge: drag its thumb to scroll or
+/// click the track to page by a viewport.
 #[allow(clippy::struct_excessive_bools)]
 pub struct VirtualList<D> {
     data: D,
@@ -404,6 +406,8 @@ pub struct VirtualList<D> {
     keyboard_focus: bool,
     dragging: bool,
     hovered_row: Option<usize>,
+    bar: Scrollbar,
+    bar_metrics: Option<ScrollbarMetrics>,
     variable: bool,
     measured: HashMap<u64, f32>,
     heights: HeightIndex,
@@ -459,6 +463,8 @@ impl<D: VirtualDataSource> VirtualList<D> {
             keyboard_focus: false,
             dragging: false,
             hovered_row: None,
+            bar: Scrollbar::new(),
+            bar_metrics: None,
             variable: false,
             measured: HashMap::new(),
             heights: HeightIndex::default(),
@@ -616,6 +622,128 @@ impl<D: VirtualDataSource> VirtualList<D> {
     fn max_offset(&mut self) -> f32 {
         self.sync_heights();
         (self.content_height() - self.viewport.height()).max(0.0)
+    }
+
+    /// A width change invalidates every wrapped measurement.
+    fn invalidate_wrap_cache(&mut self) {
+        if self.variable && (self.wrap_width - self.viewport.width()).abs() > f32::EPSILON {
+            self.wrap_width = self.viewport.width();
+            self.cache.clear();
+            self.measured.clear();
+            self.heights_dirty = true;
+        }
+    }
+
+    /// Applies a user scroll, requesting layout only on a real change.
+    fn scroll_user(&mut self, offset: f32, context: &mut EventContext<'_>) {
+        let old = self.offset.get();
+        self.set_offset(offset);
+        if (self.offset.get() - old).abs() > f32::EPSILON {
+            context.request_layout();
+        }
+    }
+
+    /// The shared scrollbar geometry along the trailing edge, in local
+    /// coordinates, present only while the rows overflow. Heights are synced
+    /// by layout, so the paint path reads the index without mutating it.
+    fn bar_geometry(&self) -> Option<ScrollbarGeometry> {
+        ScrollbarGeometry::new(
+            Rect::new(Point::ZERO, self.viewport),
+            ScrollbarAxis::Vertical,
+            self.bar_metrics?,
+            self.offset.get(),
+            (self.content_height() - self.viewport.height()).max(0.0),
+            self.viewport.height(),
+            self.content_height(),
+        )
+    }
+
+    /// Handles a press on the scrollbar, which sits above the rows: it
+    /// scrolls instead of selecting. Returns `Ignored` off the bar.
+    fn press_bar(&mut self, context: &mut EventContext<'_>, event: &InputEvent) -> EventStatus {
+        if let InputEvent::PointerDown(pointer) = event {
+            let max_offset = self.max_offset();
+            if let Some(geometry) = self.bar_geometry()
+                && let Some(press) =
+                    self.bar
+                        .press(pointer, &geometry, ScrollbarAxis::Vertical, max_offset)
+            {
+                context.request_focus();
+                match press {
+                    ScrollbarPress::Grab => {
+                        context.capture_pointer(pointer.pointer_id);
+                    }
+                    ScrollbarPress::Track { direction, .. } => {
+                        // A track click pages toward the click; the drag armed
+                        // by the press is dropped because paging does not grab.
+                        self.bar.cancel();
+                        self.scroll_user(
+                            self.offset.get() + direction * self.viewport.height(),
+                            context,
+                        );
+                    }
+                }
+                context.stop_propagation();
+                return EventStatus::Handled;
+            }
+        }
+        EventStatus::Ignored
+    }
+
+    /// Extends a captured selection drag, or tracks the bar and row hover.
+    fn move_pointer(
+        &mut self,
+        pointer: &PointerEvent,
+        context: &mut EventContext<'_>,
+    ) -> EventStatus {
+        if self.bar.dragging_pointer() == Some(pointer.pointer_id) {
+            self.drag_bar(pointer, context);
+            return EventStatus::Handled;
+        }
+        if self.dragging && pointer.buttons.contains_button(PointerButton::Primary) {
+            if let Some(row) = self.row_at(pointer.position) {
+                let changed = self.selection.extend_to(row);
+                self.set_selection(context, changed);
+            }
+            return EventStatus::Handled;
+        }
+        let mut redraw = self
+            .bar
+            .update_hover(Some(pointer.position), self.bar_geometry().as_ref());
+        // The bar overlays the trailing edge: no row hover beneath it.
+        let hovered = if self.bar.is_hovered() {
+            None
+        } else {
+            self.row_at(pointer.position)
+        };
+        if hovered != self.hovered_row {
+            self.hovered_row = hovered;
+            redraw = true;
+        }
+        if redraw {
+            context.request_redraw();
+        }
+        EventStatus::Ignored
+    }
+
+    /// Moves the offset with a captured thumb drag.
+    fn drag_bar(&mut self, pointer: &PointerEvent, context: &mut EventContext<'_>) {
+        if !pointer.buttons.contains_button(PointerButton::Primary) {
+            self.bar.release(pointer.pointer_id);
+            context.release_pointer(pointer.pointer_id);
+            context.request_redraw();
+            return;
+        }
+        let Some(geometry) = self.bar_geometry() else {
+            return;
+        };
+        let max_offset = self.max_offset();
+        if let Some(offset) =
+            self.bar
+                .drag_offset(pointer, &geometry, ScrollbarAxis::Vertical, max_offset)
+        {
+            self.scroll_user(offset, context);
+        }
     }
 
     /// Refreshes the height index when the data changed since the last pass.
@@ -926,6 +1054,7 @@ impl<D: VirtualDataSource + 'static> Widget for VirtualList<D> {
     ) -> LayoutResult {
         let style = context.style();
         let environment = context.environment();
+        self.bar_metrics = Some(ScrollbarMetrics::from_theme(environment.theme()));
         let max = constraints.max();
         let width = if max.width().is_finite() {
             max.width()
@@ -942,12 +1071,7 @@ impl<D: VirtualDataSource + 'static> Widget for VirtualList<D> {
         if commands.prepended > 0 {
             self.anchor_prepended(commands.prepended);
         }
-        if self.variable && (self.wrap_width - self.viewport.width()).abs() > f32::EPSILON {
-            self.wrap_width = self.viewport.width();
-            self.cache.clear();
-            self.measured.clear();
-            self.heights_dirty = true;
-        }
+        self.invalidate_wrap_cache();
         self.sync_heights();
         self.selection.retain(self.data.row_count());
         // Resolve handle commands against the freshly measured bounds: an
@@ -1099,9 +1223,25 @@ impl<D: VirtualDataSource + 'static> Widget for VirtualList<D> {
         });
     }
 
+    fn paint_above_children(
+        &self,
+        context: &mut PaintContext<'_>,
+        environment: &UiEnvironment,
+        bounds: Rect,
+    ) {
+        if let Some(geometry) = self.bar_geometry() {
+            self.bar
+                .paint(context, bounds.origin, &geometry, environment.theme());
+        }
+    }
+
     fn handle_event(&mut self, context: &mut EventContext<'_>, event: &InputEvent) -> EventStatus {
         if context.phase() != EventPhase::Target {
             return EventStatus::Ignored;
+        }
+        let status = self.press_bar(context, event);
+        if status.is_handled() {
+            return status;
         }
         match event {
             InputEvent::PointerDown(pointer) => {
@@ -1126,26 +1266,24 @@ impl<D: VirtualDataSource + 'static> Widget for VirtualList<D> {
                 self.set_selection(context, changed);
                 EventStatus::Handled
             }
-            InputEvent::PointerMove(pointer) => {
-                if self.dragging && pointer.buttons.contains_button(PointerButton::Primary) {
-                    if let Some(row) = self.row_at(pointer.position) {
-                        let changed = self.selection.extend_to(row);
-                        self.set_selection(context, changed);
-                    }
-                    return EventStatus::Handled;
+            InputEvent::PointerMove(pointer) => self.move_pointer(pointer, context),
+            InputEvent::PointerLeave(_) => {
+                let mut redraw = self.bar.update_hover(None, None);
+                if self.hovered_row.take().is_some() {
+                    redraw = true;
                 }
-                let hovered = self.row_at(pointer.position);
-                if hovered != self.hovered_row {
-                    self.hovered_row = hovered;
+                if redraw {
                     context.request_redraw();
                 }
                 EventStatus::Ignored
             }
-            InputEvent::PointerLeave(_) => {
-                if self.hovered_row.take().is_some() {
-                    context.request_redraw();
-                }
-                EventStatus::Ignored
+            InputEvent::PointerUp(pointer) | InputEvent::PointerCancel(pointer)
+                if self.bar.dragging_pointer() == Some(pointer.pointer_id) =>
+            {
+                self.bar.release(pointer.pointer_id);
+                context.release_pointer(pointer.pointer_id);
+                context.request_redraw();
+                EventStatus::Handled
             }
             InputEvent::PointerUp(pointer) => {
                 if !self.dragging {
@@ -1157,6 +1295,7 @@ impl<D: VirtualDataSource + 'static> Widget for VirtualList<D> {
             }
             InputEvent::PointerCancel(pointer) => {
                 self.dragging = false;
+                self.bar.cancel();
                 context.release_pointer(pointer.pointer_id);
                 EventStatus::Handled
             }
@@ -3227,6 +3366,122 @@ mod tests {
             .iter()
             .filter(|command| matches!(command, DisplayCommand::DrawText { .. }))
             .count()
+    }
+
+    /// Thirty rows of 10px in a 100x100 viewport: content 300, max offset
+    /// 200, track y 2..98, thumb 32px tall at y 2..34 when unscrolled.
+    fn bar_list() -> UiRuntime {
+        let mut runtime = UiRuntime::new(VirtualList::new(Rows(30), 10.0));
+        runtime
+            .layout(viewport(100.0, 100.0))
+            .expect("layout succeeds");
+        runtime
+    }
+
+    fn list_selection(runtime: &UiRuntime) -> BTreeSet<usize> {
+        runtime
+            .widget_as::<VirtualList<Rows>>(runtime.root())
+            .expect("root is the list")
+            .selection
+            .selected()
+            .clone()
+    }
+
+    #[test]
+    fn scrollbar_thumb_drag_scrolls_without_selecting() {
+        let mut runtime = bar_list();
+        let offset = runtime
+            .widget_as::<VirtualList<Rows>>(runtime.root())
+            .expect("root is the list")
+            .offset();
+
+        // Press the thumb (strip x 92..100, thumb y 2..34 at offset zero).
+        assert!(
+            runtime
+                .dispatch_event(&pointer_down(95.0, 10.0))
+                .is_handled()
+        );
+        assert!(
+            list_selection(&runtime).is_empty(),
+            "the bar press must not select"
+        );
+        // Drag so the thumb origin moves from 2 to 58: 56/64 of the travel.
+        assert!(
+            runtime
+                .dispatch_event(&pointer_move(95.0, 66.0))
+                .is_handled()
+        );
+        assert!((offset.get() - 175.0).abs() <= f32::EPSILON);
+        assert!(runtime.dispatch_event(&pointer_up(95.0, 66.0)).is_handled());
+
+        // A press outside the bar still selects the row under the pointer.
+        runtime
+            .layout(viewport(100.0, 100.0))
+            .expect("relayout succeeds");
+        assert!(
+            runtime
+                .dispatch_event(&pointer_down(10.0, 15.0))
+                .is_handled()
+        );
+        assert_eq!(list_selection(&runtime), BTreeSet::from([19]));
+    }
+
+    #[test]
+    fn track_click_pages_toward_the_click() {
+        let mut runtime = bar_list();
+        let offset = runtime
+            .widget_as::<VirtualList<Rows>>(runtime.root())
+            .expect("root is the list")
+            .offset();
+
+        // Click below the thumb: page down by a viewport.
+        assert!(
+            runtime
+                .dispatch_event(&pointer_down(95.0, 90.0))
+                .is_handled()
+        );
+        assert!((offset.get() - 100.0).abs() <= f32::EPSILON);
+        assert!(list_selection(&runtime).is_empty());
+        // Click above the moved thumb (now y 34..66): page back up.
+        runtime
+            .layout(viewport(100.0, 100.0))
+            .expect("relayout succeeds");
+        assert!(
+            runtime
+                .dispatch_event(&pointer_down(95.0, 5.0))
+                .is_handled()
+        );
+        assert!(offset.get().abs() <= f32::EPSILON);
+    }
+
+    #[test]
+    fn scrollbar_paints_only_when_the_rows_overflow() {
+        let mut runtime = bar_list();
+        let mut list = DisplayList::new();
+        runtime
+            .paint(&mut PaintContext::new(&mut list))
+            .expect("paint succeeds");
+        let bars = list
+            .commands()
+            .iter()
+            .filter(|command| matches!(command, DisplayCommand::FillRoundedRect { .. }))
+            .count();
+        assert_eq!(bars, 3, "the background, the track, and the thumb");
+
+        let mut runtime = UiRuntime::new(VirtualList::new(Rows(10), 10.0));
+        runtime
+            .layout(viewport(100.0, 100.0))
+            .expect("layout succeeds");
+        let mut list = DisplayList::new();
+        runtime
+            .paint(&mut PaintContext::new(&mut list))
+            .expect("paint succeeds");
+        let bars = list
+            .commands()
+            .iter()
+            .filter(|command| matches!(command, DisplayCommand::FillRoundedRect { .. }))
+            .count();
+        assert_eq!(bars, 1, "only the background without overflow");
     }
 
     #[test]

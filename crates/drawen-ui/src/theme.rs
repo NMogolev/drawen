@@ -155,6 +155,52 @@ pub trait Theme {
         )
     }
 
+    /// Thickness of an overlay scrollbar's track and thumb, in logical
+    /// pixels. The base of the scrollbar token family.
+    fn scrollbar_thickness(&self) -> f32 {
+        6.0
+    }
+
+    /// Gap between the scrollbar track and the viewport ends, and between
+    /// the track and the trailing edge. The hit strip extends to the edge.
+    ///
+    /// The default is a third of [`Self::scrollbar_thickness`].
+    fn scrollbar_inset(&self) -> f32 {
+        self.scrollbar_thickness() / 3.0
+    }
+
+    /// Shortest scrollbar thumb, so a very long content's bar stays
+    /// grabbable. The default is four thicknesses.
+    fn scrollbar_min_thumb(&self) -> f32 {
+        self.scrollbar_thickness() * 4.0
+    }
+
+    /// Tint of the scrollbar track. The default is a barely-there overlay.
+    fn scrollbar_track(&self) -> Color {
+        self.overlay(0.06)
+    }
+
+    /// Resting tint of the scrollbar thumb; hover and drag brighten it
+    /// through [`Self::scrollbar_thumb_hover`] and
+    /// [`Self::scrollbar_thumb_active`].
+    fn scrollbar_thumb(&self) -> Color {
+        self.overlay(0.32)
+    }
+
+    /// Thumb tint while the pointer hovers the bar. The default scales the
+    /// resting alpha by 1.4, clamped to fully opaque.
+    fn scrollbar_thumb_hover(&self) -> Color {
+        let thumb = self.scrollbar_thumb();
+        thumb.with_alpha((thumb.alpha * 1.4).min(1.0))
+    }
+
+    /// Thumb tint while a drag is captured. The default scales the resting
+    /// alpha by 1.9, clamped to fully opaque.
+    fn scrollbar_thumb_active(&self) -> Color {
+        let thumb = self.scrollbar_thumb();
+        thumb.with_alpha((thumb.alpha * 1.9).min(1.0))
+    }
+
     /// Translucent backdrop painted behind a modal overlay.
     ///
     /// The runtime fills the window with this color before painting a modal

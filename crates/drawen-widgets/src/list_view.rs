@@ -1,8 +1,12 @@
-use drawen_core::{Constraints, InputEvent, Point, Size, WheelDelta};
+use drawen_core::{
+    Constraints, InputEvent, Point, PointerButton, PointerEvent, Rect, Size, WheelDelta, WheelEvent,
+};
+use drawen_render::PaintContext;
 use drawen_ui::{
     Accessibility, AccessibilityAction, AccessibilityActions, AccessibilityRole, ChildLayout,
     EventContext, EventPhase, EventStatus, LayoutContext, LayoutResult, Property,
-    PropertyRegistration, StyleTarget, Widget,
+    PropertyRegistration, Scrollbar, ScrollbarAxis, ScrollbarGeometry, ScrollbarMetrics,
+    ScrollbarPress, StyleTarget, UiEnvironment, Widget,
 };
 
 /// A clipped, vertically scrolling list that lays out only the visible rows.
@@ -18,11 +22,17 @@ use drawen_ui::{
 /// rows are visible and their positions, so use `bind_layout`. The stored value is
 /// kept non-negative; the upper bound depends on the row count and viewport and is
 /// applied on the next layout. Read the scalar with `list.offset().get()`.
+///
+/// When the rows overflow, an overlay scrollbar appears along the trailing
+/// edge: drag its thumb to scroll or click the track to page by a viewport.
 pub struct ListView {
     item_extent: f32,
     offset: Property<f32>,
+    size: Size,
     viewport: f32,
     content: f32,
+    bar: Scrollbar,
+    bar_metrics: Option<ScrollbarMetrics>,
 }
 
 impl ListView {
@@ -40,8 +50,11 @@ impl ListView {
         Self {
             item_extent,
             offset: Property::normalized(0.0, normalize_offset),
+            size: Size::ZERO,
             viewport: 0.0,
             content: 0.0,
+            bar: Scrollbar::new(),
+            bar_metrics: None,
         }
     }
 
@@ -73,6 +86,99 @@ impl ListView {
 
     fn max_offset(&self) -> f32 {
         (self.content - self.viewport).max(0.0)
+    }
+
+    /// Applies a user scroll, requesting layout only on a real change.
+    fn scroll_user(&mut self, offset: f32, context: &mut EventContext<'_>) {
+        let old = self.offset.get();
+        self.set_offset(offset);
+        if (self.offset.get() - old).abs() > f32::EPSILON {
+            context.request_layout();
+        }
+    }
+
+    fn handle_wheel(&mut self, wheel: &WheelEvent, context: &mut EventContext<'_>) -> EventStatus {
+        let delta = match wheel.delta {
+            WheelDelta::Pixels(delta) => delta.y,
+            WheelDelta::Lines(delta) => delta.y * 40.0,
+        };
+        let old = self.offset.get();
+        self.set_offset(old - delta);
+        if (self.offset.get() - old).abs() <= f32::EPSILON {
+            return EventStatus::Ignored;
+        }
+        context.request_layout();
+        // Consumed the scroll; do not also scroll an ancestor container.
+        context.stop_propagation();
+        EventStatus::Handled
+    }
+
+    /// The shared scrollbar geometry along the trailing edge, in local
+    /// coordinates, present only while the rows overflow.
+    fn bar_geometry(&self) -> Option<ScrollbarGeometry> {
+        ScrollbarGeometry::new(
+            Rect::new(Point::ZERO, self.size),
+            ScrollbarAxis::Vertical,
+            self.bar_metrics?,
+            self.offset.get(),
+            self.max_offset(),
+            self.viewport,
+            self.content,
+        )
+    }
+
+    /// Grabs the scrollbar in the capture phase, before a row underneath can
+    /// consume the press; everything else passes through.
+    fn handle_capture(
+        &mut self,
+        context: &mut EventContext<'_>,
+        event: &InputEvent,
+    ) -> EventStatus {
+        if let InputEvent::PointerDown(pointer) = event
+            && let Some(geometry) = self.bar_geometry()
+            && let Some(press) = self.bar.press(
+                pointer,
+                &geometry,
+                ScrollbarAxis::Vertical,
+                self.max_offset(),
+            )
+        {
+            match press {
+                ScrollbarPress::Grab => {
+                    context.capture_pointer(pointer.pointer_id);
+                }
+                ScrollbarPress::Track { direction, .. } => {
+                    // A track click pages toward the click; the drag armed
+                    // by the press is dropped because paging does not grab.
+                    self.bar.cancel();
+                    self.scroll_user(self.offset.get() + direction * self.viewport, context);
+                }
+            }
+            context.stop_propagation();
+            return EventStatus::Handled;
+        }
+        EventStatus::Ignored
+    }
+
+    /// Moves the offset with a captured thumb drag.
+    fn drag_bar(&mut self, pointer: &PointerEvent, context: &mut EventContext<'_>) {
+        if !pointer.buttons.contains_button(PointerButton::Primary) {
+            self.bar.release(pointer.pointer_id);
+            context.release_pointer(pointer.pointer_id);
+            context.request_redraw();
+            return;
+        }
+        let Some(geometry) = self.bar_geometry() else {
+            return;
+        };
+        if let Some(offset) = self.bar.drag_offset(
+            pointer,
+            &geometry,
+            ScrollbarAxis::Vertical,
+            self.max_offset(),
+        ) {
+            self.scroll_user(offset, context);
+        }
     }
 }
 
@@ -108,6 +214,7 @@ impl Widget for ListView {
         context: &mut LayoutContext<'_>,
         constraints: Constraints,
     ) -> LayoutResult {
+        self.bar_metrics = Some(ScrollbarMetrics::from_theme(context.environment().theme()));
         let max = constraints.max();
         let viewport = constraints.constrain(size(
             if max.width().is_finite() {
@@ -121,6 +228,7 @@ impl Widget for ListView {
                 constraints.min().height()
             },
         ));
+        self.size = viewport;
         self.viewport = viewport.height();
         self.content = offset_for(context.child_count(), self.item_extent);
         self.set_offset(self.offset.get());
@@ -147,24 +255,51 @@ impl Widget for ListView {
 
     fn handle_event(&mut self, context: &mut EventContext<'_>, event: &InputEvent) -> EventStatus {
         if context.phase() == EventPhase::Capture {
-            return EventStatus::Ignored;
+            return self.handle_capture(context, event);
         }
-        let InputEvent::Wheel(wheel) = event else {
-            return EventStatus::Ignored;
-        };
-        let delta = match wheel.delta {
-            WheelDelta::Pixels(delta) => delta.y,
-            WheelDelta::Lines(delta) => delta.y * 40.0,
-        };
-        let old = self.offset.get();
-        self.set_offset(old - delta);
-        if (self.offset.get() - old).abs() <= f32::EPSILON {
-            return EventStatus::Ignored;
+        match event {
+            InputEvent::PointerMove(pointer) => {
+                if self.bar.dragging_pointer() == Some(pointer.pointer_id) {
+                    self.drag_bar(pointer, context);
+                    return EventStatus::Handled;
+                }
+                if self
+                    .bar
+                    .update_hover(Some(pointer.position), self.bar_geometry().as_ref())
+                {
+                    context.request_redraw();
+                }
+                EventStatus::Ignored
+            }
+            InputEvent::PointerLeave(_) => {
+                if self.bar.update_hover(None, None) {
+                    context.request_redraw();
+                }
+                EventStatus::Ignored
+            }
+            InputEvent::PointerUp(pointer) | InputEvent::PointerCancel(pointer)
+                if self.bar.dragging_pointer() == Some(pointer.pointer_id) =>
+            {
+                self.bar.release(pointer.pointer_id);
+                context.release_pointer(pointer.pointer_id);
+                context.request_redraw();
+                EventStatus::Handled
+            }
+            InputEvent::Wheel(wheel) => self.handle_wheel(wheel, context),
+            _ => EventStatus::Ignored,
         }
-        context.request_layout();
-        // Consumed the scroll; do not also scroll an ancestor container.
-        context.stop_propagation();
-        EventStatus::Handled
+    }
+
+    fn paint_above_children(
+        &self,
+        context: &mut PaintContext<'_>,
+        environment: &UiEnvironment,
+        bounds: Rect,
+    ) {
+        if let Some(geometry) = self.bar_geometry() {
+            self.bar
+                .paint(context, bounds.origin, &geometry, environment.theme());
+        }
     }
 
     fn clips_children(&self) -> bool {
@@ -211,7 +346,7 @@ mod tests {
     use drawen_core::{
         Modifiers, PointerButton, PointerButtons, PointerEvent, PointerId, WheelEvent,
     };
-    use drawen_render::{DisplayList, PaintContext};
+    use drawen_render::{DisplayCommand, DisplayList, PaintContext};
     use drawen_ui::UiRuntime;
 
     use super::*;
@@ -368,5 +503,139 @@ mod tests {
         assert_eq!(runtime.dispatch_event(&wheel), EventStatus::Handled);
         assert!((offset.get() - 20.0).abs() <= f32::EPSILON);
         assert_eq!(changes.borrow().len(), 1);
+    }
+
+    fn pointer_event(kind: fn(PointerEvent) -> InputEvent, x: f32, y: f32) -> InputEvent {
+        kind(PointerEvent {
+            pointer_id: PointerId(1),
+            position: Point::new(x, y),
+            button: Some(PointerButton::Primary),
+            buttons: PointerButtons::PRIMARY,
+            modifiers: Modifiers::NONE,
+        })
+    }
+
+    /// A list of 30 rows of 10px in a 100x100 viewport: content 300, max
+    /// offset 200, track y 2..98, thumb 32px tall at y 2..34 when unscrolled.
+    fn bar_runtime() -> (UiRuntime, Property<f32>, Rc<std::cell::RefCell<Vec<usize>>>) {
+        let list = ListView::new(10.0);
+        let offset = list.offset();
+        let layouts = Rc::new(Cell::new(0));
+        let targets = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let mut runtime = UiRuntime::new(list);
+        for index in 0..30 {
+            runtime
+                .append_child(
+                    runtime.root(),
+                    Row {
+                        index,
+                        layouts: Rc::clone(&layouts),
+                        targets: Rc::clone(&targets),
+                    },
+                )
+                .expect("list exists");
+        }
+        let viewport = Constraints::tight(size(100.0, 100.0)).expect("viewport is finite");
+        runtime.layout(viewport).expect("layout succeeds");
+        (runtime, offset, targets)
+    }
+
+    fn relayout(runtime: &mut UiRuntime) {
+        let mut display_list = DisplayList::new();
+        runtime
+            .paint(&mut PaintContext::new(&mut display_list))
+            .expect("deferred layout and paint succeed");
+    }
+
+    #[test]
+    fn scrollbar_thumb_drag_scrolls_and_shields_the_rows() {
+        let (mut runtime, offset, targets) = bar_runtime();
+
+        // Press the thumb (strip x 92..100, thumb y 2..34 at offset zero).
+        assert!(
+            runtime
+                .dispatch_event(&pointer_event(InputEvent::PointerDown, 95.0, 10.0))
+                .is_handled()
+        );
+        assert!(
+            targets.borrow().is_empty(),
+            "the bar press must not reach a row"
+        );
+        // Drag so the thumb origin moves from 2 to 58: 56/64 of the travel.
+        assert!(
+            runtime
+                .dispatch_event(&pointer_event(InputEvent::PointerMove, 95.0, 66.0))
+                .is_handled()
+        );
+        assert!((offset.get() - 175.0).abs() <= f32::EPSILON);
+        assert!(
+            runtime
+                .dispatch_event(&pointer_event(InputEvent::PointerUp, 95.0, 66.0))
+                .is_handled()
+        );
+
+        // A press outside the bar still reaches the rows.
+        relayout(&mut runtime);
+        assert!(
+            runtime
+                .dispatch_event(&pointer_event(InputEvent::PointerDown, 10.0, 15.0))
+                .is_handled()
+        );
+        assert_eq!(*targets.borrow(), vec![19]);
+    }
+
+    #[test]
+    fn track_click_pages_toward_the_click() {
+        let (mut runtime, offset, targets) = bar_runtime();
+
+        // Click below the thumb: page down by a viewport.
+        assert!(
+            runtime
+                .dispatch_event(&pointer_event(InputEvent::PointerDown, 95.0, 90.0))
+                .is_handled()
+        );
+        assert!((offset.get() - 100.0).abs() <= f32::EPSILON);
+        assert!(targets.borrow().is_empty());
+        // Click above the moved thumb (now y 34..66): page back up.
+        relayout(&mut runtime);
+        assert!(
+            runtime
+                .dispatch_event(&pointer_event(InputEvent::PointerDown, 95.0, 5.0))
+                .is_handled()
+        );
+        assert!(offset.get().abs() <= f32::EPSILON);
+    }
+
+    #[test]
+    fn scrollbar_paints_only_when_the_rows_overflow() {
+        let (mut runtime, _, _) = bar_runtime();
+        let mut display_list = DisplayList::new();
+        runtime
+            .paint(&mut PaintContext::new(&mut display_list))
+            .expect("paint succeeds");
+        let bars = display_list
+            .commands()
+            .iter()
+            .filter(|command| matches!(command, DisplayCommand::FillRoundedRect { .. }))
+            .count();
+        assert_eq!(bars, 2, "the track and the thumb are painted");
+
+        // Ten rows fit the 100px viewport exactly: no overflow, no bar.
+        let layouts = Rc::new(Cell::new(0));
+        let targets = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let mut runtime = UiRuntime::new(ListView::new(10.0));
+        append_rows(&mut runtime, &layouts, &targets);
+        let viewport = Constraints::tight(size(100.0, 100.0)).expect("viewport is finite");
+        runtime.layout(viewport).expect("layout succeeds");
+        let mut display_list = DisplayList::new();
+        runtime
+            .paint(&mut PaintContext::new(&mut display_list))
+            .expect("paint succeeds");
+        assert!(
+            !display_list
+                .commands()
+                .iter()
+                .any(|command| matches!(command, DisplayCommand::FillRoundedRect { .. }))
+        );
     }
 }

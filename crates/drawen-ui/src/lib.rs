@@ -23,6 +23,7 @@ mod layout;
 mod overlay;
 mod row;
 mod runtime;
+mod scrollbar;
 mod stratagem;
 mod style;
 mod styled;
@@ -57,6 +58,9 @@ pub use overlay::{
 };
 pub use row::Row;
 pub use runtime::{FrameDiagnostics, LayoutContext, RuntimeStats, UiRuntime, UiRuntimeError};
+pub use scrollbar::{
+    Scrollbar, ScrollbarAxis, ScrollbarGeometry, ScrollbarMetrics, ScrollbarPress,
+};
 pub use stratagem::{
     Gem, GemContext, MAX_EXPANSION_DEPTH, PlacedGem, SlotInfo, SlotKey, SlotRef, Slots, Stratagem,
     StratagemError,
