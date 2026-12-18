@@ -182,6 +182,11 @@ pub struct Player {
     muted: bool,
     video_queue: VecDeque<VideoFrame>,
     video_trim_from: Option<Duration>,
+    /// Newest picture presented since the last seek, the queue's staleness
+    /// baseline. Unlike [`Self::frame`] it does not survive a seek, so pictures
+    /// of the new decode epoch are never dropped for being older than the
+    /// placeholder still shown from the previous position.
+    presented_pts: Option<Duration>,
     frame: Option<VideoFrame>,
     frame_version: u64,
     reported_version: u64,
@@ -279,6 +284,7 @@ impl Player {
             muted: options.muted,
             video_queue: VecDeque::new(),
             video_trim_from: None,
+            presented_pts: None,
             frame: None,
             frame_version: 0,
             reported_version: 0,
@@ -424,6 +430,11 @@ impl Player {
 
         self.video_queue.clear();
         self.video_trim_from = self.info.video_enabled.then_some(target);
+        // The placeholder picture stays visible across the seek, but its pts
+        // belongs to the old position: comparing new pictures against it would
+        // drop the whole new decode epoch after a backward seek or a restart
+        // from the end. The staleness baseline resets with the epoch instead.
+        self.presented_pts = None;
         self.pending_audio = None;
         self.eof = false;
         self.flushed = false;
@@ -750,12 +761,7 @@ impl Player {
         if gate == VideoFrameGate::Drop {
             return;
         }
-        if gate == VideoFrameGate::Normal
-            && self
-                .frame
-                .as_ref()
-                .is_some_and(|current| frame.pts() <= current.pts())
-        {
+        if gate == VideoFrameGate::Normal && frame_is_stale(frame.pts(), self.presented_pts) {
             return;
         }
         let index = self
@@ -775,6 +781,7 @@ impl Player {
             presented = self.video_queue.pop_front();
         }
         if let Some(frame) = presented {
+            self.presented_pts = Some(frame.pts());
             self.frame = Some(frame);
             self.frame_version = self.frame_version.wrapping_add(1);
         }
@@ -827,6 +834,13 @@ fn frame_is_before_target(pts: Duration, target: Duration) -> bool {
     pts < target
 }
 
+/// Returns whether a picture repeats or precedes the newest one presented in
+/// the current decode epoch. The baseline is `None` until the first picture of
+/// the epoch is presented, so a seek never starves the queue.
+fn frame_is_stale(pts: Duration, presented_pts: Option<Duration>) -> bool {
+    presented_pts.is_some_and(|current| pts <= current)
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum VideoFrameGate {
     Drop,
@@ -872,5 +886,24 @@ mod tests {
             Duration::from_millis(59_999),
             target
         ));
+    }
+
+    #[test]
+    fn staleness_only_compares_within_one_decode_epoch() {
+        // Before the first presentation of an epoch every picture is fresh,
+        // even one far below the placeholder kept from the previous position.
+        assert!(!frame_is_stale(Duration::ZERO, None));
+        assert!(!frame_is_stale(Duration::from_secs(1), None));
+
+        let presented = Some(Duration::from_secs(5));
+        assert!(frame_is_stale(Duration::from_secs(4), presented));
+        assert!(frame_is_stale(Duration::from_secs(5), presented));
+        assert!(!frame_is_stale(Duration::from_secs(6), presented));
+
+        // A seek resets the baseline while the placeholder stays on screen:
+        // restarting from the end must not drop the new epoch's pictures.
+        let after_seek = None;
+        assert!(!frame_is_stale(Duration::ZERO, after_seek));
+        assert!(!frame_is_stale(Duration::from_millis(40), after_seek));
     }
 }
