@@ -99,6 +99,23 @@ Who invalidates, and when:
   of looping. `bind_two_way` / `bind_two_way_layout` are sugar for two opposite
   one-way binds; underneath there is no dependency graph and no two-way magic.
 
+The one convention the retained model cannot enforce by construction is that
+a paint-only invalidation really leaves everything read during
+`Widget::layout` unchanged. The runtime verifies it empirically: the **layout
+audit** (`UiRuntime::set_layout_audit`, on by default in debug builds, off in
+release) re-runs layout and records a second display list on every frame that
+re-records paint over a retained layout after a paint-only invalidation. If
+the outputs differ, it emits an error `Diagnostic` naming the widget whose
+placement changed — or reports a stale layout-derived cache when geometry is
+equal — and paints the fresh output instead of the stale one. A clean frame
+keeps its original recording. While the audit is on, a paint-only dirty frame
+pays one extra layout and paint pass, so tests asserting exact pass or
+widget-call counts across a paint-only invalidation can disable it. The audit
+never schedules extra frames and never runs on idle or layout-damaged frames.
+What it cannot catch: a widget whose own memo key misses an input (for
+example a layout cache keyed without spans) produces the same stale output on
+both passes; that class of bug needs a correct cache key, not a runtime check.
+
 ## Facts models commonly get wrong
 
 | Wrong guess | What Drawen actually has |

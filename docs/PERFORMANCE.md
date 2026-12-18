@@ -37,6 +37,31 @@ backend rasterizes only the damage
 - Equal property writes record no damage, and state changes within one event
   turn coalesce into a single repaint.
 
+## The layout audit (debug builds)
+
+The retained pipeline trusts one declaration: a paint-only invalidation
+claims nothing read during `Widget::layout` changed. In debug builds the
+runtime verifies that claim instead of trusting it. When a frame re-records
+paint over a retained layout after paint-only damage, the audit re-runs
+layout and records a second display list:
+
+- Identical output: the frame keeps its original recording. The verification
+  pass is real work and counts honestly in `layout_passes` / `paint_passes`.
+- Different output: an error `Diagnostic` names the widget whose bounds,
+  visibility, or paint order changed (or reports a stale layout-derived cache
+  when geometry is equal), the damage covers both recordings, and the fresh
+  output paints — the frame heals itself.
+
+The audit is `UiRuntime::set_layout_audit(bool)` / `layout_audit()`, on when
+`cfg!(debug_assertions)` and off in release, where it costs nothing. It never
+runs on idle frames (the retained list is reused untouched) or on frames with
+a real layout pass (fresh by construction), and it never schedules frames.
+Tests that pin exact pass or widget-call counts across a paint-only
+invalidation disable it. Like a sanitizer, it can change the behavior of an
+already-buggy widget: the verification pass reconciles layout-read state one
+frame early. It cannot catch a widget whose own memo key misses an input —
+both passes then produce the same stale output; fix the cache key.
+
 ## Reading diagnostics
 
 `runtime.frame_diagnostics()` (alias `stats()`) returns a cheap copy of the

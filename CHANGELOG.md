@@ -6,6 +6,23 @@ in the headings because the version itself must stay valid semver; see
 
 ## Unreleased
 
+### Layout audit: the paint-only contract, verified
+
+- `UiRuntime` gains a sanitizer-style layout audit
+  (`set_layout_audit(bool)` / `layout_audit()`), on by default in debug
+  builds and off in release. A frame that re-records paint over a retained
+  layout after a paint-only invalidation claims nothing read during
+  `Widget::layout` changed; the audit verifies that claim by re-running
+  layout and recording a second display list. A mismatch emits an error
+  `Diagnostic` naming the widget whose bounds, visibility, or paint order
+  changed — or a stale layout-derived cache when geometry is equal — covers
+  both recordings with damage, and paints the fresh output, healing the
+  frame. A clean frame keeps its original recording. The audit never runs on
+  idle or layout-damaged frames and never schedules frames; release behavior
+  is byte-identical. Tests asserting exact pass or widget-call counts across
+  a paint-only invalidation can opt out. See `docs/AI_GUIDE.md` and
+  `docs/PERFORMANCE.md`.
+
 ### Motion: easing curves, springs, and styled transitions
 
 - `drawen-render` gains a motion module that is plain data with no clocks,

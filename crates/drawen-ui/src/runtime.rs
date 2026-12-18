@@ -523,6 +523,9 @@ struct SemanticCache {
 /// Every widget occupies a generational arena slot. Nodes own their parent and
 /// child relationships, absolute layout bounds, invalidation state, and routing
 /// metadata; widgets themselves only implement behavior.
+// The runtime flags are independent invalidation and presentation states, not
+// one state machine; each is written by exactly one mechanism.
+#[allow(clippy::struct_excessive_bools)]
 pub struct UiRuntime {
     nodes: Vec<ArenaSlot>,
     free_slots: Vec<u32>,
@@ -592,6 +595,13 @@ pub struct UiRuntime {
     /// Current gem expansion nesting, incremented around each stratagem
     /// recipe so a recipe cycle fails instead of recursing forever.
     gem_expansion_depth: u32,
+    /// When true, frames that re-record paint over a retained layout verify
+    /// the paint-only contract by re-laying out and comparing the output.
+    layout_audit: bool,
+    /// Set when retained paint is discarded without discarding layout, and
+    /// cleared by every real layout pass. Gates the layout audit so it checks
+    /// exactly the frames whose freshness rests on a paint-only declaration.
+    paint_only_damage: bool,
 }
 
 struct ArenaSlot {
@@ -891,6 +901,8 @@ impl UiRuntime {
             animating_widgets: Vec::new(),
             animation_discovery_pending: Cell::new(true),
             gem_expansion_depth: 0,
+            layout_audit: cfg!(debug_assertions),
+            paint_only_damage: false,
         };
         runtime.root = runtime.insert_node(Box::new(root), None);
         runtime
@@ -942,6 +954,33 @@ impl UiRuntime {
     pub fn environment_mut(&mut self) -> &mut UiEnvironment {
         self.invalidate_layout();
         &mut self.environment
+    }
+
+    /// Returns whether the layout audit verifies paint-only frames.
+    #[must_use]
+    pub const fn layout_audit(&self) -> bool {
+        self.layout_audit
+    }
+
+    /// Enables or disables the layout audit.
+    ///
+    /// The audit verifies the one convention the retained model cannot enforce
+    /// by construction: a frame that re-records paint over a retained layout
+    /// claims nothing read during [`Widget::layout`] changed. When enabled,
+    /// such a frame re-runs layout and records a second display list. A
+    /// difference emits an error diagnostic naming the widget whose placement
+    /// or paint output changed, and the fresh output paints instead of the
+    /// stale one; a clean frame keeps its original output.
+    ///
+    /// The audit is on by default in debug builds and off in release, where it
+    /// costs nothing. While on, every paint-only dirty frame pays one extra
+    /// layout and paint pass, so tests that assert exact pass or widget-call
+    /// counts across a paint-only invalidation may disable it. It never
+    /// schedules extra frames and never runs on idle or layout-damaged frames.
+    /// Like a sanitizer, it can change behavior of an already-buggy widget:
+    /// the verification pass reconciles layout-read state one frame early.
+    pub fn set_layout_audit(&mut self, enabled: bool) {
+        self.layout_audit = enabled;
     }
 
     /// Invalidates retained paint output without recomputing layout.
@@ -998,6 +1037,7 @@ impl UiRuntime {
 
     fn discard_retained_paint(&mut self) {
         self.cached_display_list = None;
+        self.paint_only_damage = true;
         self.redraw_requested = true;
         self.invalidate_semantics();
         // Appearance changes can move a roving tabindex (a radio group's
@@ -1406,6 +1446,7 @@ impl UiRuntime {
                 }
             }
             self.cached_display_list = None;
+            self.paint_only_damage = true;
             self.redraw_requested = true;
         }
         self.animating = widgets_animating || (transitions_pending && transitions.changed);
@@ -2300,6 +2341,7 @@ impl UiRuntime {
                 self.settle_closed_overlays(closed);
                 self.layout = Some(layout);
                 self.last_constraints = Some(constraints);
+                self.paint_only_damage = false;
                 self.redraw_requested = true;
                 self.stats.record_layout(started.elapsed(), false);
                 self.layout.as_ref().ok_or(UiRuntimeError::InvalidLayout)
@@ -2639,13 +2681,30 @@ impl UiRuntime {
             self.paint_focus_ring(&mut paint);
         })) {
             Ok(()) => {
-                // Freeze once per dirty frame so every later retained frame
-                // hands the backend a shared handle instead of copying the
-                // whole command buffer.
-                cached.freeze();
-                context.append_display_list(&cached);
-                self.cached_display_list = Some(cached);
-                Ok(())
+                // A paint-only frame claims the retained layout is still
+                // honest. When the audit is on, verify that claim before
+                // freezing the recording; a mismatch heals the frame and
+                // reports the widget that broke the contract.
+                let audited = if self.layout_audit && self.paint_only_damage {
+                    self.audit_retained_layout(&cached)
+                } else {
+                    Ok(None)
+                };
+                match audited {
+                    Ok(fresh) => {
+                        if let Some(fresh) = fresh {
+                            cached = fresh;
+                        }
+                        // Freeze once per dirty frame so every later retained
+                        // frame hands the backend a shared handle instead of
+                        // copying the whole command buffer.
+                        cached.freeze();
+                        context.append_display_list(&cached);
+                        self.cached_display_list = Some(cached);
+                        Ok(())
+                    }
+                    Err(error) => Err(error),
+                }
             }
             Err(payload) => {
                 self.report_panic("paint", payload);
@@ -2672,6 +2731,84 @@ impl UiRuntime {
             text_cache,
         );
         result
+    }
+
+    /// Verifies a paint-only frame by re-laying out and re-recording paint.
+    ///
+    /// Returns `Ok(None)` when the retained layout was honest and the caller
+    /// keeps the original recording, `Ok(Some(fresh))` when the audit found a
+    /// desync and the fresh output must paint instead, and `Err` when the
+    /// verification pass itself failed. The extra layout pass is real: it
+    /// advances the pass counter and reconciles layout-read widget state, so
+    /// a misdeclared property heals one frame early while the audit is on.
+    fn audit_retained_layout(
+        &mut self,
+        retained: &DisplayList,
+    ) -> Result<Option<DisplayList>, UiRuntimeError> {
+        let Some(constraints) = self.last_constraints else {
+            return Ok(None);
+        };
+        // Snapshot placement so a mismatch can name the widget that moved.
+        let placement: Vec<(WidgetId, Rect, bool, i32)> = self
+            .nodes
+            .iter()
+            .enumerate()
+            .filter_map(|(index, slot)| {
+                let node = slot.node.as_ref()?;
+                let id = WidgetId::new(u32::try_from(index).ok()?, slot.generation);
+                Some((id, node.bounds, node.visible, node.paint_order))
+            })
+            .collect();
+        self.layout = None;
+        self.layout(constraints)?;
+        let mut fresh = DisplayList::new();
+        if let Err(payload) = catch_unwind(AssertUnwindSafe(|| {
+            self.style_tree();
+            let mut paint = PaintContext::new(&mut fresh);
+            self.paint_node(self.root, &mut paint);
+            self.paint_overlay_layer(&mut paint);
+            self.paint_floating(&mut paint);
+            self.paint_focus_ring(&mut paint);
+        })) {
+            self.report_panic("paint (layout audit)", payload);
+            return Err(UiRuntimeError::WidgetPanicked);
+        }
+        if fresh == *retained {
+            return Ok(None);
+        }
+        let culprit = placement.iter().find(|(id, bounds, visible, order)| {
+            self.node(*id).is_some_and(|node| {
+                node.bounds != *bounds || node.visible != *visible || node.paint_order != *order
+            })
+        });
+        let message = match culprit {
+            Some((id, ..)) => {
+                let name = self
+                    .node(*id)
+                    .and_then(|node| node.style_target.type_name())
+                    .unwrap_or("widget");
+                format!(
+                    "layout audit: {name} (node {id:?}) changed placement after a paint-only \
+                     invalidation; state read during layout must invalidate layout \
+                     (PropertyRegistration::layout, watch_layout/bind_layout, or \
+                     PropertyDamage::mark_layout from advance_animation)"
+                )
+            }
+            None => String::from(
+                "layout audit: paint output changed after re-layout with unchanged geometry; \
+                 a layout-derived cache is stale (check the widget's layout memo key and \
+                 property declarations)",
+            ),
+        };
+        self.push_diagnostic(Diagnostic::error("drawen-ui", message));
+        // The stale output may already have painted pixels: cover both the
+        // discarded and the healed recording, including floating paint.
+        match (retained.bounds(), fresh.bounds()) {
+            (Some(stale), Some(healed)) => self.damage_rect(union_non_empty(stale, healed)),
+            (Some(bounds), None) | (None, Some(bounds)) => self.damage_rect(bounds),
+            (None, None) => self.mark_full_damage(),
+        }
+        Ok(Some(fresh))
     }
 
     /// Paints the overlay layer above the tree, scrim first for modal roots.
@@ -4603,6 +4740,7 @@ impl UiRuntime {
     fn clear_layout_state(&mut self) {
         self.layout = None;
         self.cached_display_list = None;
+        self.paint_only_damage = false;
         self.pointer_capture.clear();
         self.invalidate_focus_order();
         self.invalidate_semantics();
@@ -4626,7 +4764,11 @@ impl UiRuntime {
             "application widget panicked during {operation}: {}",
             panic_message(payload)
         );
-        let diagnostic = Diagnostic::error("drawen-ui", message);
+        self.push_diagnostic(Diagnostic::error("drawen-ui", message));
+    }
+
+    /// Reports a diagnostic to the external reporter and the retained ring.
+    fn push_diagnostic(&mut self, diagnostic: Diagnostic) {
         if let Some(reporter) = &mut self.reporter {
             reporter.report(&diagnostic);
         }
@@ -5117,11 +5259,7 @@ mod tests {
             Rect::new(Point::new(10.0, 10.0), size(50.0, 20.0)).contains(position)
         }
 
-        fn handle_event(
-            &mut self,
-            _: &mut EventContext<'_>,
-            event: &InputEvent,
-        ) -> EventStatus {
+        fn handle_event(&mut self, _: &mut EventContext<'_>, event: &InputEvent) -> EventStatus {
             if let InputEvent::PointerDown(pointer) = event {
                 self.hits.borrow_mut().push(pointer.position);
                 EventStatus::Handled
@@ -7206,6 +7344,7 @@ mod tests {
         let mut runtime = UiRuntime::new(CountingPaintRecorder {
             paints: Rc::clone(&paints),
         });
+        runtime.set_layout_audit(false);
         let mut display_list = DisplayList::new();
 
         runtime
@@ -7320,6 +7459,9 @@ mod tests {
             handles_moves,
             redraw_on_key: false,
         });
+        // These tests pin the un-audited invalidation mechanism; the layout
+        // audit deliberately re-lays out and re-paints paint-only frames.
+        runtime.set_layout_audit(false);
         runtime.environment_mut().set_animations_enabled(false);
         runtime
             .layout(Constraints::tight(size(100.0, 100.0)).expect("valid constraints"))
@@ -7382,6 +7524,7 @@ mod tests {
             handles_moves: false,
             redraw_on_key: true,
         });
+        runtime.set_layout_audit(false);
         runtime.environment_mut().set_animations_enabled(false);
         runtime
             .layout(Constraints::tight(size(100.0, 100.0)).expect("valid constraints"))
@@ -7552,6 +7695,7 @@ mod tests {
             handles_moves: false,
             redraw_on_key: false,
         });
+        runtime.set_layout_audit(false);
         runtime
             .paint(&mut PaintContext::new(&mut DisplayList::new()))
             .expect("initial paint succeeds");
@@ -8004,6 +8148,7 @@ mod tests {
     #[test]
     fn registered_paint_property_wakes_redraw_without_explicit_watch() {
         let (mut runtime, tone, _width, painted, layouts, _id) = registered_view();
+        runtime.set_layout_audit(false);
         runtime
             .layout(Constraints::UNBOUNDED)
             .expect("layout succeeds");
@@ -10945,5 +11090,381 @@ mod tests {
         assert!(!modal_open.get());
         assert!(popup_open.get(), "surface behind the modal stays open");
         assert!(hits.borrow().is_empty(), "dismissing click is consumed");
+    }
+}
+
+#[cfg(test)]
+mod layout_audit_tests {
+    use std::time::Duration;
+
+    use drawen_core::{Color, Constraints, Point, Rect, Size};
+    use drawen_render::{DisplayCommand, DisplayList, PaintContext};
+
+    use crate::{
+        ChildLayout, LayoutContext, LayoutResult, Property, PropertyRegistration, StyleTarget,
+        UiEnvironment, UiRuntime, Widget,
+    };
+
+    fn size(width: f32, height: f32) -> Size {
+        Size::new(width, height).expect("valid test size")
+    }
+
+    fn painted(runtime: &mut UiRuntime) -> DisplayList {
+        let mut list = DisplayList::new();
+        runtime
+            .paint(&mut PaintContext::new(&mut list))
+            .expect("paint succeeds");
+        list
+    }
+
+    fn fill(width: f32, color: Color) -> DisplayCommand {
+        DisplayCommand::FillRect {
+            rect: Rect::new(Point::ZERO, size(width, 10.0)),
+            color,
+        }
+    }
+
+    /// Reads its width property during layout but declares it paint-only:
+    /// the exact misdeclaration the audit exists to catch.
+    struct MisdeclaredSize {
+        width: Property<f32>,
+    }
+
+    impl Widget for MisdeclaredSize {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+
+        fn register_properties(&self, properties: &PropertyRegistration<'_>) {
+            properties.paint(&self.width);
+        }
+
+        fn layout(&mut self, _: &mut LayoutContext<'_>, constraints: Constraints) -> LayoutResult {
+            LayoutResult::new(constraints.constrain(size(self.width.get(), 10.0)))
+        }
+
+        fn style_target(&self) -> StyleTarget {
+            StyleTarget::new("misdeclared-size")
+        }
+
+        fn paint(&self, context: &mut PaintContext<'_>, _: &UiEnvironment, bounds: Rect) {
+            context.fill_rect(bounds, Color::BLACK);
+        }
+    }
+
+    /// Caches a layout-read value in a plain field consumed by paint, with a
+    /// fixed size: the desync changes content, not geometry.
+    struct StaleCache {
+        source: Property<Color>,
+        cached: Color,
+    }
+
+    impl Widget for StaleCache {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+
+        fn register_properties(&self, properties: &PropertyRegistration<'_>) {
+            properties.paint(&self.source);
+        }
+
+        fn layout(&mut self, _: &mut LayoutContext<'_>, _: Constraints) -> LayoutResult {
+            self.cached = self.source.get();
+            LayoutResult::new(size(10.0, 10.0))
+        }
+
+        fn style_target(&self) -> StyleTarget {
+            StyleTarget::new("stale-cache")
+        }
+
+        fn paint(&self, context: &mut PaintContext<'_>, _: &UiEnvironment, bounds: Rect) {
+            context.fill_rect(bounds, self.cached);
+        }
+    }
+
+    /// Reads its paint-only property during paint only: the honest contract.
+    struct HonestPaint {
+        color: Property<Color>,
+    }
+
+    impl Widget for HonestPaint {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+
+        fn register_properties(&self, properties: &PropertyRegistration<'_>) {
+            properties.paint(&self.color);
+        }
+
+        fn layout(&mut self, _: &mut LayoutContext<'_>, _: Constraints) -> LayoutResult {
+            LayoutResult::new(size(10.0, 10.0))
+        }
+
+        fn paint(&self, context: &mut PaintContext<'_>, _: &UiEnvironment, bounds: Rect) {
+            context.fill_rect(bounds, self.color.get());
+        }
+    }
+
+    /// Grows layout-read state in `advance_animation` without `mark_layout`.
+    struct GrowingAnimation {
+        width: f32,
+    }
+
+    impl Widget for GrowingAnimation {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+
+        fn layout(&mut self, _: &mut LayoutContext<'_>, constraints: Constraints) -> LayoutResult {
+            LayoutResult::new(constraints.constrain(size(self.width, 10.0)))
+        }
+
+        fn style_target(&self) -> StyleTarget {
+            StyleTarget::new("growing-animation")
+        }
+
+        fn paint(&self, context: &mut PaintContext<'_>, _: &UiEnvironment, bounds: Rect) {
+            context.fill_rect(bounds, Color::BLACK);
+        }
+
+        fn advance_animation(&mut self, _: Duration, _: bool) -> bool {
+            self.width += 1.0;
+            true
+        }
+
+        fn is_animating(&self) -> bool {
+            true
+        }
+    }
+
+    /// A fixed-size container that positions its single child at the origin,
+    /// so only the child's placement changes when the child misbehaves.
+    struct Holder;
+
+    impl Widget for Holder {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+
+        fn layout(
+            &mut self,
+            context: &mut LayoutContext<'_>,
+            constraints: Constraints,
+        ) -> LayoutResult {
+            let (id, _layout) = context
+                .layout_child(0, constraints)
+                .expect("holder has one child");
+            LayoutResult::with_children(size(100.0, 10.0), vec![ChildLayout::new(id, Point::ZERO)])
+        }
+    }
+
+    #[test]
+    fn audit_defaults_to_debug_builds() {
+        let runtime = UiRuntime::new(HonestPaint {
+            color: Property::new(Color::BLACK),
+        });
+        assert_eq!(runtime.layout_audit(), cfg!(debug_assertions));
+    }
+
+    #[test]
+    fn audit_reports_and_heals_a_misdeclared_layout_property() {
+        let width = Property::new(20.0_f32);
+        let mut runtime = UiRuntime::new(MisdeclaredSize {
+            width: width.clone(),
+        });
+        runtime.set_layout_audit(true);
+        runtime
+            .layout(Constraints::UNBOUNDED)
+            .expect("layout succeeds");
+        assert_eq!(
+            painted(&mut runtime).commands(),
+            &[fill(20.0, Color::BLACK)]
+        );
+        assert_eq!(runtime.diagnostics(), &[]);
+
+        // The paint-only declaration hides a layout dependency.
+        assert!(width.set(60.0));
+        let list = painted(&mut runtime);
+        assert_eq!(
+            list.commands(),
+            &[fill(60.0, Color::BLACK)],
+            "the audit heals the frame with the fresh layout"
+        );
+        let diagnostics = runtime.diagnostics();
+        assert_eq!(diagnostics.len(), 1);
+        assert!(diagnostics[0].message().contains("layout audit"));
+        assert!(diagnostics[0].message().contains("misdeclared-size"));
+    }
+
+    #[test]
+    fn audit_names_the_child_that_changed_placement() {
+        let width = Property::new(20.0_f32);
+        let mut runtime = UiRuntime::new(Holder);
+        runtime.set_layout_audit(true);
+        let child = runtime
+            .append_child(
+                runtime.root(),
+                MisdeclaredSize {
+                    width: width.clone(),
+                },
+            )
+            .expect("child appends");
+        runtime
+            .layout(Constraints::UNBOUNDED)
+            .expect("layout succeeds");
+        let _ = painted(&mut runtime);
+
+        assert!(width.set(60.0));
+        let _ = painted(&mut runtime);
+        let diagnostics = runtime.diagnostics();
+        assert_eq!(diagnostics.len(), 1);
+        assert!(
+            diagnostics[0].message().contains("misdeclared-size"),
+            "the diagnostic names the culprit, not the container"
+        );
+        assert!(diagnostics[0].message().contains(&format!("{child:?}")));
+    }
+
+    #[test]
+    fn audit_reports_a_stale_cache_with_unchanged_geometry() {
+        let source = Property::new(Color::BLACK);
+        let mut runtime = UiRuntime::new(StaleCache {
+            source: source.clone(),
+            cached: Color::BLACK,
+        });
+        runtime.set_layout_audit(true);
+        runtime
+            .layout(Constraints::UNBOUNDED)
+            .expect("layout succeeds");
+        let _ = painted(&mut runtime);
+
+        assert!(source.set(Color::rgb(1.0, 0.0, 0.0)));
+        let list = painted(&mut runtime);
+        assert_eq!(
+            list.commands(),
+            &[DisplayCommand::FillRect {
+                rect: Rect::new(Point::ZERO, size(10.0, 10.0)),
+                color: Color::rgb(1.0, 0.0, 0.0),
+            }],
+            "the audit heals stale content even when bounds never move"
+        );
+        let diagnostics = runtime.diagnostics();
+        assert_eq!(diagnostics.len(), 1);
+        assert!(diagnostics[0].message().contains("unchanged geometry"));
+    }
+
+    #[test]
+    fn audit_stays_silent_for_an_honest_paint_only_property() {
+        let color = Property::new(Color::BLACK);
+        let mut runtime = UiRuntime::new(HonestPaint {
+            color: color.clone(),
+        });
+        runtime.set_layout_audit(true);
+        runtime
+            .layout(Constraints::UNBOUNDED)
+            .expect("layout succeeds");
+        let _ = painted(&mut runtime);
+
+        assert!(color.set(Color::rgb(1.0, 0.0, 0.0)));
+        let list = painted(&mut runtime);
+        assert_eq!(
+            list.commands(),
+            &[DisplayCommand::FillRect {
+                rect: Rect::new(Point::ZERO, size(10.0, 10.0)),
+                color: Color::rgb(1.0, 0.0, 0.0),
+            }]
+        );
+        assert_eq!(runtime.diagnostics(), &[]);
+        // The verification pass is real work and counts honestly: one extra
+        // layout pass, while the frame itself stays one paint pass.
+        let stats = runtime.stats();
+        assert_eq!(stats.layout_passes(), 2);
+        assert_eq!(stats.paint_passes(), 2);
+
+        // An idle frame reuses the retained list without auditing again.
+        let _ = painted(&mut runtime);
+        let stats = runtime.stats();
+        assert_eq!(stats.layout_passes(), 2);
+        assert_eq!(stats.paint_passes(), 2);
+        assert!(stats.last_paint_reused());
+    }
+
+    #[test]
+    fn disabled_audit_keeps_the_stale_frame() {
+        let width = Property::new(20.0_f32);
+        let mut runtime = UiRuntime::new(MisdeclaredSize {
+            width: width.clone(),
+        });
+        runtime.set_layout_audit(false);
+        runtime
+            .layout(Constraints::UNBOUNDED)
+            .expect("layout succeeds");
+        let _ = painted(&mut runtime);
+
+        assert!(width.set(60.0));
+        let list = painted(&mut runtime);
+        assert_eq!(
+            list.commands(),
+            &[fill(20.0, Color::BLACK)],
+            "without the audit the misdeclaration paints stale geometry"
+        );
+        assert_eq!(runtime.diagnostics(), &[]);
+    }
+
+    #[test]
+    fn audit_catches_animation_state_that_skips_mark_layout() {
+        let mut runtime = UiRuntime::new(GrowingAnimation { width: 20.0 });
+        runtime.set_layout_audit(true);
+        runtime
+            .layout(Constraints::UNBOUNDED)
+            .expect("layout succeeds");
+
+        // The advance pass grows layout-read state and reports paint damage
+        // only; the audit must catch the missing layout mark on this frame.
+        let list = painted(&mut runtime);
+        assert_eq!(list.commands(), &[fill(21.0, Color::BLACK)]);
+        let diagnostics = runtime.diagnostics();
+        assert_eq!(diagnostics.len(), 1);
+        assert!(diagnostics[0].message().contains("growing-animation"));
+    }
+
+    #[test]
+    fn audit_skips_layout_damaged_frames() {
+        let mut runtime = UiRuntime::new(HonestPaint {
+            color: Property::new(Color::BLACK),
+        });
+        runtime.set_layout_audit(true);
+        runtime
+            .layout(Constraints::UNBOUNDED)
+            .expect("layout succeeds");
+        let _ = painted(&mut runtime);
+
+        // A real layout pass is fresh by construction: no verification pass.
+        runtime.invalidate_layout();
+        let _ = painted(&mut runtime);
+        let stats = runtime.stats();
+        assert_eq!(stats.layout_passes(), 2);
+        assert_eq!(stats.paint_passes(), 2);
+        assert_eq!(runtime.diagnostics(), &[]);
     }
 }
