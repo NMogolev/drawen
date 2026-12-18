@@ -1148,8 +1148,9 @@ impl<D: VirtualDataSource + 'static> Widget for VirtualList<D> {
     }
 
     fn focus_style(&self) -> Option<FocusStyle> {
-        // The focused row paints its own tint and leading accent bar.
-        Some(FocusStyle::None)
+        // The panel takes an accent focus border so keyboard focus shows even
+        // with no focused row; the row keeps its tint and leading bar beneath.
+        Some(FocusStyle::Border)
     }
 
     fn clips_children(&self) -> bool {
@@ -2450,8 +2451,9 @@ impl<D: VirtualTableSource + 'static> Widget for VirtualTable<D> {
     }
 
     fn focus_style(&self) -> Option<FocusStyle> {
-        // The focused row paints its own tint and leading accent bar.
-        Some(FocusStyle::None)
+        // The panel takes an accent focus border so keyboard focus shows even
+        // with no focused row; the row keeps its tint and leading bar beneath.
+        Some(FocusStyle::Border)
     }
 
     fn clips_children(&self) -> bool {
@@ -3142,7 +3144,7 @@ mod tests {
     }
 
     #[test]
-    fn keyboard_focused_row_paints_a_bar_and_the_runtime_adds_no_ring() {
+    fn keyboard_focused_row_paints_a_bar_under_the_runtime_focus_border() {
         let mut runtime = UiRuntime::new(VirtualList::new(Rows(100), 20.0));
         runtime
             .layout(viewport(200.0, 100.0))
@@ -3169,13 +3171,12 @@ mod tests {
                 if *rect == Rect::new(Point::new(2.0, 4.0), size(3.0, 12.0))
                     && *color == LightTheme.accent()
         )));
-        // ...and the runtime paints no outline around the whole list.
-        assert!(
-            !list
-                .commands()
-                .iter()
-                .any(|command| matches!(command, DisplayCommand::StrokeRoundedRect { .. }))
-        );
+        // ...and the runtime hugs the panel with an accent focus border.
+        assert!(list.commands().iter().any(|command| matches!(
+            command,
+            DisplayCommand::StrokeRoundedRect { color, .. }
+                if *color == LightTheme.focus_ring()
+        )));
 
         // With the selection cleared the cursor row falls back to the weaker
         // focus tint instead of the selection tint. `clear` drops the cursor
@@ -3199,6 +3200,28 @@ mod tests {
             command,
             DisplayCommand::FillRect { rect, color }
                 if *rect == Rect::new(Point::ZERO, size(200.0, 20.0)) && *color == tint
+        )));
+    }
+
+    #[test]
+    fn empty_list_focus_still_paints_the_focus_border() {
+        let mut runtime = UiRuntime::new(VirtualList::new(Rows(0), 20.0));
+        runtime
+            .layout(viewport(200.0, 100.0))
+            .expect("layout succeeds");
+        runtime.focus_widget(runtime.root()).expect("list focuses");
+        runtime.settle_animations();
+        let mut list = DisplayList::new();
+        runtime
+            .paint(&mut PaintContext::new(&mut list))
+            .expect("paint succeeds");
+        // No row exists to carry a cursor tint, so the panel border is the
+        // only keyboard-focus indicator.
+        assert!(list.commands().iter().any(|command| matches!(
+            command,
+            DisplayCommand::StrokeRoundedRect { rect, color, .. }
+                if *rect == Rect::new(Point::new(0.75, 0.75), size(198.5, 98.5))
+                    && *color == LightTheme.focus_ring()
         )));
     }
 

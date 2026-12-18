@@ -390,7 +390,7 @@ themselves. `focus-style` chooses its shape:
 - `underline` — an accent underline along the bottom edge, growing from the
   center.
 - `none` — no runtime indicator, for widgets that paint their own focus state
-  such as a row cursor or a tinted input border.
+  such as a tinted input border.
 
 The indicator color is `focus-ring-color` (or the accent fallback), and its
 fade-in follows `animation-duration` (or the focused node's `transition`) and
@@ -399,9 +399,10 @@ the theme's motion curve. The resolved choice cascades: a
 declaration, which wins over the widget's own opinion
 (`Widget::focus_style`), which wins over the theme default
 (`Theme::focus_style`, fed by `:root { focus-style: ...; }`). Row-based widgets
-(lists, tables, tree tables, code and log views) declare `none` and paint the
-focused row themselves as a soft tint plus a leading accent bar; text inputs
-declare `none` because their border already tints toward the accent on focus.
+(lists, tables, tree tables, code and log views) declare `border` so keyboard
+focus stays visible even with no focused row; the focused row keeps its soft
+tint plus leading accent bar beneath it. Text inputs declare `none` because
+their border already tints toward the accent on focus.
 
 ```dss
 :root { focus-style: bar; }          /* whole app prefers the leading bar */

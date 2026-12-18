@@ -763,8 +763,9 @@ impl Widget for CodeView {
     }
 
     fn focus_style(&self) -> Option<FocusStyle> {
-        // The focused line paints its own tint and leading accent bar.
-        Some(FocusStyle::None)
+        // The panel takes an accent focus border so keyboard focus shows even
+        // with no focused line; the line keeps its tint and leading bar beneath.
+        Some(FocusStyle::Border)
     }
 
     fn accessibility(&self) -> Accessibility {
