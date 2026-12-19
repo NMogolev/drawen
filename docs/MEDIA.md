@@ -232,7 +232,9 @@ reader, the decoder chosen by `paleo-video`, and the bounded picture queue:
 - Seeking finds the keyframe at or before the target (scanning back up to 10 s),
   moves the reader there, resets the decoder, and decodes a preview even while
   paused, so the view repaints at or before the requested position instead of
-  jumping forward to the next keyframe. Each backend recognizes its own
+  jumping forward to the next keyframe. While paused, the newest picture before
+  the target is kept as the covering preview, so a target between two picture
+  timestamps still repaints. Each backend recognizes its own
   random-access points (`VideoDecoder::is_keyframe_data`), because Symphonia 0.6
   does not expose packet keyframe flags.
 - `Player` reopens the source when seeking after end-of-stream. Symphonia 0.6's
@@ -291,9 +293,10 @@ Paleo audio ──► PcmConverter ──► AudioOutput ring ──► device
   together, resets the converter and output clock to the requested position, and
   trims audio and video decoded before the target. The decoder resumes at a
   random-access point, then decodes forward until it has a frame at or after the
-  target; stale pre-seek pictures cannot fill the bounded video queue. The last
-  presented picture stays visible as a placeholder until that first new picture
-  is ready, including after a backward seek.
+  target; stale pre-seek pictures cannot fill the bounded video queue. While
+  playing, the last presented picture stays visible as a placeholder until that
+  first new picture is ready, including after a backward seek; while paused, the
+  newest trimmed picture is presented at the target as the covering preview.
 - Video is decoded for every codec with a backend. An unsupported video codec is
   skipped so that audio still plays, instead of failing the session.
 - `set_video_enabled(false)` stops video decoding and presentation while audio

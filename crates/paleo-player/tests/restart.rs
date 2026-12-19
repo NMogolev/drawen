@@ -178,3 +178,55 @@ fn a_backward_seek_keeps_presenting_pictures() {
     drop(player);
     let _ = std::fs::remove_file(clip);
 }
+
+#[test]
+fn a_paused_seek_between_pictures_shows_the_covering_preview() {
+    let Some(ffmpeg) = ffmpeg() else {
+        eprintln!("skipping: set DRAWEN_FFMPEG or install ffmpeg to run this test");
+        return;
+    };
+    let clip =
+        std::env::temp_dir().join(format!("paleo-player-pauseek-{}.mp4", std::process::id()));
+    generate(&ffmpeg, &clip);
+
+    let mut player = open(&clip);
+    let mut now = Duration::ZERO;
+    player.play().expect("playback starts");
+    while player.position() < Duration::from_millis(600) {
+        now = now.saturating_add(STEP);
+        player.update(now).expect("update succeeds");
+        assert!(now < Duration::from_secs(5), "playback must advance");
+    }
+    player.pause();
+
+    // 100 ms lies between the 80 ms and 120 ms pictures: the covering picture
+    // must replace the old placeholder as the scrubber preview.
+    player
+        .seek(Duration::from_millis(100))
+        .expect("the paused seek succeeds");
+    let update = player.update(now).expect("update succeeds");
+    assert!(update.frame_changed(), "the seek preview is reported");
+    assert_eq!(
+        player.frame().expect("a preview picture is visible").pts(),
+        Duration::from_millis(80),
+        "the picture covering the target is shown"
+    );
+
+    // A target in the last GOP still shows its covering picture.
+    player
+        .seek(Duration::from_millis(850))
+        .expect("the end-of-stream seek succeeds");
+    let update = player.update(now).expect("update succeeds");
+    assert!(
+        update.frame_changed(),
+        "the end-of-stream preview is reported"
+    );
+    assert_eq!(
+        player.frame().expect("a preview picture is visible").pts(),
+        Duration::from_millis(840),
+        "the covering picture is shown in the last GOP"
+    );
+
+    drop(player);
+    let _ = std::fs::remove_file(clip);
+}

@@ -182,6 +182,12 @@ pub struct Player {
     muted: bool,
     video_queue: VecDeque<VideoFrame>,
     video_trim_from: Option<Duration>,
+    /// Newest picture before the seek target, held by the trim gate. While
+    /// paused it covers the target position until the first picture after the
+    /// target arrives, so a seek between two picture timestamps still shows a
+    /// preview; while playing it is discarded and video joins audio at the
+    /// first picture after the target.
+    video_trim_cover: Option<VideoFrame>,
     /// Newest picture presented since the last seek, the queue's staleness
     /// baseline. Unlike [`Self::frame`] it does not survive a seek, so pictures
     /// of the new decode epoch are never dropped for being older than the
@@ -291,6 +297,7 @@ impl Player {
             muted: options.muted,
             video_queue: VecDeque::new(),
             video_trim_from: None,
+            video_trim_cover: None,
             presented_pts: None,
             frame: None,
             frame_version: 0,
@@ -304,7 +311,23 @@ impl Player {
         player.timeline.set_rate(options.rate);
         player.apply_volume();
 
-        player.seek(Duration::ZERO)?;
+        if let Err(error) = player.seek(Duration::ZERO) {
+            // A hardware decoder that fails on the first pictures must not
+            // turn a playable file into an error: fall back to the software
+            // decoder and retry the opening seek once. Selection still
+            // happens once at open; a driver that dies later mid-playback
+            // reports an ordinary decode error until the file is reopened.
+            if player.info.hardware_video
+                && let Some(track) = player.info.video.as_ref()
+                && let Ok(decoder) = paleo_video::open_decoder(track)
+            {
+                player.decoder = Some(decoder);
+                player.info.hardware_video = false;
+                player.seek(Duration::ZERO)?;
+            } else {
+                return Err(error);
+            }
+        }
         if options.autoplay {
             player.play()?;
         }
@@ -420,11 +443,12 @@ impl Player {
 
     /// Moves the playhead to `position`, clamped to the known duration.
     ///
-    /// Video starts decoding at the keyframe at or before the target, then drops
+    /// Video starts decoding at the keyframe at or before the target and drops
     /// pictures before the target. This avoids filling the bounded picture queue
     /// with stale frames while audio starts at the requested position. When the
-    /// player is paused, the picture at the new position is still decoded so a
-    /// scrubber can show it.
+    /// player is paused, the newest picture before the target is kept as the
+    /// covering preview, so a scrubber shows the picture at the new position
+    /// even between two picture timestamps.
     ///
     /// # Errors
     ///
@@ -437,6 +461,7 @@ impl Player {
 
         self.video_queue.clear();
         self.video_trim_from = self.info.video_enabled.then_some(target);
+        self.video_trim_cover = None;
         // The placeholder picture stays visible across the seek, but its pts
         // belongs to the old position: comparing new pictures against it would
         // drop the whole new decode epoch after a backward seek or a restart
@@ -469,6 +494,13 @@ impl Player {
             self.set_state(PlayerState::Paused);
         }
         self.fill()?;
+        // A paused target near the end may have no picture after it; the
+        // covering picture held by the trim gate is then the seek preview.
+        if let Some(cover) = self.video_trim_cover.take()
+            && self.state == PlayerState::Paused
+        {
+            self.insert_frame(cover);
+        }
         self.present();
         Ok(())
     }
@@ -766,11 +798,28 @@ impl Player {
     fn queue_frame(&mut self, frame: VideoFrame) {
         let gate = gate_video_frame(frame.pts(), &mut self.video_trim_from);
         if gate == VideoFrameGate::Drop {
+            // Keep the newest picture before the target: it covers the seek
+            // position until the first picture after the target arrives.
+            self.video_trim_cover = Some(frame);
             return;
+        }
+        if gate == VideoFrameGate::FirstAfterSeek
+            && let Some(cover) = self.video_trim_cover.take()
+        {
+            // While paused the covering picture is the scrubber preview; while
+            // playing, video joins audio at the first picture after the target.
+            if self.state == PlayerState::Paused {
+                self.insert_frame(cover);
+            }
         }
         if gate == VideoFrameGate::Normal && frame_is_stale(frame.pts(), self.presented_pts) {
             return;
         }
+        self.insert_frame(frame);
+    }
+
+    /// Inserts a picture into the queue in presentation order.
+    fn insert_frame(&mut self, frame: VideoFrame) {
         let index = self
             .video_queue
             .partition_point(|queued| queued.pts() <= frame.pts());
