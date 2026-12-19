@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use drawen_core::{Color, ColorSchemePreference, Insets, SystemColorScheme};
+use drawen_core::{Color, ColorSchemePreference, Insets, SystemColorScheme, SystemPalette};
 use drawen_render::{Easing, Font, FontStyle, FontWeight};
 
 /// How the runtime marks the keyboard-focused control.
@@ -817,15 +817,20 @@ impl From<ColorSchemePreference> for SystemAppearance {
 
 /// Theme selected from the color scheme supplied by the operating system.
 ///
-/// Without an accent override every token comes from the built-in [`LightTheme`]
-/// or [`DarkTheme`] palette. A desktop accent — the highlight color the user
-/// picks in system settings — replaces the palette accent and re-derives the
-/// whole accent family (selection, focus ring, dock highlights, and a
-/// contrast-checked accent foreground) the same way the [`Theme`] defaults do.
+/// Without an environment palette every token comes from the built-in
+/// [`LightTheme`] or [`DarkTheme`] palette. A desktop accent — the highlight
+/// color the user picks in system settings — replaces the palette accent and
+/// re-derives the whole accent family (selection, focus ring, dock highlights,
+/// and a contrast-checked accent foreground) the same way the [`Theme`]
+/// defaults do. A full [`SystemPalette`] — the environment's own theme, such
+/// as an Omarchy or KDE color scheme — overrides the roles it reports and
+/// leaves the rest to the same derivations, so the app renders in the
+/// desktop's colors when the user wants that.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SystemTheme {
     appearance: SystemAppearance,
     accent: Option<Color>,
+    palette: SystemPalette,
 }
 
 impl SystemTheme {
@@ -835,19 +840,23 @@ impl SystemTheme {
         Self {
             appearance,
             accent: None,
+            palette: SystemPalette::new(),
         }
     }
 
     /// Creates a system theme from a desktop color scheme.
     ///
     /// A [`ColorSchemePreference::NoPreference`] keeps Drawen's default dark
-    /// appearance; the scheme's accent, when present, overrides the palette
-    /// accent.
+    /// appearance. The scheme's full palette, when present, overrides the
+    /// built-in roles; the palette accent wins over the scheme accent, and
+    /// either overrides the built-in palette accent.
     #[must_use]
     pub fn from_scheme(scheme: &SystemColorScheme) -> Self {
+        let palette = scheme.palette().unwrap_or_default();
         Self {
             appearance: scheme.preference().into(),
-            accent: scheme.accent(),
+            accent: palette.accent.or(scheme.accent()),
+            palette,
         }
     }
 
@@ -859,10 +868,27 @@ impl SystemTheme {
         self
     }
 
+    /// Returns this theme with a full environment palette overriding the
+    /// built-in roles it reports.
+    #[must_use]
+    pub const fn with_palette(mut self, palette: SystemPalette) -> Self {
+        if let Some(accent) = palette.accent {
+            self.accent = Some(accent);
+        }
+        self.palette = palette;
+        self
+    }
+
     /// Returns the currently selected system appearance.
     #[must_use]
     pub const fn appearance(self) -> SystemAppearance {
         self.appearance
+    }
+
+    /// Returns the environment palette this theme applies.
+    #[must_use]
+    pub const fn palette(&self) -> SystemPalette {
+        self.palette
     }
 
     /// Updates this theme after the platform reports an appearance change.
@@ -873,6 +899,11 @@ impl SystemTheme {
     /// Updates the desktop accent override; `None` restores the palette accent.
     pub fn set_accent(&mut self, accent: Option<Color>) {
         self.accent = accent;
+    }
+
+    /// Whether an environment palette supplies any role.
+    const fn has_palette(&self) -> bool {
+        !self.palette.is_empty()
     }
 }
 
@@ -889,17 +920,21 @@ fn accent_ink(accent: Color) -> Color {
 
 impl Theme for SystemTheme {
     fn background(&self) -> Color {
-        match self.appearance {
-            SystemAppearance::Light => LightTheme.background(),
-            SystemAppearance::Dark => DarkTheme.background(),
-        }
+        self.palette
+            .background
+            .unwrap_or_else(|| match self.appearance {
+                SystemAppearance::Light => LightTheme.background(),
+                SystemAppearance::Dark => DarkTheme.background(),
+            })
     }
 
     fn foreground(&self) -> Color {
-        match self.appearance {
-            SystemAppearance::Light => LightTheme.foreground(),
-            SystemAppearance::Dark => DarkTheme.foreground(),
-        }
+        self.palette
+            .foreground
+            .unwrap_or_else(|| match self.appearance {
+                SystemAppearance::Light => LightTheme.foreground(),
+                SystemAppearance::Dark => DarkTheme.foreground(),
+            })
     }
 
     fn accent(&self) -> Color {
@@ -910,24 +945,30 @@ impl Theme for SystemTheme {
     }
 
     fn surface(&self) -> Color {
-        match self.appearance {
-            SystemAppearance::Light => LightTheme.surface(),
-            SystemAppearance::Dark => DarkTheme.surface(),
-        }
+        self.palette
+            .surface
+            .unwrap_or_else(|| match self.appearance {
+                SystemAppearance::Light => LightTheme.surface(),
+                SystemAppearance::Dark => DarkTheme.surface(),
+            })
     }
 
     fn raised_surface(&self) -> Color {
-        match self.appearance {
-            SystemAppearance::Light => LightTheme.raised_surface(),
-            SystemAppearance::Dark => DarkTheme.raised_surface(),
-        }
+        self.palette
+            .raised_surface
+            .unwrap_or_else(|| match self.appearance {
+                SystemAppearance::Light => LightTheme.raised_surface(),
+                SystemAppearance::Dark => DarkTheme.raised_surface(),
+            })
     }
 
     fn border(&self) -> Color {
-        match self.appearance {
-            SystemAppearance::Light => LightTheme.border(),
-            SystemAppearance::Dark => DarkTheme.border(),
-        }
+        self.palette
+            .border
+            .unwrap_or_else(|| match self.appearance {
+                SystemAppearance::Light => LightTheme.border(),
+                SystemAppearance::Dark => DarkTheme.border(),
+            })
     }
 
     fn focus_ring(&self) -> Color {
@@ -956,6 +997,9 @@ impl Theme for SystemTheme {
     }
 
     fn accent_foreground(&self) -> Color {
+        if let Some(ink) = self.palette.accent_foreground {
+            return ink;
+        }
         if let Some(accent) = self.accent {
             return accent_ink(accent);
         }
@@ -966,6 +1010,9 @@ impl Theme for SystemTheme {
     }
 
     fn selection(&self) -> Color {
+        if let Some(selection) = self.palette.selection {
+            return selection;
+        }
         // Same derivation as the Theme default, over the effective accent.
         if let Some(accent) = self.accent {
             return accent.with_alpha(0.24);
@@ -977,20 +1024,32 @@ impl Theme for SystemTheme {
     }
 
     fn disabled_foreground(&self) -> Color {
-        match self.appearance {
-            SystemAppearance::Light => LightTheme.disabled_foreground(),
-            SystemAppearance::Dark => DarkTheme.disabled_foreground(),
-        }
+        self.palette
+            .disabled_foreground
+            .unwrap_or_else(|| match self.appearance {
+                SystemAppearance::Light => LightTheme.disabled_foreground(),
+                SystemAppearance::Dark => DarkTheme.disabled_foreground(),
+            })
     }
 
     fn control_background(&self) -> Color {
-        match self.appearance {
-            SystemAppearance::Light => LightTheme.control_background(),
-            SystemAppearance::Dark => DarkTheme.control_background(),
-        }
+        self.palette
+            .control_background
+            .unwrap_or_else(|| match self.appearance {
+                SystemAppearance::Light => LightTheme.control_background(),
+                SystemAppearance::Dark => DarkTheme.control_background(),
+            })
     }
 
     fn control_pressed_background(&self) -> Color {
+        // With an environment palette the interaction states derive from the
+        // effective tokens, exactly like the Theme defaults, so they follow
+        // the desktop's surfaces instead of the built-in ones.
+        if self.has_palette() {
+            let base = self.control_background();
+            let overlay = self.overlay(0.12);
+            return base.mix(overlay, overlay.alpha).with_alpha(base.alpha);
+        }
         match self.appearance {
             SystemAppearance::Light => LightTheme.control_pressed_background(),
             SystemAppearance::Dark => DarkTheme.control_pressed_background(),
@@ -998,6 +1057,11 @@ impl Theme for SystemTheme {
     }
 
     fn control_hover_background(&self) -> Color {
+        if self.has_palette() {
+            let base = self.control_background();
+            let overlay = self.overlay(0.08);
+            return base.mix(overlay, overlay.alpha).with_alpha(base.alpha);
+        }
         match self.appearance {
             SystemAppearance::Light => LightTheme.control_hover_background(),
             SystemAppearance::Dark => DarkTheme.control_hover_background(),
@@ -1005,38 +1069,48 @@ impl Theme for SystemTheme {
     }
 
     fn muted_foreground(&self) -> Color {
-        match self.appearance {
-            SystemAppearance::Light => LightTheme.muted_foreground(),
-            SystemAppearance::Dark => DarkTheme.muted_foreground(),
-        }
+        self.palette
+            .muted_foreground
+            .unwrap_or_else(|| match self.appearance {
+                SystemAppearance::Light => LightTheme.muted_foreground(),
+                SystemAppearance::Dark => DarkTheme.muted_foreground(),
+            })
     }
 
     fn success(&self) -> Color {
-        match self.appearance {
-            SystemAppearance::Light => LightTheme.success(),
-            SystemAppearance::Dark => DarkTheme.success(),
-        }
+        self.palette
+            .success
+            .unwrap_or_else(|| match self.appearance {
+                SystemAppearance::Light => LightTheme.success(),
+                SystemAppearance::Dark => DarkTheme.success(),
+            })
     }
 
     fn warning(&self) -> Color {
-        match self.appearance {
-            SystemAppearance::Light => LightTheme.warning(),
-            SystemAppearance::Dark => DarkTheme.warning(),
-        }
+        self.palette
+            .warning
+            .unwrap_or_else(|| match self.appearance {
+                SystemAppearance::Light => LightTheme.warning(),
+                SystemAppearance::Dark => DarkTheme.warning(),
+            })
     }
 
     fn danger(&self) -> Color {
-        match self.appearance {
-            SystemAppearance::Light => LightTheme.danger(),
-            SystemAppearance::Dark => DarkTheme.danger(),
-        }
+        self.palette
+            .danger
+            .unwrap_or_else(|| match self.appearance {
+                SystemAppearance::Light => LightTheme.danger(),
+                SystemAppearance::Dark => DarkTheme.danger(),
+            })
     }
 
     fn title_bar_background(&self) -> Color {
-        match self.appearance {
-            SystemAppearance::Light => LightTheme.title_bar_background(),
-            SystemAppearance::Dark => DarkTheme.title_bar_background(),
-        }
+        self.palette
+            .title_bar_background
+            .unwrap_or_else(|| match self.appearance {
+                SystemAppearance::Light => LightTheme.title_bar_background(),
+                SystemAppearance::Dark => DarkTheme.title_bar_background(),
+            })
     }
 
     fn title_bar_foreground(&self) -> Color {
@@ -1047,6 +1121,9 @@ impl Theme for SystemTheme {
     }
 
     fn title_bar_hover_background(&self) -> Color {
+        if self.has_palette() {
+            return self.control_hover_background();
+        }
         match self.appearance {
             SystemAppearance::Light => LightTheme.title_bar_hover_background(),
             SystemAppearance::Dark => DarkTheme.title_bar_hover_background(),
@@ -1086,7 +1163,7 @@ impl Theme for SystemTheme {
 mod tests {
     use std::time::Duration;
 
-    use drawen_core::{Color, ColorSchemePreference, Insets, SystemColorScheme};
+    use drawen_core::{Color, ColorSchemePreference, Insets, SystemColorScheme, SystemPalette};
     use drawen_render::Easing;
 
     use super::{DarkTheme, LightTheme, SystemAppearance, SystemTheme, Theme};
@@ -1207,6 +1284,108 @@ mod tests {
             assert_eq!(theme.selection(), palette.selection());
             assert_eq!(theme.focus_ring(), palette.focus_ring());
         }
+    }
+
+    #[test]
+    fn environment_palette_overrides_the_builtin_roles() {
+        let palette = SystemPalette {
+            background: Some(Color::rgb(0.094, 0.102, 0.122)),
+            surface: Some(Color::rgb(0.125, 0.137, 0.165)),
+            foreground: Some(Color::rgb(0.725, 0.745, 0.776)),
+            accent: Some(Color::rgb(0.678, 0.133, 0.133)),
+            border: Some(Color::rgba8(0x4b, 0x51, 0x5b, 255)),
+            selection: Some(Color::rgb(0.169, 0.184, 0.216)),
+            muted_foreground: Some(Color::rgb(0.561, 0.580, 0.612)),
+            danger: Some(Color::rgb(1.0, 0.361, 0.361)),
+            title_bar_background: Some(Color::rgb(0.063, 0.071, 0.086)),
+            ..SystemPalette::new()
+        };
+        let scheme = SystemColorScheme::new(ColorSchemePreference::Dark).with_palette(palette);
+        let theme = SystemTheme::from_scheme(&scheme);
+        assert_eq!(theme.background(), palette.background.expect("background"));
+        assert_eq!(theme.surface(), palette.surface.expect("surface"));
+        assert_eq!(theme.foreground(), palette.foreground.expect("foreground"));
+        assert_eq!(theme.accent(), palette.accent.expect("accent"));
+        assert_eq!(theme.border(), palette.border.expect("border"));
+        assert_eq!(theme.selection(), palette.selection.expect("selection"));
+        assert_eq!(
+            theme.muted_foreground(),
+            palette.muted_foreground.expect("muted")
+        );
+        assert_eq!(theme.danger(), palette.danger.expect("danger"));
+        assert_eq!(
+            theme.title_bar_background(),
+            palette.title_bar_background.expect("title bar")
+        );
+        // Unreported roles keep the appearance palette's values.
+        assert_eq!(theme.raised_surface(), DarkTheme.raised_surface());
+        assert_eq!(theme.success(), DarkTheme.success());
+        assert_eq!(theme.spacing(), DarkTheme.spacing());
+    }
+
+    #[test]
+    fn palette_interaction_states_derive_from_its_surfaces() {
+        let base = Color::rgb(0.125, 0.137, 0.165);
+        let foreground = Color::rgb(0.725, 0.745, 0.776);
+        let palette = SystemPalette {
+            control_background: Some(base),
+            foreground: Some(foreground),
+            ..SystemPalette::new()
+        };
+        let theme = SystemTheme::from_scheme(
+            &SystemColorScheme::new(ColorSchemePreference::Dark).with_palette(palette),
+        );
+        let hover_overlay = foreground.with_alpha(0.08);
+        let pressed_overlay = foreground.with_alpha(0.12);
+        assert_eq!(
+            theme.control_hover_background(),
+            base.mix(hover_overlay, 0.08).with_alpha(base.alpha)
+        );
+        assert_eq!(
+            theme.control_pressed_background(),
+            base.mix(pressed_overlay, 0.12).with_alpha(base.alpha)
+        );
+        assert_eq!(
+            theme.title_bar_hover_background(),
+            theme.control_hover_background()
+        );
+    }
+
+    #[test]
+    fn palette_accent_wins_over_the_scheme_accent() {
+        let palette_accent = Color::rgb(0.678, 0.133, 0.133);
+        let palette = SystemPalette {
+            accent: Some(palette_accent),
+            ..SystemPalette::new()
+        };
+        let scheme = SystemColorScheme::new(ColorSchemePreference::Dark)
+            .with_accent(Color::rgb(0.2, 0.4, 0.8))
+            .with_palette(palette);
+        let theme = SystemTheme::from_scheme(&scheme);
+        assert_eq!(theme.accent(), palette_accent);
+        assert_eq!(theme.selection(), palette_accent.with_alpha(0.24));
+        assert_eq!(theme.focus_ring(), palette_accent.with_alpha(0.7));
+    }
+
+    #[test]
+    fn an_empty_palette_keeps_the_builtin_derivations() {
+        let scheme =
+            SystemColorScheme::new(ColorSchemePreference::Light).with_palette(SystemPalette::new());
+        let theme = SystemTheme::from_scheme(&scheme);
+        let plain = SystemTheme::new(SystemAppearance::Light);
+        assert_eq!(theme.background(), plain.background());
+        assert_eq!(
+            theme.control_hover_background(),
+            plain.control_hover_background()
+        );
+        assert_eq!(
+            theme.control_pressed_background(),
+            plain.control_pressed_background()
+        );
+        assert_eq!(
+            theme.title_bar_hover_background(),
+            plain.title_bar_hover_background()
+        );
     }
 
     #[test]
