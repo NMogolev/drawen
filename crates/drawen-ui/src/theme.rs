@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use drawen_core::{Color, Insets};
+use drawen_core::{Color, ColorSchemePreference, Insets, SystemColorScheme};
 use drawen_render::{Easing, Font, FontStyle, FontWeight};
 
 /// How the runtime marks the keyboard-focused control.
@@ -791,9 +791,10 @@ impl Theme for LightTheme {
 /// Appearance reported by a platform adapter.
 ///
 /// `drawen-ui` has no platform dependency, so querying the operating system is
-/// deliberately delegated to the future platform crate. The adapter creates a
-/// [`SystemTheme`] from its observed appearance and updates it when the system
-/// setting changes.
+/// deliberately delegated to the platform adapter: it observes the desktop's
+/// color scheme and delivers it through `WindowApplication::color_scheme_changed`.
+/// The application creates a [`SystemTheme`] from the reported scheme with
+/// [`SystemTheme::from_scheme`] and installs it again when the scheme changes.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum SystemAppearance {
     /// Use the light palette.
@@ -803,17 +804,59 @@ pub enum SystemAppearance {
     Dark,
 }
 
-/// Theme selected from the appearance supplied by the operating system.
+impl From<ColorSchemePreference> for SystemAppearance {
+    fn from(preference: ColorSchemePreference) -> Self {
+        match preference {
+            ColorSchemePreference::Light => Self::Light,
+            // Drawen's default appearance is dark; a desktop that expresses no
+            // preference keeps it.
+            ColorSchemePreference::Dark | ColorSchemePreference::NoPreference => Self::Dark,
+        }
+    }
+}
+
+/// Theme selected from the color scheme supplied by the operating system.
+///
+/// Without an accent override every token comes from the built-in [`LightTheme`]
+/// or [`DarkTheme`] palette. A desktop accent — the highlight color the user
+/// picks in system settings — replaces the palette accent and re-derives the
+/// whole accent family (selection, focus ring, dock highlights, and a
+/// contrast-checked accent foreground) the same way the [`Theme`] defaults do.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SystemTheme {
     appearance: SystemAppearance,
+    accent: Option<Color>,
 }
 
 impl SystemTheme {
     /// Creates a system theme using the appearance reported by a platform adapter.
     #[must_use]
     pub const fn new(appearance: SystemAppearance) -> Self {
-        Self { appearance }
+        Self {
+            appearance,
+            accent: None,
+        }
+    }
+
+    /// Creates a system theme from a desktop color scheme.
+    ///
+    /// A [`ColorSchemePreference::NoPreference`] keeps Drawen's default dark
+    /// appearance; the scheme's accent, when present, overrides the palette
+    /// accent.
+    #[must_use]
+    pub fn from_scheme(scheme: &SystemColorScheme) -> Self {
+        Self {
+            appearance: scheme.preference().into(),
+            accent: scheme.accent(),
+        }
+    }
+
+    /// Returns this theme with the desktop's accent color overriding the
+    /// palette accent.
+    #[must_use]
+    pub const fn with_accent(mut self, accent: Color) -> Self {
+        self.accent = Some(accent);
+        self
     }
 
     /// Returns the currently selected system appearance.
@@ -825,6 +868,22 @@ impl SystemTheme {
     /// Updates this theme after the platform reports an appearance change.
     pub fn set_appearance(&mut self, appearance: SystemAppearance) {
         self.appearance = appearance;
+    }
+
+    /// Updates the desktop accent override; `None` restores the palette accent.
+    pub fn set_accent(&mut self, accent: Option<Color>) {
+        self.accent = accent;
+    }
+}
+
+/// The readable ink on a system accent: whichever of white and the dark
+/// palette's accent ink contrasts better against it (WCAG contrast ratio).
+fn accent_ink(accent: Color) -> Color {
+    let dark = Color::rgba8(11, 16, 32, 255);
+    if accent.contrast_ratio(Color::WHITE) >= accent.contrast_ratio(dark) {
+        Color::WHITE
+    } else {
+        dark
     }
 }
 
@@ -844,10 +903,10 @@ impl Theme for SystemTheme {
     }
 
     fn accent(&self) -> Color {
-        match self.appearance {
+        self.accent.unwrap_or_else(|| match self.appearance {
             SystemAppearance::Light => LightTheme.accent(),
             SystemAppearance::Dark => DarkTheme.accent(),
-        }
+        })
     }
 
     fn surface(&self) -> Color {
@@ -872,6 +931,10 @@ impl Theme for SystemTheme {
     }
 
     fn focus_ring(&self) -> Color {
+        // Same derivation as the Theme default, over the effective accent.
+        if let Some(accent) = self.accent {
+            return accent.with_alpha(accent.alpha * 0.7);
+        }
         match self.appearance {
             SystemAppearance::Light => LightTheme.focus_ring(),
             SystemAppearance::Dark => DarkTheme.focus_ring(),
@@ -893,6 +956,9 @@ impl Theme for SystemTheme {
     }
 
     fn accent_foreground(&self) -> Color {
+        if let Some(accent) = self.accent {
+            return accent_ink(accent);
+        }
         match self.appearance {
             SystemAppearance::Light => LightTheme.accent_foreground(),
             SystemAppearance::Dark => DarkTheme.accent_foreground(),
@@ -900,6 +966,10 @@ impl Theme for SystemTheme {
     }
 
     fn selection(&self) -> Color {
+        // Same derivation as the Theme default, over the effective accent.
+        if let Some(accent) = self.accent {
+            return accent.with_alpha(0.24);
+        }
         match self.appearance {
             SystemAppearance::Light => LightTheme.selection(),
             SystemAppearance::Dark => DarkTheme.selection(),
@@ -1016,7 +1086,7 @@ impl Theme for SystemTheme {
 mod tests {
     use std::time::Duration;
 
-    use drawen_core::{Color, Insets};
+    use drawen_core::{Color, ColorSchemePreference, Insets, SystemColorScheme};
     use drawen_render::Easing;
 
     use super::{DarkTheme, LightTheme, SystemAppearance, SystemTheme, Theme};
@@ -1080,6 +1150,63 @@ mod tests {
         theme.set_appearance(SystemAppearance::Dark);
         assert_eq!(theme.appearance(), SystemAppearance::Dark);
         assert_eq!(theme.background(), DarkTheme.background());
+    }
+
+    #[test]
+    fn system_theme_from_scheme_maps_preference_and_accent() {
+        let accent = Color::rgb(0.2, 0.4, 0.8);
+        let scheme = SystemColorScheme::new(ColorSchemePreference::Light).with_accent(accent);
+        let theme = SystemTheme::from_scheme(&scheme);
+        assert_eq!(theme.appearance(), SystemAppearance::Light);
+        assert_eq!(theme.background(), LightTheme.background());
+        assert_eq!(theme.accent(), accent);
+
+        // No preference keeps Drawen's default dark appearance; a scheme
+        // without an accent keeps the palette accent.
+        let bare = SystemTheme::from_scheme(&SystemColorScheme::default());
+        assert_eq!(bare.appearance(), SystemAppearance::Dark);
+        assert_eq!(bare.accent(), DarkTheme.accent());
+    }
+
+    #[test]
+    fn system_accent_rederives_the_accent_family() {
+        let accent = Color::rgb(0.9, 0.3, 0.2);
+        let mut theme = SystemTheme::new(SystemAppearance::Dark).with_accent(accent);
+        assert_eq!(theme.accent(), accent);
+        assert_eq!(theme.selection(), accent.with_alpha(0.24));
+        assert_eq!(theme.focus_ring(), accent.with_alpha(accent.alpha * 0.7));
+        assert_eq!(theme.dock_splitter_hover(), accent);
+        assert_eq!(theme.dock_drop_preview(), accent.with_alpha(0.18));
+        // The ink is the better-contrasting of white and the dark palette ink,
+        // and reads comfortably on this accent.
+        let ink = theme.accent_foreground();
+        let dark_ink = Color::rgba8(11, 16, 32, 255);
+        assert!(ink == Color::WHITE || ink == dark_ink);
+        assert!(accent.contrast_ratio(ink) >= accent.contrast_ratio(Color::WHITE));
+        assert!(accent.contrast_ratio(ink) >= accent.contrast_ratio(dark_ink));
+        assert!(accent.contrast_ratio(ink) >= 4.5);
+        // Surfaces stay with the appearance palette.
+        assert_eq!(theme.background(), DarkTheme.background());
+
+        theme.set_accent(None);
+        assert_eq!(theme.accent(), DarkTheme.accent());
+        assert_eq!(theme.selection(), DarkTheme.selection());
+        assert_eq!(theme.focus_ring(), DarkTheme.focus_ring());
+        assert_eq!(theme.accent_foreground(), DarkTheme.accent_foreground());
+    }
+
+    #[test]
+    fn system_theme_without_accent_matches_the_palettes() {
+        for (appearance, palette) in [
+            (SystemAppearance::Light, &LightTheme as &dyn Theme),
+            (SystemAppearance::Dark, &DarkTheme as &dyn Theme),
+        ] {
+            let theme = SystemTheme::new(appearance);
+            assert_eq!(theme.accent(), palette.accent());
+            assert_eq!(theme.accent_foreground(), palette.accent_foreground());
+            assert_eq!(theme.selection(), palette.selection());
+            assert_eq!(theme.focus_ring(), palette.focus_ring());
+        }
     }
 
     #[test]

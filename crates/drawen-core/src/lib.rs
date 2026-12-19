@@ -5,6 +5,7 @@
 
 mod clipboard;
 mod color;
+mod color_scheme;
 mod constraints;
 mod diagnostic;
 mod geometry;
@@ -14,6 +15,7 @@ mod notification;
 
 pub use clipboard::{Clipboard, MemoryClipboard, NoopClipboard};
 pub use color::{Color, Oklab, linear_to_srgb, srgb_to_linear};
+pub use color_scheme::{ColorSchemePreference, SystemColorScheme};
 pub use constraints::{ConstraintError, Constraints};
 pub use diagnostic::{Diagnostic, DiagnosticReporter, DiagnosticSeverity, PanicOnDiagnostic};
 pub use geometry::{Affine, CornerRadii, Insets, Point, Rect, ShapeCorners, Size, SizeError};
