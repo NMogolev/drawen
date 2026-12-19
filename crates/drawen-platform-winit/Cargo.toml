@@ -20,10 +20,22 @@ gpu-vulkan = ["dep:drawen-vulkan"]
 # OS-level system notifications through `attach_notifier`, backed by
 # notify-rust (WinRT toasts, NSUserNotificationCenter, XDG D-Bus).
 notifications = ["dep:notify-rust"]
-# The desktop color scheme (light/dark preference and accent) delivered
-# through `color_scheme_changed`, read from the XDG Settings portal on Linux
-# and watched for live changes. Other platforms report no preference yet.
-system-scheme = ["dep:zbus", "dep:futures-lite"]
+# The desktop color scheme (light/dark preference, accent, and full
+# environment palettes) delivered through `color_scheme_changed`: the XDG
+# Settings portal plus Omarchy/Qt/KDE palettes on Linux, system colors on
+# macOS, and the registry preference and DWM accent on Windows.
+system-scheme = [
+    "dep:zbus",
+    "dep:futures-lite",
+    "dep:serde_json",
+    "dep:objc2",
+    "dep:block2",
+    "objc2-app-kit/NSApplication",
+    "objc2-app-kit/NSAppearance",
+    "objc2-app-kit/NSColor",
+    "objc2-app-kit/NSColorSpace",
+    "objc2-app-kit/block2",
+]
 
 [dependencies]
 accesskit = "0.24"
@@ -43,6 +55,8 @@ winit = { version = "0.30.13", features = ["rwh_06"] }
 # drives one dedicated watcher thread without an application async runtime.
 zbus = { version = "6", default-features = false, features = ["proxy", "default-rt"], optional = true }
 futures-lite = { version = "2", optional = true }
+# qtengine's config.json names the active Qt color scheme.
+serde_json = { version = "1", optional = true }
 
 [target.'cfg(windows)'.dependencies]
 # Safe registry access: the per-user AppUserModelID registration that
@@ -53,3 +67,7 @@ windows-registry = "0.6"
 [target.'cfg(target_os = "macos")'.dependencies]
 # NSWorkspace accessibility query behind the OS reduced-motion preference.
 objc2-app-kit = { version = "0.3", features = ["NSWorkspace", "NSAccessibility"] }
+# MainThreadMarker behind the system-scheme feature's AppKit queries.
+objc2 = { version = "0.6", optional = true }
+# The appearance-scoped system color resolution behind `system-scheme`.
+block2 = { version = "0.6", optional = true }

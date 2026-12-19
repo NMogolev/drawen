@@ -1,23 +1,31 @@
-//! Desktop color scheme through the XDG Settings portal and environment
-//! palettes.
+//! Desktop color scheme from the operating system and environment palettes.
 //!
-//! The adapter reads `org.freedesktop.appearance` once at startup and delivers
-//! it through `WindowApplication::color_scheme_changed` before the first
-//! layout, then watches the portal's `SettingChanged` signal on one dedicated
-//! thread and delivers every change. Each read also picks up the desktop's
-//! full theme when one is available (Omarchy's `colors.toml`, KDE's
-//! `kdeglobals`), so the app can render in the environment's own colors.
-//! There is no polling: the thread blocks on the signal stream, and the
-//! adapter re-reads when the window regains focus, so an idle application
-//! schedules no frames and spends no CPU on the scheme. Without a session bus
-//! or a Settings portal the read degrades to no preference and the watcher
-//! exits quietly, mirroring the `NativeNotifier` degradation.
+//! Every source is read once at startup and delivered through
+//! `WindowApplication::color_scheme_changed` before the first layout, and
+//! re-read when the window regains focus; there is no polling, so an idle
+//! application schedules no frames and spends no CPU on the scheme.
 //!
-//! Other platforms report no preference yet; the contract stays available so
-//! applications can forward it unconditionally.
+//! - **Linux**: the XDG Settings portal (`org.freedesktop.appearance`) plus
+//!   the first available full palette — Omarchy's `colors.toml`, a Qt color
+//!   scheme (qtengine, qt6ct/qt5ct), or KDE's `kdeglobals`. The portal's
+//!   `SettingChanged` signal is watched on one dedicated thread and pushes
+//!   every change; without a session bus the read degrades to no preference
+//!   and the watcher exits quietly, mirroring the `NativeNotifier`
+//!   degradation.
+//! - **macOS**: the effective appearance, the control accent, and the system
+//!   colors (backgrounds, labels, selection, separator, status colors) as a
+//!   full palette. Queries run on the main thread, like the reduced-motion
+//!   query; focus regain picks up changes.
+//! - **Windows**: the apps light/dark preference and the DWM accent color
+//!   from the registry. The OS exposes no full UI palette through safe
+//!   queries, so the built-in palettes supply the remaining roles.
+//! - Other platforms report no preference; the contract stays available so
+//!   applications can forward it unconditionally.
 
 #[cfg(target_os = "linux")]
 mod palette;
+
+mod decode;
 
 #[cfg(target_os = "linux")]
 mod imp {
@@ -268,7 +276,166 @@ mod imp {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "windows")]
+mod imp {
+    use drawen_core::{ColorSchemePreference, SystemColorScheme};
+
+    use super::decode;
+
+    /// Reads the apps light/dark preference and the DWM accent color.
+    pub(crate) fn current() -> SystemColorScheme {
+        let mut scheme = SystemColorScheme::new(apps_use_light_theme());
+        if let Some(accent) = dwm_accent() {
+            scheme = scheme.with_accent(accent);
+        }
+        scheme
+    }
+
+    /// No push source: the registry has no change notification a safe query
+    /// can subscribe to, so focus regain re-reads (the reduced-motion
+    /// pattern).
+    #[allow(clippy::large_types_passed_by_value)]
+    pub(crate) fn watch(
+        _initial: SystemColorScheme,
+        _deliver: impl Fn(SystemColorScheme) + Send + 'static,
+    ) {
+    }
+
+    fn apps_use_light_theme() -> ColorSchemePreference {
+        let Ok(key) = windows_registry::CURRENT_USER
+            .open(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Themes\Personalize")
+        else {
+            return ColorSchemePreference::NoPreference;
+        };
+        match key.get_u32("AppsUseLightTheme") {
+            Ok(0) => ColorSchemePreference::Dark,
+            Ok(1) => ColorSchemePreference::Light,
+            _ => ColorSchemePreference::NoPreference,
+        }
+    }
+
+    fn dwm_accent() -> Option<drawen_core::Color> {
+        let key = windows_registry::CURRENT_USER
+            .open(r"Software\Microsoft\Windows\DWM")
+            .ok()?;
+        // AccentColor (Win10+) is ABGR; the older ColorizationColor is ARGB.
+        if let Ok(value) = key.get_u32("AccentColor") {
+            return Some(decode::accent_from_abgr(value));
+        }
+        key.get_u32("ColorizationColor")
+            .ok()
+            .map(decode::accent_from_argb)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        #[test]
+        fn the_startup_read_is_safe_without_a_window() {
+            // The query must work before any window exists; the value itself
+            // depends on the host OS settings.
+            let _ = super::current();
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod imp {
+    use std::cell::RefCell;
+
+    use drawen_core::{Color, ColorSchemePreference, SystemColorScheme, SystemPalette};
+    use objc2::{MainThreadMarker, rc::Retained};
+    use objc2_app_kit::{NSApplication, NSColor, NSColorSpace};
+
+    use super::decode;
+
+    /// Reads the effective appearance, accent, and system colors.
+    ///
+    /// Main-thread only, like the reduced-motion query: the adapter calls
+    /// this at startup and on focus regain, both on the event-loop thread.
+    /// The dynamic system colors resolve inside the app's effective
+    /// appearance, and the resolved background implies the light/dark mode.
+    pub(crate) fn current() -> SystemColorScheme {
+        let Some(marker) = MainThreadMarker::new() else {
+            return SystemColorScheme::default();
+        };
+        let application = NSApplication::sharedApplication(marker);
+        let appearance = application.effectiveAppearance();
+        let palette = {
+            let cell = RefCell::new(SystemPalette::new());
+            let resolve = block2::StackBlock::new(|| {
+                *cell.borrow_mut() = read_palette();
+            });
+            appearance.performAsCurrentDrawingAppearance(&resolve);
+            cell.into_inner()
+        };
+        let preference = palette
+            .background
+            .map_or(ColorSchemePreference::NoPreference, |background| {
+                decode::mode_for_background(background)
+            });
+        let mut scheme = SystemColorScheme::new(preference);
+        if let Some(accent) = palette.accent {
+            scheme = scheme.with_accent(accent);
+        }
+        if !palette.is_empty() {
+            scheme = scheme.with_palette(palette);
+        }
+        scheme
+    }
+
+    /// No push source wired yet: focus regain re-reads the system colors
+    /// (the reduced-motion pattern).
+    #[allow(clippy::large_types_passed_by_value)]
+    pub(crate) fn watch(
+        _initial: SystemColorScheme,
+        _deliver: impl Fn(SystemColorScheme) + Send + 'static,
+    ) {
+    }
+
+    /// The system colors in the vocabulary of the `Theme` trait.
+    fn read_palette() -> SystemPalette {
+        SystemPalette {
+            background: system_color(&NSColor::windowBackgroundColor()),
+            surface: system_color(&NSColor::underPageBackgroundColor()),
+            foreground: system_color(&NSColor::labelColor()),
+            accent: system_color(&NSColor::controlAccentColor()),
+            accent_foreground: system_color(&NSColor::selectedControlTextColor()),
+            border: system_color(&NSColor::separatorColor()),
+            control_background: system_color(&NSColor::controlBackgroundColor()),
+            selection: system_color(&NSColor::selectedContentBackgroundColor()),
+            muted_foreground: system_color(&NSColor::secondaryLabelColor()),
+            disabled_foreground: system_color(&NSColor::tertiaryLabelColor()),
+            success: system_color(&NSColor::systemGreenColor()),
+            warning: system_color(&NSColor::systemYellowColor()),
+            danger: system_color(&NSColor::systemRedColor()),
+            ..SystemPalette::new()
+        }
+    }
+
+    /// Resolves a dynamic system color into sRGBA components.
+    fn system_color(color: &Retained<NSColor>) -> Option<Color> {
+        let space = NSColorSpace::sRGBColorSpace();
+        let rgb = color.colorUsingColorSpace(&space)?;
+        decode::color_from_components(
+            rgb.redComponent(),
+            rgb.greenComponent(),
+            rgb.blueComponent(),
+            rgb.alphaComponent(),
+        )
+    }
+
+    #[cfg(test)]
+    mod tests {
+        #[test]
+        fn the_startup_read_is_safe_on_the_main_thread() {
+            // Test harnesses run on the main thread, the only thread allowed
+            // to touch AppKit. The value depends on the host OS settings.
+            let _ = super::current();
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
 mod imp {
     use drawen_core::SystemColorScheme;
 

@@ -379,8 +379,9 @@ pub trait WindowApplication {
     /// created and again whenever the desktop's appearance or accent color
     /// changes; it also re-reads when the window regains focus. `scheme`
     /// carries the light/dark preference and, when the desktop reports one,
-    /// the accent color. When the desktop ships a full theme (Omarchy's
-    /// `colors.toml`, KDE's `kdeglobals`), the scheme also carries a
+    /// the accent color. When the desktop ships a full theme — Omarchy's
+    /// `colors.toml`, a Qt color scheme (qtengine, qt6ct/qt5ct), KDE's
+    /// `kdeglobals`, or the macOS system colors — the scheme also carries a
     /// `SystemPalette` whose roles override the built-in palettes, so
     /// `SystemTheme::from_scheme` renders the app in the environment's own
     /// colors. A desktop without a portable scheme reports

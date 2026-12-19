@@ -1,17 +1,23 @@
-//! Full environment palettes: Omarchy's `colors.toml` and KDE's `kdeglobals`.
+//! Full environment palettes: Omarchy's `colors.toml`, Qt color schemes
+//! (qtengine, qt6ct/qt5ct), and KDE's `kdeglobals`.
 //!
 //! The portal reports a preference and an accent; these files report the
-//! desktop's actual theme. Both formats are flat key/value assignments, so the
+//! desktop's actual theme. The formats are flat key/value assignments, so the
 //! parsers are small and dependency-free, and they run over the file text —
 //! the readers are thin wrappers over the well-known paths. A palette is
 //! re-read on every scheme refresh (startup, portal change, focus regain),
-//! never polled. The first available source wins: Omarchy, then KDE.
+//! never polled. The first available source wins: Omarchy, then Qt, then KDE.
 
 use drawen_core::{Color, ColorSchemePreference, SystemPalette};
 
+use super::decode::mode_for_background;
+
 /// Reads the first available environment palette and its appearance mode.
+///
+/// Omarchy's authored palette wins, then the Qt color scheme the user's Qt
+/// platform theme points at (qtengine, qt6ct/qt5ct), then KDE's globals.
 pub(super) fn read() -> Option<(SystemPalette, ColorSchemePreference)> {
-    omarchy::read().or_else(kde::read)
+    omarchy::read().or_else(qt::read).or_else(kde::read)
 }
 
 /// Parses `#rgb`, `#rrggbb`, or `#rrggbbaa` into a color.
@@ -40,16 +46,6 @@ fn parse_hex(text: &str) -> Option<Color> {
     Some(Color::rgba8(red, green, blue, alpha))
 }
 
-/// The appearance a background luminance implies, for palettes without an
-/// explicit mode.
-fn mode_for(background: Color) -> ColorSchemePreference {
-    if background.relative_luminance() < 0.5 {
-        ColorSchemePreference::Dark
-    } else {
-        ColorSchemePreference::Light
-    }
-}
-
 mod omarchy {
     use std::{
         collections::HashMap,
@@ -59,7 +55,7 @@ mod omarchy {
 
     use drawen_core::{Color, ColorSchemePreference, SystemPalette};
 
-    use super::{mode_for, parse_hex};
+    use super::{mode_for_background, parse_hex};
 
     /// Reads the active Omarchy theme's palette.
     ///
@@ -140,7 +136,7 @@ mod omarchy {
             Some("dark") => ColorSchemePreference::Dark,
             _ => palette
                 .background
-                .map_or(ColorSchemePreference::Dark, mode_for),
+                .map_or(ColorSchemePreference::Dark, mode_for_background),
         };
         Some((palette, mode))
     }
@@ -277,19 +273,158 @@ red = "#f7768e"
     }
 }
 
+mod qt {
+    use std::{fs, path::PathBuf};
+
+    use drawen_core::{ColorSchemePreference, SystemPalette};
+
+    /// Reads the Qt color scheme the user's Qt platform theme points at.
+    ///
+    /// qtengine (Omarchy's Qt theme engine) names its scheme in
+    /// `qtengine/config.json`; qt6ct/qt5ct name theirs under
+    /// `[Appearance] color_scheme_path`. The `.colors` files use the KDE
+    /// color-scheme format, so the KDE parser reads them unchanged.
+    pub(super) fn read() -> Option<(SystemPalette, ColorSchemePreference)> {
+        for path in scheme_paths() {
+            if let Ok(text) = fs::read_to_string(&path)
+                && let Some(parsed) = super::kde::parse(&text)
+            {
+                return Some(parsed);
+            }
+        }
+        None
+    }
+
+    fn scheme_paths() -> Vec<PathBuf> {
+        let mut paths = Vec::new();
+        let Some(config) = super::kde::config_home() else {
+            return paths;
+        };
+        if let Ok(text) = fs::read_to_string(config.join("qtengine/config.json"))
+            && let Some(path) = color_scheme_from_json(&text)
+        {
+            paths.push(expand_tilde(&path));
+        }
+        for dir in ["qt6ct", "qt5ct"] {
+            if let Ok(text) = fs::read_to_string(config.join(dir).join(format!("{dir}.conf")))
+                && let Some(path) = color_scheme_from_conf(&text)
+            {
+                paths.push(expand_tilde(path));
+            }
+        }
+        paths
+    }
+
+    /// The `theme.colorScheme` string from a qtengine config.
+    fn color_scheme_from_json(text: &str) -> Option<String> {
+        let value: serde_json::Value = serde_json::from_str(text).ok()?;
+        Some(value.pointer("/theme/colorScheme")?.as_str()?.to_owned())
+    }
+
+    /// The `color_scheme_path` value under `[Appearance]` in a qtct config.
+    fn color_scheme_from_conf(text: &str) -> Option<&str> {
+        let mut in_appearance = false;
+        for line in text.lines() {
+            let line = line.trim();
+            if line.starts_with('[') && line.ends_with(']') {
+                in_appearance = &line[1..line.len() - 1] == "Appearance";
+                continue;
+            }
+            if !in_appearance {
+                continue;
+            }
+            let Some((key, value)) = line.split_once('=') else {
+                continue;
+            };
+            if key.trim() == "color_scheme_path" {
+                let value = value.trim().trim_matches('"');
+                if !value.is_empty() {
+                    return Some(value);
+                }
+            }
+        }
+        None
+    }
+
+    fn expand_tilde(path: &str) -> PathBuf {
+        if let Some(rest) = path.strip_prefix("~/")
+            && let Some(home) = std::env::var_os("HOME")
+        {
+            return PathBuf::from(home).join(rest);
+        }
+        PathBuf::from(path)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::{color_scheme_from_conf, color_scheme_from_json};
+
+        #[test]
+        fn qtengine_config_names_the_scheme() {
+            let config = r#"{
+                "theme": {
+                    "colorScheme": "~/.local/state/omarchy/current/theme/qtengine.colors",
+                    "iconTheme": "Adwaita",
+                    "style": "Fusion"
+                }
+            }"#;
+            assert_eq!(
+                color_scheme_from_json(config),
+                Some(String::from(
+                    "~/.local/state/omarchy/current/theme/qtengine.colors"
+                ))
+            );
+            assert_eq!(color_scheme_from_json("{}"), None);
+            assert_eq!(color_scheme_from_json("not json"), None);
+            assert_eq!(
+                color_scheme_from_json(r#"{"theme": {"colorScheme": 3}}"#),
+                None
+            );
+        }
+
+        #[test]
+        fn qtct_conf_names_the_scheme_under_appearance() {
+            let conf = "\
+[Appearance]
+style=Fusion
+color_scheme_path=/home/user/.config/qt6ct/colors/city.colors
+custom_palette=true
+
+[Interface]
+activate_item_on_single_click=1
+";
+            assert_eq!(
+                color_scheme_from_conf(conf),
+                Some("/home/user/.config/qt6ct/colors/city.colors")
+            );
+            // The key outside [Appearance] does not count.
+            assert_eq!(
+                color_scheme_from_conf("[Interface]\ncolor_scheme_path=/x.colors\n"),
+                None
+            );
+            assert_eq!(color_scheme_from_conf("[Appearance]\nstyle=Fusion\n"), None);
+        }
+    }
+}
+
 mod kde {
     use std::{collections::HashMap, fs, path::PathBuf};
 
     use drawen_core::{Color, ColorSchemePreference, SystemPalette};
 
-    use super::mode_for;
+    use super::mode_for_background;
 
     /// Reads the KDE global color scheme from `kdeglobals`.
     pub(super) fn read() -> Option<(SystemPalette, ColorSchemePreference)> {
-        let config = std::env::var_os("XDG_CONFIG_HOME")
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))?;
+        let config = config_home()?;
         parse(&fs::read_to_string(config.join("kdeglobals")).ok()?)
+    }
+
+    /// The XDG config directory, shared with the Qt scheme readers.
+    pub(super) fn config_home() -> Option<PathBuf> {
+        std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
     }
 
     /// Parses the `kdeglobals` INI color groups.
@@ -334,7 +469,7 @@ mod kde {
             danger: get("Colors:Window", "ForegroundNegative"),
             ..SystemPalette::new()
         };
-        Some((palette, mode_for(background)))
+        Some((palette, mode_for_background(background)))
     }
 
     /// Parses a KDE `r,g,b` (or `r,g,b,a`) color triple.
