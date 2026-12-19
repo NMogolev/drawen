@@ -1581,8 +1581,6 @@ fn foreign_pipeline_cache_data_falls_back_to_empty() {
 
 #[test]
 fn window_renderer_first_present_shows_rendered_pixels() {
-    #[cfg(windows)]
-    use winit::platform::windows::EventLoopBuilderExtWindows;
     use winit::{
         application::ApplicationHandler,
         dpi::PhysicalSize,
@@ -1630,11 +1628,22 @@ fn window_renderer_first_present_shows_rendered_pixels() {
         status: None,
         pixels: None,
     };
-    // Cargo runs tests off the main thread; Windows winit allows that opt-in.
+    // Cargo runs tests off the main thread; winit's platform extensions
+    // allow that opt-in on Windows and on Linux (X11 and Wayland alike).
+    let mut builder = EventLoop::builder();
     #[cfg(windows)]
-    let event_loop = EventLoop::builder().with_any_thread(true).build().unwrap();
-    #[cfg(not(windows))]
-    let event_loop = EventLoop::new().unwrap();
+    {
+        use winit::platform::windows::EventLoopBuilderExtWindows;
+        builder.with_any_thread(true);
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use winit::platform::wayland::EventLoopBuilderExtWayland;
+        use winit::platform::x11::EventLoopBuilderExtX11;
+        EventLoopBuilderExtWayland::with_any_thread(&mut builder, true);
+        EventLoopBuilderExtX11::with_any_thread(&mut builder, true);
+    }
+    let event_loop = builder.build().unwrap();
     event_loop.run_app(&mut probe).unwrap();
     // The target is created in the swapchain's format, so the very first
     // present copies the rendered frame; a format retarget here would report
