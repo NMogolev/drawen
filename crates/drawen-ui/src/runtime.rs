@@ -1271,6 +1271,10 @@ impl UiRuntime {
     /// A live loop that contributes no pixels — scrolled offscreen, clipped
     /// away, collapsed, or under a modal scrim — does not schedule frames
     /// unless the widget opts in through [`Widget::advances_while_hidden`].
+    /// Continuous animations keep the standard frame cadence; a widget that
+    /// changes only at discrete moments reports its wait through
+    /// [`Widget::next_animation_change_in`] and sleeps until then, so a
+    /// blinking caret schedules one frame per blink instead of a full loop.
     /// When animation is disabled while a transition is in flight, this returns
     /// `Some(Duration::ZERO)` so the next paint can snap it to its target.
     #[must_use]
@@ -1282,7 +1286,7 @@ impl UiRuntime {
                 .background_animating()
                 .then_some(BACKGROUND_FRAME_INTERVAL);
         }
-        let widget_animating = self.widget_animating_for_frame();
+        let widget_delay = self.widget_frame_delay();
         let modal = self.modal_overlay();
         let theme_duration = self.environment.theme().animation_duration();
         let mut timed_transition = false;
@@ -1295,13 +1299,19 @@ impl UiRuntime {
                 animating
             })
         });
-        if !widget_animating && !transition_animating {
-            return None;
-        }
-        if widget_animating {
+        if let Some(delay) = widget_delay {
             // Media playback runs on a steady frame cadence regardless of the
-            // reduced-motion setting used for interaction transitions.
-            return Some(ANIMATION_FRAME_INTERVAL);
+            // reduced-motion setting used for interaction transitions. A
+            // discrete animation waits for its next change unless a transition
+            // needs frames sooner.
+            return Some(if transition_animating {
+                delay.min(ANIMATION_FRAME_INTERVAL)
+            } else {
+                delay
+            });
+        }
+        if !transition_animating {
+            return None;
         }
         // A zero theme duration snaps every transition that relies on it;
         // only a node that declares its own DSS `transition` keeps moving.
@@ -1314,36 +1324,49 @@ impl UiRuntime {
         Some(ANIMATION_FRAME_INTERVAL)
     }
 
-    /// Whether any widget needs a presented animation frame. Steady frames
-    /// consult the maintained set; an idle tree or pending discovery forces one
-    /// arena scan so a shared handle that started an animation without
-    /// invalidating is still discovered.
-    fn widget_animating_for_frame(&self) -> bool {
+    /// The shortest wait any animating widget needs before its next frame.
+    ///
+    /// Steady frames consult the maintained set; an idle tree or pending
+    /// discovery forces one arena scan so a shared handle that started an
+    /// animation without invalidating is still discovered. Continuous
+    /// animations fall back to the standard frame interval; a discrete
+    /// animation reports its own wait through
+    /// [`Widget::next_animation_change_in`].
+    fn widget_frame_delay(&self) -> Option<Duration> {
         let modal = self.modal_overlay();
+        let mut delay: Option<Duration> = None;
+        let mut consider = |widget: &dyn Widget, id: WidgetId| {
+            if widget.is_animating()
+                && (widget.advances_while_hidden() || self.animation_visible(id, modal))
+            {
+                let next = widget
+                    .next_animation_change_in()
+                    .unwrap_or(ANIMATION_FRAME_INTERVAL);
+                delay = Some(delay.map_or(next, |existing: Duration| existing.min(next)));
+            }
+        };
         if self.animating_widgets.is_empty() || self.animation_discovery_pending.get() {
-            return self.nodes.iter().enumerate().any(|(index, slot)| {
+            for (index, slot) in self.nodes.iter().enumerate() {
                 let Some(node) = &slot.node else {
-                    return false;
+                    continue;
                 };
                 let Ok(index) = u32::try_from(index) else {
-                    return false;
+                    continue;
                 };
                 let id = WidgetId::new(index, slot.generation);
                 let Some(widget) = node.widget.as_deref() else {
-                    return false;
+                    continue;
                 };
-                widget.is_animating()
-                    && (widget.advances_while_hidden() || self.animation_visible(id, modal))
-            });
+                consider(widget, id);
+            }
+        } else {
+            for id in &self.animating_widgets {
+                if let Some(widget) = self.node(*id).and_then(|node| node.widget.as_deref()) {
+                    consider(widget, *id);
+                }
+            }
         }
-        self.animating_widgets.iter().any(|id| {
-            self.node(*id)
-                .and_then(|node| node.widget.as_deref())
-                .is_some_and(|widget| {
-                    widget.is_animating()
-                        && (widget.advances_while_hidden() || self.animation_visible(*id, modal))
-                })
-        })
+        delay
     }
 
     /// Whether a background clock keeps ticking while the window is hidden.
@@ -8373,6 +8396,128 @@ mod tests {
             runtime.stats().last_damage(),
             Some(Rect::new(Point::ZERO, size(200.0, 100.0)))
         );
+    }
+
+    /// A probe that animates continuously (`wait: None`) or sleeps until a
+    /// discrete change (`wait: Some`), mirroring the caret/debounce contract.
+    struct DiscreteProbe {
+        wait: Option<Duration>,
+    }
+
+    impl Widget for DiscreteProbe {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+
+        fn layout(&mut self, _: &mut LayoutContext<'_>, constraints: Constraints) -> LayoutResult {
+            LayoutResult::new(constraints.constrain(size(20.0, 20.0)))
+        }
+
+        fn is_animating(&self) -> bool {
+            true
+        }
+
+        fn next_animation_change_in(&self) -> Option<Duration> {
+            self.wait
+        }
+    }
+
+    fn two_probe_runtime(first: DiscreteProbe, second: DiscreteProbe) -> UiRuntime {
+        let mut runtime = UiRuntime::new(TwoChildHost);
+        let root = runtime.root();
+        runtime
+            .append_child(root, first)
+            .expect("first child is appended");
+        runtime
+            .append_child(root, second)
+            .expect("second child is appended");
+        runtime
+            .layout(Constraints::tight(size(200.0, 100.0)).expect("valid constraints"))
+            .expect("layout succeeds");
+        runtime
+    }
+
+    /// A host that lays out both children at visible positions, so two
+    /// animating probes are both eligible to schedule frames.
+    struct TwoChildHost;
+
+    impl Widget for TwoChildHost {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+
+        fn layout(
+            &mut self,
+            context: &mut LayoutContext<'_>,
+            constraints: Constraints,
+        ) -> LayoutResult {
+            let (first, _) = context
+                .layout_child(0, Constraints::loose(constraints.max()))
+                .expect("valid child");
+            let (second, _) = context
+                .layout_child(1, Constraints::loose(constraints.max()))
+                .expect("valid child");
+            LayoutResult::with_children(
+                constraints.constrain(size(200.0, 100.0)),
+                vec![
+                    ChildLayout::new(first, Point::new(10.0, 10.0)),
+                    ChildLayout::new(second, Point::new(50.0, 10.0)),
+                ],
+            )
+        }
+    }
+
+    #[test]
+    fn discrete_animation_sleeps_until_its_next_change() {
+        let runtime = two_probe_runtime(
+            DiscreteProbe {
+                wait: Some(Duration::from_millis(530)),
+            },
+            DiscreteProbe { wait: None },
+        );
+        // The continuous probe keeps the standard cadence...
+        assert_eq!(
+            runtime.next_frame_in(),
+            Some(super::ANIMATION_FRAME_INTERVAL)
+        );
+
+        let runtime = two_probe_runtime(
+            DiscreteProbe {
+                wait: Some(Duration::from_millis(530)),
+            },
+            DiscreteProbe {
+                wait: Some(Duration::from_millis(200)),
+            },
+        );
+        // ...while two discrete animations wait for the sooner change.
+        assert_eq!(runtime.next_frame_in(), Some(Duration::from_millis(200)));
+    }
+
+    #[test]
+    fn idle_tree_schedules_no_frames() {
+        let mut runtime = UiRuntime::new(PanelHost);
+        let root = runtime.root();
+        runtime
+            .append_child(
+                root,
+                AnimationProbe {
+                    local: true,
+                    change_pending: false,
+                },
+            )
+            .expect("child is appended");
+        runtime
+            .layout(Constraints::tight(size(200.0, 100.0)).expect("valid constraints"))
+            .expect("layout succeeds");
+        assert_eq!(runtime.next_frame_in(), None);
     }
 
     /// A probe that queues a delivery in `advance_animation` and emits it only

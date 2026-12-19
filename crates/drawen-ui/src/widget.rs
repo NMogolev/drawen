@@ -189,6 +189,20 @@ pub trait Widget {
         false
     }
 
+    /// Returns how long until this widget's animation next changes pixels.
+    ///
+    /// `None` (the default) means the widget animates continuously and needs
+    /// the standard frame cadence. A widget whose animation changes only at
+    /// discrete moments — a blinking caret, a pending debounce — returns the
+    /// wait until its next change so [`crate::UiRuntime::next_frame_in`]
+    /// schedules one frame then instead of a full frame loop. The wait is
+    /// measured from the state [`Widget::advance_animation`] last left behind,
+    /// and the runtime shortens it when another animation needs frames sooner.
+    /// Only meaningful while [`Widget::is_animating`] is `true`.
+    fn next_animation_change_in(&self) -> Option<Duration> {
+        None
+    }
+
     /// Returns whether animation changes stay inside this widget's bounds.
     ///
     /// When `true`, the runtime damages only the node's bounds plus the
@@ -469,6 +483,10 @@ where
 
     fn is_animating(&self) -> bool {
         (**self).is_animating()
+    }
+
+    fn next_animation_change_in(&self) -> Option<Duration> {
+        (**self).next_animation_change_in()
     }
 
     fn local_animation_damage(&self) -> bool {

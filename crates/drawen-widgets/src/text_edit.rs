@@ -788,6 +788,16 @@ impl Widget for TextEdit {
         self.autoscroll.is_some() || (self.focused && self.blink_enabled)
     }
 
+    fn next_animation_change_in(&self) -> Option<Duration> {
+        if self.autoscroll.is_some() || !self.focused || !self.blink_enabled {
+            // Drag autoscroll moves every frame; only a resting caret waits.
+            return None;
+        }
+        let interval = BLINK_INTERVAL.as_millis();
+        let wait = interval - self.blink_elapsed.as_millis() % interval;
+        Some(Duration::from_millis(u64::try_from(wait).unwrap_or(0)))
+    }
+
     fn local_animation_damage(&self) -> bool {
         true
     }
@@ -1732,6 +1742,29 @@ mod tests {
 
         runtime.clear_focus();
         assert!(!runtime.widget_as::<TextEdit>(root).unwrap().is_animating());
+    }
+
+    #[test]
+    fn caret_schedules_one_frame_per_blink_half_cycle() {
+        let mut runtime = UiRuntime::new(TextEdit::with_text("hello"));
+        runtime.layout(viewport()).expect("edit layout succeeds");
+        let root = runtime.root();
+        assert_eq!(runtime.next_frame_in(), None);
+
+        runtime.focus_widget(root).expect("edit focuses");
+        runtime.settle_animations();
+        assert_eq!(runtime.next_frame_in(), Some(BLINK_INTERVAL));
+
+        runtime.advance_animations(BLINK_INTERVAL / 2);
+        assert_eq!(runtime.next_frame_in(), Some(BLINK_INTERVAL / 2));
+
+        runtime.advance_animations(BLINK_INTERVAL / 2);
+        assert!(!runtime.widget_as::<TextEdit>(root).unwrap().caret_visible());
+        assert_eq!(runtime.next_frame_in(), Some(BLINK_INTERVAL));
+
+        runtime.clear_focus();
+        runtime.settle_animations();
+        assert_eq!(runtime.next_frame_in(), None);
     }
 
     #[test]

@@ -133,6 +133,10 @@ where
         self.inner.is_animating()
     }
 
+    fn next_animation_change_in(&self) -> Option<Duration> {
+        self.inner.next_animation_change_in()
+    }
+
     fn local_animation_damage(&self) -> bool {
         self.inner.local_animation_damage()
     }

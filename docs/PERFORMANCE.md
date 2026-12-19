@@ -205,6 +205,11 @@ frames that invalidate everything.
 - Continuous animation: return a frame interval from `next_frame_in` and let
   bounded animations finish; do not force frames for purely visual effects
   while the window is hidden or offscreen.
+- Discrete animation (a blinking caret, a pending debounce): report the wait
+  until the next change from `Widget::next_animation_change_in` so
+  `next_frame_in` sleeps until then instead of scheduling a full frame loop.
+  The standard cadence still applies whenever another animation needs frames
+  sooner.
 
 ## Frugal by default
 

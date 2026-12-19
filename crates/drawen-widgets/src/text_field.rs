@@ -612,6 +612,17 @@ impl Widget for TextField {
         self.focused && self.blink_enabled && self.is_enabled()
     }
 
+    fn next_animation_change_in(&self) -> Option<Duration> {
+        if !self.is_animating() {
+            return None;
+        }
+        // The caret flips once per blink interval; sleep until the next flip
+        // instead of scheduling a full frame loop for a static half-cycle.
+        let interval = BLINK_INTERVAL.as_millis();
+        let wait = interval - self.blink_elapsed.as_millis() % interval;
+        Some(Duration::from_millis(u64::try_from(wait).unwrap_or(0)))
+    }
+
     fn local_animation_damage(&self) -> bool {
         true
     }
@@ -1375,6 +1386,38 @@ mod tests {
 
         runtime.clear_focus();
         assert!(!runtime.widget_as::<TextField>(root).unwrap().is_animating());
+    }
+
+    #[test]
+    fn caret_schedules_one_frame_per_blink_half_cycle() {
+        let mut runtime = UiRuntime::new(TextField::with_text("hello"));
+        runtime.layout(viewport()).expect("field layout succeeds");
+        let root = runtime.root();
+        assert_eq!(runtime.next_frame_in(), None);
+
+        runtime.focus_widget(root).expect("field focuses");
+        // Snap the focus transition so only the caret blink remains.
+        runtime.settle_animations();
+        // A fresh caret is visible; the next flip is a full interval away, so
+        // the runtime sleeps instead of scheduling a 60 fps loop.
+        assert_eq!(runtime.next_frame_in(), Some(BLINK_INTERVAL));
+
+        runtime.advance_animations(BLINK_INTERVAL / 2);
+        assert_eq!(runtime.next_frame_in(), Some(BLINK_INTERVAL / 2));
+
+        // Crossing the boundary flips the caret and restarts the wait.
+        runtime.advance_animations(BLINK_INTERVAL / 2);
+        assert!(
+            !runtime
+                .widget_as::<TextField>(root)
+                .unwrap()
+                .caret_visible()
+        );
+        assert_eq!(runtime.next_frame_in(), Some(BLINK_INTERVAL));
+
+        runtime.clear_focus();
+        runtime.settle_animations();
+        assert_eq!(runtime.next_frame_in(), None);
     }
 
     #[test]

@@ -681,6 +681,15 @@ impl Widget for SearchField {
         self.remaining.is_some() || self.delivery.is_some()
     }
 
+    fn next_animation_change_in(&self) -> Option<Duration> {
+        // The debounce changes no pixels while it elapses: wake once when it
+        // fires, then once more to flush the deferred delivery.
+        match self.remaining {
+            Some(remaining) => Some(remaining),
+            None => self.delivery.is_some().then_some(Duration::ZERO),
+        }
+    }
+
     fn advances_while_hidden(&self) -> bool {
         // The debounce is query state, not pixels: the quiet period must keep
         // elapsing while the window is hidden so the application still receives
@@ -1026,6 +1035,37 @@ mod tests {
         assert!(debounced.borrow().is_empty());
         runtime.settle_animations();
         assert_eq!(*debounced.borrow(), vec!["query".to_string()]);
+    }
+
+    #[test]
+    fn debounce_sleeps_until_it_fires_then_flushes() {
+        let field = SearchField::new().with_debounce(Duration::from_millis(300));
+        let debounced = Rc::new(RefCell::new(Vec::new()));
+        let _d = field.debounced().subscribe({
+            let debounced = Rc::clone(&debounced);
+            move |value| debounced.borrow_mut().push(value.clone())
+        });
+        let mut runtime = focused(field);
+        runtime.settle_animations();
+        assert_eq!(runtime.next_frame_in(), None);
+
+        type_text(&mut runtime, "query");
+        // The quiet period changes no pixels: one frame when it fires, not a
+        // full frame loop for the whole debounce window.
+        assert_eq!(runtime.next_frame_in(), Some(Duration::from_millis(300)));
+
+        runtime.advance_animations(Duration::from_millis(200));
+        assert_eq!(runtime.next_frame_in(), Some(Duration::from_millis(100)));
+        assert!(debounced.borrow().is_empty());
+
+        // Firing queues the delivery; the next frame flushes it right away.
+        runtime.advance_animations(Duration::from_millis(100));
+        assert_eq!(runtime.next_frame_in(), Some(Duration::ZERO));
+        assert!(debounced.borrow().is_empty());
+
+        runtime.tick(Duration::ZERO);
+        assert_eq!(*debounced.borrow(), vec!["query".to_string()]);
+        assert_eq!(runtime.next_frame_in(), None);
     }
 
     #[test]

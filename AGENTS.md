@@ -106,7 +106,10 @@ Non-negotiables:
   come from the theme; a node may override them with DSS `transition`.
   Geometry only the widget can drive advances in `advance_animation(delta,
   settle)`, never in `paint`, and `is_animating()` reports it only while it
-  moves, so a settled widget schedules no frames. Turning animations off
+  moves, so a settled widget schedules no frames. A widget that changes only at
+  discrete moments (a blinking caret, a pending debounce) reports the wait until
+  its next change through `next_animation_change_in()`, so `next_frame_in()`
+  sleeps until then instead of running a full frame loop. Turning animations off
   through `set_animations_enabled(false)` and settling with
   `settle_animations()` — fed by `motion_preference_changed` — snaps
   transitions and stops decorative loops, so respect the OS preference.

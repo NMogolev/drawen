@@ -1314,6 +1314,14 @@ Geometry is not a paint transition: a height, offset, or scale change belongs in
 data), and the widget schedules frames only while it moves. Forward the OS
 reduced-motion preference as in the previous entry.
 
+A widget that changes only at discrete moments — a blinking caret, a pending
+debounce — should not request a continuous frame loop. Return the wait until its
+next change from `Widget::next_animation_change_in` (the default `None` means a
+continuous cadence); `UiRuntime::next_frame_in` then sleeps until that moment,
+shortened only when another animation needs frames sooner. `TextField`,
+`TextEdit`, and `SearchField` use this so a focused field schedules one frame per
+blink instead of sixty per second.
+
 ### "Make a card float above the page."
 
 ```rust
