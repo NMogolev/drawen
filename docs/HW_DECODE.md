@@ -124,7 +124,9 @@ All three follow the same shape:
   is quiet by the time the caller collects.
 - `CVPixelBufferLockBaseAddress` reads the two NV12 planes; conversion matches
   the other backends.
-- Seek: `VTDecompressionSessionFlush`, drop queued outputs, and return to
+- Seek: VideoToolbox has no flush call, so the session is settled,
+  invalidated, and released, queued outputs are dropped, and `decode` builds
+  a fresh session on the next keyframe; the decoder returns to
   awaiting-keyframe.
 
 ## Selection and fallback
@@ -179,7 +181,10 @@ texture is an additional capability, not a replacement.
    bridge is verified end to end by a mock async MFT integration test (decode,
    pts preservation, flush, reset, staging reuse) plus an NV12 readback test,
    because a machine whose driver installs no hardware decode MFT cannot run
-   the live path; probe/open there fall back to software by design.
+   the live path; probe/open there fall back to software by design. Both
+   tests need a D3D11 device with NV12 texture support (a real GPU) and skip
+   on WARP or the Microsoft Basic Display Adapter, which implement no D3D11
+   video — a GPU-less CI runner therefore reports them as skipped, not failed.
 3. Selection in `paleo-video` and `paleo-player`, `PlayerInfo` reporting —
    implemented behind the opt-in `hardware` feature, with ffmpeg-gated
    selection tests and a verified software fallback on machines without a

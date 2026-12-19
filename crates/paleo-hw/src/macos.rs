@@ -6,8 +6,9 @@
 //! the framing MP4 already carries — and the session's output callback
 //! collects retained pixel buffers behind a mutex. `decode` waits for the
 //! session to settle after every packet, so the caller sees the ordinary
-//! synchronous [`VideoDecoder`] contract. Seek flushes the session and
-//! returns to the awaiting-keyframe state.
+//! synchronous [`VideoDecoder`] contract. `VideoToolbox` has no flush call, so
+//! seek tears the session down and `decode` builds a fresh one on the next
+//! keyframe, returning to the awaiting-keyframe state.
 
 use std::ffi::c_void;
 use std::ptr;
@@ -206,7 +207,6 @@ unsafe extern "C" {
     fn VTDecompressionSessionWaitForAsynchronousFrames(
         session: VTDecompressionSessionRef,
     ) -> OSStatus;
-    fn VTDecompressionSessionFlush(session: VTDecompressionSessionRef);
     fn VTDecompressionSessionInvalidate(session: VTDecompressionSessionRef);
     fn VTSessionSetProperty(
         session: VTDecompressionSessionRef,
@@ -539,6 +539,7 @@ fn decode_status(status: OSStatus) -> paleo::Error {
 
 /// A synchronous [`VideoDecoder`] over one `VideoToolbox` session.
 struct VtDecoder {
+    /// Null between a reset and the next keyframe; `decode` rebuilds it.
     session: VTDecompressionSessionRef,
     format: CMVideoFormatDescriptionRef,
     /// The leaked callback collection, reclaimed on drop.
@@ -558,6 +559,17 @@ impl VideoDecoder for VtDecoder {
                 return Ok(Vec::new());
             }
             self.awaiting_keyframe = false;
+        }
+
+        // A reset tore the session down; VideoToolbox has no flush call, so
+        // a fresh session is the only way to drop the decoder's references.
+        if self.session.is_null() {
+            self.session = create_session(self.format, self.state).map_err(|status| {
+                paleo::Error::Decode(format!(
+                    "VideoToolbox cannot restart the {codec} session (status {status})",
+                    codec = self.codec
+                ))
+            })?;
         }
 
         // VideoToolbox wants the length-prefixed framing MP4 carries; Annex B
@@ -603,14 +615,27 @@ impl VideoDecoder for VtDecoder {
     }
 
     fn flush(&mut self) -> Vec<VideoFrame> {
-        unsafe {
-            let _ = VTDecompressionSessionWaitForAsynchronousFrames(self.session);
+        if !self.session.is_null() {
+            unsafe {
+                let _ = VTDecompressionSessionWaitForAsynchronousFrames(self.session);
+            }
         }
         self.collect_outputs().unwrap_or_default()
     }
 
     fn reset(&mut self) {
-        unsafe { VTDecompressionSessionFlush(self.session) };
+        // VideoToolbox exposes no flush entry point: invalidate the session
+        // (after settling every in-flight callback) and release it, then let
+        // `decode` create a fresh one on the next keyframe. A second reset
+        // before that keyframe finds no session and only drops state.
+        if !self.session.is_null() {
+            unsafe {
+                let _ = VTDecompressionSessionWaitForAsynchronousFrames(self.session);
+                VTDecompressionSessionInvalidate(self.session);
+                CFRelease(self.session.cast());
+            }
+            self.session = ptr::null_mut();
+        }
         self.discard_outputs();
         self.awaiting_keyframe = true;
     }
@@ -731,11 +756,15 @@ impl Drop for VtDecoder {
     fn drop(&mut self) {
         unsafe {
             // Invalidate first so no callback can touch the collection after
-            // it is reclaimed.
-            VTDecompressionSessionInvalidate(self.session);
+            // it is reclaimed. A reset may have left no session at all.
+            if !self.session.is_null() {
+                VTDecompressionSessionInvalidate(self.session);
+            }
             self.discard_outputs();
             drop(Box::from_raw(self.state));
-            CFRelease(self.session.cast());
+            if !self.session.is_null() {
+                CFRelease(self.session.cast());
+            }
             CFRelease(self.format);
         }
     }

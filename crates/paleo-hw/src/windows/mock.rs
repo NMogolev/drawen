@@ -5,8 +5,10 @@
 //! `NeedInput`/`HaveOutput` events through `BeginGetEvent`/`EndGetEvent`,
 //! DXGI-backed NV12 output samples, drain and flush messages. The production
 //! [`MftDecoder`] runs against it unmodified, exercising the event re-arm
-//! gate, input credits, staging readback, flush, and reset on any Windows
-//! machine (a WARP device stands in when no GPU is present).
+//! gate, input credits, staging readback, flush, and reset. The readback
+//! needs a D3D11 device that can create NV12 textures — a real GPU; WARP and
+//! the Microsoft Basic Display Adapter implement no D3D11 video, so the
+//! tests skip on machines without one (a GPU-less CI runner).
 
 #![allow(clippy::ref_as_ptr, clippy::inline_always)]
 
@@ -16,7 +18,9 @@ use std::sync::{Arc, Mutex};
 
 use windows::Win32::Foundation::{E_NOTIMPL, S_OK};
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_WARP;
-use windows::Win32::Graphics::Direct3D11::{D3D11_BIND_DECODER, D3D11_USAGE_DEFAULT};
+use windows::Win32::Graphics::Direct3D11::{
+    D3D11_BIND_DECODER, D3D11_FORMAT_SUPPORT_TEXTURE2D, D3D11_USAGE_DEFAULT,
+};
 use windows::Win32::Media::MediaFoundation::{
     IMFAttributes, IMFMediaEvent, IMFMediaEventGenerator_Impl, IMFMediaType, IMFTransform_Impl,
     MFCreateAsyncResult, MFCreateDXGISurfaceBuffer, MFCreateMediaEvent, MF_E_NO_MORE_TYPES,
@@ -342,6 +346,16 @@ fn test_device() -> (ID3D11Device, ID3D11DeviceContext) {
     (device.unwrap(), context.unwrap())
 }
 
+/// Whether the device can create the NV12 textures the readback path needs.
+///
+/// WARP and the Microsoft Basic Display Adapter implement no D3D11 video:
+/// `CreateTexture2D` refuses NV12 there with `E_INVALIDARG`. The mock tests
+/// skip on such devices instead of failing a machine that has no GPU.
+fn supports_nv12(device: &ID3D11Device) -> bool {
+    unsafe { device.CheckFormatSupport(DXGI_FORMAT_NV12) }
+        .is_ok_and(|support| support & D3D11_FORMAT_SUPPORT_TEXTURE2D.0.cast_unsigned() != 0)
+}
+
 /// A 64x64 NV12 texture of neutral gray (Y = U = V = 128).
 ///
 /// The planes are uploaded as one contiguous Y+UV block through
@@ -395,10 +409,14 @@ fn feed(decoder: &mut MftDecoder, data: &[u8], pts: Duration, out: &mut Vec<Vide
     while decoder.try_pump_event(out).unwrap() {}
 }
 
-/// Builds a decoder over the mock, wired exactly like [`open`].
-fn mock_decoder() -> MftDecoder {
+/// Builds a decoder over the mock, wired exactly like [`open`], or `None`
+/// when the device cannot create NV12 textures.
+fn mock_decoder() -> Option<MftDecoder> {
     startup().unwrap();
     let (device, context) = test_device();
+    if !supports_nv12(&device) {
+        return None;
+    }
     let texture = gray_texture(&device, &context);
     let manager = bind_device(&device).unwrap();
     let mock = MockMft {
@@ -430,7 +448,7 @@ fn mock_decoder() -> MftDecoder {
         transform.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0).unwrap();
     }
     let config = Config::Avc(AvcConfig::parse(&[1, 66, 0, 30, 0xFF, 0xE0, 0]).unwrap());
-    MftDecoder {
+    Some(MftDecoder {
         transform,
         generator,
         callback,
@@ -447,12 +465,16 @@ fn mock_decoder() -> MftDecoder {
         input_credits: 0,
         scratch: Vec::new(),
         rgba: Vec::new(),
-    }
+    })
 }
 
 #[test]
 fn gray_texture_readback() {
     let (device, context) = test_device();
+    if !supports_nv12(&device) {
+        eprintln!("skipping: this D3D11 device cannot create NV12 textures (no GPU video support)");
+        return;
+    }
     let texture = gray_texture(&device, &context);
     let mut desc = D3D11_TEXTURE2D_DESC::default();
     unsafe { texture.GetDesc(&raw mut desc) };
@@ -490,7 +512,10 @@ fn gray_texture_readback() {
 
 #[test]
 fn async_bridge_decodes_flushes_and_resets() {
-    let mut decoder = mock_decoder();
+    let Some(mut decoder) = mock_decoder() else {
+        eprintln!("skipping: this D3D11 device cannot create NV12 textures (no GPU video support)");
+        return;
+    };
     let packet = [0u8, 0, 0, 2, 0x65, 0];
 
     let mut frames = Vec::new();
