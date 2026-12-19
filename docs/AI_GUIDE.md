@@ -1254,7 +1254,7 @@ fn color_scheme_changed(&mut self, scheme: SystemColorScheme) -> WindowAction {
 ```
 
 Enable the winit adapter's opt-in `system-scheme` feature
-(`drawen-platform-winit = { version = "0.6", features = ["system-scheme"] }`);
+(`drawen-platform-winit = { version = "0.7", features = ["system-scheme"] }`);
 without it nothing is read and the callback never fires. Every source is read
 once before the first layout — so the very first frame already uses the system
 appearance — and re-read when the window regains focus. On Linux the adapter
@@ -1432,7 +1432,7 @@ Common causes:
 Paste this before asking a model for Drawen code:
 
 ```text
-Use Drawen 0.6. Application code depends on the `drawen` facade, plus
+Use Drawen 0.7. Application code depends on the `drawen` facade, plus
 `drawen-platform-winit` for a native window. Do not use drawen-ui or
 drawen-widgets directly.
 

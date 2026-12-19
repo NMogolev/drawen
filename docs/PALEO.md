@@ -245,7 +245,7 @@ does the conversion for the pure-Rust backends, so each one only has to name its
 pixel layout and matrix. A build that needs one codec can drop the rest:
 
 ```toml
-paleo-video = { version = "0.6", default-features = false, features = ["h264"] }
+paleo-video = { version = "0.7", default-features = false, features = ["h264"] }
 ```
 
 `paleo-video::codecs` and `supports` report what the build can decode, and an
@@ -381,8 +381,9 @@ Streams with a deeper reorder pattern can raise the depth explicitly.
 Known limits of the other backends: HEVC and VP9 cover the profiles their
 pure-Rust decoders implement, and AV1 is built without `rusty_av1d`'s assembly
 kernels, so high-bitrate 4K playback is CPU-bound. Every backend decodes in
-software on the calling thread; there is no hardware decode or zero-copy texture
-path yet.
+software on the calling thread; the opt-in `hardware` feature (`paleo-hw`)
+requests the platform decoder with software fallback, but decoded pictures
+still read back into CPU memory — there is no zero-copy texture path yet.
 
 Known limits of the audio runtime: decoded audio is not resampled for playback
 rates other than `1.0` (the player pauses audio and follows the wall clock

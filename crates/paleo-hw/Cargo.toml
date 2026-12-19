@@ -17,7 +17,7 @@ all = { level = "warn", priority = -1 }
 pedantic = { level = "warn", priority = -1 }
 
 [dependencies]
-paleo = { version = "0.6", path = "../paleo" }
+paleo = { version = "0.7", path = "../paleo" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libloading = "0.8"

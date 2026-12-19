@@ -4,7 +4,439 @@ Drawen follows [Semantic Versioning](https://semver.org/). Calendar dates appear
 in the headings because the version itself must stay valid semver; see
 [`docs/RELEASING.md`](docs/RELEASING.md) for the full policy.
 
-## Unreleased
+## 0.7.0 - 2026-12-19
+
+### The desktop color scheme as a capability
+
+- `drawen-core` gains `SystemColorScheme`, `ColorSchemePreference`
+  (`NoPreference` — the default — `Dark`, `Light`), and `SystemPalette`, a
+  plain-data bag of `Option<Color>` roles in the `Theme` trait's vocabulary:
+  `background`, `surface`, `raised_surface`, `foreground`, `accent`,
+  `accent_foreground`, `border`, `control_background`, `selection`,
+  `muted_foreground`, `disabled_foreground`, `success`, `warning`, `danger`,
+  and `title_bar_background`. Every `None` keeps the built-in palette's value
+  or its derivation, so a partial palette still themes the whole application.
+  All three types are re-exported from the facade.
+- `WindowApplication` gains `color_scheme_changed(scheme)`, a default no-op
+  callback beside `motion_preference_changed`. With the winit adapter's
+  opt-in `system-scheme` feature it delivers the desktop's light/dark
+  preference, accent, and — when the desktop ships a full theme — a
+  `SystemPalette`, once after the window is created and before the first
+  layout, again on every observed desktop change, and re-read on focus
+  regain. There is no polling and no timer; without the feature nothing is
+  read and the callback never fires.
+- On Linux the adapter reads the XDG Settings portal
+  (`org.freedesktop.appearance`, keys `color-scheme` and `accent-color`)
+  synchronously at startup and watches `SettingChanged` on one dedicated
+  `drawen-color-scheme` thread driven by `zbus::block_on` — subscribe first,
+  then re-read once so a change landing between the startup read and the
+  subscription is not lost, and deliver only observed differences. Each read
+  also picks up the first available environment palette, in precedence order
+  Omarchy → Qt → KDE: Omarchy's `colors.toml` (the current theme under
+  `~/.local/state/omarchy`, with the `theme.name` slug fallbacks into
+  `~/.config/omarchy/themes` and `$OMARCHY_PATH/themes`), Qt color schemes
+  named by qtengine's `config.json` (`/theme/colorScheme`) or by qt6ct/qt5ct's
+  `color_scheme_path`, and KDE's `kdeglobals` `[Colors:Role]` groups. A
+  palette's own mode defines the appearance; the portal accent stays the
+  fallback accent. A missing session bus or portal degrades to
+  `NoPreference` and the watcher exits quietly.
+- On macOS the adapter resolves the dynamic system colors
+  (`windowBackgroundColor`, `labelColor`, `controlAccentColor`,
+  `selectedContentBackgroundColor`, the status colors, and the rest of the
+  role map) inside the application's `effectiveAppearance` through
+  `performAsCurrentDrawingAppearance`, on the main thread, converting every
+  color to sRGB. On Windows it reads `AppsUseLightTheme` from the
+  `Themes\Personalize` registry key and the DWM `AccentColor` (ABGR),
+  falling back to `ColorizationColor` (ARGB), through the safe
+  `windows-registry` wrapper; the OS exposes no full UI palette there, so
+  the built-in palettes supply the remaining roles. Both platforms re-read
+  on focus regain. Other platforms report `NoPreference`.
+- `SystemTheme::from_scheme(&scheme)` installs the scheme as a theme;
+  `with_accent`, `with_palette`, `set_accent`, and `palette()` expose the
+  same knobs directly. Reported palette roles override the built-in
+  light/dark palettes; the accent precedence is palette accent, then scheme
+  accent, then the built-in one. The accent re-derives the interaction
+  tokens with the `Theme` default formulas — `selection()` at 24% alpha,
+  `focus_ring()` at 70% of the accent's alpha, the dock hover and drop
+  preview — and `accent_foreground()` picks whichever of white and the dark
+  palette ink has the better WCAG `contrast_ratio` against the accent
+  (at least 4.5). Hover and pressed control states re-derive from the
+  effective tokens exactly like the trait defaults. Without an accent or
+  palette every token delegates to `LightTheme`/`DarkTheme` byte-identically;
+  `NoPreference` keeps Drawen's default dark appearance.
+- Installing the theme through `UiRuntime::environment_mut().set_theme(...)`
+  restyles the mounted tree in place — no widget is rebuilt. The new
+  `system_scheme` example follows the desktop live and pins the contract to
+  rendered pixels: a test applies an environment palette and asserts a
+  corner pixel of the software-rendered frame carries the palette's
+  background, not the built-in dark one. `style_showcase` gains a "Follow
+  system" switch on the Appearance page that maps the delivered scheme onto
+  the showcase palette while density, typography, radius, and motion stay
+  manual; toggling it off restores the manual preset. See
+  `docs/VISUAL_SYSTEM.md` and the AI guide's "Follow the desktop color
+  scheme" recipe.
+
+### Hardware video decode: paleo-hw and the opt-in hardware path
+
+- The new `paleo-hw` crate implements platform hardware decoding behind the
+  unchanged `paleo::VideoDecoder` contract — synchronous calls in, RGBA
+  pictures out; platform asynchrony stays inside the crate. Its public
+  surface is three items: `backend_name()` (`"media-foundation"`,
+  `"va-api"`, `"video-toolbox"`, or `"none"`), `probe(codec)` — the
+  per-machine driver question — and `open(info)`, which returns a decoder
+  in the awaiting-keyframe state like the software backends. It is the one
+  crate that opts out of the workspace `unsafe_code = "forbid"` lint,
+  owning every native `unsafe` in the media stack.
+- On Windows, Media Foundation hardware MFTs are enumerated with
+  `MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_ASYNCMFT` and unlocked
+  (`MF_TRANSFORM_ASYNC_UNLOCK`) before activation; a D3D11 device with
+  video support feeds the MFT through a DXGI device manager, output is
+  forced to NV12, and an `IMFAsyncCallback` bridge with exactly one
+  outstanding `BeginGetEvent` and a 10 s stall guard drives the async
+  contract. Pictures read back through one reused staging texture
+  (`CopySubresourceRegion` + `Map`). H.264 and HEVC are supported.
+- On macOS, a `VTDecompressionSession` is created with the
+  hardware-accelerated decoder specification and limited-range NV12
+  (`420v`) output; decode waits for asynchronous frames and collects the
+  retained `CVPixelBuffer`s. VideoToolbox exposes no flush entry point, so
+  `reset()` settles in-flight callbacks, invalidates and releases the
+  session, and the next keyframe lazily rebuilds it. H.264 and HEVC are
+  supported.
+- On Linux, VA-API is loaded at runtime (`libva.so.2`/`libva.so` plus
+  `libva-drm`) — a build never links it, and a machine without it probes
+  unavailable. The first working `/dev/dri/renderD*` node initializes a
+  headless display; H.264 decode submits FFmpeg-style picture/slice/weight/
+  IQ-matrix buffers (the bookkeeping mirrors the software decoder
+  picture-for-picture and is unit-tested on every host), reads NV12 back
+  zero-copy through `vaDeriveImage` with a `vaGetImage` fallback, and
+  resets by recreating the context while the surface pool survives.
+  Streams outside the VA-API subset (POC type 1, field coding,
+  transform-bypass, frame-number gaps, and the software parser's existing
+  refusals) are rejected at open so the session falls back instead of
+  misdecoding. H.264 only; HEVC/VP9/AV1 fall back to software.
+- Selection is opt-in at every layer and no default feature set includes
+  it: `paleo-video` gains `DecoderOptions::with_hardware(true)` and
+  `open_decoder_with(info, &options) -> SelectedDecoder`
+  (`is_hardware()`, `into_decoder()`); `paleo-player` gains
+  `PlayerOptions::with_hardware_acceleration(true)` and
+  `PlayerInfo::is_hardware_video()`; `drawen-widgets` gains
+  `Video::open_paleo_hardware` / `open_paleo_audio_hardware`,
+  `PaleoSession::open_hardware` / `open_audio_hardware` /
+  `is_hardware_video()`, and `AudioPaleoSession::open_hardware`, all behind
+  the `hardware` feature (the widget and facade features imply `media`).
+  Any probe failure or open error falls through to the software decoder —
+  the option never turns a playable file into an error — and a build
+  without the feature behaves byte-for-byte as before. A hardware decoder
+  that fails while decoding the opening pictures falls back to software and
+  retries the opening seek, so a driver that cannot handle the stream still
+  plays it. Selection happens once at open; a driver that dies later
+  mid-playback reports an ordinary decode error until the file is reopened. The shared NV12→RGBA converter uses
+  the same integer BT.601/BT.709 math as `paleo-h264`, so hardware and
+  software pictures agree.
+- The Windows path is tested against a mock async MFT implementing the
+  real `IMFTransform` + event contract with DXGI-backed NV12 samples; the
+  production decoder runs against it unmodified, falling back from
+  `D3D11_BIND_DECODER` to plainer bindings so GPU-less runners still run
+  the readback tests (or skip honestly). Selection and restart tests are
+  ffmpeg-gated. See `docs/HW_DECODE.md` for the design, the codec matrix,
+  and the zero-copy roadmap; `docs/MEDIA.md` documents the widget surface.
+
+### Focus system: retargeting, roving tabindex, and event delivery
+
+- `EventContext::focus_widget(id)` requests keyboard focus for another
+  widget from inside an event handler — the composite-control pattern
+  behind arrow navigation. The runtime validates the handle after the
+  handler returns: a stale or non-focusable target clears focus instead of
+  moving it. `LayoutContext` gains `widget_id()` (the node being laid out)
+  and `layout_pass()` (a monotonic counter advancing once per full layout
+  pass), so group registries can detect members removed or skipped by
+  hidden containers.
+- Tab order reads `Widget::tab_index()` live instead of a layout-time
+  snapshot: a roving tabindex (the selected member at `Some(0)`, the rest
+  at `Some(-1)`) takes effect after a paint-only property write, without a
+  layout pass. Positive indices still sort first; equal indices keep tree
+  order. A `FocusChanged` handler that requests layout now actually
+  invalidates it, so a control closing its floating list on focus loss
+  repaints correctly.
+- `InputEvent::FocusChanged` now bubbles: after Target delivery to the
+  gaining/losing widget it reaches every ancestor at `EventPhase::Bubble`
+  (`target()` stays the widget that changed focus), unless
+  `stop_propagation()` suppresses it. This is what lets a `Tooltip` wrapper
+  observe its anchor's focus.
+- Tab and Shift+Tab reach the focused widget first, through the full
+  capture/target/bubble routing; a handler that calls `stop_propagation()`
+  consumes the key, otherwise the runtime advances sequential focus after
+  routing. Previously Tab was intercepted before widget dispatch and never
+  delivered. With nothing focused, Tab still lands on the first/last stop.
+- `Widget` gains two defaulted paint/hit-test hooks:
+  `paint_above_children(context, environment, bounds)` paints indicators
+  after the node's descendants inside the same clip and group-opacity
+  layer — above content, below later siblings, overlays, and the focus
+  ring — and `hit_test_floating(position)` lets a floating painter opt into
+  window-space hit testing, consulted topmost-first before overlay and tree
+  hit testing, so a zero-sized node like a viewport-anchored toast host can
+  own the pointer. Both default to the previous behavior.
+
+### Keyboard navigation across the widget families
+
+- `RadioGroup` becomes a single roving tab stop with arrow navigation:
+  Left/Up step back, Right/Down forward, wrapping at the ends, selection
+  and focus moving together; every member reports the group's new
+  `with_label` as its accessible description and its `pos_in_set`.
+  `Slider` gains `with_label`, page steps of 1/10 of the range (arrows step
+  1/100), and honored arrow auto-repeat. `TabBar` navigates with arrows
+  (clamped at the edges), Home, and End, selection following focus.
+  `MenuBar` gains a heading cursor: Left/Right wrap, Home/End jump,
+  Enter/Space/ArrowDown activate, the cursor resets on focus gain and
+  clears on focus loss.
+- `Splitter` and `NavigationSplitView` dividers become focus stops and
+  resize with the keyboard: arrows step the ratio by 0.01 (the split view's
+  master width by 1%), PageUp/PageDown by 0.1 (10%), Home/End jump to the
+  ends; `resized()` now fires on every user resize — pointer drag,
+  keyboard, or accessibility — not only drags.
+- Scrolling surfaces navigate with the keyboard: an overflowing
+  `ScrollView` or `ListView` is a tab stop, arrows step one wheel notch
+  (40 px) or one row, PageUp/PageDown step a viewport, Home/End jump to the
+  ends, and a key scroll is consumed only when the offset moved, so a view
+  at its bound lets an ancestor take over. `VirtualTable`, `TreeTable`,
+  `PropertyGrid`, and `TreeView` page by a viewport
+  (`floor(viewport / row_height)` rows); `DiffView` pages its selection.
+  `TreeTable` and `PropertyGrid` select only on keys they handle — typed
+  characters leave the selection untouched and unconsumed. `TreeView`
+  Space activates a leaf instead of doing nothing. `NavigationRail` scrolls
+  overflowing items with the wheel and keeps the keyboard cursor visible;
+  `Breadcrumbs` collapses two-item trails and leaves idle keys to
+  ancestors.
+- Arrow auto-repeat is honored in `SegmentedControl`, `TreeView`,
+  `DatePicker`, `DateRangePicker`, and `Menu`, while activation keys
+  (Enter/Space) everywhere ignore repeat — a held Enter must not
+  re-activate a row, a held Space must not toggle a selection back.
+- `Slider`, `NumberInput`, `DatePicker`, `DateRangePicker`, `TreeView`,
+  `TabBar`, and `SegmentedControl` gain the bindable `enabled()` property
+  (joining `Button`, `Checkbox`, `Switch`, `TextField`, and `Dropdown`):
+  disabled widgets ignore input, skip sequential focus, report
+  `DISABLED`, match `:disabled` in DSS, and paint muted; a `TreeView`
+  keeps wheel-scrolling while disabled, and the date pickers re-shape
+  their muted day labels (a layout property).
+- `VirtualList`, `VirtualTable`, `TreeView`, `TreeTable`, and `LogView`
+  gain the user-only `context_menu_requested(point)` signal: a secondary
+  press selects the row under the pointer (keeping an existing
+  multi-selection when the pressed row is already selected), requests
+  focus, and emits the widget-local press position while still bubbling,
+  so a `ContextMenu` wrapper opens its menu with no extra wiring.
+
+### Dropdown floats its list
+
+- `Dropdown` renders its options through the runtime overlay layer: the
+  new `DropdownPopup` widget, obtained from `Dropdown::popup()` and
+  appended as the dropdown's single child, floats below the field, flips
+  above when the viewport is too small, scrolls past eight rows, and
+  closes on outside click. A dropdown without its popup child shows no
+  list — the construction contract changed.
+- An open list navigates without committing: arrows move the highlight
+  (auto-repeat honored), PageUp/PageDown step eight, Home/End highlight the
+  ends, and Enter, Space, or a click commits and closes; Escape, outside
+  click, and focus loss close without changing the selection. Arrows on a
+  closed list open it. Type-ahead jumps to the matching option —
+  highlighting while open, committing directly while closed, like a native
+  select — with a 1 s buffer on the animation clock. Previously arrows
+  committed the selection immediately.
+- `Dropdown` gains the `enabled()` property; accessibility reports
+  `ComboBox` with `EXPANDED` state and Expand/Collapse/Increment/Decrement
+  actions. `MultiSelect` stays inline. See `docs/RECIPES.md` recipe 33.
+
+### Accessibility: named controls and synthetic item children
+
+- `Widget::accessible_text()` (defaulted to `None`) names unlabeled
+  focusable controls from their text children: the runtime concatenates
+  the visible, non-focusable descendants' text in tree order, and `Text`
+  implements the hook — so `Button`, `Checkbox`, and `RadioButton` gain
+  accessible names from their labels with no API change on those widgets.
+- `Widget::accessibility_children()` and `accessibility_child_action()`
+  (both defaulted) expose widget-painted items as named semantic children
+  without materializing widgets: `Menu` and `MenuBar` entries,
+  `Autocomplete` suggestions, `Sidebar`/`NavigationRail` items, `Stepper`
+  steps, `TabBar` tabs, `TreeView`/`TreeTable` rows, and the visible window
+  of `VirtualList`/`VirtualTable`. Children carry widget-local `bounds`
+  (the new `Accessibility::with_bounds`), states (`SELECTED`, `DISABLED`,
+  `EXPANDED`/`COLLAPSED`), and Select/Expand/Click actions; they never join
+  the tab order, and a Focus action on a child focuses the owner. A Click
+  the widget declines is retried as Select when the widget declares it.
+  `Accessibility` gains the public fields `pos_in_set`, `set_size`, and
+  `bounds`; `AccessibilityRole` gains `RadioGroup`;
+  `AccessibilityState` gains `COLLAPSED`.
+- Selection through assistive technology announces itself:
+  `VirtualList`/`VirtualTable` Select emits `selection_changed()`,
+  `Sidebar`/`NavigationRail` Select emits the user-only `changed()` and
+  scrolls the cursor into view; same-row repeats are silent no-ops.
+  `Menu` hover skips disabled rows and separators, and its accessible
+  value names the highlighted row.
+- `Tooltip` shows on hover or anchor keyboard focus and stays while either
+  remains, and its text becomes the anchor's accessible description even
+  while the bubble is hidden: a hidden semantic wrapper keeps its
+  described children in the tree, re-parented under the wrapper's parent,
+  and a `Tooltip`-role node passes its label down as a description hint.
+
+### One overlay scrollbar for every scrolling surface
+
+- `drawen-ui` gains the shared `Scrollbar` mechanism — plain interaction
+  state, not a widget — with `ScrollbarAxis`, `ScrollbarMetrics`
+  (`from_theme`), `ScrollbarGeometry` (viewport/offset/content math,
+  `None` when nothing overflows), and `ScrollbarPress` (thumb grab or
+  track page), all re-exported from the facade. `ScrollView`, `ListView`,
+  `TextEdit`, `TreeView`, `VirtualList`, `CodeView`, and `MarkdownView`
+  share it: an overlay bar along the trailing edge when content overflows,
+  no layout space reserved, painted through `paint_above_children`,
+  presses intercepted before content so a bar press never selects a row
+  or activates a link; thumb drag scrolls, track click pages. `TextEdit`
+  keeps its layout-reserving bar through custom metrics.
+- `Theme` gains the scrollbar token family: `scrollbar_thickness()`
+  (6 px), `scrollbar_inset()` (thickness/3), `scrollbar_min_thumb()`
+  (4 × thickness), `scrollbar_track()` (`overlay(0.06)`),
+  `scrollbar_thumb()` (`overlay(0.32)`), and the hover/active thumb tints
+  (1.4×/1.9× alpha). See `docs/VISUAL_SYSTEM.md`.
+
+### Text input: selection, caret, and undo
+
+- `TextField` and `TextEdit` selection is now expressed in Unicode scalar
+  indices, matching `cursor()`: `selection()` returns a char-index range and
+  `select(anchor, focus)` takes char indices, where both previously used
+  UTF-8 byte offsets. The signatures are unchanged; code that passes byte
+  offsets for non-ASCII text selects different ranges. Selectable `Text`
+  labels keep their byte-range API.
+- Triple-click selects the pressed logical line in `TextEdit` and the whole
+  value in `TextField` (double-click still selects a word; the click window
+  is 400 ms and ±4 px). The caret blinks in 530 ms half-cycles while focused,
+  resets to solid on every handled event, and stays solid under reduced
+  motion; blink and autoscroll repaints stay inside the widget's bounds
+  (`local_animation_damage`).
+- Consecutive typing and deletes coalesce into single undo entries: edits
+  of the same kind within 500 ms at adjacent positions group together, a
+  typed whitespace character joins the preceding word's entry and closes
+  the group, and pastes, IME commits, word deletes, and selection
+  replacements stay standalone. Caret moves, selection writes, `set_text`,
+  and undo/redo break the group. The 256-entry / 4 MiB undo budgets are
+  unchanged; one Ctrl+Z now undoes a whole typed run.
+- `TextEdit` gains a scrollbar (10 px wide, 24 px minimum thumb) that
+  appears only on overflow, reserves its width with a single rewrap, and
+  supports thumb drag and track-click paging; PageUp/PageDown move the
+  caret one viewport keeping its column (Shift extends, Ctrl/Cmd jumps to
+  the document ends); and drag-selecting past the viewport edge autoscrolls
+  at 40–600 px/s proportional to the distance, extending the selection each
+  tick and stopping at the scroll end. In an unbounded parent `TextEdit`
+  now caps at its 120 px default viewport and scrolls internally instead of
+  stretching to the whole document; bounded parents are unchanged.
+- The text display and shape are cached once per layout: without an IME
+  preedit, caret moves and paints read the editor buffer directly instead
+  of cloning the document, and `TextEdit` shapes once instead of twice.
+- `TextLayout` caret resolution is corrected at hard breaks and empty
+  lines: a byte just before a newline, on an empty middle line, or after a
+  trailing newline now resolves to its own line, and the caret x is
+  searched only among that line's clusters, so line and x can never
+  disagree. Soft-wrap boundaries keep their previous behavior. See the
+  regression tests beside `drawen-render`'s text module.
+- Selectable `Text` labels extend their selection with arrow keys, Home,
+  and End: Shift extends from a fixed anchor, a plain arrow first collapses
+  an existing selection to the edge it points at, auto-repeat is honored
+  for navigation while Ctrl+C/Ctrl+A/Escape stay one-shot, and steps never
+  split a UTF-8 character.
+
+### Text input: placeholder, read-only mode, and context menus
+
+- `TextField` and `TextEdit` gain the bindable `placeholder()` property
+  (layout; painted in `theme.muted_foreground()` only while the value is
+  empty and no preedit is active, never affecting the control's size) and
+  `read_only()` (paint), with `with_*` builders and `&mut` setters.
+  Read-only is distinct from disabled: the control stays focusable and
+  selectable — caret movement, selection, and copy keep working — while
+  typing, deletion, paste, cut, undo/redo, and IME preedit are blocked and
+  accessibility `SetValue` is refused. DSS matches `text-field:read-only`
+  and `text-edit:read-only`; accessibility reports `READ_ONLY`. Turning
+  read-only on ends any active IME composition; programmatic `set_text` and
+  binding copies still work.
+- A secondary press requests focus, moves the caret to the press unless it
+  lands inside the existing selection, and emits the user-only
+  `context_menu_requested(point)` signal in widget-local coordinates —
+  while still bubbling, so a `ContextMenu` wrapper opens its menu with no
+  extra wiring. Use the wrapper or the signal, not both.
+- The public editing API `selected_text()`, `select_all()`,
+  `insert_text(text)`, and `delete_selection()` supports application-owned
+  Cut/Copy/Paste/Select All menu items; `insert_text` and `delete_selection`
+  emit `changed()` like user edits and no-op while read-only.
+  `UiRuntime::read_clipboard()` and `write_clipboard(text)` expose the same
+  clipboard instance the editable widgets use, so application-driven
+  clipboard work stays consistent with Ctrl+C/Ctrl+V without an
+  `EventContext`. See the AI guide's text-input context-menu recipe and
+  `docs/RECIPES.md` recipe 25.
+
+### NumberInput: structural validation and stepping
+
+- `NumberInput` filters typing and paste structurally: at most one leading
+  sign and one decimal point, digits never landing before an existing sign,
+  and a paste keeps its valid prefix (`"1.2.3"` becomes `"1.23"`, `"--5"`
+  becomes `"-5"`).
+- Committing unparseable text (Enter or focus loss) no longer silently
+  reverts to the last committed number: the text stays visible,
+  `is_valid()` reports false, the border defaults to `theme.danger()`, DSS
+  matches `number-input:invalid`, and accessibility reports `INVALID`,
+  while `value()` and `changed()` stay untouched. Escape reverts; a
+  successful commit, step, or property write clears the flag.
+- PageUp/PageDown step by ten times `step`, and the wheel steps one `step`
+  per event while focused (consuming the scroll); unfocused, the wheel
+  falls through to text scrolling or ancestors. Arrow stepping and the
+  clamp to `[minimum, maximum]` are unchanged.
+
+### Toasts: hover pause, click dismiss, and an action button
+
+- `Toast` gains `with_action(label)` (and `action()`), rendering an
+  accent-filled button beside the message; the message wrap width reserves
+  the button's width. `ToastHost` and `ToastHandle` gain the user-only
+  signals `dismissed(id)` — emitted when the user closes a toast by clicking
+  its body — and `action_clicked(id)` — emitted when the user clicks the
+  action button, which also closes the toast. Programmatic
+  `handle.dismiss(id)` emits neither.
+- A hovered card pauses its expiry countdown and resumes it on pointer
+  leave; other queued toasts keep expiring. Hover and press tint the card
+  through `theme.overlay`, and the pointer cursor becomes a hand over a
+  card. A body click captures the pointer and dismisses only on release over
+  the same card; release outside, pointer cancel, and clicks outside all
+  cards leave the queue alone. The accessibility Click action closes the
+  newest toast like a body click.
+- Toasts are no longer hit-test transparent: the host consumes pointer
+  events over its painted cards through `hit_test_floating`, sharing one
+  geometry routine between paint, hit test, and pointer handling.
+  Applications that relied on clicks passing through a toast to the widgets
+  beneath will see different behavior. The guidance is now "status reports
+  and at most one short action" — see the AI guide and `docs/RECIPES.md`
+  recipe 11.
+
+### Motion contract: discrete animations sleep until their next change
+
+- `Widget` gains `next_animation_change_in() -> Option<Duration>`, defaulted
+  to `None`. `None` means the widget animates continuously and needs the
+  standard frame cadence; `Some(wait)` means its pixels change only at
+  discrete moments — a blinking caret, a pending debounce — and `wait` is
+  the time until the next change, measured from the state
+  `advance_animation` last left behind. `UiRuntime::next_frame_in` now
+  aggregates the minimum wait over all animating widgets instead of always
+  returning the 16 ms animation interval, shortening it only when another
+  animation needs frames sooner. The report is only consulted while
+  `is_animating()` is true and the widget is visible, and it forwards
+  through `Styled` wrappers.
+- `TextField` and `TextEdit` report the wait until the next caret flip
+  (530 ms half-cycles), so a focused, resting caret schedules one frame per
+  blink instead of a continuous frame loop; `TextEdit` falls back to the
+  continuous cadence while a drag autoscroll is armed. `SearchField` reports
+  the remaining debounce quiet period, then one immediate frame to flush the
+  deferred delivery. `ToastHost` sleeps through a toast's full-alpha hold
+  and schedules one frame exactly when the fade-out begins (or at expiry
+  under reduced motion); a hovered card keeps the standard cadence because
+  its countdown may resume the instant the pointer leaves.
+- The contract is additive — the trait method is defaulted and
+  `next_frame_in` keeps its signature — but adapters that assumed a fixed
+  cadence set must now honor arbitrary waits, and an application that
+  piggybacked work on the caret's frame loop must schedule its own
+  animation. See `docs/PERFORMANCE.md` and `docs/AI_GUIDE.md`.
 
 ### Layout audit: the paint-only contract, verified
 
@@ -388,6 +820,155 @@ in the headings because the version itself must stay valid semver; see
   command, so an ordinary modal paints byte-identically to before. See
   `docs/RECIPES.md` recipe 44 and the pool note in `docs/PERFORMANCE.md`.
 
+### Widget state animation: opacity, pressed scale, and overlay fades
+
+- `drawen-render` gains `DisplayCommand::PushOpacity`/`PopOpacity` and
+  `PaintContext::push_opacity`, `pop_opacity`, and the scoped
+  `with_opacity`. Opacity multiplies the alpha of every subsequent draw,
+  scopes nest multiplicatively, and `Save`/`Restore` snapshot it alongside
+  clip and transform. An opacity of at least one records no state commands;
+  zero or non-finite paints nothing. Every backend implements the stack:
+  the software renderer scales source alpha per draw, and the wgpu and
+  Vulkan executors carry a per-vertex opacity attribute through the text,
+  texture, image, gradient, and scene pipelines.
+- `Widget` gains `subtree_opacity()` (default 1.0) and
+  `subtree_transform(bounds)` (default identity), both visual-only: layout,
+  hit testing, and focus keep unmodified bounds. The runtime wraps a node's
+  painting in the transform and group fade, applies overlay-host effects to
+  the floating panel rather than the in-tree anchor, and multiplies the
+  modal scrim alpha by the host opacity so scrim and panel fade together.
+  An unaffected node records no extra state commands, so idle paint stays
+  byte-identical.
+- Widgets animate their states over the theme's `animation_duration`,
+  snapped by reduced motion, zero duration, and `settle_animations`:
+  `Button` scales its whole subtree by 1% while pressed, `Checkbox` fades
+  and scales its tick in, `Switch` slides the knob and cross-fades the
+  track. `Modal`, `Popover`, `Drawer`, and `BottomSheet` fade and shift
+  their panels in and out (6 px travel, toward the drawer's edge), keeping
+  content mounted through the exit fade and unmounting it through a
+  property-damage layout request once the fade settles — a close is now
+  deferred by one animation duration instead of unmounting immediately.
+  An initially-open surface seeds its progress at one and does not fade in.
+  `PropertyRegistration::damage()` exposes the runtime damage handle so
+  `advance_animation` can request that layout.
+- The focus ring softens: `Theme::focus_ring()` now defaults to the accent
+  at 70% of its alpha (the built-in palette overrides are removed, so both
+  palettes derive the ring from their accents), and the Ring style paints a
+  four-pass shadow halo strictly outside the ring band, clipped so the
+  filled core never tints the control.
+
+### Focus styles: ring, bar, underline, and border
+
+- `FocusStyle` (`Ring` — the default — `Bar`, `Underline`, `Border`,
+  `None`) chooses the keyboard-focus indicator, resolved through a four-step
+  cascade: a `UiRuntime` override (`set_focus_style`, `clear_focus_style`,
+  `focus_style`), the node's DSS `focus-style` declaration, the widget's own
+  `Widget::focus_style()` opinion (defaulted to `None`, meaning "leave the
+  choice to the theme"), and `Theme::focus_style()` fed by `:root`. The
+  runtime paints one indicator above the whole tree, re-applying ancestor
+  clips, faded along the node's eased focus transition in
+  `theme.focus_ring()`. The Ring geometry is byte-identical to the previous
+  ring; Bar is a leading-edge capsule, Underline grows from the center
+  along the bottom, and Border hugs the focused panel's bounds from the
+  inside, following its corner radius.
+- Row-based widgets (`VirtualList`, `VirtualTable`, `TreeTable`, `CodeView`,
+  `DiffView`, `LogView`, `PropertyGrid`) replace their 1 px keyboard-cursor
+  outlines with a focus tint (`theme.selection()` at 60% alpha, weaker than
+  selection) plus a leading accent bar for the focused row, and report
+  `FocusStyle::Border` so an accent border shows keyboard focus on the
+  panel even with no focused row (an empty list, for example).
+  Border-tinting inputs (`TextField`, `Dropdown`, `MultiSelect`,
+  `NumberInput`, `SearchField`, `TagInput`, `TextEdit`, `TimePicker`,
+  `Chip`) opt out with `FocusStyle::None`, so a focused field no longer
+  doubles its border with a ring. The new `focus_styles` example
+  demonstrates the cascade. See `docs/DSS.md`.
+
+### Visual tokens: derived scales and full :root forwarding
+
+- `Theme` gains derived token scales, one base value per family:
+  `spacing_xs..xl` (0.5/1/1.5/2/3 × `spacing()`), `font_size_sm..xxl`
+  (base −2/+0/+2/+6/+10 px), `letter_spacing_tight/normal/wide` (−2%/0/+5%
+  of the base size), `corner_radius_sm..xl` (0.5/1/1.5/2 × the base) plus
+  `corner_radius_pill()`, `motion_fast/normal/slow` (0.5/1/2 ×
+  `animation_duration()`), `shadow_subtle()`/`shadow_strong()` (the shadow
+  color at half and 1.5× alpha), and `overlay(alpha)` — the foreground at a
+  clamped alpha, the interaction-state building block that brightens dark
+  palettes and darkens light ones. Overriding one base value in `:root`
+  rescales the whole family.
+- DSS gains seventeen `:root` token properties — `surface-color`,
+  `raised-color`, `shadow-color`, `scrim-color`, `selection-color`,
+  `muted-color`, `disabled-color`, `accent-foreground-color`,
+  `focus-ring-color`, `control-color`, `control-hover-color`,
+  `control-pressed-color`, `success-color`, `warning-color`, `danger-color`,
+  `control-padding`, and `animation-duration` — carried in the new
+  `DssTokens` struct behind `DssStyle::tokens`, allocated on demand so
+  token-free styles stay as small as before. Tokens merge field-wise and
+  never inherit. `DssTheme` forwards every token with the precedence
+  explicit token → derived value → fallback theme, and now forwards
+  `scrim`, `success`, `warning`, and `danger` to the fallback instead of
+  the trait defaults. See `docs/DSS.md`.
+
+### Theme defaults, disabled states, and row hover
+
+- The trait defaults for control states become visible:
+  `control_hover_background()` composites an 8% `overlay` over the control
+  background (previously identical to it) and
+  `control_pressed_background()` a 12% overlay (previously the raw accent).
+  The built-in palettes override both, so they are unaffected; custom
+  themes relying on the old defaults change appearance. `DarkTheme`'s
+  shadow turns blue-tinted (`rgba8(4, 8, 20, 128)`) and `LightTheme`'s
+  surface off-white (`rgba8(251, 252, 254)`) so pure-white raised cards
+  read as elevated.
+- `Checkbox`, `Switch`, and `TextField` gain the bindable `enabled()`
+  property with `with_enabled`/`set_enabled`/`is_enabled`. A disabled
+  widget ignores pointer, keyboard, and text input, skips sequential focus,
+  reports `AccessibilityState::DISABLED`, refuses accessibility actions,
+  and matches `:disabled` in DSS; its colors mix toward
+  `theme.disabled_foreground()`. Disabling cancels an in-flight press or
+  drag without toggling or editing.
+- Row selection tints become theme-driven: the hardcoded `accent` at 22%
+  alpha in `AutocompletePopup`, `CodeView`, `DiffView`, `LogView`,
+  `PropertyGrid`, `TreeTable`, `VirtualList`, and `VirtualTable` is replaced
+  by `theme.selection()`. `TreeTable`, `VirtualList`, and `VirtualTable`
+  track a hovered row and fill unselected hovered rows with
+  `theme.control_hover_background()`. An enabled `TextField` without an
+  explicit DSS border strengthens its idle border toward the foreground on
+  hover; the `Switch` knob defaults to `theme.accent_foreground()` instead
+  of white.
+
+### Glyphs and row metrics from the theme
+
+- `Theme` gains `row_height()` (28 px), `row_height_compact()` (22 px), and
+  `header_height()` (30 px). `Menu`, `AutocompletePopup`, `CommandPalette`,
+  `PropertyGrid`, `TreeTable`, and `VirtualTable` read the row height,
+  `CodeView`/`DiffView`/`LogView` the compact height, and the table headers
+  the header height on every layout — scroll math, hit testing, and wheel
+  deltas follow the metric. The defaults match the old constants except
+  `Menu` items (30 → 28 px) and `CommandPalette` rows (32 → 28 px).
+- The checkbox mark becomes a real two-capsule tick and the
+  dropdown/multi-select arrow a chevron that flips upward when open — both
+  procedural, no font glyphs or rasters. `Menu`, `CommandPalette`,
+  `ToastHost`, and `Tooltip` replace their offset-rectangle shadow fakes
+  with analytic `draw_shadow` blurs (6, 8, 6, and 4 px).
+
+### Typography: the Ubuntu family
+
+- `drawen-render` bundles Ubuntu Regular, Medium, and Bold beside the
+  legacy Light face, all under the `"Ubuntu"` family, and Regular becomes
+  the default face: `FontDatabase::bundled()` registers it first, and
+  `UiEnvironment` installs the new `FontdueTextShaper::bundled()` shaper by
+  default. Default application text therefore shapes in Regular (400)
+  instead of Light (300) — a deliberate visual default change.
+  `FontFace::ubuntu_regular()`, `ubuntu_medium()`, and `ubuntu_bold()`
+  expose the faces individually.
+- `FontDatabase::resolve()` re-matches the default face's family against
+  the requested weight and style when no requested family matched, so an
+  unqualified bold request selects Bold instead of silently shaping in the
+  default weight (SEMI_BOLD resolves to Medium, BLACK to Bold).
+  `FontdueTextShaper::ubuntu_light()` stays available as an explicitly
+  single-weight Light shaper with unchanged pixels, and `multilingual()`
+  inherits the full family. See `docs/FONTS.md`.
+
 ### Documentation: the visual system
 
 - `docs/VISUAL_SYSTEM.md` is the single reference for the vocabulary the recent
@@ -450,6 +1031,24 @@ in the headings because the version itself must stay valid semver; see
 - A scoped DSS rule sets the twenty-tab navigation to 12 px, because equal-width
   tabs at the body size would clip "Widgets" and "Runtime" at this window width.
 
+### Showcase: the studio workspace and the Style Lab gallery
+
+- The new `studio_showcase` example is a product-style app shell — title
+  bar, sidebar, and four pages (overview dashboard, team messenger, code
+  workspace, component gallery) under live dark/light theming with six
+  accent hues. It exercises `Stratagem` recipes over typed `SlotKey`s, a
+  Ctrl+K `CommandPalette`, chat replies generated on a `TaskPool` worker
+  and delivered through `UiDispatcher`, and a code page combining
+  `TreeView`, `CodeView`, `TextEdit`, `MarkdownView`, `DiffView`, and a
+  task-fed `LogView` build console. `--snapshot` renders eight gallery PNGs
+  headlessly through the software renderer.
+- The README gains a Screenshots section with five real `style_showcase`
+  frames (analytics, overlays, media, trees, agent) and a contents TOC, and
+  corrects the example's description: `style_showcase` is a native winit
+  example whose `--snapshot` mode writes the gallery headlessly. The Style
+  Lab media previews grow from 210 to 420 px so the square procedural frame
+  fills its box instead of leaving side bands.
+
 ### Fixed
 
 - The software renderer no longer lets one shape draw answer for another's
@@ -462,6 +1061,54 @@ in the headings because the version itself must stay valid semver; see
   up to six bytes off on a transparent destination. The failing scene is
   pinned as a regression test beside the randomized parity test, which now
   passes all 1 000 cases again.
+- Restarting a finished clip or seeking backward keeps presenting video.
+  The player's staleness gate compared new pictures against the placeholder
+  frame kept visible across the seek, whose pts belongs to the old
+  position, so every picture of the new decode epoch was dropped; it now
+  compares against a presented-pts baseline reset on seek. The widget's
+  frame scheduler is seeked when `play()` rewinds the clock, dropping
+  frames queued for the old position instead of judging new-epoch frames
+  expired. Pinned by player restart/backward-seek tests and an audio-session
+  restart test.
+- A closed `Popover` no longer hides its anchor. The settled zero fade used
+  to wrap the in-tree anchor through `subtree_opacity`, making the anchor
+  button invisible whenever the popover was closed — including
+  closed-from-start. The fade and the enter/exit transform now apply only
+  while the panel content is mounted; the anchor stays fully visible
+  whether the popover is open, closed, or mid-transition.
+- `CodeView` PageUp/PageDown scroll a full viewport without snapping back
+  to the cursor row: the page keys are handled before the unconditional
+  cursor re-selection that used to undo every page scroll, and they no
+  longer touch the selection. `MarkdownView`'s paging is pinned by tests.
+- `SizedBox` measures its child against the box's own declared dimensions
+  instead of the incoming constraints, so a declared axis is tight and the
+  child can no longer overflow the box. `SegmentedControl`'s intrinsic
+  width accounts for every segment's equal share (widest label × segment
+  count) instead of the widest single label, so multi-segment controls no
+  longer clip. `CalendarHeatmap` reserves room for the last month label in
+  its intrinsic width and clamps label positions into the bounds.
+- Shaping multi-line text with an empty line no longer panics: a blank
+  line skips the bidi visual-run pass (its level vector is empty) and keeps
+  its line box, so `"a\n\nb"` shapes three lines of the expected height.
+  Non-empty lines shape byte-identically.
+- A paused seek between two picture timestamps shows the covering picture
+  as the scrubber preview. The trim gate dropped every picture before the
+  seek target, so a target off the picture grid (500 ms between the 480 ms
+  and 520 ms pictures) presented nothing: the first picture after the target
+  starts in the future, the frame version never bumped, and the widget kept
+  the old placeholder. The gate now holds the newest picture before the
+  target and queues it as the covering preview while paused — including a
+  target in the last GOP — while playing seeks keep joining audio at the
+  first picture after the target. Pinned by a player regression test beside
+  the restart tests and by the ffmpeg-gated session test.
+- `TreeView` restores its keyboard cursor by stable id after rebuilds and
+  selection writes (the selected node's new row, then the previous
+  cursor's node, then the nearest visible ancestor); `VirtualTable` ends
+  a column resize on pointer cancel or button release instead of sticking
+  to the drag; `Pagination` fits its slots to a narrow container —
+  compact and minimal page windows, then tighter padding — instead of
+  clipping them; `Popover` toggles on Enter/Space only when it holds focus
+  itself, not when a child does.
 
 ### Breaking changes
 
@@ -469,33 +1116,87 @@ in the headings because the version itself must stay valid semver; see
   of `Option<f32>`, and `DssStyle::corner_radius_or` returns `CornerRadii`.
   Code that reads a uniform radius uses `.top_left` (or `.max()`); code that
   passes the result to a `PaintContext` helper compiles unchanged.
+- `drawen-ui`: `DssStyle` gains the public fields `transition`, `opacity`,
+  `elevation`, `tokens`, and `focus_style`. Code that builds a `DssStyle`
+  with a struct literal must add the fields or use `..Default::default()`.
+- `drawen-ui`: `Accessibility` gains the public fields `pos_in_set`,
+  `set_size`, and `bounds`. Struct-literal constructors must add them or
+  use `..Default::default()`; `Accessibility::new` plus builders is the
+  canonical path.
 - `drawen-render`: the `FillRoundedRect`, `StrokeRoundedRect`, `Shadow`, and
   `FillGradient` display commands replace their `radius: f32` field with
   `corners: ShapeCorners`. Code that pattern-matches these commands reads
   `corners.radii.top_left` for the former uniform radius; code that only
   calls the `PaintContext` helpers is unaffected because they accept
   `impl Into<ShapeCorners>`.
+- `drawen-render`: `DisplayCommand` gains the `PushOpacity`, `PopOpacity`,
+  `PushLayer`, `PopLayer`, and `BackdropBlur` variants, and
+  `DisplayListStats` gains the `layers` and `backdrops` fields. Exhaustive
+  matches on `DisplayCommand` must handle the new variants; struct-literal
+  `DisplayListStats` constructors must add the fields. `Save`/`Restore` now
+  also snapshot opacity.
 - `drawen-render`: `PaintTransition::hover`, `press`, and `focus` are no
   longer `const` (`inherent_method_const_removed`), because they now apply the
   transition's curve to the linear progress they store.
-- `drawen-ui`: `DssStyle` gains the public fields `transition`, `opacity`, and
-  `elevation`. Code that builds a `DssStyle` with a struct literal must add
-  the three fields or use `..Default::default()`.
-- `drawen-render`: `DisplayCommand` gains the `PushLayer` and `PopLayer`
-  variants, and `DisplayListStats` gains a `layers` field. Exhaustive matches on
-  `DisplayCommand` must handle the two new variants; struct-literal
-  `DisplayListStats` constructors must add the field.
-- `drawen-software`: `RenderError` gains `UnmatchedLayerPop`, `UnmatchedLayerPush`,
-  and `LayerTooLarge`. Exhaustive matches must handle them.
-  `SoftwareRenderer::layer_cache_stats()` exposes the offscreen pool's counters.
-- `drawen-wgpu`: `GpuRendererError` gains `UnmatchedLayerPop`,
+- `drawen-software`: `RenderError` gains `UnmatchedOpacityPop`,
+  `UnmatchedLayerPop`, `UnmatchedLayerPush`, and `LayerTooLarge`. Exhaustive
+  matches must handle them. `SoftwareRenderer::layer_cache_stats()` exposes
+  the offscreen pool's counters.
+- `drawen-wgpu`: `GpuRendererError` gains `UnmatchedOpacityPop`,
+  `UnmatchedLayerPop`, `UnmatchedLayerPush`, and `LayerTooLarge`, and
+  `GpuCacheStats` gains `layer_target_bytes`. Exhaustive matches and
+  struct-literal constructors must handle the additions.
+- `drawen-vulkan`: `Error` gains `UnmatchedOpacityPop`, `UnmatchedLayerPop`,
   `UnmatchedLayerPush`, and `LayerTooLarge`, and `RendererStats` gains
-  `layer_target_bytes`. Exhaustive matches and struct-literal constructors must
-  handle the additions.
-- `drawen-vulkan`: `Error` gains `UnmatchedLayerPop`, `UnmatchedLayerPush`, and
-  `LayerTooLarge`, and `RendererStats` gains `layer_buffer_bytes` and
-  `layer_target_bytes`. Exhaustive matches and struct-literal constructors must
-  handle the additions.
+  `layer_buffer_bytes` and `layer_target_bytes`. Exhaustive matches and
+  struct-literal constructors must handle the additions.
+- The new error and role variants were inserted mid-enum, shifting the
+  discriminants of the variants after them in `AccessibilityRole`,
+  `drawen-software`'s `RenderError`, and `drawen-wgpu`'s `GpuRendererError`.
+  Code that casts these enums to integers (`as isize`) sees different
+  values; match on the variants instead.
+- Event delivery: `FocusChanged` now bubbles to ancestors after Target
+  delivery, and Tab/Shift+Tab reach the focused widget before sequential
+  traversal (consumable via `stop_propagation()`). Handlers that assumed
+  Target-only focus events or never seeing Tab observe new deliveries.
+- `drawen-widgets`: a `Dropdown` now requires its `popup()` child to show a
+  list, and arrow keys highlight without committing — Enter, Space, or a
+  click commits. `TabBar::set_selected` no longer panics on an out-of-range
+  index; it normalizes to no selection like a bind copy.
+- `drawen-widgets`: `ScrollAxis` is now a re-export of `drawen-ui`'s
+  `ScrollbarAxis`, the shared scrollbar's axis type. The name, variants,
+  and derives are unchanged, so ordinary imports and matches compile as
+  before, but the type's identity moved to `drawen-ui` (semver-checks
+  reports the old enum as missing).
+- `drawen-widgets`: `TextField`/`TextEdit` `selection()` and `select()`
+  switch from UTF-8 byte offsets to Unicode scalar indices, matching
+  `cursor()`; the signatures are unchanged, but code passing byte offsets
+  for non-ASCII text selects different ranges.
+- `Sidebar`, `NavigationRail`, `TreeView`, and `TreeTable` selection
+  properties are registered as layout properties and reconcile the keyboard
+  cursor on every write path; bind them with `bind_layout` (previously
+  `bind`). `Splitter`/`NavigationSplitView` `resized()` fires on keyboard
+  and accessibility resizes too, not only pointer drags.
+- Default text shapes in Ubuntu Regular instead of Light:
+  `FontDatabase::bundled()`'s default face weight changes from LIGHT to
+  NORMAL, `UiEnvironment` installs `FontdueTextShaper::bundled()`, and
+  unqualified weight requests re-match the default family.
+- Visual default changes: the `Theme::control_hover_background` and
+  `control_pressed_background` trait defaults become overlay composites,
+  `Theme::focus_ring` derives from the accent at 70% alpha (the built-in
+  overrides are removed), `DarkTheme::shadow` turns blue-tinted,
+  `LightTheme::surface` off-white, row selection tints use
+  `theme.selection()`, row cursor outlines become a tint plus accent bar
+  with a `FocusStyle::Border` panel indicator, `Menu` items and
+  `CommandPalette` rows pitch 28 px, the checkbox mark becomes a tick, and
+  the dropdown arrow a chevron. Applications comparing golden images need
+  new references.
+- Behavior contracts: `NumberInput` keeps invalid text visible on commit
+  instead of reverting; `TextEdit` in unbounded parents caps at the 120 px
+  default viewport; undo groups consecutive typing and deletes into single
+  entries; `Modal`/`Popover`/`Drawer`/`BottomSheet` unmount after the exit
+  fade settles instead of immediately; toasts consume pointer events over
+  their cards instead of letting clicks pass through.
 - Group opacity now composites a faded subtree once instead of fading each draw
   separately, so overlapping translucent children under a fade blend differently
   than before. Applications that compare golden images of faded overlapping

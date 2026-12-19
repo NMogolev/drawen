@@ -21,6 +21,6 @@ device = ["paleo-audio/device"]
 hardware = ["paleo-video/hardware"]
 
 [dependencies]
-paleo = { version = "0.6", path = "../paleo" }
-paleo-audio = { version = "0.6", path = "../paleo-audio", default-features = false }
-paleo-video = { version = "0.6", path = "../paleo-video" }
+paleo = { version = "0.7", path = "../paleo" }
+paleo-audio = { version = "0.7", path = "../paleo-audio", default-features = false }
+paleo-video = { version = "0.7", path = "../paleo-video" }
