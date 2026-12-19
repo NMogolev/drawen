@@ -5,7 +5,11 @@
 //! The showcase follows the Qt/AUI idea of a directly configurable interface:
 //! the "Appearance" page edits the same semantic theme that every standard
 //! widget resolves during layout and paint, so palette, typography, density,
-//! corner radius, and animation changes apply live. Twenty pages cover the
+//! corner radius, and animation changes apply live. Its "System color scheme"
+//! card shows the other source: a "Follow system" switch pulls the palette from
+//! the desktop through the winit adapter's `system-scheme` feature
+//! (`color_scheme_changed` → `SystemTheme::from_scheme`), restyling the tree in
+//! place while the manual knobs stay available. Twenty pages cover the
 //! full surface of the toolkit: controls, data entry, virtualized data views,
 //! layout primitives, docking, media, software 3D, DSS styling, overlays,
 //! background tasks and frame diagnostics, the agent bridge, Servo interop,
@@ -25,23 +29,24 @@ use drawen::{
     AvatarStatus, Background, Badge, BadgeTone, Bar, BarChart, Binding, BottomSheet,
     Box as DrawenBox, BreadcrumbItem, Breadcrumbs, Button, CalendarHeatmap, Canvas, Card,
     CardStyle, Center, Checkbox, ChildLayout, Chip, Clipboard, CodeLanguage, CodeView, Color,
-    ColorPicker, ColorSwatch, CommandPalette, Constraints, ContextMenu, CornerRadii, Date,
-    DatePicker, DateRangePicker, DiffMode, DiffView, Divider, DockArea, DockAxis, Drawer,
-    DrawerEdge, Dropdown, EmptyState, ErrorState, Expander, Flexible, Font, FontWeight, Form,
-    FormField, Gauge, GradientStop, Grid, Heatmap, Histogram, Icon, IconName, Image, ImageViewer,
-    Insets, Inspector, JustifyContent, LayoutContext, LayoutNode, LayoutResult, Legend, LegendItem,
-    ListView, LogEntry, LogLevel, LogView, MarkdownView, Menu, MenuBar, MenuEntry, Modal,
-    MultiSelect, NavigationItem, NavigationRail, NavigationSplitView, NumberInput, Padding,
-    Pagination, PaletteCommand, PanelId, PatternKind, PieChart, Plot, PlotSeries, PlotView, Point,
-    Popover, PopoverTrigger, ProgressBar, Property, PropertyEntry, PropertyValue, RadialProgress,
-    RadioButton, RadioGroup, RangeSlider, Rating, Rect, Row, ScrollView, SearchField,
-    SegmentedControl, SelectionMode, ShapeCorners, Sidebar, Size, SizedBox, Skeleton, Slice,
-    Slider, Spacer, Sparkline, Spinner, SplitAxis, SplitButton, Splitter, Stack, Stepper,
-    StepperStep, Styled, Subscription, SurfaceStyle, Switch, TabBar, TagInput, Text, TextEdit,
-    TextField, Theme, Time, TimePicker, TitleBar, TitleBarStyle, Toast, ToastHandle, ToastHost,
-    ToastTone, Toolbar, Tooltip, TreeNode, TreeTable, TreeTableRow, TreeView, UiEnvironment,
-    UiRuntime, VirtualDataSource, VirtualList, VirtualTable, VirtualTableSource, Widget,
-    WindowChromeState, WindowControl, WindowFrame, Wizard, WorkspaceLayout, Wrap,
+    ColorPicker, ColorSchemePreference, ColorSwatch, CommandPalette, Constraints, ContextMenu,
+    CornerRadii, Date, DatePicker, DateRangePicker, DiffMode, DiffView, Divider, DockArea,
+    DockAxis, Drawer, DrawerEdge, Dropdown, EmptyState, ErrorState, Expander, Flexible, Font,
+    FontWeight, Form, FormField, Gauge, GradientStop, Grid, Heatmap, Histogram, Icon, IconName,
+    Image, ImageViewer, Insets, Inspector, JustifyContent, LayoutContext, LayoutNode, LayoutResult,
+    Legend, LegendItem, ListView, LogEntry, LogLevel, LogView, MarkdownView, Menu, MenuBar,
+    MenuEntry, Modal, MultiSelect, NavigationItem, NavigationRail, NavigationSplitView,
+    NumberInput, Padding, Pagination, PaletteCommand, PanelId, PatternKind, PieChart, Plot,
+    PlotSeries, PlotView, Point, Popover, PopoverTrigger, ProgressBar, Property, PropertyEntry,
+    PropertyValue, RadialProgress, RadioButton, RadioGroup, RangeSlider, Rating, Rect, Row,
+    ScrollView, SearchField, SegmentedControl, SelectionMode, ShapeCorners, Sidebar, Size,
+    SizedBox, Skeleton, Slice, Slider, Spacer, Sparkline, Spinner, SplitAxis, SplitButton,
+    Splitter, Stack, Stepper, StepperStep, Styled, Subscription, SurfaceStyle, Switch,
+    SystemColorScheme, SystemTheme, TabBar, TagInput, Text, TextEdit, TextField, Theme, Time,
+    TimePicker, TitleBar, TitleBarStyle, Toast, ToastHandle, ToastHost, ToastTone, Toolbar,
+    Tooltip, TreeNode, TreeTable, TreeTableRow, TreeView, UiEnvironment, UiRuntime,
+    VirtualDataSource, VirtualList, VirtualTable, VirtualTableSource, Widget, WindowChromeState,
+    WindowControl, WindowFrame, Wizard, WorkspaceLayout, Wrap,
     platform::{
         WindowAction, WindowApplication, WindowEvent, WindowOptions, WindowPresentation,
         WindowWaker, action_for,
@@ -117,6 +122,64 @@ const SHOWCASE_DSS: &str = r"
     .dss-sample checkbox:checked { accent-color: var(--sample-accent); }
     .dss-sample text { color: white; font-size: calc(12px + 2px); }
 ";
+
+#[cfg(test)]
+mod system_theme {
+    use drawen::{DarkTheme, LightTheme, SystemPalette};
+
+    use super::*;
+
+    #[test]
+    fn following_the_system_swaps_the_palette_but_keeps_manual_density() {
+        let appearance = Rc::new(RefCell::new(Appearance {
+            font_scale: 1.3,
+            radius: 16.0,
+            ..Appearance::default()
+        }));
+        let scheme = Rc::new(RefCell::new(SystemColorScheme::new(
+            ColorSchemePreference::Light,
+        )));
+        let theme = ShowcaseTheme {
+            appearance: Rc::clone(&appearance),
+            scheme: Rc::clone(&scheme),
+        };
+
+        // The manual preset palette is the default.
+        assert_eq!(
+            theme.background(),
+            palette_for(&appearance.borrow()).background
+        );
+
+        // Following the desktop resolves the light preference to the light
+        // palette, while density and shape stay manual.
+        appearance.borrow_mut().follow_system = true;
+        assert_eq!(theme.background(), LightTheme.background());
+        assert_eq!(theme.foreground(), LightTheme.foreground());
+        assert_eq!(theme.font_size(), BASE_FONT_SIZE * 1.3);
+        assert_eq!(theme.corner_radius(), 16.0);
+
+        // An environment palette overrides the built-in roles.
+        *scheme.borrow_mut() =
+            SystemColorScheme::new(ColorSchemePreference::Dark).with_palette(SystemPalette {
+                background: Some(Color::rgba8(0x18, 0x1a, 0x1f, 255)),
+                accent: Some(Color::rgba8(0xad, 0x22, 0x22, 255)),
+                ..SystemPalette::new()
+            });
+        assert_eq!(theme.background(), Color::rgba8(0x18, 0x1a, 0x1f, 255));
+        assert_eq!(theme.accent(), Color::rgba8(0xad, 0x22, 0x22, 255));
+
+        // No preference returns to the default dark appearance.
+        *scheme.borrow_mut() = SystemColorScheme::default();
+        assert_eq!(theme.background(), DarkTheme.background());
+
+        // Toggling back restores the manual preset untouched.
+        appearance.borrow_mut().follow_system = false;
+        assert_eq!(
+            theme.background(),
+            palette_for(&appearance.borrow()).background
+        );
+    }
+}
 
 #[cfg(test)]
 mod idle_probe {
@@ -449,6 +512,9 @@ struct Appearance {
     radius: f32,
     animations: bool,
     backdrop_blur: f32,
+    /// Pull palette roles from the desktop color scheme instead of the preset.
+    /// Density, typography, radius, and motion stay manual either way.
+    follow_system: bool,
 }
 
 impl Default for Appearance {
@@ -461,6 +527,7 @@ impl Default for Appearance {
             radius: 10.0,
             animations: true,
             backdrop_blur: 12.0,
+            follow_system: false,
         }
     }
 }
@@ -610,18 +677,73 @@ fn contrast_on(color: Color) -> Color {
     }
 }
 
+/// One line describing the delivered desktop scheme for the Appearance readout.
+fn describe_scheme(scheme: &SystemColorScheme) -> String {
+    let preference = match scheme.preference() {
+        ColorSchemePreference::Dark => "dark",
+        ColorSchemePreference::Light => "light",
+        ColorSchemePreference::NoPreference => "no preference",
+    };
+    let palette = scheme.palette();
+    let accent = palette
+        .and_then(|palette| palette.accent)
+        .or(scheme.accent());
+    let accent = match accent {
+        Some(accent) => format!(
+            "#{:02x}{:02x}{:02x}",
+            color_component(accent.red),
+            color_component(accent.green),
+            color_component(accent.blue)
+        ),
+        None => String::from("palette accent"),
+    };
+    let source = if palette.is_some() {
+        " · environment palette"
+    } else {
+        ""
+    };
+    format!("System: {preference} · accent {accent}{source}")
+}
+
 /// Semantic theme backed by the shared, live [`Appearance`] state.
 struct ShowcaseTheme {
     appearance: Rc<RefCell<Appearance>>,
+    scheme: Rc<RefCell<SystemColorScheme>>,
 }
 
 impl ShowcaseTheme {
     fn palette(&self) -> Palette {
-        palette_for(&self.appearance.borrow())
+        let appearance = self.appearance.borrow();
+        if appearance.follow_system {
+            // Pull the palette roles straight from the desktop scheme; the
+            // manual preset is left untouched so toggling back restores it.
+            return system_palette(&SystemTheme::from_scheme(&self.scheme.borrow()));
+        }
+        palette_for(&appearance)
     }
 
     fn appearance(&self) -> Appearance {
         *self.appearance.borrow()
+    }
+}
+
+/// Maps a system theme's roles onto the showcase palette so every color the
+/// laboratory reads follows the desktop when `follow_system` is on.
+fn system_palette(theme: &SystemTheme) -> Palette {
+    Palette {
+        background: theme.background(),
+        surface: theme.surface(),
+        raised: theme.raised_surface(),
+        control: theme.control_background(),
+        control_hover: theme.control_hover_background(),
+        control_pressed: theme.control_pressed_background(),
+        foreground: theme.foreground(),
+        muted: theme.muted_foreground(),
+        border: theme.border(),
+        accent: theme.accent(),
+        accent_foreground: theme.accent_foreground(),
+        title_bar: theme.title_bar_background(),
+        shadow: theme.shadow(),
     }
 }
 
@@ -675,10 +797,14 @@ impl Theme for ShowcaseTheme {
     }
 
     fn elevation_tint(&self, elevation: f32) -> Color {
+        let appearance = self.appearance();
+        if appearance.follow_system {
+            return SystemTheme::from_scheme(&self.scheme.borrow()).elevation_tint(elevation);
+        }
         // Dark palettes lift a raised surface toward the foreground so depth
         // reads even where the black shadow has nothing to fall on. Light
         // palettes keep their surfaces untinted, matching the built-in themes.
-        if !self.appearance().preset.is_dark() || !elevation.is_finite() || elevation <= 0.0 {
+        if !appearance.preset.is_dark() || !elevation.is_finite() || elevation <= 0.0 {
             return Color::TRANSPARENT;
         }
         self.overlay((elevation / 24.0).clamp(0.0, 1.0) * 0.14)
@@ -826,6 +952,7 @@ struct StyleShowcase {
     size: Size,
     chrome: WindowChromeState,
     appearance: Rc<RefCell<Appearance>>,
+    scheme: Rc<RefCell<SystemColorScheme>>,
     dirty: Rc<Cell<bool>>,
     #[cfg(feature = "agent")]
     agent_observation_requested: Rc<Cell<bool>>,
@@ -876,6 +1003,7 @@ impl StyleShowcase {
     fn new(selected_tab: usize) -> Self {
         let size = valid_size(WINDOW_WIDTH, WINDOW_HEIGHT);
         let appearance = Rc::new(RefCell::new(Appearance::default()));
+        let scheme = Rc::new(RefCell::new(SystemColorScheme::default()));
         let dirty = Rc::new(Cell::new(false));
         #[cfg(feature = "agent")]
         let agent_observation_requested = Rc::new(Cell::new(false));
@@ -897,6 +1025,7 @@ impl StyleShowcase {
         let mut environment = UiEnvironment::from_dss(
             ShowcaseTheme {
                 appearance: Rc::clone(&appearance),
+                scheme: Rc::clone(&scheme),
             },
             SHOWCASE_DSS,
         )
@@ -990,6 +1119,7 @@ impl StyleShowcase {
             size,
             chrome,
             appearance,
+            scheme,
             dirty,
             #[cfg(feature = "agent")]
             agent_observation_requested,
@@ -1099,6 +1229,7 @@ impl StyleShowcase {
                 &mut self.runtime,
                 &mut subscriptions,
                 &self.appearance,
+                &self.scheme,
                 &self.dirty,
                 host,
             ),
@@ -1489,6 +1620,14 @@ impl WindowApplication for StyleShowcase {
     fn presentation_changed(&mut self, presentation: WindowPresentation) -> WindowAction {
         self.runtime.set_presented(presentation.is_presented());
         WindowAction::None
+    }
+
+    fn color_scheme_changed(&mut self, scheme: SystemColorScheme) -> WindowAction {
+        // Store the delivered scheme; `ShowcaseTheme` reads it live, so when
+        // "Follow system" is on the whole tree restyles without a rebuild.
+        *self.scheme.borrow_mut() = scheme;
+        self.runtime.invalidate_layout();
+        WindowAction::RequestRedraw
     }
 
     fn frame_damage(&self) -> FrameDamage {
@@ -3498,6 +3637,7 @@ fn append_appearance_page(
     runtime: &mut UiRuntime,
     subscriptions: &mut Vec<Subscription>,
     appearance: &Rc<RefCell<Appearance>>,
+    scheme: &Rc<RefCell<SystemColorScheme>>,
     dirty: &Rc<Cell<bool>>,
     tabs: drawen::WidgetId,
 ) {
@@ -3659,6 +3799,46 @@ fn append_appearance_page(
     runtime
         .append_child(card, PalettePreview)
         .expect("appearance card exists");
+
+    let system_card = append_card(
+        runtime,
+        stack,
+        "System color scheme",
+        "Pull the palette from the desktop instead of the preset. The winit adapter's opt-in system-scheme feature delivers color_scheme_changed; the theme reads it live, so the tree restyles in place. Density, typography, radius, and motion stay manual.",
+    );
+    let follow = Switch::with_checked(appearance.borrow().follow_system);
+    subscriptions.push(follow.toggled().subscribe({
+        let appearance = Rc::clone(appearance);
+        let dirty = Rc::clone(dirty);
+        move |enabled| {
+            appearance.borrow_mut().follow_system = *enabled;
+            dirty.set(true);
+        }
+    }));
+    append_form(
+        runtime,
+        system_card,
+        FormRow::new("Follow system")
+            .with_description(
+                "Use the desktop's light/dark preference, accent, and environment palette.",
+            )
+            .align_end()
+            .without_stretch(),
+        follow,
+    );
+    runtime
+        .append_child(
+            system_card,
+            SchemeReadout::new(Rc::clone(appearance), Rc::clone(scheme)),
+        )
+        .expect("system card exists");
+    append_label(
+        runtime,
+        system_card,
+        "Toggle your desktop's dark/light preference or accent and watch the lab follow. Without a scheme source it keeps Drawen's default dark appearance.",
+        0.92,
+        TextTone::Muted,
+    );
 
     let hint_card = append_card(
         runtime,
@@ -7633,6 +7813,73 @@ impl Widget for StatusBar {
                 bounds.origin.x + bounds.size.width() - right.size().width() - 14.0,
                 bounds.origin.y + (bounds.size.height() - right.size().height()) / 2.0,
             ),
+        );
+    }
+
+    fn participates_in_hit_test(&self) -> bool {
+        false
+    }
+}
+
+/// Live readout of the delivered desktop color scheme on the Appearance page.
+///
+/// It reads the shared scheme and the follow flag while painting, so a scheme
+/// delivery or a toggle restyles it through the same invalidation as the tree.
+struct SchemeReadout {
+    appearance: Rc<RefCell<Appearance>>,
+    scheme: Rc<RefCell<SystemColorScheme>>,
+}
+
+impl SchemeReadout {
+    const fn new(
+        appearance: Rc<RefCell<Appearance>>,
+        scheme: Rc<RefCell<SystemColorScheme>>,
+    ) -> Self {
+        Self { appearance, scheme }
+    }
+}
+
+impl Widget for SchemeReadout {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+
+    fn layout(&mut self, _: &mut LayoutContext<'_>, constraints: Constraints) -> LayoutResult {
+        let max = constraints.max();
+        LayoutResult::new(constraints.constrain(valid_size(
+            if max.width().is_finite() {
+                max.width()
+            } else {
+                640.0
+            },
+            60.0,
+        )))
+    }
+
+    fn paint(&self, context: &mut PaintContext<'_>, environment: &UiEnvironment, bounds: Rect) {
+        let theme = environment.theme();
+        context.fill_rounded_rect(bounds, theme.corner_radius(), theme.surface());
+        context.stroke_rounded_rect(bounds, theme.corner_radius(), 1.0, theme.border());
+        let summary = describe_scheme(&self.scheme.borrow());
+        let status = if self.appearance.borrow().follow_system {
+            "Following the desktop palette."
+        } else {
+            "Manual theme active."
+        };
+        let wrap = Some((bounds.size.width() - 24.0).max(0.0));
+        let summary = layout_text(environment, &summary, 0.86, theme.foreground(), wrap);
+        let status = layout_text(environment, status, 0.82, theme.muted_foreground(), wrap);
+        context.draw_text(
+            summary,
+            Point::new(bounds.origin.x + 12.0, bounds.origin.y + 12.0),
+        );
+        context.draw_text(
+            status,
+            Point::new(bounds.origin.x + 12.0, bounds.origin.y + 34.0),
         );
     }
 
