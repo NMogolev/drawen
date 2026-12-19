@@ -28,7 +28,9 @@ pub enum PopoverTrigger {
 /// The first direct child is the anchor and participates in normal layout. The
 /// second child is the content and is measured only while the popover is open.
 /// The runtime positions the content against the anchor, flips it when the
-/// viewport is too small, and paints it above the rest of the tree.
+/// viewport is too small, and paints it above the rest of the tree. The enter
+/// and exit fade belongs to the floating content alone; the anchor stays fully
+/// visible whether the popover is open, closed, or mid-transition.
 ///
 /// ```text
 /// popover
@@ -53,6 +55,7 @@ pub struct Popover {
     progress: f32,
     animation: Duration,
     reduced_motion: bool,
+    content_mounted: bool,
     damage: OnceCell<Rc<PropertyDamage>>,
 }
 
@@ -73,6 +76,7 @@ impl Popover {
             progress: 0.0,
             animation: Duration::ZERO,
             reduced_motion: false,
+            content_mounted: false,
             damage: OnceCell::new(),
         }
     }
@@ -198,6 +202,7 @@ impl Widget for Popover {
         if context.child_count() == 0 {
             self.anchor_size = Size::ZERO;
             self.content_rect = Rect::ZERO;
+            self.content_mounted = false;
             return LayoutResult::new(constraints.constrain(Size::ZERO));
         }
         let (anchor, anchor_layout) = context
@@ -205,6 +210,7 @@ impl Widget for Popover {
             .expect("runtime child index is valid");
         self.anchor_size = anchor_layout.size();
         self.content_rect = Rect::ZERO;
+        self.content_mounted = false;
         let mut children = vec![ChildLayout::new(anchor, Point::ZERO)];
         // Keep the content mounted through the exit fade; the animation marks
         // layout damage when it settles closed so the next layout drops it.
@@ -225,6 +231,7 @@ impl Widget for Popover {
                 )
                 .expect("runtime child index is valid");
             self.content_rect = Rect::new(origin, panel_layout.size());
+            self.content_mounted = true;
             children.push(ChildLayout::new(panel, origin));
         }
         LayoutResult::with_children(self.anchor_size, children)
@@ -270,10 +277,22 @@ impl Widget for Popover {
     }
 
     fn subtree_opacity(&self) -> f32 {
-        self.progress.clamp(0.0, 1.0)
+        // The fade belongs to the floating panel, which the runtime paints in
+        // the overlay layer while it is mounted. With no content mounted there
+        // is nothing to fade, and reporting the settled zero here would hide
+        // the in-tree anchor: the runtime's overlay-host guard only exempts
+        // the subtree while a child is actually laid out as an overlay root.
+        if self.content_mounted {
+            self.progress.clamp(0.0, 1.0)
+        } else {
+            1.0
+        }
     }
 
     fn subtree_transform(&self, _bounds: Rect) -> Affine {
+        if !self.content_mounted {
+            return Affine::IDENTITY;
+        }
         let progress = self.progress.clamp(0.0, 1.0);
         if progress >= 1.0 {
             Affine::IDENTITY
@@ -452,6 +471,122 @@ mod tests {
         );
         runtime.advance_animations(Duration::from_millis(300));
         assert!(!has_fade(&mut runtime), "settled exit drops the fade");
+    }
+
+    fn paint_commands(runtime: &mut UiRuntime) -> DisplayList {
+        let mut list = DisplayList::new();
+        runtime
+            .paint(&mut PaintContext::new(&mut list))
+            .expect("popover paint succeeds");
+        list
+    }
+
+    fn paints_anchor(list: &DisplayList, bounds: Rect) -> bool {
+        list.commands().iter().any(|command| {
+            matches!(
+                command,
+                DisplayCommand::FillRoundedRect { rect, color, .. }
+                    if *rect == bounds && *color == drawen_core::Color::WHITE
+            )
+        })
+    }
+
+    #[test]
+    fn closed_popover_keeps_its_anchor_visible() {
+        let mut runtime = UiRuntime::new(Popover::new());
+        let root = runtime.root();
+        let anchor = runtime
+            .append_child(
+                root,
+                Button::new()
+                    .with_background(drawen_core::Color::WHITE)
+                    .with_padding(drawen_core::Insets::all(20.0)),
+            )
+            .expect("anchor");
+        runtime
+            .append_child(
+                root,
+                crate::Box::new().with_background(drawen_core::Color::BLACK),
+            )
+            .expect("content");
+        let constraints = Constraints::tight(size(320.0, 240.0)).expect("valid constraints");
+        runtime.layout(constraints).expect("layout succeeds");
+        let bounds = runtime.bounds(anchor).expect("anchor is laid out");
+
+        // Closed from the start: no content is mounted, so the anchor must
+        // paint unfaded and unshifted instead of vanishing with the settled
+        // zero fade.
+        assert!(paints_anchor(&paint_commands(&mut runtime), bounds));
+
+        runtime
+            .widget_mut_as::<Popover>(root)
+            .expect("popover root")
+            .set_open(true);
+        runtime.layout(constraints).expect("open layout succeeds");
+        runtime.advance_animations(Duration::from_millis(70));
+        assert!(
+            paints_anchor(&paint_commands(&mut runtime), bounds),
+            "enter fade keeps the anchor"
+        );
+        runtime.advance_animations(Duration::from_millis(300));
+        assert!(
+            paints_anchor(&paint_commands(&mut runtime), bounds),
+            "open popover keeps the anchor"
+        );
+
+        runtime
+            .widget_mut_as::<Popover>(root)
+            .expect("popover root")
+            .set_open(false);
+        runtime
+            .layout(constraints)
+            .expect("closing layout succeeds");
+        runtime.advance_animations(Duration::from_millis(70));
+        assert!(
+            paints_anchor(&paint_commands(&mut runtime), bounds),
+            "exit fade keeps the anchor"
+        );
+        runtime.advance_animations(Duration::from_millis(300));
+        assert!(
+            paints_anchor(&paint_commands(&mut runtime), bounds),
+            "settled exit keeps the anchor"
+        );
+    }
+
+    #[test]
+    fn open_popover_without_content_keeps_its_anchor() {
+        let mut runtime = UiRuntime::new(Popover::new());
+        let root = runtime.root();
+        let anchor = runtime
+            .append_child(
+                root,
+                Button::new()
+                    .with_background(drawen_core::Color::WHITE)
+                    .with_padding(drawen_core::Insets::all(20.0)),
+            )
+            .expect("anchor");
+        let constraints = Constraints::tight(size(320.0, 240.0)).expect("valid constraints");
+        runtime.layout(constraints).expect("layout succeeds");
+        let bounds = runtime.bounds(anchor).expect("anchor is laid out");
+        runtime
+            .widget_mut_as::<Popover>(root)
+            .expect("popover root")
+            .set_open(true);
+        runtime.layout(constraints).expect("open layout succeeds");
+        runtime.advance_animations(Duration::from_millis(70));
+        let list = paint_commands(&mut runtime);
+        assert!(
+            paints_anchor(&list, bounds),
+            "an anchor-only popover has no panel to fade"
+        );
+        assert!(
+            list.commands().iter().all(|command| match command {
+                DisplayCommand::PushOpacity { opacity }
+                | DisplayCommand::PushLayer { opacity, .. } => *opacity >= 1.0,
+                _ => true,
+            }),
+            "the enter fade must not wrap the anchor"
+        );
     }
 
     fn pointer(position: Point, button: PointerButton) -> InputEvent {
