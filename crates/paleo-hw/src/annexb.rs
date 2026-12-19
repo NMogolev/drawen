@@ -401,7 +401,13 @@ mod tests {
     #[test]
     fn rejects_broken_length_prefixes() {
         let mut out = Vec::new();
-        assert!(!packet_to_annexb(&[0, 0, 0, 99, 0x65], 4, &[], false, &mut out));
+        assert!(!packet_to_annexb(
+            &[0, 0, 0, 99, 0x65],
+            4,
+            &[],
+            false,
+            &mut out
+        ));
         assert!(!packet_to_annexb(&[0, 0], 4, &[], false, &mut out));
     }
 }

@@ -512,7 +512,9 @@ mod tests {
         runtime
             .layout(Constraints::tight(size(160.0, 32.0)).expect("valid constraints"))
             .expect("segmented control layout succeeds");
-        runtime.focus_widget(runtime.root()).expect("root is focusable");
+        runtime
+            .focus_widget(runtime.root())
+            .expect("root is focusable");
 
         let arrow = |repeat: bool| {
             InputEvent::KeyDown(drawen_core::KeyEvent {

@@ -938,7 +938,11 @@ mod tests {
         let _ = runtime.dispatch_event(&key(NamedKey::Enter));
         let _ = runtime.dispatch_event(&repeat_key(NamedKey::Enter));
         assert_eq!(selected.get(), Date::new(2026, 1, 4));
-        assert_eq!(*user_changes.borrow(), 1, "Enter auto-repeat must not re-select");
+        assert_eq!(
+            *user_changes.borrow(),
+            1,
+            "Enter auto-repeat must not re-select"
+        );
     }
 
     #[test]

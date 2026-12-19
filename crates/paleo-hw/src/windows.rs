@@ -12,8 +12,8 @@
 
 use std::ptr;
 use std::slice;
-use std::sync::{Arc, Mutex, Once};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex, Once};
 use std::time::Duration;
 
 use paleo::{VideoCodec, VideoDecoder, VideoFrame, VideoPacket, VideoTrackInfo};
@@ -23,25 +23,25 @@ use windows::Win32::Graphics::Direct3D::{
 };
 use windows::Win32::Graphics::Direct3D10::ID3D10Multithread;
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_MAPPED_SUBRESOURCE,
-    D3D11_MAP_READ, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
+    D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_MAP_READ,
+    D3D11_MAPPED_SUBRESOURCE, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
     D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D,
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_NV12, DXGI_SAMPLE_DESC};
 use windows::Win32::Media::MediaFoundation::{
-    IMFActivate, IMFAsyncCallback, IMFAsyncCallback_Impl, IMFAsyncResult,
-    IMFDXGIBuffer, IMFDXGIDeviceManager, IMFMediaBuffer, IMFMediaEventGenerator,
-    IMFSample, IMFTransform, METransformDrainComplete, METransformHaveOutput, METransformNeedInput,
-    MFCreateDXGIDeviceManager, MFCreateMediaType, MFCreateMemoryBuffer, MFCreateSample,
-    MFStartup, MF_E_NOTACCEPTING,
-    MF_E_TRANSFORM_NEED_MORE_INPUT, MF_E_TRANSFORM_STREAM_CHANGE, MFMediaType_Video,
-    MFVideoFormat_H264, MFVideoFormat_HEVC, MFVideoFormat_NV12, MFVideoInterlace_Progressive,
-    MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE,
-    MF_VERSION, MFT_CATEGORY_VIDEO_DECODER, MFT_ENUM_FLAG_ASYNCMFT, MFT_ENUM_FLAG_HARDWARE,
-    MFT_MESSAGE_COMMAND_DRAIN, MFT_MESSAGE_COMMAND_FLUSH, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
+    IMFActivate, IMFAsyncCallback, IMFAsyncCallback_Impl, IMFAsyncResult, IMFDXGIBuffer,
+    IMFDXGIDeviceManager, IMFMediaBuffer, IMFMediaEventGenerator, IMFSample, IMFTransform,
+    METransformDrainComplete, METransformHaveOutput, METransformNeedInput, MF_E_NOTACCEPTING,
+    MF_E_TRANSFORM_NEED_MORE_INPUT, MF_E_TRANSFORM_STREAM_CHANGE, MF_MT_FRAME_RATE,
+    MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE,
+    MF_TRANSFORM_ASYNC_UNLOCK, MF_VERSION, MFCreateDXGIDeviceManager, MFCreateMediaType,
+    MFCreateMemoryBuffer, MFCreateSample, MFMediaType_Video, MFStartup, MFT_CATEGORY_VIDEO_DECODER,
+    MFT_ENUM_FLAG_ASYNCMFT, MFT_ENUM_FLAG_HARDWARE, MFT_MESSAGE_COMMAND_DRAIN,
+    MFT_MESSAGE_COMMAND_FLUSH, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
     MFT_MESSAGE_NOTIFY_END_STREAMING, MFT_MESSAGE_NOTIFY_START_OF_STREAM,
     MFT_MESSAGE_SET_D3D_MANAGER, MFT_OUTPUT_DATA_BUFFER, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES,
-    MFT_SET_TYPE_TEST_ONLY, MF_TRANSFORM_ASYNC_UNLOCK, MFTEnumEx,
+    MFT_SET_TYPE_TEST_ONLY, MFTEnumEx, MFVideoFormat_H264, MFVideoFormat_HEVC, MFVideoFormat_NV12,
+    MFVideoInterlace_Progressive,
 };
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::core::{IUnknown, Interface};
@@ -120,8 +120,8 @@ pub(crate) fn open(info: &VideoTrackInfo) -> paleo::Result<Box<dyn VideoDecoder>
     startup()?;
     let (device, context) = create_device()?;
     let manager = bind_device(&device)?;
-    let activates = enumerate_activates()
-        .map_err(|error| paleo::Error::UnsupportedCodec(error.to_string()))?;
+    let activates =
+        enumerate_activates().map_err(|error| paleo::Error::UnsupportedCodec(error.to_string()))?;
     // Activate each hardware candidate and keep the first that accepts the
     // track's input type. Hardware MFTs must be activated through their
     // IMFActivate; plain CoCreateInstance yields no async event surface.
@@ -153,7 +153,9 @@ pub(crate) fn open(info: &VideoTrackInfo) -> paleo::Result<Box<dyn VideoDecoder>
     }
     .into();
     unsafe {
-        *armed.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = true;
+        *armed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = true;
         generator
             .BeginGetEvent(&callback, None)
             .map_err(decode_error)?;
@@ -238,14 +240,14 @@ fn configure_input(
 ///
 /// The manager must be bound before the output type so the MFT allocates
 /// GPU-backed output samples.
-fn configure_output(
-    transform: &IMFTransform,
-    manager: &IMFDXGIDeviceManager,
-) -> paleo::Result<()> {
+fn configure_output(transform: &IMFTransform, manager: &IMFDXGIDeviceManager) -> paleo::Result<()> {
     let manager_unknown: IUnknown = manager.cast().map_err(decode_error)?;
     unsafe {
         transform
-            .ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, manager_unknown.as_raw() as usize)
+            .ProcessMessage(
+                MFT_MESSAGE_SET_D3D_MANAGER,
+                manager_unknown.as_raw() as usize,
+            )
             .map_err(decode_error)?;
     }
     let output_type = unsafe { transform.GetOutputAvailableType(0, 0) }.map_err(decode_error)?;
@@ -424,10 +426,16 @@ impl MftDecoder {
     /// may deliver a queued event synchronously from `BeginGetEvent`, and the
     /// callback takes the same gate.
     fn arm_event(&mut self) -> paleo::Result<()> {
-        *self.armed.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = true;
+        *self
+            .armed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = true;
         let result = unsafe { self.generator.BeginGetEvent(&self.callback, None) };
         if result.is_err() {
-            *self.armed.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = false;
+            *self
+                .armed
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = false;
         }
         result.map_err(decode_error)
     }
@@ -439,7 +447,10 @@ impl MftDecoder {
     /// forever. The gate is shared with the callback, so a delivery cannot
     /// slip between the drain and the re-arm decision.
     fn discard_events(&mut self) {
-        let mut armed = self.armed.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut armed = self
+            .armed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         while self.events.try_recv().is_ok() {}
         if *armed {
             return;
@@ -447,7 +458,10 @@ impl MftDecoder {
         *armed = true;
         drop(armed);
         if unsafe { self.generator.BeginGetEvent(&self.callback, None) }.is_err() {
-            *self.armed.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = false;
+            *self
+                .armed
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = false;
         }
     }
 
@@ -483,7 +497,10 @@ impl MftDecoder {
     fn collect_output(&mut self) -> paleo::Result<Option<VideoFrame>> {
         let mut buffers = [MFT_OUTPUT_DATA_BUFFER::default()];
         let mut status = 0u32;
-        let result = unsafe { self.transform.ProcessOutput(0, &mut buffers, &raw mut status) };
+        let result = unsafe {
+            self.transform
+                .ProcessOutput(0, &mut buffers, &raw mut status)
+        };
         let buffer = &mut buffers[0];
         match result {
             Ok(()) => {}
@@ -573,10 +590,7 @@ impl MftDecoder {
     }
 
     /// Returns the reused staging texture, recreating it on a size change.
-    fn staging_texture(
-        &mut self,
-        source: &D3D11_TEXTURE2D_DESC,
-    ) -> paleo::Result<ID3D11Texture2D> {
+    fn staging_texture(&mut self, source: &D3D11_TEXTURE2D_DESC) -> paleo::Result<ID3D11Texture2D> {
         if let Some(staging) = &self.staging {
             let mut desc = D3D11_TEXTURE2D_DESC::default();
             unsafe { staging.GetDesc(&raw mut desc) };
@@ -634,13 +648,13 @@ impl IMFAsyncCallback_Impl for EventCallback_Impl {
         Ok(())
     }
 
-    fn Invoke(
-        &self,
-        result: windows::core::Ref<'_, IMFAsyncResult>,
-    ) -> windows::core::Result<()> {
+    fn Invoke(&self, result: windows::core::Ref<'_, IMFAsyncResult>) -> windows::core::Result<()> {
         // The gate serializes delivery with the decoder's re-arm and flush
         // drain: the channel send is unbounded, so this never blocks long.
-        let mut armed = self.armed.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut armed = self
+            .armed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let event = unsafe { self.generator.EndGetEvent(result.ok()?) }?;
         *armed = false;
         let kind = unsafe { event.GetType() }?;
@@ -690,8 +704,8 @@ fn create_device() -> paleo::Result<(ID3D11Device, ID3D11DeviceContext)> {
         )
     }
     .map_err(decode_error)?;
-    let device = device
-        .ok_or_else(|| paleo::Error::Decode("no D3D11 device was created".to_owned()))?;
+    let device =
+        device.ok_or_else(|| paleo::Error::Decode("no D3D11 device was created".to_owned()))?;
     let context = context
         .ok_or_else(|| paleo::Error::Decode("no D3D11 device context was created".to_owned()))?;
     let multithread: ID3D10Multithread = device.cast().map_err(decode_error)?;

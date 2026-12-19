@@ -47,7 +47,10 @@ pub(crate) fn nv12_to_rgba(
     out: &mut Vec<u8>,
 ) {
     out.clear();
-    let Some(pixels) = width.checked_mul(height).filter(|_| width > 0 && height > 0) else {
+    let Some(pixels) = width
+        .checked_mul(height)
+        .filter(|_| width > 0 && height > 0)
+    else {
         return;
     };
     out.resize(pixels * 4, 0);
@@ -65,7 +68,8 @@ pub(crate) fn nv12_to_rgba(
             out.clear();
             return;
         };
-        let Some(uv_row) = uv.get(chroma_row * uv_stride..chroma_row * uv_stride + chroma_width * 2)
+        let Some(uv_row) =
+            uv.get(chroma_row * uv_stride..chroma_row * uv_stride + chroma_width * 2)
         else {
             out.clear();
             return;

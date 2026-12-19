@@ -91,8 +91,7 @@ fn a_hardware_request_plays_wherever_software_plays() {
 
     // Default options select exactly the same path.
     let mut media = Media::open(&clip).expect("the clip reopens");
-    let selected =
-        open_decoder_with(&info, &DecoderOptions::new()).expect("default options open");
+    let selected = open_decoder_with(&info, &DecoderOptions::new()).expect("default options open");
     assert!(!selected.is_hardware(), "the default path is software");
     let mut decoder = selected.into_decoder();
     let frame = first_picture(&mut media, &mut decoder);

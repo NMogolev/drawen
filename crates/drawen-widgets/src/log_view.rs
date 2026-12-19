@@ -786,7 +786,9 @@ impl Widget for LogView {
             return EventStatus::Ignored;
         }
         match event {
-            InputEvent::PointerDown(pointer) if pointer.button == Some(PointerButton::Secondary) => {
+            InputEvent::PointerDown(pointer)
+                if pointer.button == Some(PointerButton::Secondary) =>
+            {
                 context.request_focus();
                 if let Some(index) = self.row_at(pointer.position) {
                     self.select_row(index, context, true);

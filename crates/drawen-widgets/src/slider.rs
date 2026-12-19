@@ -513,10 +513,9 @@ mod tests {
         let _ = runtime.dispatch_event(&pointer(InputEventKind::Up, 92.0));
         let _ = runtime.dispatch_event(&key(NamedKey::ArrowRight));
         assert!(changes.borrow().is_empty());
-        assert!(!runtime.perform_accessibility_action(
-            runtime.root(),
-            &AccessibilityAction::Increment
-        ));
+        assert!(
+            !runtime.perform_accessibility_action(runtime.root(), &AccessibilityAction::Increment)
+        );
     }
 
     #[test]

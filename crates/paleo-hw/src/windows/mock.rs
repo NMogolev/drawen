@@ -23,7 +23,7 @@ use windows::Win32::Graphics::Direct3D11::{
 };
 use windows::Win32::Media::MediaFoundation::{
     IMFAttributes, IMFMediaEvent, IMFMediaEventGenerator_Impl, IMFMediaType, IMFTransform_Impl,
-    MFCreateAsyncResult, MFCreateDXGISurfaceBuffer, MFCreateMediaEvent, MF_E_NO_MORE_TYPES,
+    MF_E_NO_MORE_TYPES, MFCreateAsyncResult, MFCreateDXGISurfaceBuffer, MFCreateMediaEvent,
     MFT_INPUT_STREAM_INFO, MFT_MESSAGE_TYPE, MFT_OUTPUT_STREAM_INFO,
 };
 use windows::core::{GUID, Ref};
@@ -64,7 +64,10 @@ impl MockMft {
 }
 
 fn not_impl<T>() -> windows::core::Result<T> {
-    Err(windows::core::Error::new(E_NOTIMPL, "not implemented by the mock"))
+    Err(windows::core::Error::new(
+        E_NOTIMPL,
+        "not implemented by the mock",
+    ))
 }
 
 impl IMFMediaEventGenerator_Impl for MockMft_Impl {
@@ -127,11 +130,7 @@ impl IMFTransform_Impl for MockMft_Impl {
         Ok(())
     }
 
-    fn GetStreamCount(
-        &self,
-        inputs: *mut u32,
-        outputs: *mut u32,
-    ) -> windows::core::Result<()> {
+    fn GetStreamCount(&self, inputs: *mut u32, outputs: *mut u32) -> windows::core::Result<()> {
         unsafe {
             *inputs = 1;
             *outputs = 1;
@@ -192,7 +191,10 @@ impl IMFTransform_Impl for MockMft_Impl {
         index: u32,
     ) -> windows::core::Result<IMFMediaType> {
         if index > 0 {
-            return Err(windows::core::Error::new(MF_E_NO_MORE_TYPES, "one input type"));
+            return Err(windows::core::Error::new(
+                MF_E_NO_MORE_TYPES,
+                "one input type",
+            ));
         }
         let media_type = unsafe { MFCreateMediaType() }?;
         unsafe {
@@ -209,7 +211,10 @@ impl IMFTransform_Impl for MockMft_Impl {
         index: u32,
     ) -> windows::core::Result<IMFMediaType> {
         if index > 0 {
-            return Err(windows::core::Error::new(MF_E_NO_MORE_TYPES, "one output type"));
+            return Err(windows::core::Error::new(
+                MF_E_NO_MORE_TYPES,
+                "one output type",
+            ));
         }
         let media_type = unsafe { MFCreateMediaType() }?;
         unsafe {
@@ -262,7 +267,11 @@ impl IMFTransform_Impl for MockMft_Impl {
         Ok(())
     }
 
-    fn ProcessMessage(&self, message: MFT_MESSAGE_TYPE, _param: usize) -> windows::core::Result<()> {
+    fn ProcessMessage(
+        &self,
+        message: MFT_MESSAGE_TYPE,
+        _param: usize,
+    ) -> windows::core::Result<()> {
         let kind = message.0;
         if kind == MFT_MESSAGE_COMMAND_FLUSH.0 {
             let mut state = self.state.lock().unwrap();
@@ -426,9 +435,15 @@ fn mock_decoder() -> Option<MftDecoder> {
     let transform: IMFTransform = mock.into();
     let input_type = unsafe { MFCreateMediaType() }.unwrap();
     unsafe {
-        input_type.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video).unwrap();
-        input_type.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_H264).unwrap();
-        input_type.SetUINT64(&MF_MT_FRAME_SIZE, (64u64 << 32) | 64).unwrap();
+        input_type
+            .SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)
+            .unwrap();
+        input_type
+            .SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_H264)
+            .unwrap();
+        input_type
+            .SetUINT64(&MF_MT_FRAME_SIZE, (64u64 << 32) | 64)
+            .unwrap();
         transform.SetInputType(0, &input_type, 0).unwrap();
     }
     configure_output(&transform, &manager).unwrap();
@@ -444,8 +459,12 @@ fn mock_decoder() -> Option<MftDecoder> {
     unsafe {
         *armed.lock().unwrap() = true;
         generator.BeginGetEvent(&callback, None).unwrap();
-        transform.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0).unwrap();
-        transform.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0).unwrap();
+        transform
+            .ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)
+            .unwrap();
+        transform
+            .ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)
+            .unwrap();
     }
     let config = Config::Avc(AvcConfig::parse(&[1, 66, 0, 30, 0xFF, 0xE0, 0]).unwrap());
     Some(MftDecoder {
@@ -484,7 +503,10 @@ fn gray_texture_readback() {
         MipLevels: 1,
         ArraySize: 1,
         Format: DXGI_FORMAT_NV12,
-        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
         Usage: D3D11_USAGE_STAGING,
         BindFlags: 0,
         CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
@@ -492,12 +514,18 @@ fn gray_texture_readback() {
     };
     let mut staging = None;
     unsafe {
-        device.CreateTexture2D(&raw const staging_desc, None, Some(&raw mut staging)).unwrap();
+        device
+            .CreateTexture2D(&raw const staging_desc, None, Some(&raw mut staging))
+            .unwrap();
     }
     let staging = staging.unwrap();
     unsafe { context.CopySubresourceRegion(&staging, 0, 0, 0, 0, &texture, 0, None) };
     let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-    unsafe { context.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&raw mut mapped)).unwrap() };
+    unsafe {
+        context
+            .Map(&staging, 0, D3D11_MAP_READ, 0, Some(&raw mut mapped))
+            .unwrap()
+    };
     let stride = mapped.RowPitch as usize;
     let base = mapped.pData.cast::<u8>();
     let plane = stride * desc.Height as usize;
@@ -520,7 +548,12 @@ fn async_bridge_decodes_flushes_and_resets() {
 
     let mut frames = Vec::new();
     for index in 0..8u64 {
-        feed(&mut decoder, &packet, Duration::from_millis(index * 40), &mut frames);
+        feed(
+            &mut decoder,
+            &packet,
+            Duration::from_millis(index * 40),
+            &mut frames,
+        );
     }
     assert_eq!(frames.len(), 8, "one picture per input sample");
     for (index, frame) in frames.iter().enumerate() {
@@ -533,12 +566,20 @@ fn async_bridge_decodes_flushes_and_resets() {
             assert!((60..200).contains(&px[0]), "gray lands mid-range: {px:?}");
         }
     }
-    assert!(decoder.staging.is_some(), "the staging texture is kept for reuse");
+    assert!(
+        decoder.staging.is_some(),
+        "the staging texture is kept for reuse"
+    );
 
     // Drain with nothing pending, then keep decoding on the fresh stream.
     assert!(decoder.flush().is_empty());
     let mut after = Vec::new();
-    feed(&mut decoder, &packet, Duration::from_millis(1000), &mut after);
+    feed(
+        &mut decoder,
+        &packet,
+        Duration::from_millis(1000),
+        &mut after,
+    );
     assert_eq!(after.len(), 1, "decode resumes after a drain");
     assert_eq!(after[0].pts(), Duration::from_millis(1000));
 
@@ -548,8 +589,18 @@ fn async_bridge_decodes_flushes_and_resets() {
     assert!(decoder.is_awaiting_keyframe());
     decoder.awaiting_keyframe = false;
     let mut resumed = Vec::new();
-    feed(&mut decoder, &packet, Duration::from_millis(2000), &mut resumed);
-    feed(&mut decoder, &packet, Duration::from_millis(2040), &mut resumed);
+    feed(
+        &mut decoder,
+        &packet,
+        Duration::from_millis(2000),
+        &mut resumed,
+    );
+    feed(
+        &mut decoder,
+        &packet,
+        Duration::from_millis(2040),
+        &mut resumed,
+    );
     assert_eq!(resumed.len(), 2, "decode resumes after a reset");
     assert_eq!(resumed[1].pts(), Duration::from_millis(2040));
     assert!(decoder.flush().is_empty());

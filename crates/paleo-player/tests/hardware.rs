@@ -112,7 +112,9 @@ fn hardware_acceleration_never_prevents_playback() {
     );
 
     // A seek keeps the selected path playing.
-    player.seek(Duration::from_millis(100)).expect("the seek succeeds");
+    player
+        .seek(Duration::from_millis(100))
+        .expect("the seek succeeds");
     let after = collect_pictures(&mut player, &mut now, Duration::from_millis(300));
     assert!(
         after.len() >= 3,
@@ -133,8 +135,8 @@ fn the_default_options_report_software_video() {
         std::env::temp_dir().join(format!("paleo-player-software-{}.mp4", std::process::id()));
     generate(&ffmpeg, &clip);
 
-    let player = Player::open_with(&clip, &PlayerOptions::new().with_audio(false))
-        .expect("the clip opens");
+    let player =
+        Player::open_with(&clip, &PlayerOptions::new().with_audio(false)).expect("the clip opens");
     assert!(player.info().has_video());
     assert!(
         !player.info().is_hardware_video(),

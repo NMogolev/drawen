@@ -411,7 +411,11 @@ fn create_session(
         return Err(status);
     }
     unsafe {
-        let _ = VTSessionSetProperty(session, kVTDecompressionPropertyKey_RealTime, kCFBooleanTrue);
+        let _ = VTSessionSetProperty(
+            session,
+            kVTDecompressionPropertyKey_RealTime,
+            kCFBooleanTrue,
+        );
     }
     Ok(session)
 }
@@ -447,7 +451,11 @@ unsafe extern "C" fn output_callback(
         Some(unsafe { CFRetain(image.cast()) })
     };
     let mut outputs = state.lock().unwrap_or_else(PoisonError::into_inner);
-    outputs.push(Output { status, buffer, pts });
+    outputs.push(Output {
+        status,
+        buffer,
+        pts,
+    });
 }
 
 /// Builds one `CMSampleBuffer` over a copy of the packet bytes.

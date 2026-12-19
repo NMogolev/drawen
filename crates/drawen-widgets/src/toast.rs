@@ -452,9 +452,8 @@ impl ToastHost {
                 tone,
                 alpha: self.alpha(entry),
                 message,
-                action: action.map(|(layout, action_size)| {
-                    (Rect::new(Point::ZERO, action_size), layout)
-                }),
+                action: action
+                    .map(|(layout, action_size)| (Rect::new(Point::ZERO, action_size), layout)),
             });
             total_height += height;
         }
@@ -507,7 +506,10 @@ impl ToastHost {
 
     /// Removes an entry and clears any hover/press that referenced it.
     fn remove_entry(&self, id: u64) {
-        self.queue.borrow_mut().entries.retain(|entry| entry.id != id);
+        self.queue
+            .borrow_mut()
+            .entries
+            .retain(|entry| entry.id != id);
         self.cards.borrow_mut().retain(|card| card.id != id);
         if self.hovered.get() == Some(id) {
             self.hovered.set(None);
@@ -649,7 +651,10 @@ impl Widget for ToastHost {
     }
 
     fn hit_test_floating(&self, position: Point) -> bool {
-        self.cards.borrow().iter().any(|card| card.rect.contains(position))
+        self.cards
+            .borrow()
+            .iter()
+            .any(|card| card.rect.contains(position))
     }
 
     fn handle_event(&mut self, context: &mut EventContext<'_>, event: &InputEvent) -> EventStatus {
@@ -673,15 +678,16 @@ impl Widget for ToastHost {
                 }
                 EventStatus::Handled
             }
-            InputEvent::PointerDown(pointer)
-                if pointer.button == Some(PointerButton::Primary) =>
-            {
+            InputEvent::PointerDown(pointer) if pointer.button == Some(PointerButton::Primary) => {
                 let position = self.to_window(pointer.position);
                 let Some(card) = self.card_at(position) else {
                     return EventStatus::Ignored;
                 };
                 let action = card.action.is_some_and(|rect| rect.contains(position));
-                self.pressed.set(Some(Press { id: card.id, action }));
+                self.pressed.set(Some(Press {
+                    id: card.id,
+                    action,
+                }));
                 context.capture_pointer(pointer.pointer_id);
                 context.request_redraw();
                 EventStatus::Handled
@@ -1127,7 +1133,10 @@ mod tests {
         click(&mut runtime, Point::new(action.x + 2.0, action.y + 2.0));
         assert!(handle.is_empty(), "action click closes the toast");
         assert_eq!(*actions.borrow(), vec![id]);
-        assert!(dismissals.borrow().is_empty(), "action is not a body dismiss");
+        assert!(
+            dismissals.borrow().is_empty(),
+            "action is not a body dismiss"
+        );
     }
 
     #[test]

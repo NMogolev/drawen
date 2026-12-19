@@ -236,8 +236,8 @@ impl Player {
 
         let mut decoder = None;
         if let Some(track) = info.video.as_ref() {
-            let decoder_options = paleo_video::DecoderOptions::new()
-                .with_hardware(options.hardware_acceleration);
+            let decoder_options =
+                paleo_video::DecoderOptions::new().with_hardware(options.hardware_acceleration);
             match paleo_video::open_decoder_with(track, &decoder_options) {
                 Ok(selected) => {
                     info.hardware_video = selected.is_hardware();

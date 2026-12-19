@@ -100,7 +100,8 @@ fn restarting_a_finished_video_keeps_presenting_pictures() {
         eprintln!("skipping: set DRAWEN_FFMPEG or install ffmpeg to run this test");
         return;
     };
-    let clip = std::env::temp_dir().join(format!("paleo-player-restart-{}.mp4", std::process::id()));
+    let clip =
+        std::env::temp_dir().join(format!("paleo-player-restart-{}.mp4", std::process::id()));
     generate(&ffmpeg, &clip);
 
     let mut player = open(&clip);
@@ -144,7 +145,8 @@ fn a_backward_seek_keeps_presenting_pictures() {
         eprintln!("skipping: set DRAWEN_FFMPEG or install ffmpeg to run this test");
         return;
     };
-    let clip = std::env::temp_dir().join(format!("paleo-player-backseek-{}.mp4", std::process::id()));
+    let clip =
+        std::env::temp_dir().join(format!("paleo-player-backseek-{}.mp4", std::process::id()));
     generate(&ffmpeg, &clip);
 
     let mut player = open(&clip);
@@ -156,7 +158,9 @@ fn a_backward_seek_keeps_presenting_pictures() {
         assert!(now < Duration::from_secs(5), "playback must advance");
     }
 
-    player.seek(Duration::from_millis(100)).expect("the backward seek succeeds");
+    player
+        .seek(Duration::from_millis(100))
+        .expect("the backward seek succeeds");
     let seen = collect_pictures(&mut player, &mut now, Duration::from_millis(300));
     assert!(
         seen.len() >= 3,

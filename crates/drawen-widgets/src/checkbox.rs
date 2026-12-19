@@ -399,9 +399,7 @@ mod tests {
     use std::{cell::RefCell, rc::Rc};
 
     use drawen_core::{Color, KeyCode, Modifiers, PointerButtons, PointerEvent, PointerId};
-    use drawen_render::{
-        DisplayCommand, DisplayList, FontdueTextShaper, PaintContext, TextStyle,
-    };
+    use drawen_render::{DisplayCommand, DisplayList, FontdueTextShaper, PaintContext, TextStyle};
     use drawen_ui::UiRuntime;
 
     use crate::Text;
