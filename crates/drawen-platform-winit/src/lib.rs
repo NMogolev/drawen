@@ -15,6 +15,8 @@ use std::{
 
 #[cfg(feature = "notifications")]
 use drawen_core::NotificationEvent;
+#[cfg(feature = "system-scheme")]
+use drawen_core::SystemColorScheme;
 use drawen_core::{
     Clipboard, CursorIcon, InputEvent, Key, KeyCode, KeyEvent, Modifiers, NamedKey, Point,
     PointerButton, PointerButtons, PointerEvent, PointerId, Rect, Size, TextPreedit, WheelDelta,
@@ -50,6 +52,8 @@ mod notifier;
 pub use notifier::NativeNotifier;
 
 mod motion;
+#[cfg(feature = "system-scheme")]
+mod scheme;
 
 /// Which GPU executor renders the window's display lists.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -203,7 +207,22 @@ pub fn run_with(
             .with_display_name(display_name),
         ));
     }
+    // Read the desktop scheme once, synchronously, so the adapter can deliver
+    // it before the first layout; the watcher thread only pushes changes.
+    #[cfg(feature = "system-scheme")]
+    let color_scheme = scheme::current();
+    #[cfg(feature = "system-scheme")]
+    {
+        let proxy = proxy.clone();
+        scheme::watch(color_scheme, move |scheme| {
+            let _ = proxy.send_event(UserEvent::ColorScheme(scheme));
+        });
+    }
     let mut adapter = Adapter::new(Box::new(application), proxy, backend);
+    #[cfg(feature = "system-scheme")]
+    {
+        adapter.color_scheme = color_scheme;
+    }
     event_loop
         .run_app(&mut adapter)
         .map_err(RunError::EventLoop)
@@ -219,6 +238,9 @@ enum UserEvent {
     /// A shown system notification resolved on its worker thread.
     #[cfg(feature = "notifications")]
     Notification(NotificationEvent),
+    /// The desktop color scheme changed on the portal watcher thread.
+    #[cfg(feature = "system-scheme")]
+    ColorScheme(SystemColorScheme),
 }
 
 impl From<accesskit_winit::Event> for UserEvent {
@@ -336,6 +358,9 @@ struct Adapter {
     ime_cursor_area: Option<Rect>,
     /// The last delivered OS reduced-motion preference.
     reduced_motion: bool,
+    /// The last delivered desktop color scheme.
+    #[cfg(feature = "system-scheme")]
+    color_scheme: SystemColorScheme,
 }
 
 /// The normalized presentation state of the native window.
@@ -397,6 +422,10 @@ impl Adapter {
             last_tick: Instant::now(),
             ime_cursor_area: None,
             reduced_motion: motion::reduced_motion(),
+            // `run_with` replaces this with the startup portal read before
+            // the loop runs.
+            #[cfg(feature = "system-scheme")]
+            color_scheme: SystemColorScheme::default(),
         }
     }
 
@@ -826,7 +855,7 @@ impl ApplicationHandler<UserEvent> for Adapter {
     }
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
-        #[cfg(not(feature = "notifications"))]
+        #[cfg(not(any(feature = "notifications", feature = "system-scheme")))]
         let _ = event_loop;
         match event {
             UserEvent::Accessibility(event) => self.handle_accessibility_event(event),
@@ -843,6 +872,15 @@ impl ApplicationHandler<UserEvent> for Adapter {
                     window.focus_window();
                 }
                 self.dispatch(event_loop, WindowEvent::Notification(event));
+            }
+            #[cfg(feature = "system-scheme")]
+            UserEvent::ColorScheme(scheme) => {
+                if scheme != self.color_scheme {
+                    self.color_scheme = scheme;
+                    let action = self.application.color_scheme_changed(scheme);
+                    self.apply_action(event_loop, action);
+                    self.schedule_animation(event_loop);
+                }
             }
         }
     }
@@ -911,6 +949,13 @@ impl ApplicationHandler<UserEvent> for Adapter {
             .application
             .motion_preference_changed(self.reduced_motion);
         self.apply_action(event_loop, action);
+        // Deliver the desktop color scheme before the first layout too, so
+        // the very first frame already uses the system appearance.
+        #[cfg(feature = "system-scheme")]
+        {
+            let action = self.application.color_scheme_changed(self.color_scheme);
+            self.apply_action(event_loop, action);
+        }
         if let Some(size) = self.logical_size {
             self.dispatch(event_loop, WindowEvent::Resized(size));
         }

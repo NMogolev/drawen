@@ -11,7 +11,9 @@
 
 use std::{sync::Arc, time::Duration};
 
-use drawen_core::{Clipboard, CursorIcon, InputEvent, NotificationEvent, Notifier, Rect, Size};
+use drawen_core::{
+    Clipboard, CursorIcon, InputEvent, NotificationEvent, Notifier, Rect, Size, SystemColorScheme,
+};
 use drawen_render::{DisplayList, FrameDamage};
 
 /// A cloneable, thread-safe handle that wakes a native event loop.
@@ -368,6 +370,23 @@ pub trait WindowApplication {
     /// targets, then return [`WindowAction::RequestRedraw`]. The default
     /// ignores the preference.
     fn motion_preference_changed(&mut self, _reduced_motion: bool) -> WindowAction {
+        WindowAction::None
+    }
+
+    /// Handles the desktop's color scheme.
+    ///
+    /// The adapter delivers the current scheme once after the window is
+    /// created and again whenever the desktop's appearance or accent color
+    /// changes. `scheme` carries the light/dark preference and, when the
+    /// desktop reports one, the accent color; a desktop without a portable
+    /// scheme reports `ColorSchemePreference::NoPreference` with no accent.
+    ///
+    /// Applications that use a `UiRuntime` normally install
+    /// `SystemTheme::from_scheme(&scheme)` through
+    /// `UiRuntime::environment_mut().set_theme(...)`, which invalidates layout
+    /// and paint so the whole tree restyles without rebuilding, then return
+    /// [`WindowAction::RequestRedraw`]. The default ignores the scheme.
+    fn color_scheme_changed(&mut self, _scheme: SystemColorScheme) -> WindowAction {
         WindowAction::None
     }
 

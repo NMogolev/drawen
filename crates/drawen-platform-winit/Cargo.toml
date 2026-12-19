@@ -20,6 +20,10 @@ gpu-vulkan = ["dep:drawen-vulkan"]
 # OS-level system notifications through `attach_notifier`, backed by
 # notify-rust (WinRT toasts, NSUserNotificationCenter, XDG D-Bus).
 notifications = ["dep:notify-rust"]
+# The desktop color scheme (light/dark preference and accent) delivered
+# through `color_scheme_changed`, read from the XDG Settings portal on Linux
+# and watched for live changes. Other platforms report no preference yet.
+system-scheme = ["dep:zbus", "dep:futures-lite"]
 
 [dependencies]
 accesskit = "0.24"
@@ -32,6 +36,13 @@ drawen-vulkan = { version = "0.6", path = "../drawen-vulkan", optional = true }
 drawen-wgpu = { version = "0.6", path = "../drawen-wgpu", optional = true }
 notify-rust = { version = "4.19", optional = true }
 winit = { version = "0.30.13", features = ["rwh_06"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# The XDG Settings portal watcher behind the `system-scheme` feature. zbus is
+# already in the graph through notify-rust; the blocking-friendly `block_on`
+# drives one dedicated watcher thread without an application async runtime.
+zbus = { version = "6", default-features = false, features = ["proxy", "default-rt"], optional = true }
+futures-lite = { version = "2", optional = true }
 
 [target.'cfg(windows)'.dependencies]
 # Safe registry access: the per-user AppUserModelID registration that
