@@ -89,11 +89,23 @@ an accent color, overrides the palette accent and re-derives the whole accent
 family — `selection`, `focus_ring`, the dock highlights, and a contrast-checked
 `accent_foreground` — with the same formulas as the `Theme` defaults.
 
+When the desktop ships a full theme, the scheme also carries a `SystemPalette`:
+one optional field per semantic role, filled from the environment's own colors
+(Omarchy's `colors.toml`, KDE's `kdeglobals`). Reported roles override the
+built-in palettes; unreported roles keep the same derivations, and interaction
+states (hover, pressed) re-derive from the palette's surfaces. The palette is
+the most specific source: its mode defines the appearance and its accent wins
+over the portal accent. The result is an app rendered in the desktop's own
+theme, not merely its light/dark half.
+
 The winit adapter's `system-scheme` feature feeds it. On Linux the adapter reads
 the XDG Settings portal (`org.freedesktop.appearance`: `color-scheme` and
-`accent-color`) once before the first layout, then watches the portal's
-`SettingChanged` signal on one dedicated thread — no polling, no frames while
-idle. Every delivery arrives as `WindowApplication::color_scheme_changed`:
+`accent-color`) plus the first available environment palette once before the
+first layout, then watches the portal's `SettingChanged` signal on one dedicated
+thread — no polling, no frames while idle. A theme switch that touches gsettings
+(Omarchy does) arrives as a signal; palette changes without one arrive when the
+window regains focus. Every delivery arrives as
+`WindowApplication::color_scheme_changed`:
 
 ```rust
 fn color_scheme_changed(&mut self, scheme: SystemColorScheme) -> WindowAction {

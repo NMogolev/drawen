@@ -1,11 +1,13 @@
 //! Follows the desktop's color scheme live.
 //!
 //! The winit adapter's `system-scheme` feature reads the XDG Settings portal
-//! (`org.freedesktop.appearance`) once before the first layout and watches it
-//! for changes; every delivery arrives as `color_scheme_changed`. The app
-//! installs `SystemTheme::from_scheme` — the built-in light or dark palette
-//! with the desktop accent re-deriving selection, focus, and highlight colors
-//! — and refreshes the label stylesheet, so the whole window restyles without
+//! (`org.freedesktop.appearance`) plus the desktop's full theme when one is
+//! available (Omarchy's `colors.toml`, KDE's `kdeglobals`) once before the
+//! first layout and watches for changes; every delivery arrives as
+//! `color_scheme_changed`. The app installs `SystemTheme::from_scheme` — the
+//! environment palette's roles over the built-in light or dark palette, with
+//! the desktop accent re-deriving selection, focus, and highlight colors —
+//! and refreshes the label stylesheet, so the whole window restyles without
 //! rebuilding a single widget.
 //!
 //! Run it with `cargo run -p drawen --example system_scheme`, then toggle the
@@ -76,7 +78,7 @@ impl SchemeApp {
         };
         // Readable labels from the very first frame; the adapter delivers the
         // real desktop scheme before the first layout and restyles from there.
-        app.apply_scheme(SystemColorScheme::default());
+        app.apply_scheme(&SystemColorScheme::default());
         app.layout(size);
         app
     }
@@ -85,9 +87,9 @@ impl SchemeApp {
     ///
     /// `environment_mut` invalidates layout and paint, so the mounted tree
     /// restyles in place — no widget is recreated.
-    fn apply_scheme(&mut self, scheme: SystemColorScheme) {
-        *self.scheme.borrow_mut() = scheme;
-        let theme = SystemTheme::from_scheme(&scheme);
+    fn apply_scheme(&mut self, scheme: &SystemColorScheme) {
+        *self.scheme.borrow_mut() = *scheme;
+        let theme = SystemTheme::from_scheme(scheme);
         let sheet = StyleSheet::parse(&label_dss(theme.foreground())).expect("valid label DSS");
         let environment = self.runtime.environment_mut();
         environment.set_theme(theme);
@@ -141,7 +143,7 @@ impl WindowApplication for SchemeApp {
 
     fn color_scheme_changed(&mut self, scheme: SystemColorScheme) -> WindowAction {
         println!("desktop color scheme: {scheme:?}");
-        self.apply_scheme(scheme);
+        self.apply_scheme(&scheme);
         WindowAction::RequestRedraw
     }
 
@@ -246,15 +248,25 @@ fn describe(scheme: &SystemColorScheme) -> String {
         ColorSchemePreference::Light => "light",
         ColorSchemePreference::NoPreference => "no preference",
     };
-    match scheme.accent() {
+    let palette = scheme.palette();
+    let accent = palette
+        .and_then(|palette| palette.accent)
+        .or(scheme.accent());
+    let accent = match accent {
         Some(accent) => format!(
-            "System: {preference} · accent #{:02x}{:02x}{:02x}",
+            "#{:02x}{:02x}{:02x}",
             channel(accent.red),
             channel(accent.green),
             channel(accent.blue)
         ),
-        None => format!("System: {preference} · palette accent"),
-    }
+        None => String::from("palette accent"),
+    };
+    let source = if palette.is_some() {
+        " · environment palette"
+    } else {
+        ""
+    };
+    format!("System: {preference} · accent {accent}{source}")
 }
 
 /// Label colors follow the palette foreground in both appearances.
@@ -296,7 +308,7 @@ fn available_size(constraints: Constraints) -> Size {
 
 #[cfg(test)]
 mod tests {
-    use drawen::{DarkTheme, LightTheme};
+    use drawen::{DarkTheme, LightTheme, SystemPalette};
 
     use super::*;
 
@@ -307,7 +319,7 @@ mod tests {
         let root_children = app.runtime.children(root).expect("root").len();
 
         let accent = Color::rgb(0.9, 0.3, 0.2);
-        app.apply_scheme(SystemColorScheme::new(ColorSchemePreference::Light).with_accent(accent));
+        app.apply_scheme(&SystemColorScheme::new(ColorSchemePreference::Light).with_accent(accent));
         assert_eq!(
             app.runtime.environment().theme().background(),
             LightTheme.background()
@@ -325,10 +337,38 @@ mod tests {
         assert!(!display_list.is_empty(), "the light theme still paints");
 
         // No preference returns to Drawen's default dark appearance.
-        app.apply_scheme(SystemColorScheme::default());
+        app.apply_scheme(&SystemColorScheme::default());
         assert_eq!(
             app.runtime.environment().theme().background(),
             DarkTheme.background()
         );
+    }
+
+    #[test]
+    fn an_environment_palette_themes_the_whole_surface() {
+        let mut app = SchemeApp::new();
+        let palette = SystemPalette {
+            background: Some(Color::rgba8(0x18, 0x1a, 0x1f, 255)),
+            foreground: Some(Color::rgba8(0xb9, 0xbe, 0xc6, 255)),
+            accent: Some(Color::rgba8(0xad, 0x22, 0x22, 255)),
+            ..SystemPalette::new()
+        };
+        app.apply_scheme(
+            &SystemColorScheme::new(ColorSchemePreference::Dark).with_palette(palette),
+        );
+        let theme = app.runtime.environment().theme();
+        assert_eq!(theme.background(), palette.background.expect("background"));
+        assert_eq!(theme.foreground(), palette.foreground.expect("foreground"));
+        assert_eq!(theme.accent(), palette.accent.expect("accent"));
+        // Unreported roles still derive a complete theme.
+        assert_eq!(
+            theme.selection(),
+            palette.accent.expect("accent").with_alpha(0.24)
+        );
+        let mut display_list = DisplayList::new();
+        app.runtime
+            .paint(&mut PaintContext::new(&mut display_list))
+            .expect("paint succeeds");
+        assert!(!display_list.is_empty(), "the environment palette paints");
     }
 }

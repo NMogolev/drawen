@@ -141,11 +141,13 @@ Non-negotiables:
   `ToastHost` stays the in-window channel.
 - The desktop color scheme is a capability too: with the winit adapter's
   `system-scheme` feature, `WindowApplication::color_scheme_changed` delivers a
-  `SystemColorScheme` (light/dark preference plus optional accent) once before
-  the first layout and on every desktop change — on Linux through the XDG
-  Settings portal, watched on one thread, never polled. Install
-  `SystemTheme::from_scheme(&scheme)` through `environment_mut().set_theme`;
-  the tree restyles without rebuilding, and the accent re-derives selection,
+  `SystemColorScheme` (light/dark preference, optional accent, and a full
+  `SystemPalette` when the desktop ships one — Omarchy `colors.toml`, KDE
+  `kdeglobals`) once before the first layout and on every desktop change — on
+  Linux through the XDG Settings portal, watched on one thread, never polled,
+  re-read on focus regain. Install `SystemTheme::from_scheme(&scheme)` through
+  `environment_mut().set_theme`; the tree restyles without rebuilding, palette
+  roles override the built-in palettes, and the accent re-derives selection,
   focus, and highlight tokens. `NoPreference` keeps the default dark
   appearance; other platforms report no preference yet.
 - Analytics widgets (`Plot`, `Sparkline`, `BarChart`, `Histogram`) own plain

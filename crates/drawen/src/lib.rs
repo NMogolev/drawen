@@ -73,8 +73,8 @@ pub use drawen_core::{
     Insets, Key, KeyCode, KeyEvent, MemoryClipboard, MemoryNotifier, Modifiers, NamedKey,
     NoopClipboard, NoopNotifier, NotificationEvent, Notifier, Oklab, PanicOnDiagnostic, Point,
     PointerButton, PointerButtons, PointerEvent, PointerId, Rect, ShapeCorners, Size, SizeError,
-    SystemColorScheme, SystemNotification, TextPreedit, WheelDelta, WheelEvent, WidgetId,
-    linear_to_srgb, srgb_to_linear,
+    SystemColorScheme, SystemNotification, SystemPalette, TextPreedit, WheelDelta, WheelEvent,
+    WidgetId, linear_to_srgb, srgb_to_linear,
 };
 #[cfg(feature = "director")]
 pub use drawen_director::{
