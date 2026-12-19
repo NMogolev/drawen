@@ -1,16 +1,23 @@
-//! Desktop color scheme through the XDG Settings portal.
+//! Desktop color scheme through the XDG Settings portal and environment
+//! palettes.
 //!
 //! The adapter reads `org.freedesktop.appearance` once at startup and delivers
 //! it through `WindowApplication::color_scheme_changed` before the first
 //! layout, then watches the portal's `SettingChanged` signal on one dedicated
-//! thread and delivers every change. There is no polling: the thread blocks
-//! on the signal stream, so an idle application schedules no frames and spends
-//! no CPU on the scheme. Without a session bus or a Settings portal the read
-//! degrades to no preference and the watcher exits quietly, mirroring the
-//! `NativeNotifier` degradation.
+//! thread and delivers every change. Each read also picks up the desktop's
+//! full theme when one is available (Omarchy's `colors.toml`, KDE's
+//! `kdeglobals`), so the app can render in the environment's own colors.
+//! There is no polling: the thread blocks on the signal stream, and the
+//! adapter re-reads when the window regains focus, so an idle application
+//! schedules no frames and spends no CPU on the scheme. Without a session bus
+//! or a Settings portal the read degrades to no preference and the watcher
+//! exits quietly, mirroring the `NativeNotifier` degradation.
 //!
 //! Other platforms report no preference yet; the contract stays available so
 //! applications can forward it unconditionally.
+
+#[cfg(target_os = "linux")]
+mod palette;
 
 #[cfg(target_os = "linux")]
 mod imp {
@@ -61,6 +68,9 @@ mod imp {
     /// read and the subscription is not lost) and delivers only values that
     /// differ from the last delivered scheme. The closure runs on the watcher
     /// thread and must only nudge the event loop.
+    // The scheme is a Copy value bag moved into the watcher thread once at
+    // startup; by-value keeps the delivery contract simple.
+    #[allow(clippy::large_types_passed_by_value)]
     pub(crate) fn watch(
         initial: SystemColorScheme,
         deliver: impl Fn(SystemColorScheme) + Send + 'static,
@@ -132,6 +142,13 @@ mod imp {
             .await
             .ok()
             .and_then(|value| accent_from(peeled(&value)));
+        // The environment palette is the most specific source: when the
+        // desktop ships a full theme, its mode defines the appearance and its
+        // roles override the built-in palettes. The portal accent stays the
+        // fallback accent for palettes that report none.
+        if let Some((palette, mode)) = super::palette::read() {
+            return scheme_from(mode, accent).with_palette(palette);
+        }
         scheme_from(preference, accent)
     }
 
@@ -261,6 +278,7 @@ mod imp {
     }
 
     /// No scheme source to watch yet; the startup value is the only delivery.
+    #[allow(clippy::large_types_passed_by_value)]
     pub(crate) fn watch(
         _initial: SystemColorScheme,
         _deliver: impl Fn(SystemColorScheme) + Send + 'static,

@@ -215,7 +215,7 @@ pub fn run_with(
     {
         let proxy = proxy.clone();
         scheme::watch(color_scheme, move |scheme| {
-            let _ = proxy.send_event(UserEvent::ColorScheme(scheme));
+            let _ = proxy.send_event(UserEvent::ColorScheme(Box::new(scheme)));
         });
     }
     let mut adapter = Adapter::new(Box::new(application), proxy, backend);
@@ -240,7 +240,7 @@ enum UserEvent {
     Notification(NotificationEvent),
     /// The desktop color scheme changed on the portal watcher thread.
     #[cfg(feature = "system-scheme")]
-    ColorScheme(SystemColorScheme),
+    ColorScheme(Box<SystemColorScheme>),
 }
 
 impl From<accesskit_winit::Event> for UserEvent {
@@ -590,6 +590,11 @@ impl Adapter {
             // window was sidelined; focus regain is the event-driven moment to
             // re-read it without polling.
             self.sync_motion_preference(event_loop);
+            // The desktop theme may have changed too: portal signals cover
+            // most switches, and this re-read catches palette file changes
+            // that arrive without one.
+            #[cfg(feature = "system-scheme")]
+            self.sync_color_scheme(event_loop);
         }
     }
 
@@ -600,6 +605,18 @@ impl Adapter {
         }
         self.reduced_motion = observed;
         let action = self.application.motion_preference_changed(observed);
+        self.apply_action(event_loop, action);
+        self.schedule_animation(event_loop);
+    }
+
+    #[cfg(feature = "system-scheme")]
+    fn sync_color_scheme(&mut self, event_loop: &ActiveEventLoop) {
+        let observed = scheme::current();
+        if observed == self.color_scheme {
+            return;
+        }
+        self.color_scheme = observed;
+        let action = self.application.color_scheme_changed(observed);
         self.apply_action(event_loop, action);
         self.schedule_animation(event_loop);
     }
@@ -875,6 +892,7 @@ impl ApplicationHandler<UserEvent> for Adapter {
             }
             #[cfg(feature = "system-scheme")]
             UserEvent::ColorScheme(scheme) => {
+                let scheme = *scheme;
                 if scheme != self.color_scheme {
                     self.color_scheme = scheme;
                     let action = self.application.color_scheme_changed(scheme);

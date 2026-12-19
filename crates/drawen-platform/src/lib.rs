@@ -377,9 +377,14 @@ pub trait WindowApplication {
     ///
     /// The adapter delivers the current scheme once after the window is
     /// created and again whenever the desktop's appearance or accent color
-    /// changes. `scheme` carries the light/dark preference and, when the
-    /// desktop reports one, the accent color; a desktop without a portable
-    /// scheme reports `ColorSchemePreference::NoPreference` with no accent.
+    /// changes; it also re-reads when the window regains focus. `scheme`
+    /// carries the light/dark preference and, when the desktop reports one,
+    /// the accent color. When the desktop ships a full theme (Omarchy's
+    /// `colors.toml`, KDE's `kdeglobals`), the scheme also carries a
+    /// `SystemPalette` whose roles override the built-in palettes, so
+    /// `SystemTheme::from_scheme` renders the app in the environment's own
+    /// colors. A desktop without a portable scheme reports
+    /// `ColorSchemePreference::NoPreference` with no accent.
     ///
     /// Applications that use a `UiRuntime` normally install
     /// `SystemTheme::from_scheme(&scheme)` through
