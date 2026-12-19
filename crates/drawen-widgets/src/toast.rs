@@ -760,6 +760,36 @@ impl Widget for ToastHost {
         !self.queue.borrow().entries.is_empty()
     }
 
+    fn next_animation_change_in(&self) -> Option<Duration> {
+        let queue = self.queue.borrow();
+        if queue.entries.is_empty() {
+            return None;
+        }
+        let hovered = self.hovered.get();
+        // Mirrors `alpha`: with reduced motion (or a zero fade-in) the card
+        // holds full alpha and only changes when it expires.
+        let static_alpha = self.reduced_motion || self.fade_in.is_zero();
+        let mut wait: Option<Duration> = None;
+        for entry in &queue.entries {
+            if Some(entry.id) == hovered {
+                // A hovered card holds its countdown and may resume the clock
+                // the instant the pointer leaves; keep the standard cadence.
+                return None;
+            }
+            let next = if static_alpha {
+                entry.remaining
+            } else if entry.elapsed < self.fade_in || entry.remaining < self.fade_out {
+                // Fading in or out: alpha changes every frame.
+                return None;
+            } else {
+                // Full-alpha hold: the next change is the start of fade-out.
+                entry.remaining.saturating_sub(self.fade_out)
+            };
+            wait = Some(wait.map_or(next, |existing: Duration| existing.min(next)));
+        }
+        wait
+    }
+
     fn advances_while_hidden(&self) -> bool {
         // Toast lifetimes are queue state, not pixels: durations must keep
         // elapsing while the window is hidden, otherwise the queue fills with
@@ -1098,6 +1128,60 @@ mod tests {
         let _ = runtime.dispatch_event(&pointer_move(Point::new(5.0, 5.0)));
         runtime.advance_animations(Duration::from_millis(200));
         assert!(handle.is_empty(), "toast expires once the pointer leaves");
+    }
+
+    #[test]
+    fn a_held_toast_sleeps_until_its_fade_out_begins() {
+        let (mut runtime, handle) = laid_out(ToastHost::new());
+        let _ = handle.show(Toast::new("Hold").with_duration(Duration::from_millis(2000)));
+
+        // Fade-in changes alpha every frame: the standard cadence.
+        assert_eq!(runtime.next_frame_in(), Some(Duration::from_millis(16)));
+
+        // Finish the 140 ms fade-in. The card now holds full alpha with
+        // 1860 ms left, so the next change is fade-out at 280 ms remaining:
+        // one frame in 1580 ms instead of a 60 fps loop for the whole hold.
+        runtime.advance_animations(Duration::from_millis(140));
+        assert_eq!(runtime.next_frame_in(), Some(Duration::from_millis(1580)));
+
+        // Landing exactly on the fade-out boundary waits one immediate frame;
+        // crossing it resumes the continuous cadence for the fade itself.
+        runtime.advance_animations(Duration::from_millis(1580));
+        assert_eq!(runtime.next_frame_in(), Some(Duration::ZERO));
+        runtime.advance_animations(Duration::from_millis(1));
+        assert_eq!(runtime.next_frame_in(), Some(Duration::from_millis(16)));
+    }
+
+    #[test]
+    fn reduced_motion_sleeps_until_the_toast_expires() {
+        let host = ToastHost::new();
+        let handle = host.handle();
+        let mut runtime = UiRuntime::new(host);
+        runtime.environment_mut().set_animations_enabled(false);
+        runtime
+            .layout(Constraints::tight(size(400.0, 300.0)).expect("valid constraints"))
+            .expect("layout succeeds");
+        let _ = handle.show(Toast::new("Reduced").with_duration(Duration::from_millis(1000)));
+
+        // No fade: full alpha until the card is removed, so wait the duration.
+        assert_eq!(runtime.next_frame_in(), Some(Duration::from_millis(1000)));
+        runtime.advance_animations(Duration::from_millis(1000));
+        assert!(handle.is_empty());
+        assert_eq!(runtime.next_frame_in(), None);
+    }
+
+    #[test]
+    fn hovering_a_held_toast_keeps_the_standard_cadence() {
+        let (mut runtime, handle) = laid_out(ToastHost::new());
+        let _ = handle.show(Toast::new("Hover").with_duration(Duration::from_millis(2000)));
+        runtime.advance_animations(Duration::from_millis(140));
+        assert_eq!(runtime.next_frame_in(), Some(Duration::from_millis(1580)));
+
+        // Hovering holds the countdown and may resume it on pointer leave, so
+        // the host keeps scheduling frames while the pointer rests on a card.
+        let body = text_origin(&mut runtime, "Hover");
+        let _ = runtime.dispatch_event(&pointer_move(Point::new(body.x + 2.0, body.y + 2.0)));
+        assert_eq!(runtime.next_frame_in(), Some(Duration::from_millis(16)));
     }
 
     #[test]
