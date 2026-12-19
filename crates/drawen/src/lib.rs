@@ -68,12 +68,13 @@
 //! omits `wgpu`, Servo interop, and the Paleo media stack.
 
 pub use drawen_core::{
-    Affine, Clipboard, Color, ConstraintError, Constraints, CornerRadii, CursorIcon, Diagnostic,
-    DiagnosticReporter, DiagnosticSeverity, FocusChanged, InputEvent, Insets, Key, KeyCode,
-    KeyEvent, MemoryClipboard, MemoryNotifier, Modifiers, NamedKey, NoopClipboard, NoopNotifier,
-    NotificationEvent, Notifier, Oklab, PanicOnDiagnostic, Point, PointerButton, PointerButtons,
-    PointerEvent, PointerId, Rect, ShapeCorners, Size, SizeError, SystemNotification, TextPreedit,
-    WheelDelta, WheelEvent, WidgetId, linear_to_srgb, srgb_to_linear,
+    Affine, Clipboard, Color, ColorSchemePreference, ConstraintError, Constraints, CornerRadii,
+    CursorIcon, Diagnostic, DiagnosticReporter, DiagnosticSeverity, FocusChanged, InputEvent,
+    Insets, Key, KeyCode, KeyEvent, MemoryClipboard, MemoryNotifier, Modifiers, NamedKey,
+    NoopClipboard, NoopNotifier, NotificationEvent, Notifier, Oklab, PanicOnDiagnostic, Point,
+    PointerButton, PointerButtons, PointerEvent, PointerId, Rect, ShapeCorners, Size, SizeError,
+    SystemColorScheme, SystemNotification, TextPreedit, WheelDelta, WheelEvent, WidgetId,
+    linear_to_srgb, srgb_to_linear,
 };
 #[cfg(feature = "director")]
 pub use drawen_director::{

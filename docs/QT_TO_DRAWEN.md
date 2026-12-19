@@ -784,7 +784,9 @@ implements `WindowApplication` (see `minimal_window.rs`):
   `runtime.next_frame_in()`;
 - `presentation_changed(...)` — `runtime.set_presented(...)` so a hidden window
   does not paint or advance purely visual animation;
-- `motion_preference_changed(...)`, `attach_clipboard`, `attach_notifier`,
+- `motion_preference_changed(...)`, `color_scheme_changed(...)` (with the
+  adapter's `system-scheme` feature; install `SystemTheme::from_scheme`),
+  `attach_clipboard`, `attach_notifier`,
   `attach_waker`, `accessibility_tree`, `accessibility_action`,
   `ime_cursor_area` — as needed.
 

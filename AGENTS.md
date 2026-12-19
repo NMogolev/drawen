@@ -139,6 +139,15 @@ Non-negotiables:
   from `WindowApplication::attach_notifier`, show `SystemNotification` values
   from the UI thread, and route clicks from `WindowEvent::Notification`.
   `ToastHost` stays the in-window channel.
+- The desktop color scheme is a capability too: with the winit adapter's
+  `system-scheme` feature, `WindowApplication::color_scheme_changed` delivers a
+  `SystemColorScheme` (light/dark preference plus optional accent) once before
+  the first layout and on every desktop change — on Linux through the XDG
+  Settings portal, watched on one thread, never polled. Install
+  `SystemTheme::from_scheme(&scheme)` through `environment_mut().set_theme`;
+  the tree restyles without rebuilding, and the accent re-derives selection,
+  focus, and highlight tokens. `NoPreference` keeps the default dark
+  appearance; other platforms report no preference yet.
 - Analytics widgets (`Plot`, `Sparkline`, `BarChart`, `Histogram`) own plain
   data updated through cloneable UI-thread handles (`PlotHandle::set_series`,
   then `runtime.invalidate_layout()`). Bind `Plot::view()` with `bind_layout`
@@ -247,6 +256,7 @@ Canonical files:
 - `crates/drawen/examples/stratagem_app.rs`
 - `crates/drawen/examples/analytics.rs`
 - `crates/drawen/examples/cubex_showcase.rs`
+- `crates/drawen/examples/system_scheme.rs`
 - `docs/RECIPES.md`
 - `docs/VISUAL_SYSTEM.md`
 - `docs/STRATAGEM.md`

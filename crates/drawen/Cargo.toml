@@ -73,7 +73,7 @@ drawen-workspace = { version = "0.6", path = "../drawen-workspace" }
 # (`--no-default-features --features gpu-vulkan`) drops wgpu from the graph;
 # the facade's `gpu` feature forwards `drawen-platform-winit/gpu` for the
 # wgpu examples, which declare `required-features = ["gpu"]`.
-drawen-platform-winit = { version = "0.6", path = "../drawen-platform-winit", default-features = false, features = ["gpu-vulkan", "notifications"] }
+drawen-platform-winit = { version = "0.6", path = "../drawen-platform-winit", default-features = false, features = ["gpu-vulkan", "notifications", "system-scheme"] }
 rfd = "0.15"
 
 [[example]]
@@ -126,6 +126,10 @@ required-features = ["gpu"]
 
 [[example]]
 name = "system_notifications"
+required-features = ["gpu"]
+
+[[example]]
+name = "system_scheme"
 required-features = ["gpu"]
 
 [[example]]

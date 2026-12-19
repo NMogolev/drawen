@@ -81,6 +81,36 @@ Color science is explicit where it matters:
   ramps. Wide, low-contrast ramps therefore do not band, at no memory cost;
   solid fills and images are not dithered.
 
+## The desktop color scheme
+
+`SystemTheme` is the palette that follows the operating system: it switches
+between the bundled `LightTheme` and `DarkTheme` and, when the desktop reports
+an accent color, overrides the palette accent and re-derives the whole accent
+family — `selection`, `focus_ring`, the dock highlights, and a contrast-checked
+`accent_foreground` — with the same formulas as the `Theme` defaults.
+
+The winit adapter's `system-scheme` feature feeds it. On Linux the adapter reads
+the XDG Settings portal (`org.freedesktop.appearance`: `color-scheme` and
+`accent-color`) once before the first layout, then watches the portal's
+`SettingChanged` signal on one dedicated thread — no polling, no frames while
+idle. Every delivery arrives as `WindowApplication::color_scheme_changed`:
+
+```rust
+fn color_scheme_changed(&mut self, scheme: SystemColorScheme) -> WindowAction {
+    self.runtime
+        .environment_mut()
+        .set_theme(SystemTheme::from_scheme(&scheme));
+    WindowAction::RequestRedraw
+}
+```
+
+`environment_mut()` invalidates layout and paint, so the mounted tree restyles
+in place; no widget is recreated. `ColorSchemePreference::NoPreference` keeps
+Drawen's default dark appearance, and a desktop without a Settings portal (or
+without the feature) simply never delivers a scheme. Windows and macOS report
+no preference yet. Applications that also style labels through DSS regenerate
+their stylesheet alongside the theme — see the `system_scheme` example.
+
 ## Typography
 
 The bundled "Ubuntu" family ships four faces: Regular (the default), Medium
