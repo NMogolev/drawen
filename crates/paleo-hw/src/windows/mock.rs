@@ -6,9 +6,10 @@
 //! DXGI-backed NV12 output samples, drain and flush messages. The production
 //! [`MftDecoder`] runs against it unmodified, exercising the event re-arm
 //! gate, input credits, staging readback, flush, and reset. The readback
-//! needs a D3D11 device that can create NV12 textures — a real GPU; WARP and
-//! the Microsoft Basic Display Adapter implement no D3D11 video, so the
-//! tests skip on machines without one (a GPU-less CI runner).
+//! needs a D3D11 device that can create NV12 textures; the tests skip when
+//! the device cannot. WARP and the Microsoft Basic Display Adapter implement
+//! no D3D11 video and refuse decoder bindings, but may still support NV12
+//! textures with plain bindings, which the mock picture falls back to.
 
 #![allow(clippy::ref_as_ptr, clippy::inline_always)]
 
@@ -19,7 +20,7 @@ use std::sync::{Arc, Mutex};
 use windows::Win32::Foundation::{E_NOTIMPL, S_OK};
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_WARP;
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11_BIND_DECODER, D3D11_FORMAT_SUPPORT_TEXTURE2D, D3D11_USAGE_DEFAULT,
+    D3D11_BIND_DECODER, D3D11_BIND_SHADER_RESOURCE, D3D11_USAGE_DEFAULT,
 };
 use windows::Win32::Media::MediaFoundation::{
     IMFAttributes, IMFMediaEvent, IMFMediaEventGenerator_Impl, IMFMediaType, IMFTransform_Impl,
@@ -355,23 +356,21 @@ fn test_device() -> (ID3D11Device, ID3D11DeviceContext) {
     (device.unwrap(), context.unwrap())
 }
 
-/// Whether the device can create the NV12 textures the readback path needs.
+/// A 64x64 NV12 texture of neutral gray (Y = U = V = 128), or `None` when
+/// the device cannot create one.
 ///
-/// WARP and the Microsoft Basic Display Adapter implement no D3D11 video:
-/// `CreateTexture2D` refuses NV12 there with `E_INVALIDARG`. The mock tests
-/// skip on such devices instead of failing a machine that has no GPU.
-fn supports_nv12(device: &ID3D11Device) -> bool {
-    unsafe { device.CheckFormatSupport(DXGI_FORMAT_NV12) }
-        .is_ok_and(|support| support & D3D11_FORMAT_SUPPORT_TEXTURE2D.0.cast_unsigned() != 0)
-}
-
-/// A 64x64 NV12 texture of neutral gray (Y = U = V = 128).
+/// The picture is only uploaded and copied, never bound to the pipeline or
+/// a video decoder. Real decoder outputs carry `D3D11_BIND_DECODER`, but
+/// WARP and the Microsoft Basic Display Adapter implement no D3D11 video
+/// and refuse that flag while still supporting NV12 textures, so plainer
+/// bindings are tried as a fallback. A device that refuses every binding
+/// cannot run the readback tests, and they skip.
 ///
 /// The planes are uploaded as one contiguous Y+UV block through
 /// `UpdateSubresource`; NV12 initial-data arrays are driver-sensitive, while
 /// this path is uniform across vendors.
-fn gray_texture(device: &ID3D11Device, context: &ID3D11DeviceContext) -> ID3D11Texture2D {
-    let desc = D3D11_TEXTURE2D_DESC {
+fn gray_texture(device: &ID3D11Device, context: &ID3D11DeviceContext) -> Option<ID3D11Texture2D> {
+    let mut desc = D3D11_TEXTURE2D_DESC {
         Width: 64,
         Height: 64,
         MipLevels: 1,
@@ -382,23 +381,29 @@ fn gray_texture(device: &ID3D11Device, context: &ID3D11DeviceContext) -> ID3D11T
             Quality: 0,
         },
         Usage: D3D11_USAGE_DEFAULT,
-        BindFlags: D3D11_BIND_DECODER.0 as u32,
+        BindFlags: 0,
         CPUAccessFlags: 0,
         MiscFlags: 0,
     };
     let mut texture = None;
-    unsafe {
-        device
-            .CreateTexture2D(&raw const desc, None, Some(&raw mut texture))
-            .unwrap();
+    for bind in [
+        D3D11_BIND_DECODER.0 as u32,
+        D3D11_BIND_SHADER_RESOURCE.0 as u32,
+        0,
+    ] {
+        desc.BindFlags = bind;
+        if unsafe { device.CreateTexture2D(&raw const desc, None, Some(&raw mut texture)) }.is_ok()
+        {
+            break;
+        }
     }
-    let texture = texture.unwrap();
+    let texture = texture?;
     let mut data = vec![128u8; 64 * 64];
     data.extend_from_slice(&vec![128u8; 64 * 32]);
     unsafe {
         context.UpdateSubresource(&texture, 0, None, data.as_ptr().cast(), 64, 64 * 64);
     }
-    texture
+    Some(texture)
 }
 
 /// Feeds one sample through the production credit and event machinery.
@@ -419,14 +424,11 @@ fn feed(decoder: &mut MftDecoder, data: &[u8], pts: Duration, out: &mut Vec<Vide
 }
 
 /// Builds a decoder over the mock, wired exactly like [`open`], or `None`
-/// when the device cannot create NV12 textures.
+/// when the device cannot create an NV12 texture.
 fn mock_decoder() -> Option<MftDecoder> {
     startup().unwrap();
     let (device, context) = test_device();
-    if !supports_nv12(&device) {
-        return None;
-    }
-    let texture = gray_texture(&device, &context);
+    let texture = gray_texture(&device, &context)?;
     let manager = bind_device(&device).unwrap();
     let mock = MockMft {
         texture,
@@ -490,11 +492,10 @@ fn mock_decoder() -> Option<MftDecoder> {
 #[test]
 fn gray_texture_readback() {
     let (device, context) = test_device();
-    if !supports_nv12(&device) {
-        eprintln!("skipping: this D3D11 device cannot create NV12 textures (no GPU video support)");
+    let Some(texture) = gray_texture(&device, &context) else {
+        eprintln!("skipping: this D3D11 device cannot create an NV12 texture");
         return;
-    }
-    let texture = gray_texture(&device, &context);
+    };
     let mut desc = D3D11_TEXTURE2D_DESC::default();
     unsafe { texture.GetDesc(&raw mut desc) };
     let staging_desc = D3D11_TEXTURE2D_DESC {
@@ -524,8 +525,8 @@ fn gray_texture_readback() {
     unsafe {
         context
             .Map(&staging, 0, D3D11_MAP_READ, 0, Some(&raw mut mapped))
-            .unwrap()
-    };
+            .unwrap();
+    }
     let stride = mapped.RowPitch as usize;
     let base = mapped.pData.cast::<u8>();
     let plane = stride * desc.Height as usize;
@@ -541,7 +542,7 @@ fn gray_texture_readback() {
 #[test]
 fn async_bridge_decodes_flushes_and_resets() {
     let Some(mut decoder) = mock_decoder() else {
-        eprintln!("skipping: this D3D11 device cannot create NV12 textures (no GPU video support)");
+        eprintln!("skipping: this D3D11 device cannot create an NV12 texture");
         return;
     };
     let packet = [0u8, 0, 0, 2, 0x65, 0];

@@ -182,9 +182,11 @@ texture is an additional capability, not a replacement.
    pts preservation, flush, reset, staging reuse) plus an NV12 readback test,
    because a machine whose driver installs no hardware decode MFT cannot run
    the live path; probe/open there fall back to software by design. Both
-   tests need a D3D11 device with NV12 texture support (a real GPU) and skip
-   on WARP or the Microsoft Basic Display Adapter, which implement no D3D11
-   video — a GPU-less CI runner therefore reports them as skipped, not failed.
+   tests need a D3D11 device that can create NV12 textures. The mock picture
+   falls back from decoder bindings to plain ones, because WARP and the
+   Microsoft Basic Display Adapter implement no D3D11 video yet may still
+   support NV12 textures; a device that refuses every binding skips the
+   tests instead of failing.
 3. Selection in `paleo-video` and `paleo-player`, `PlayerInfo` reporting —
    implemented behind the opt-in `hardware` feature, with ffmpeg-gated
    selection tests and a verified software fallback on machines without a
