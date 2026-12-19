@@ -372,4 +372,31 @@ mod tests {
             .expect("paint succeeds");
         assert!(!display_list.is_empty(), "the environment palette paints");
     }
+
+    #[test]
+    fn the_environment_palette_reaches_rendered_pixels() {
+        let mut app = SchemeApp::new();
+        let palette = SystemPalette {
+            background: Some(Color::rgba8(0x18, 0x1a, 0x1f, 255)),
+            foreground: Some(Color::rgba8(0xb9, 0xbe, 0xc6, 255)),
+            accent: Some(Color::rgba8(0xad, 0x22, 0x22, 255)),
+            ..SystemPalette::new()
+        };
+        app.apply_scheme(
+            &SystemColorScheme::new(ColorSchemePreference::Dark).with_palette(palette),
+        );
+        // The same display list the GPU executors consume: the theme is
+        // already baked into its colors, no backend-specific plumbing.
+        let display_list = app.redraw();
+        let mut target = drawen::software::PixelBuffer::new(480, 440).expect("pixel buffer");
+        drawen::software::SoftwareRenderer
+            .render(&display_list, &mut target)
+            .expect("software render succeeds");
+        // A corner pixel is the window surface: the environment background,
+        // not the built-in dark palette.
+        assert_eq!(
+            target.get(2, 2),
+            Some(drawen::software::Pixel::rgba(0x18, 0x1a, 0x1f, 255))
+        );
+    }
 }
