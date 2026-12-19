@@ -96,9 +96,38 @@ impl HevcConfig {
     }
 }
 
-/// Returns whether the packet data already carries Annex B start codes.
-pub(crate) fn is_annexb(data: &[u8]) -> bool {
-    data.starts_with(&[0, 0, 1]) || data.starts_with(&[0, 0, 0, 1])
+/// Returns whether the packet data carries Annex B start codes.
+///
+/// A length-prefixed packet whose first NAL is 256..511 bytes long also
+/// starts with `00 00 01` — the high bytes of its length prefix — so the
+/// start-code sniff alone misreads small pictures (B slices especially) as
+/// Annex B and drops their NAL units. A packet is Annex B only when it
+/// starts with a start code and the length-prefixed walk cannot consume it
+/// exactly.
+pub(crate) fn is_annexb(data: &[u8], length_size: usize) -> bool {
+    if !data.starts_with(&[0, 0, 1]) && !data.starts_with(&[0, 0, 0, 1]) {
+        return false;
+    }
+    !length_walk_exact(data, length_size)
+}
+
+/// Walks length prefixes, reporting whether they consume the packet exactly.
+fn length_walk_exact(data: &[u8], length_size: usize) -> bool {
+    let mut rest = data;
+    while !rest.is_empty() {
+        if rest.len() < length_size {
+            return false;
+        }
+        let (prefix, tail) = rest.split_at(length_size);
+        let length = prefix
+            .iter()
+            .fold(0usize, |length, &byte| (length << 8) | usize::from(byte));
+        if length == 0 || tail.len() < length {
+            return false;
+        }
+        rest = &tail[length..];
+    }
+    true
 }
 
 /// Appends `nal` behind a four-byte start code.
@@ -128,7 +157,7 @@ pub(crate) fn packet_to_annexb(
             push_nal(out, set);
         }
     }
-    if is_annexb(data) {
+    if is_annexb(data, length_size) {
         out.extend_from_slice(data);
         return true;
     }
@@ -162,7 +191,7 @@ pub(crate) fn packet_to_length_prefixed(
     out: &mut Vec<u8>,
 ) -> bool {
     out.clear();
-    if !is_annexb(data) {
+    if !is_annexb(data, length_size) {
         out.extend_from_slice(data);
         return true;
     }
@@ -206,7 +235,7 @@ pub(crate) fn for_each_nal<'a>(
     length_size: usize,
     mut visit: impl FnMut(&'a [u8]) -> bool,
 ) -> bool {
-    if is_annexb(data) {
+    if is_annexb(data, length_size) {
         let mut start = None;
         let mut index = 0;
         while index + 3 <= data.len() {
@@ -357,6 +386,39 @@ mod tests {
         assert_eq!(out, packet);
         assert!(h264_is_keyframe(&packet, 4));
         assert!(!h264_is_keyframe(&[0, 0, 0, 1, 0x41, 0x9a], 4));
+    }
+
+    #[test]
+    fn small_length_prefixed_nals_are_not_annexb() {
+        // A 386-byte NAL's four-byte length prefix is `00 00 01 82`, so the
+        // packet starts with a start-code lookalike. The structural walk must
+        // still read it as length-prefixed framing — the small-B-slice case
+        // that used to drop the picture and starve the reference DPB.
+        let nal: Vec<u8> = std::iter::once(0x41)
+            .chain(std::iter::repeat_n(0x9a, 385))
+            .collect();
+        let mut packet = u32::try_from(nal.len()).unwrap().to_be_bytes().to_vec();
+        packet.extend_from_slice(&nal);
+        assert!(packet.starts_with(&[0, 0, 1]));
+        assert!(!is_annexb(&packet, 4));
+
+        let mut seen = Vec::new();
+        for_each_nal(&packet, 4, |nal| {
+            seen.push(nal.to_vec());
+            false
+        });
+        assert_eq!(seen, vec![nal.clone()]);
+        assert!(!h264_is_keyframe(&packet, 4));
+
+        let mut out = Vec::new();
+        assert!(packet_to_annexb(&packet, 4, &[], false, &mut out));
+        let mut expected = vec![0, 0, 0, 1];
+        expected.extend_from_slice(&nal);
+        assert_eq!(out, expected);
+
+        // A genuine start-code packet whose length walk cannot consume it
+        // stays Annex B.
+        assert!(is_annexb(&[0, 0, 1, 0x65, 0x88], 4));
     }
 
     #[test]

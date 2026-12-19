@@ -582,7 +582,7 @@ impl VideoDecoder for VtDecoder {
 
         // VideoToolbox wants the length-prefixed framing MP4 carries; Annex B
         // packets from other containers are rewritten into it.
-        let data = if annexb::is_annexb(packet.data()) {
+        let data = if annexb::is_annexb(packet.data(), self.config.length_size()) {
             let mut scratch = std::mem::take(&mut self.scratch);
             let framed = annexb::packet_to_length_prefixed(
                 packet.data(),
