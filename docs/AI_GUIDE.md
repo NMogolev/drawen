@@ -1253,25 +1253,28 @@ fn color_scheme_changed(&mut self, scheme: SystemColorScheme) -> WindowAction {
 }
 ```
 
-Enable the winit adapter's `system-scheme` feature
-(`drawen-platform-winit = { version = "0.6", features = ["system-scheme"] }`).
-On Linux the adapter reads the XDG Settings portal's `org.freedesktop.appearance`
-namespace once before the first layout — so the very first frame already uses
-the system appearance — and delivers every later change from a dedicated
-watcher thread, re-reading when the window regains focus.
-`SystemColorScheme` carries the light/dark preference and an optional accent;
-`SystemTheme::from_scheme` picks the bundled palette and re-derives the accent
-family (selection, focus ring, dock highlights, and a contrast-checked accent
-foreground) from the desktop accent. When the desktop ships a full theme —
-Omarchy's `colors.toml` or KDE's `kdeglobals` — the scheme also carries a
-`SystemPalette` whose reported roles override the built-in palettes (its mode
-and accent win), so the app renders in the environment's own colors; unreported
-roles keep the usual derivations. `NoPreference` keeps Drawen's default dark
-appearance; without a portal the scheme degrades to no preference and the app
-keeps its own theme. `environment_mut()` already invalidates layout and paint,
-so the tree restyles without rebuilding. If the app styles labels through DSS,
+Enable the winit adapter's opt-in `system-scheme` feature
+(`drawen-platform-winit = { version = "0.6", features = ["system-scheme"] }`);
+without it nothing is read and the callback never fires. Every source is read
+once before the first layout — so the very first frame already uses the system
+appearance — and re-read when the window regains focus. On Linux the adapter
+also watches the XDG Settings portal's `SettingChanged` signal on a dedicated
+thread and pushes every change. `SystemColorScheme` carries the light/dark
+preference and an optional accent; `SystemTheme::from_scheme` picks the bundled
+palette and re-derives the accent family (selection, focus ring, dock
+highlights, and a contrast-checked accent foreground) from the desktop accent.
+When the desktop ships a full theme the scheme also carries a `SystemPalette`
+whose reported roles override the built-in palettes (its mode and accent win),
+so the app renders in the environment's own colors; unreported roles keep the
+usual derivations. Sources: Omarchy's `colors.toml`, a Qt color scheme
+(qtengine, qt6ct/qt5ct), and KDE's `kdeglobals` on Linux; the effective
+appearance, control accent, and system colors on macOS; the registry light/dark
+preference and DWM accent on Windows (no full UI palette there). `NoPreference`
+keeps Drawen's default dark appearance; without a scheme source the app keeps
+its own theme. `environment_mut()` already invalidates layout and paint, so the
+tree restyles without rebuilding. If the app styles labels through DSS,
 regenerate the sheet next to the theme (`set_stylesheet`); the `system_scheme`
-example shows the full pattern. Windows and macOS report no preference yet.
+example shows the full pattern.
 
 ### "Make a hover and press change animate."
 

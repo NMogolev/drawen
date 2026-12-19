@@ -1,19 +1,20 @@
 //! Follows the desktop's color scheme live.
 //!
-//! The winit adapter's `system-scheme` feature reads the XDG Settings portal
-//! (`org.freedesktop.appearance`) plus the desktop's full theme when one is
-//! available (Omarchy's `colors.toml`, KDE's `kdeglobals`) once before the
-//! first layout and watches for changes; every delivery arrives as
-//! `color_scheme_changed`. The app installs `SystemTheme::from_scheme` — the
-//! environment palette's roles over the built-in light or dark palette, with
-//! the desktop accent re-deriving selection, focus, and highlight colors —
-//! and refreshes the label stylesheet, so the whole window restyles without
-//! rebuilding a single widget.
+//! The winit adapter's opt-in `system-scheme` feature reads the desktop's
+//! color scheme once before the first layout and watches for changes: the
+//! XDG Settings portal plus Omarchy/Qt/KDE palettes on Linux, system colors
+//! on macOS, the registry preference and DWM accent on Windows. Every
+//! delivery arrives as `color_scheme_changed`. The app installs
+//! `SystemTheme::from_scheme` — the environment palette's roles over the
+//! built-in light or dark palette, with the desktop accent re-deriving
+//! selection, focus, and highlight colors — and refreshes the label
+//! stylesheet, so the whole window restyles without rebuilding a single
+//! widget.
 //!
 //! Run it with `cargo run -p drawen --example system_scheme`, then toggle the
 //! desktop's dark/light preference or accent color and watch the window
-//! follow. On desktops without a Settings portal the scheme stays at no
-//! preference and the app keeps Drawen's default dark appearance.
+//! follow. Without a scheme source the app keeps Drawen's default dark
+//! appearance.
 
 use std::{cell::RefCell, rc::Rc};
 

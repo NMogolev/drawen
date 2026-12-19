@@ -140,16 +140,19 @@ Non-negotiables:
   from the UI thread, and route clicks from `WindowEvent::Notification`.
   `ToastHost` stays the in-window channel.
 - The desktop color scheme is a capability too: with the winit adapter's
-  `system-scheme` feature, `WindowApplication::color_scheme_changed` delivers a
-  `SystemColorScheme` (light/dark preference, optional accent, and a full
-  `SystemPalette` when the desktop ships one — Omarchy `colors.toml`, KDE
-  `kdeglobals`) once before the first layout and on every desktop change — on
-  Linux through the XDG Settings portal, watched on one thread, never polled,
-  re-read on focus regain. Install `SystemTheme::from_scheme(&scheme)` through
-  `environment_mut().set_theme`; the tree restyles without rebuilding, palette
-  roles override the built-in palettes, and the accent re-derives selection,
-  focus, and highlight tokens. `NoPreference` keeps the default dark
-  appearance; other platforms report no preference yet.
+  opt-in `system-scheme` feature, `WindowApplication::color_scheme_changed`
+  delivers a `SystemColorScheme` (light/dark preference, optional accent, and
+  a full `SystemPalette` when the desktop ships one) once before the first
+  layout and on every desktop change, re-read on focus regain, never polled.
+  Sources: the XDG Settings portal watched on one thread plus Omarchy
+  `colors.toml`, Qt color schemes (qtengine, qt6ct/qt5ct), and KDE `kdeglobals`
+  on Linux; appearance, accent, and system colors on macOS; the registry
+  preference and DWM accent on Windows. Install
+  `SystemTheme::from_scheme(&scheme)` through `environment_mut().set_theme`;
+  the tree restyles without rebuilding, palette roles override the built-in
+  palettes, and the accent re-derives selection, focus, and highlight tokens.
+  `NoPreference` keeps the default dark appearance; without the feature
+  nothing is read.
 - Analytics widgets (`Plot`, `Sparkline`, `BarChart`, `Histogram`) own plain
   data updated through cloneable UI-thread handles (`PlotHandle::set_series`,
   then `runtime.invalidate_layout()`). Bind `Plot::view()` with `bind_layout`

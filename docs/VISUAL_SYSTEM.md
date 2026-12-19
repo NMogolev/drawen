@@ -91,21 +91,32 @@ family — `selection`, `focus_ring`, the dock highlights, and a contrast-checke
 
 When the desktop ships a full theme, the scheme also carries a `SystemPalette`:
 one optional field per semantic role, filled from the environment's own colors
-(Omarchy's `colors.toml`, KDE's `kdeglobals`). Reported roles override the
-built-in palettes; unreported roles keep the same derivations, and interaction
-states (hover, pressed) re-derive from the palette's surfaces. The palette is
-the most specific source: its mode defines the appearance and its accent wins
-over the portal accent. The result is an app rendered in the desktop's own
-theme, not merely its light/dark half.
+— Omarchy's `colors.toml`, a Qt color scheme (qtengine, qt6ct/qt5ct), KDE's
+`kdeglobals`, or the macOS system colors. Reported roles override the built-in
+palettes; unreported roles keep the same derivations, and interaction states
+(hover, pressed) re-derive from the palette's surfaces. The palette is the most
+specific source: its mode defines the appearance and its accent wins over the
+portal accent. The result is an app rendered in the desktop's own theme, not
+merely its light/dark half.
 
-The winit adapter's `system-scheme` feature feeds it. On Linux the adapter reads
-the XDG Settings portal (`org.freedesktop.appearance`: `color-scheme` and
-`accent-color`) plus the first available environment palette once before the
-first layout, then watches the portal's `SettingChanged` signal on one dedicated
-thread — no polling, no frames while idle. A theme switch that touches gsettings
-(Omarchy does) arrives as a signal; palette changes without one arrive when the
-window regains focus. Every delivery arrives as
-`WindowApplication::color_scheme_changed`:
+The winit adapter's opt-in `system-scheme` feature feeds it; without the
+feature nothing is read and the callback never fires. Every source is read
+once before the first layout and re-read when the window regains focus — no
+polling, no frames while idle:
+
+- **Linux**: the XDG Settings portal (`org.freedesktop.appearance`:
+  `color-scheme` and `accent-color`) plus the first available palette
+  (Omarchy, then Qt, then KDE). The portal's `SettingChanged` signal is
+  watched on one dedicated thread and pushes every change; a theme switch
+  that touches gsettings (Omarchy does) arrives as a signal, and palette
+  changes without one arrive on focus regain.
+- **macOS**: the effective appearance, the control accent, and the system
+  colors as a full palette, queried on the main thread.
+- **Windows**: the apps light/dark preference and the DWM accent from the
+  registry; the OS exposes no full UI palette through safe queries, so the
+  built-in palettes supply the remaining roles.
+
+Every delivery arrives as `WindowApplication::color_scheme_changed`:
 
 ```rust
 fn color_scheme_changed(&mut self, scheme: SystemColorScheme) -> WindowAction {
