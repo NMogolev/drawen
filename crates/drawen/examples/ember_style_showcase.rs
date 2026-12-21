@@ -24,6 +24,7 @@ use drawen::{
     Alert, AlertTone, Align, Alignment, AspectRatio, Autocomplete, Avatar, AvatarStatus, Badge,
     BadgeTone, Binding, Box as DrawenBox, Button, Canvas, Card, CardStyle, Center, Checkbox,
     ChildLayout, Clipboard, Color, CommandPalette, Constraints, Date, DatePicker, Divider,
+    FileDialog, NoopFileDialog,
     DockArea, DockAxis, Dropdown, Expander, Font, Form, FormField, Grid, Image, ImageViewer,
     Insets, LayoutContext, LayoutNode, LayoutResult, ListView, Menu, MenuBar, MenuEntry, Modal,
     NumberInput, Padding, PaletteCommand, PanelId, Point, Popover, PopoverTrigger, ProgressBar,
@@ -791,6 +792,7 @@ struct EmberStyleShowcase {
     toast_handle: Option<ToastHandle>,
     task_demo: Rc<TaskDemo>,
     task_dispatcher: Option<UiDispatcher<TaskMessage>>,
+    file_dialog: Box<dyn FileDialog>,
     task_status_id: Option<drawen::WidgetId>,
     diagnostics: Rc<RefCell<String>>,
     diagnostics_id: Option<drawen::WidgetId>,
@@ -959,6 +961,7 @@ impl EmberStyleShowcase {
             toast_handle: None,
             task_demo,
             task_dispatcher: None,
+            file_dialog: Box::new(NoopFileDialog),
             task_status_id: None,
             diagnostics,
             diagnostics_id: None,
@@ -1221,12 +1224,12 @@ impl EmberStyleShowcase {
 
     #[cfg(feature = "audio")]
     fn import_media(&mut self, import: MediaImport) {
-        let Some(path) = rfd::FileDialog::new()
-            .set_title(match import {
+        let options = drawen::FileDialogOptions::new()
+            .with_title(match import {
                 MediaImport::Video => "Import video with audio into Drawen Style Lab",
                 MediaImport::Audio => "Import audio into Drawen Style Lab",
             })
-            .add_filter(
+            .with_filter(
                 match import {
                     MediaImport::Video => "Video",
                     MediaImport::Audio => "Audio",
@@ -1235,8 +1238,8 @@ impl EmberStyleShowcase {
                     MediaImport::Video => &["mp4", "mkv", "webm", "mov", "avi"][..],
                     MediaImport::Audio => &["mp3", "flac", "wav", "ogg", "m4a", "aac"][..],
                 },
-            )
-            .pick_file()
+            );
+        let Some(path) = self.file_dialog.pick_file(&options)
         else {
             return;
         };
@@ -1304,6 +1307,10 @@ impl WindowApplication for EmberStyleShowcase {
 
     fn attach_clipboard(&mut self, clipboard: Box<dyn Clipboard>) {
         self.runtime.set_clipboard(clipboard);
+    }
+
+    fn attach_file_dialog(&mut self, dialog: Box<dyn FileDialog>) {
+        self.file_dialog = dialog;
     }
 
     fn attach_waker(&mut self, waker: WindowWaker) {

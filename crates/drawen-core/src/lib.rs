@@ -8,6 +8,7 @@ mod color;
 mod color_scheme;
 mod constraints;
 mod diagnostic;
+mod file_dialog;
 mod geometry;
 mod id;
 mod input;
@@ -18,6 +19,9 @@ pub use color::{Color, Oklab, linear_to_srgb, srgb_to_linear};
 pub use color_scheme::{ColorSchemePreference, SystemColorScheme, SystemPalette};
 pub use constraints::{ConstraintError, Constraints};
 pub use diagnostic::{Diagnostic, DiagnosticReporter, DiagnosticSeverity, PanicOnDiagnostic};
+pub use file_dialog::{
+    FileDialog, FileDialogOptions, FileFilter, MemoryFileDialog, NoopFileDialog,
+};
 pub use geometry::{Affine, CornerRadii, Insets, Point, Rect, ShapeCorners, Size, SizeError};
 pub use id::WidgetId;
 pub use input::{

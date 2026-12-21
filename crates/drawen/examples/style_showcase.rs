@@ -29,6 +29,7 @@ use drawen::{
     AvatarStatus, Background, Badge, BadgeTone, Bar, BarChart, Binding, BottomSheet,
     Box as DrawenBox, BreadcrumbItem, Breadcrumbs, Button, CalendarHeatmap, Canvas, Card,
     CardStyle, Center, Checkbox, ChildLayout, Chip, Clipboard, CodeLanguage, CodeView, Color,
+    FileDialog, NoopFileDialog,
     ColorPicker, ColorSchemePreference, ColorSwatch, CommandPalette, Constraints, ContextMenu,
     CornerRadii, Date, DatePicker, DateRangePicker, DiffMode, DiffView, Divider, DockArea,
     DockAxis, Drawer, DrawerEdge, Dropdown, EmptyState, ErrorState, Expander, Flexible, Font,
@@ -962,6 +963,7 @@ struct StyleShowcase {
     toast_handle: Option<ToastHandle>,
     task_demo: Rc<TaskDemo>,
     task_dispatcher: Option<UiDispatcher<TaskMessage>>,
+    file_dialog: Box<dyn FileDialog>,
     diagnostics: Property<String>,
     // One lightweight empty host per tab; heavy content mounts on first
     // activation, so hidden pages cost no widgets, shaping, or image memory.
@@ -1129,6 +1131,7 @@ impl StyleShowcase {
             toast_handle: None,
             task_demo,
             task_dispatcher: None,
+            file_dialog: Box::new(NoopFileDialog),
             diagnostics,
             page_hosts,
             pages: (0..PAGE_COUNT).map(|_| None).collect(),
@@ -1432,12 +1435,12 @@ impl StyleShowcase {
 
     #[cfg(feature = "audio")]
     fn import_media(&mut self, import: MediaImport) {
-        let Some(path) = rfd::FileDialog::new()
-            .set_title(match import {
+        let options = drawen::FileDialogOptions::new()
+            .with_title(match import {
                 MediaImport::Video => "Import video with audio into Drawen Style Lab",
                 MediaImport::Audio => "Import audio into Drawen Style Lab",
             })
-            .add_filter(
+            .with_filter(
                 match import {
                     MediaImport::Video => "Video",
                     MediaImport::Audio => "Audio",
@@ -1446,8 +1449,8 @@ impl StyleShowcase {
                     MediaImport::Video => &["mp4", "mkv", "webm", "mov", "avi"][..],
                     MediaImport::Audio => &["mp3", "flac", "wav", "ogg", "m4a", "aac"][..],
                 },
-            )
-            .pick_file()
+            );
+        let Some(path) = self.file_dialog.pick_file(&options)
         else {
             return;
         };
@@ -1515,6 +1518,10 @@ impl WindowApplication for StyleShowcase {
 
     fn attach_clipboard(&mut self, clipboard: Box<dyn Clipboard>) {
         self.runtime.set_clipboard(clipboard);
+    }
+
+    fn attach_file_dialog(&mut self, dialog: Box<dyn FileDialog>) {
+        self.file_dialog = dialog;
     }
 
     fn attach_waker(&mut self, waker: WindowWaker) {

@@ -69,10 +69,11 @@
 
 pub use drawen_core::{
     Affine, Clipboard, Color, ColorSchemePreference, ConstraintError, Constraints, CornerRadii,
-    CursorIcon, Diagnostic, DiagnosticReporter, DiagnosticSeverity, FocusChanged, InputEvent,
-    Insets, Key, KeyCode, KeyEvent, MemoryClipboard, MemoryNotifier, Modifiers, NamedKey,
-    NoopClipboard, NoopNotifier, NotificationEvent, Notifier, Oklab, PanicOnDiagnostic, Point,
-    PointerButton, PointerButtons, PointerEvent, PointerId, Rect, ShapeCorners, Size, SizeError,
+    CursorIcon, Diagnostic, DiagnosticReporter, DiagnosticSeverity, FileDialog, FileDialogOptions,
+    FileFilter, FocusChanged, InputEvent, Insets, Key, KeyCode, KeyEvent, MemoryClipboard,
+    MemoryFileDialog, MemoryNotifier, Modifiers, NamedKey, NoopClipboard, NoopFileDialog,
+    NoopNotifier, NotificationEvent, Notifier, Oklab, PanicOnDiagnostic, Point, PointerButton,
+    PointerButtons, PointerEvent, PointerId, Rect, ShapeCorners, Size, SizeError,
     SystemColorScheme, SystemNotification, SystemPalette, TextPreedit, WheelDelta, WheelEvent,
     WidgetId, linear_to_srgb, srgb_to_linear,
 };

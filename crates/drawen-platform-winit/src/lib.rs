@@ -46,6 +46,11 @@ use winit::{
 #[cfg(not(any(feature = "gpu", feature = "gpu-vulkan")))]
 compile_error!("drawen-platform-winit requires the `gpu` or `gpu-vulkan` feature");
 
+#[cfg(feature = "file-dialog")]
+mod file_dialog;
+#[cfg(feature = "file-dialog")]
+pub use file_dialog::NativeFileDialog;
+
 #[cfg(feature = "notifications")]
 mod notifier;
 #[cfg(feature = "notifications")]
@@ -196,6 +201,8 @@ pub fn run_with(
     let mut application = application;
     application.attach_waker(waker);
     application.attach_clipboard(Box::new(ArboardClipboard::new()));
+    #[cfg(feature = "file-dialog")]
+    application.attach_file_dialog(Box::new(NativeFileDialog::new()));
     #[cfg(feature = "notifications")]
     {
         let proxy = proxy.clone();

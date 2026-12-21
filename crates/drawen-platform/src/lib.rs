@@ -12,7 +12,8 @@
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use drawen_core::{
-    Clipboard, CursorIcon, InputEvent, NotificationEvent, Notifier, Rect, Size, SystemColorScheme,
+    Clipboard, CursorIcon, FileDialog, InputEvent, NotificationEvent, Notifier, Rect, Size,
+    SystemColorScheme,
 };
 use drawen_render::{DisplayList, FrameDamage};
 
@@ -510,6 +511,15 @@ pub trait WindowApplication {
     /// applications on their own [`NoopNotifier`](drawen_core::NoopNotifier)
     /// or [`MemoryNotifier`](drawen_core::MemoryNotifier).
     fn attach_notifier(&mut self, _notifier: Box<dyn Notifier>) {}
+
+    /// Installs the platform native file dialog service for this application.
+    ///
+    /// Adapters call this once before the first event with a backend backed by
+    /// the operating system's file dialogs. Applications store the value and
+    /// call its methods from the UI thread. The default ignores it, keeping
+    /// headless applications on [`NoopFileDialog`](drawen_core::NoopFileDialog)
+    /// or [`MemoryFileDialog`](drawen_core::MemoryFileDialog).
+    fn attach_file_dialog(&mut self, _dialog: Box<dyn FileDialog>) {}
 }
 
 #[cfg(test)]
