@@ -15,6 +15,7 @@
 mod accessibility;
 mod column;
 mod command;
+mod drag;
 mod dss;
 mod environment;
 mod event;
@@ -43,6 +44,7 @@ pub use accessibility::{
 };
 pub use column::Column;
 pub use command::{KeyChord, KeyboardCommand};
+pub use drag::{DragEnd, DragEvent, DragPayload, DragPreview, DragSnapshot, DropEffect};
 pub use drawen_signals::{Binding, Property, PropertyDamage, Signal, Subscription};
 pub use dss::{
     Ancestors, ChildPosition, DssError, DssStyle, DssTheme, DssTokens, PseudoClass, Selector,

@@ -149,6 +149,22 @@ where
         self.inner.handle_event(context, event)
     }
 
+    fn on_drag_over(&mut self, event: &crate::DragEvent) -> crate::DropEffect {
+        self.inner.on_drag_over(event)
+    }
+
+    fn on_drag_leave(&mut self, payload: &crate::DragPayload) {
+        self.inner.on_drag_leave(payload);
+    }
+
+    fn on_drop(&mut self, event: &crate::DragEvent) -> bool {
+        self.inner.on_drop(event)
+    }
+
+    fn on_drag_end(&mut self, result: crate::DragEnd) {
+        self.inner.on_drag_end(result);
+    }
+
     fn accepts_focus(&self) -> bool {
         self.inner.accepts_focus()
     }
@@ -409,6 +425,8 @@ mod tests {
             redraw_requested: false,
             redraw_rects: Vec::new(),
             window_commands: Vec::new(),
+            drag_start: None,
+            drag_cancel: false,
         };
         let id = WidgetId::new(0, 0);
         let mut event_context =

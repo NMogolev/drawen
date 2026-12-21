@@ -4,6 +4,8 @@ use std::rc::Rc;
 
 use drawen_core::{Clipboard, CursorIcon, InputEvent, Point, PointerId, Rect, WidgetId};
 
+use crate::drag::{DragPayload, DragPreview, DragRequest};
+
 /// A window operation requested by a widget.
 ///
 /// Widgets such as a custom title bar use this intent instead of depending on a
@@ -235,6 +237,36 @@ impl<'a> EventContext<'a> {
     pub fn write_clipboard(&self, text: &str) {
         self.clipboard.borrow_mut().write_text(text);
     }
+
+    /// Starts an internal widget-to-widget drag session owned by this widget.
+    pub fn start_drag(&mut self, pointer_id: PointerId, payload: DragPayload) {
+        self.effects.drag_start = Some(DragRequest {
+            source: self.current_target,
+            pointer_id,
+            payload,
+            preview: None,
+        });
+    }
+
+    /// Starts an internal drag session with a visual preview following the pointer.
+    pub fn start_drag_with_preview(
+        &mut self,
+        pointer_id: PointerId,
+        payload: DragPayload,
+        preview: DragPreview,
+    ) {
+        self.effects.drag_start = Some(DragRequest {
+            source: self.current_target,
+            pointer_id,
+            payload,
+            preview: Some(preview),
+        });
+    }
+
+    /// Cancels the runtime's active internal drag session, if any.
+    pub fn cancel_drag(&mut self) {
+        self.effects.drag_cancel = true;
+    }
 }
 
 pub(crate) struct EventEffects {
@@ -252,6 +284,8 @@ pub(crate) struct EventEffects {
     /// widget whose origin translates them to window coordinates.
     pub(crate) redraw_rects: Vec<(WidgetId, Rect)>,
     pub(crate) window_commands: Vec<WindowCommand>,
+    pub(crate) drag_start: Option<DragRequest>,
+    pub(crate) drag_cancel: bool,
 }
 
 pub(crate) enum FocusRequest {

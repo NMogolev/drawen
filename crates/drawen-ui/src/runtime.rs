@@ -22,10 +22,13 @@ use drawen_signals::{Binding, Property, PropertyDamage};
 
 use crate::{
     AccessibilityAction, AccessibilityActions, AccessibilityRole, AccessibilityState,
-    DismissPolicy, DssStyle, EventContext, EventPhase, EventStatus, FocusStyle, Gem,
-    KeyboardCommand, LayoutResult, OverlayOptions, OverlaySide, PlacedGem, PropertyRegistration,
-    PseudoClass, SemanticTree, SemanticsBuilder, StratagemError, StyleTarget, Theme, UiEnvironment,
-    Widget, WindowCommand, event, overlay, stratagem::MAX_EXPANSION_DEPTH,
+    DismissPolicy, DragEnd, DragEvent, DragSnapshot, DropEffect, DssStyle, EventContext,
+    EventPhase, EventStatus, FocusStyle, Gem, KeyboardCommand, LayoutResult, OverlayOptions,
+    OverlaySide, PlacedGem, PropertyRegistration, PseudoClass, SemanticTree, SemanticsBuilder,
+    StratagemError, StyleTarget, Theme, UiEnvironment, Widget, WindowCommand,
+    drag::{DragRequest, DragSession},
+    event, overlay,
+    stratagem::MAX_EXPANSION_DEPTH,
 };
 use event::{EventEffects, FocusRequest};
 
@@ -602,6 +605,8 @@ pub struct UiRuntime {
     /// cleared by every real layout pass. Gates the layout audit so it checks
     /// exactly the frames whose freshness rests on a paint-only declaration.
     paint_only_damage: bool,
+    /// Active internal widget-to-widget drag-and-drop session, if any.
+    drag: Option<DragSession>,
 }
 
 struct ArenaSlot {
@@ -903,6 +908,7 @@ impl UiRuntime {
             gem_expansion_depth: 0,
             layout_audit: cfg!(debug_assertions),
             paint_only_damage: false,
+            drag: None,
         };
         runtime.root = runtime.insert_node(Box::new(root), None);
         runtime
@@ -2781,6 +2787,7 @@ impl UiRuntime {
             self.paint_overlay_layer(&mut paint);
             self.paint_floating(&mut paint);
             self.paint_focus_ring(&mut paint);
+            self.paint_drag_preview(&mut paint);
         })) {
             Ok(()) => {
                 // A paint-only frame claims the retained layout is still
@@ -2871,6 +2878,7 @@ impl UiRuntime {
             self.paint_overlay_layer(&mut paint);
             self.paint_floating(&mut paint);
             self.paint_focus_ring(&mut paint);
+            self.paint_drag_preview(&mut paint);
         })) {
             self.report_panic("paint (layout audit)", payload);
             return Err(UiRuntimeError::WidgetPanicked);
@@ -3001,9 +3009,19 @@ impl UiRuntime {
         }
         if let InputEvent::KeyDown(key) = event
             && key.key == Key::Named(NamedKey::Escape)
+            && self.drag.is_some()
+        {
+            self.cancel_drag();
+            return EventStatus::Handled;
+        }
+        if let InputEvent::KeyDown(key) = event
+            && key.key == Key::Named(NamedKey::Escape)
             && self.dismiss_top_overlay()
         {
             return EventStatus::Handled;
+        }
+        if let Some(status) = self.handle_active_drag(event) {
+            return status;
         }
         if let InputEvent::PointerLeave(pointer) = event {
             let handled = self.clear_hover(pointer);
@@ -3046,6 +3064,8 @@ impl UiRuntime {
             redraw_requested: false,
             redraw_rects: Vec::new(),
             window_commands: Vec::new(),
+            drag_start: None,
+            drag_cancel: false,
         };
         let mut handled = EventStatus::Ignored;
         let mut capture_stopped = false;
@@ -3095,6 +3115,7 @@ impl UiRuntime {
     }
 
     fn cancel_interactions(&mut self) {
+        self.cancel_drag();
         let captures: Vec<_> = self
             .pointer_capture
             .iter()
@@ -3733,6 +3754,244 @@ impl UiRuntime {
     /// Tooltips use this hook instead of owning an overlay subtree: their
     /// bubble is non-interactive and positioned relative to the node's final
     /// bounds, but must not be clipped or covered by later siblings.
+    /// Returns a read-only snapshot of the active internal drag session, if any.
+    #[must_use]
+    pub fn active_drag(&self) -> Option<DragSnapshot> {
+        self.drag.as_ref().map(DragSession::snapshot)
+    }
+
+    /// Cancels the active internal drag session, notifying the hovered target
+    /// and the drag source widget.
+    pub fn cancel_drag(&mut self) {
+        let Some(session) = self.drag.take() else {
+            return;
+        };
+        if let Some(target) = session.hovered_target {
+            self.call_on_drag_leave(target, &session.payload);
+        }
+        self.call_on_drag_end(
+            session.source,
+            DragEnd {
+                effect: DropEffect::None,
+                target: None,
+                cancelled: true,
+            },
+        );
+        self.invalidate_paint();
+    }
+
+    fn start_drag_session(&mut self, request: DragRequest, event: &InputEvent) {
+        if self.drag.is_some() {
+            self.cancel_drag();
+        }
+        let position = event::pointer_position(event).unwrap_or(Point::ZERO);
+        self.drag = Some(DragSession {
+            source: request.source,
+            pointer_id: request.pointer_id,
+            payload: request.payload,
+            preview: request.preview,
+            origin: position,
+            position,
+            hovered_target: None,
+            effect: DropEffect::None,
+        });
+        self.invalidate_paint();
+    }
+
+    fn handle_active_drag(&mut self, event: &InputEvent) -> Option<EventStatus> {
+        let active_pointer = self.drag.as_ref()?.pointer_id;
+        match event {
+            InputEvent::PointerMove(pointer) if pointer.pointer_id == active_pointer => {
+                self.update_drag_target(pointer.position, pointer.modifiers);
+                self.invalidate_paint();
+                Some(EventStatus::Handled)
+            }
+            InputEvent::PointerUp(pointer) if pointer.pointer_id == active_pointer => {
+                self.finish_drag_drop(pointer.position, pointer.modifiers);
+                Some(EventStatus::Handled)
+            }
+            InputEvent::PointerCancel(pointer) if pointer.pointer_id == active_pointer => {
+                self.cancel_drag();
+                Some(EventStatus::Handled)
+            }
+            _ => None,
+        }
+    }
+
+    fn update_drag_target(&mut self, window_position: Point, modifiers: Modifiers) {
+        let Some((source, origin, payload, previous_target)) = self.drag.as_ref().map(|session| {
+            (
+                session.source,
+                session.origin,
+                session.payload.clone(),
+                session.hovered_target,
+            )
+        }) else {
+            return;
+        };
+
+        let mut next_target = None;
+        let mut next_effect = DropEffect::None;
+        if let Some(hit) = self.hit_test(window_position) {
+            let mut route = Vec::new();
+            self.route_into(hit, &mut route);
+            for &candidate in route.iter().rev() {
+                let local_origin = self
+                    .node(candidate)
+                    .map_or(Point::ZERO, |node| node.bounds.origin);
+                let drag_event = DragEvent {
+                    payload: payload.clone(),
+                    source,
+                    position: Point::new(
+                        window_position.x - local_origin.x,
+                        window_position.y - local_origin.y,
+                    ),
+                    window_position,
+                    origin,
+                    modifiers,
+                };
+                let effect = self.call_on_drag_over(candidate, &drag_event);
+                if effect.is_accepted() {
+                    next_target = Some(candidate);
+                    next_effect = effect;
+                    break;
+                }
+            }
+        }
+
+        if previous_target != next_target
+            && let Some(prev) = previous_target
+        {
+            self.call_on_drag_leave(prev, &payload);
+        }
+
+        if let Some(session) = self.drag.as_mut() {
+            session.position = window_position;
+            session.hovered_target = next_target;
+            session.effect = next_effect;
+        }
+    }
+
+    fn finish_drag_drop(&mut self, window_position: Point, modifiers: Modifiers) {
+        let Some(session) = self.drag.take() else {
+            return;
+        };
+        if let Some(target) = session.hovered_target
+            && session.effect.is_accepted()
+        {
+            let local_origin = self
+                .node(target)
+                .map_or(Point::ZERO, |node| node.bounds.origin);
+            let drag_event = DragEvent {
+                payload: session.payload,
+                source: session.source,
+                position: Point::new(
+                    window_position.x - local_origin.x,
+                    window_position.y - local_origin.y,
+                ),
+                window_position,
+                origin: session.origin,
+                modifiers,
+            };
+            if self.call_on_drop(target, &drag_event) {
+                self.invalidate_layout();
+            }
+            self.call_on_drag_end(
+                session.source,
+                DragEnd {
+                    effect: session.effect,
+                    target: Some(target),
+                    cancelled: false,
+                },
+            );
+        } else {
+            self.call_on_drag_end(
+                session.source,
+                DragEnd {
+                    effect: DropEffect::None,
+                    target: None,
+                    cancelled: true,
+                },
+            );
+        }
+        self.invalidate_paint();
+    }
+
+    fn call_on_drag_over(&mut self, id: WidgetId, event: &DragEvent) -> DropEffect {
+        let Some(mut widget) = self.node_mut(id).and_then(|node| node.widget.take()) else {
+            return DropEffect::None;
+        };
+        let result = catch_unwind(AssertUnwindSafe(|| widget.on_drag_over(event)));
+        if let Some(node) = self.node_mut(id) {
+            node.widget = Some(widget);
+        }
+        match result {
+            Ok(effect) => effect,
+            Err(payload) => {
+                self.report_panic("on_drag_over", payload);
+                DropEffect::None
+            }
+        }
+    }
+
+    fn call_on_drag_leave(&mut self, id: WidgetId, drag_payload: &crate::DragPayload) {
+        let Some(mut widget) = self.node_mut(id).and_then(|node| node.widget.take()) else {
+            return;
+        };
+        let result = catch_unwind(AssertUnwindSafe(|| widget.on_drag_leave(drag_payload)));
+        if let Some(node) = self.node_mut(id) {
+            node.widget = Some(widget);
+        }
+        if let Err(payload) = result {
+            self.report_panic("on_drag_leave", payload);
+        }
+    }
+
+    fn call_on_drop(&mut self, id: WidgetId, event: &DragEvent) -> bool {
+        let Some(mut widget) = self.node_mut(id).and_then(|node| node.widget.take()) else {
+            return false;
+        };
+        let result = catch_unwind(AssertUnwindSafe(|| widget.on_drop(event)));
+        if let Some(node) = self.node_mut(id) {
+            node.widget = Some(widget);
+        }
+        match result {
+            Ok(changed) => changed,
+            Err(payload) => {
+                self.report_panic("on_drop", payload);
+                false
+            }
+        }
+    }
+
+    fn call_on_drag_end(&mut self, id: WidgetId, end: DragEnd) {
+        let Some(mut widget) = self.node_mut(id).and_then(|node| node.widget.take()) else {
+            return;
+        };
+        let result = catch_unwind(AssertUnwindSafe(|| widget.on_drag_end(end)));
+        if let Some(node) = self.node_mut(id) {
+            node.widget = Some(widget);
+        }
+        if let Err(payload) = result {
+            self.report_panic("on_drag_end", payload);
+        }
+    }
+
+    fn paint_drag_preview(&self, context: &mut PaintContext<'_>) {
+        let Some(session) = self.drag.as_ref() else {
+            return;
+        };
+        let Some(preview) = session.preview.as_ref() else {
+            return;
+        };
+        preview.paint(
+            context,
+            &self.environment,
+            session.position,
+            session.effect.is_accepted(),
+        );
+    }
+
     fn paint_floating(&self, context: &mut PaintContext<'_>) {
         for &id in &self.floating_painters {
             let Some(node) = self.node(id) else {
@@ -4012,6 +4271,8 @@ impl UiRuntime {
             redraw_requested: false,
             redraw_rects: Vec::new(),
             window_commands: Vec::new(),
+            drag_start: None,
+            drag_cancel: false,
         };
         let mut route = std::mem::take(&mut self.route_buffer);
         self.route_into(target, &mut route);
@@ -4655,6 +4916,11 @@ impl UiRuntime {
         if let Some(target) = effects.overlay_dismiss_target {
             self.dismiss_overlay_containing(target);
         }
+        if effects.drag_cancel {
+            self.cancel_drag();
+        } else if let Some(request) = effects.drag_start {
+            self.start_drag_session(request, event);
+        }
         let Some(request) = effects.focus_request else {
             return;
         };
@@ -4694,6 +4960,8 @@ impl UiRuntime {
                 redraw_requested: false,
                 redraw_rects: Vec::new(),
                 window_commands: Vec::new(),
+                drag_start: None,
+                drag_cancel: false,
             };
             let _ = self.dispatch_to(
                 target,

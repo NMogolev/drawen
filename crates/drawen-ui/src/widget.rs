@@ -4,9 +4,9 @@ use drawen_core::{Affine, Constraints, InputEvent, Point, Rect};
 use drawen_render::PaintContext;
 
 use crate::{
-    Accessibility, AccessibilityAction, AccessibilityRole, DssStyle, EventContext, EventStatus,
-    FlexParams, FocusStyle, LayoutContext, LayoutResult, Property, PropertyDamage, StyleTarget,
-    UiEnvironment,
+    Accessibility, AccessibilityAction, AccessibilityRole, DragEnd, DragEvent, DragPayload,
+    DropEffect, DssStyle, EventContext, EventStatus, FlexParams, FocusStyle, LayoutContext,
+    LayoutResult, Property, PropertyDamage, StyleTarget, UiEnvironment,
 };
 
 /// Declares a widget's bindable properties for automatic watching.
@@ -287,6 +287,28 @@ pub trait Widget {
         EventStatus::Ignored
     }
 
+    /// Called while an active internal drag hovers over this widget.
+    ///
+    /// Return [`DropEffect::None`] to reject the payload, or another effect to
+    /// accept it and receive [`Widget::on_drop`] when the pointer is released.
+    fn on_drag_over(&mut self, _event: &DragEvent) -> DropEffect {
+        DropEffect::None
+    }
+
+    /// Called when an active internal drag leaves this widget without dropping.
+    fn on_drag_leave(&mut self, _payload: &DragPayload) {}
+
+    /// Called when an accepted internal drag is released over this widget.
+    ///
+    /// Return `true` when the drop changed state and the runtime should
+    /// invalidate layout and paint.
+    fn on_drop(&mut self, _event: &DragEvent) -> bool {
+        false
+    }
+
+    /// Called on the drag source widget after an internal drag finishes.
+    fn on_drag_end(&mut self, _result: DragEnd) {}
+
     /// Closes a light-dismissible overlay owned by this widget.
     ///
     /// The runtime calls this when a primary click lands outside the overlay
@@ -511,6 +533,22 @@ where
 
     fn handle_event(&mut self, context: &mut EventContext<'_>, event: &InputEvent) -> EventStatus {
         (**self).handle_event(context, event)
+    }
+
+    fn on_drag_over(&mut self, event: &DragEvent) -> DropEffect {
+        (**self).on_drag_over(event)
+    }
+
+    fn on_drag_leave(&mut self, payload: &DragPayload) {
+        (**self).on_drag_leave(payload);
+    }
+
+    fn on_drop(&mut self, event: &DragEvent) -> bool {
+        (**self).on_drop(event)
+    }
+
+    fn on_drag_end(&mut self, result: DragEnd) {
+        (**self).on_drag_end(result);
     }
 
     fn dismiss_overlay(&mut self) -> bool {
