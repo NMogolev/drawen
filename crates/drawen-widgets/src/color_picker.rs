@@ -78,6 +78,7 @@ pub struct ColorPicker {
     value: f32,
     alpha: f32,
     palette: Vec<Color>,
+    palette_columns: Option<usize>,
     editor: TextEditor,
     hex_active: bool,
     focused: bool,
@@ -119,6 +120,7 @@ impl ColorPicker {
             value,
             alpha: color.alpha,
             palette: default_palette(),
+            palette_columns: None,
             editor: TextEditor::with_text(false, hex_digits(color)),
             hex_active: false,
             focused: false,
@@ -148,6 +150,16 @@ impl ColorPicker {
         self
     }
 
+    /// Returns this picker with an explicit maximum number of swatches per
+    /// palette row. Values below `1` are clamped to `1`. When the available
+    /// width cannot fit `columns` swatches, the palette still wraps to stay
+    /// inside the picker's bounds.
+    #[must_use]
+    pub fn with_palette_columns(mut self, columns: usize) -> Self {
+        self.palette_columns = Some(columns.max(1));
+        self
+    }
+
     /// Returns the color property shared with this picker.
     ///
     /// Every write clamps components into `0.0..=1.0` (non-finite components
@@ -169,6 +181,25 @@ impl ColorPicker {
     #[must_use]
     pub fn palette(&self) -> &[Color] {
         &self.palette
+    }
+
+    /// Returns the explicit palette column cap, or `None` when swatches wrap
+    /// automatically to fit the available width.
+    #[must_use]
+    pub fn palette_columns(&self) -> Option<usize> {
+        self.palette_columns
+    }
+
+    /// Replaces the palette swatches. An empty palette hides the palette area.
+    pub fn set_palette(&mut self, palette: Vec<Color>) {
+        self.palette = palette.into_iter().map(normalize_color).collect();
+        self.pressed_palette = None;
+    }
+
+    /// Sets or clears the explicit palette column cap. `Some(0)` is clamped
+    /// to `Some(1)`.
+    pub fn set_palette_columns(&mut self, columns: Option<usize>) {
+        self.palette_columns = columns.map(|value| value.max(1));
     }
 
     /// Replaces the committed color without emitting [`Self::changed`].
@@ -377,18 +408,36 @@ impl Widget for ColorPicker {
         } else {
             DEFAULT_WIDTH
         };
-        let palette_rows = usize::from(!self.palette.is_empty());
+        let clamped_width = constraints.constrain(size(width, 0.0)).width();
+        let inner = (clamped_width - PADDING * 2.0).max(1.0);
+        let swatch_side = PALETTE_HEIGHT.min(inner);
+        let palette_cols = effective_palette_columns(
+            self.palette.len(),
+            inner,
+            swatch_side,
+            self.palette_columns,
+        );
+        let palette_rows = if palette_cols == 0 {
+            0
+        } else {
+            self.palette.len().div_ceil(palette_cols)
+        };
+        let palette_height = if palette_rows == 0 {
+            0.0
+        } else {
+            palette_rows as f32 * swatch_side + (palette_rows - 1) as f32 * PALETTE_GAP
+        };
+        let has_palette = palette_rows > 0;
         let fixed = PADDING * 2.0
-            + GAP * (3.0 + palette_rows as f32)
+            + GAP * (3.0 + f32::from(has_palette))
             + STRIP_HEIGHT * 2.0
             + HEX_HEIGHT
-            + PALETTE_HEIGHT * palette_rows as f32;
-        let inner = (width - PADDING * 2.0).max(1.0);
+            + palette_height;
         let mut sv_side = inner;
         if max.height().is_finite() {
             sv_side = sv_side.min((max.height() - fixed).max(24.0));
         }
-        self.viewport = constraints.constrain(size(width, fixed + sv_side));
+        self.viewport = constraints.constrain(size(clamped_width, fixed + sv_side));
         let inner = (self.viewport.width() - PADDING * 2.0).max(1.0);
         let sv_height = (self.viewport.height() - fixed).max(1.0);
         let mut y = PADDING;
@@ -405,9 +454,14 @@ impl Widget for ColorPicker {
             .iter()
             .enumerate()
             .map(|(index, _)| {
+                let col = index % palette_cols;
+                let row = index / palette_cols;
                 Rect::new(
-                    Point::new(PADDING + index as f32 * (PALETTE_HEIGHT + PALETTE_GAP), y),
-                    size(PALETTE_HEIGHT, PALETTE_HEIGHT),
+                    Point::new(
+                        PADDING + col as f32 * (swatch_side + PALETTE_GAP),
+                        y + row as f32 * (swatch_side + PALETTE_GAP),
+                    ),
+                    size(swatch_side, swatch_side),
                 )
             })
             .collect();
@@ -554,14 +608,19 @@ impl Widget for ColorPicker {
             );
         }
 
-        // Palette row: clickable swatches, the selected one ringed.
-        for (index, cell) in self.palette_cells.iter().enumerate() {
-            let cell = moved(*cell);
-            let color = self.palette[index];
-            paint_color_swatch(context, cell, color, CornerRadii::all(2.0), border);
-            if color == self.committed {
-                context.stroke_rounded_rect(cell, 2.0, 2.0, accent);
-            }
+        // Palette grid: clickable swatches, the selected one ringed. Clipped
+        // to the picker bounds so an extreme height constraint never bleeds.
+        if !self.palette_cells.is_empty() {
+            context.with_clip(bounds, |context| {
+                for (index, cell) in self.palette_cells.iter().enumerate() {
+                    let cell = moved(*cell);
+                    let color = self.palette[index];
+                    paint_color_swatch(context, cell, color, CornerRadii::all(2.0), border);
+                    if color == self.committed {
+                        context.stroke_rounded_rect(cell, 2.0, 2.0, accent);
+                    }
+                }
+            });
         }
     }
 
@@ -946,6 +1005,24 @@ fn hue_raster() -> RasterImage {
     RasterImage::new(HUE_SAMPLES, 1, pixels).expect("one-row raster with matching pixel count")
 }
 
+/// Returns how many swatches fit on one row within `inner_width`, honoring
+/// an explicit column cap while never overflowing the available width.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn effective_palette_columns(
+    count: usize,
+    inner_width: f32,
+    swatch_side: f32,
+    explicit: Option<usize>,
+) -> usize {
+    if count == 0 {
+        return 0;
+    }
+    let pitch = (swatch_side + PALETTE_GAP).max(1.0);
+    let fit = ((inner_width + PALETTE_GAP) / pitch).floor().max(1.0) as usize;
+    let columns = explicit.map_or(fit, |requested| requested.clamp(1, fit));
+    columns.min(count)
+}
+
 fn fraction_x(x: f32, rect: Rect) -> f32 {
     ((x - rect.origin.x) / rect.size.width().max(1.0)).clamp(0.0, 1.0)
 }
@@ -1058,8 +1135,10 @@ mod tests {
         let picker = ColorPicker::new();
         let mut runtime = laid_out(picker);
         let bounds = runtime.bounds(runtime.root()).expect("picker has bounds");
-        // 8 + 204 + 6 + 12 + 6 + 12 + 6 + 24 + 6 + 16 + 8 = 308.
-        assert_eq!(bounds.size, size(220.0, 308.0));
+        // Default width is 220 (inner 204): 10 swatches fit per row, so the
+        // 12-swatch default palette wraps to 2 rows (16 + 4 + 16 = 36).
+        // 8 + 204 + 6 + 12 + 6 + 12 + 6 + 24 + 6 + 36 + 8 = 328.
+        assert_eq!(bounds.size, size(220.0, 328.0));
 
         let mut list = drawen_render::DisplayList::new();
         runtime
@@ -1071,6 +1150,132 @@ mod tests {
             .filter(|command| matches!(command, drawen_render::DisplayCommand::DrawImage { .. }))
             .count();
         assert_eq!(images, 2); // saturation/value square and hue strip
+    }
+
+    #[test]
+    fn palette_wraps_to_fit_available_width() {
+        // Default width 220 (inner 204): 10 + 2 rows, every swatch inside bounds.
+        let mut runtime = laid_out(ColorPicker::new());
+        let color = runtime
+            .widget_as::<ColorPicker>(runtime.root())
+            .expect("root is ColorPicker")
+            .color();
+        {
+            let root = runtime
+                .widget_as::<ColorPicker>(runtime.root())
+                .expect("root is ColorPicker");
+            assert_eq!(root.palette_cells.len(), 12);
+            for cell in &root.palette_cells {
+                assert!(cell.origin.x >= PADDING);
+                assert!(cell.right() <= root.viewport.width() - PADDING + 0.001);
+                assert!(cell.bottom() <= root.viewport.height() - PADDING + 0.001);
+            }
+            assert!(
+                (root.palette_cells[10].origin.y - root.palette_cells[0].origin.y - 20.0).abs()
+                    < 0.001
+            );
+            assert!((root.palette_cells[10].origin.x - PADDING).abs() < 0.001);
+        }
+        // Clicking the 11th swatch (index 10, purple) on row 2 selects it.
+        let purple_pos = Point::new(8.0 + 8.0, 284.0 + 20.0 + 8.0);
+        let _ = runtime.dispatch_event(&pointer(purple_pos, false));
+        let _ = runtime.dispatch_event(&pointer(purple_pos, true));
+        assert_eq!(color.get(), Color::rgba8(0x9C, 0x27, 0xB0, 255));
+
+        // Narrow card 240 (inner 224): 11 + 1 rows, nothing overflows.
+        let mut runtime = UiRuntime::new(ColorPicker::new());
+        runtime
+            .layout(Constraints::new(Size::ZERO, size(240.0, f32::INFINITY)).expect("constraints"))
+            .expect("layout");
+        let root = runtime
+            .widget_as::<ColorPicker>(runtime.root())
+            .expect("root is ColorPicker");
+        assert_eq!(
+            root.palette_cells[10].origin.y,
+            root.palette_cells[0].origin.y
+        );
+        assert!(root.palette_cells[11].origin.y > root.palette_cells[0].origin.y);
+        for cell in &root.palette_cells {
+            assert!(cell.right() <= 240.0 - PADDING + 0.001);
+        }
+
+        // Wide enough (260, inner 244): all 12 fit on one single row.
+        let mut runtime = UiRuntime::new(ColorPicker::new());
+        runtime
+            .layout(Constraints::new(Size::ZERO, size(260.0, f32::INFINITY)).expect("constraints"))
+            .expect("layout");
+        let root = runtime
+            .widget_as::<ColorPicker>(runtime.root())
+            .expect("root is ColorPicker");
+        assert!(
+            root.palette_cells
+                .iter()
+                .all(|cell| (cell.origin.y - root.palette_cells[0].origin.y).abs() < 0.001)
+        );
+        assert!(root.palette_cells[11].right() <= 260.0 - PADDING + 0.001);
+
+        // Very narrow (120, inner 104): 5 columns -> 3 rows, nothing overflows.
+        let mut runtime = UiRuntime::new(ColorPicker::new());
+        runtime
+            .layout(Constraints::new(Size::ZERO, size(120.0, f32::INFINITY)).expect("constraints"))
+            .expect("layout");
+        let root = runtime
+            .widget_as::<ColorPicker>(runtime.root())
+            .expect("root is ColorPicker");
+        assert!((root.palette_cells[5].origin.x - PADDING).abs() < 0.001);
+        assert!(root.palette_cells[10].origin.y > root.palette_cells[5].origin.y);
+        for cell in &root.palette_cells {
+            assert!(cell.right() <= 120.0 - PADDING + 0.001);
+        }
+
+        // Empty palette hides the palette area completely.
+        let mut picker = ColorPicker::new();
+        picker.set_palette(Vec::new());
+        assert_eq!(picker.palette(), []);
+        let runtime = laid_out(picker);
+        let bounds = runtime.bounds(runtime.root()).expect("bounds");
+        // 8 + 204 + 6 + 12 + 6 + 12 + 6 + 24 + 8 = 286.
+        assert_eq!(bounds.size, size(220.0, 286.0));
+        let root = runtime
+            .widget_as::<ColorPicker>(runtime.root())
+            .expect("root is ColorPicker");
+        assert_eq!(root.palette_cells, [] as [Rect; 0]);
+    }
+
+    #[test]
+    fn explicit_palette_columns_cap_row_width_and_still_wrap() {
+        let mut picker = ColorPicker::new().with_palette_columns(6);
+        assert_eq!(picker.palette_columns(), Some(6));
+        let mut runtime = laid_out(picker);
+        let root = runtime
+            .widget_as::<ColorPicker>(runtime.root())
+            .expect("root is ColorPicker");
+        // 6 per row -> index 6 starts the second row.
+        assert_eq!(
+            root.palette_cells[5].origin.y,
+            root.palette_cells[0].origin.y
+        );
+        assert!(root.palette_cells[6].origin.y > root.palette_cells[0].origin.y);
+        assert!((root.palette_cells[6].origin.x - PADDING).abs() < 0.001);
+
+        // When width shrinks below 6 columns (120px fits 5), it wraps to 5.
+        runtime
+            .layout(Constraints::new(Size::ZERO, size(120.0, f32::INFINITY)).expect("constraints"))
+            .expect("layout");
+        let root = runtime
+            .widget_as::<ColorPicker>(runtime.root())
+            .expect("root is ColorPicker");
+        assert!(root.palette_cells[5].origin.y > root.palette_cells[0].origin.y);
+        for cell in &root.palette_cells {
+            assert!(cell.right() <= 120.0 - PADDING + 0.001);
+        }
+
+        // Setting 0 clamps to 1; clearing restores auto-wrap.
+        picker = ColorPicker::new();
+        picker.set_palette_columns(Some(0));
+        assert_eq!(picker.palette_columns(), Some(1));
+        picker.set_palette_columns(None);
+        assert_eq!(picker.palette_columns(), None);
     }
 
     #[test]
