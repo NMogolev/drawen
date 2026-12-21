@@ -9,13 +9,181 @@
 //! and reports logical sizes, so layout and hit testing are independent of the
 //! display DPI.
 
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{cell::RefCell, collections::VecDeque, path::PathBuf, rc::Rc, sync::Arc, time::Duration};
 
 use drawen_core::{
     Clipboard, CursorIcon, FileDialog, InputEvent, NotificationEvent, Notifier, Rect, Size,
     SystemColorScheme,
 };
 use drawen_render::{DisplayList, FrameDamage};
+
+/// Platform-independent identifier for a native window within a session.
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct WindowId(pub u64);
+
+/// A deferred window-management command issued by a [`WindowManager`].
+pub enum MultiWindowCommand {
+    /// Opens a new native window running `application` with the assigned `id`.
+    Open {
+        /// Identifier assigned to the new window by [`WindowManager`].
+        id: WindowId,
+        /// Optional owner window (for dialogs or pop-out panels).
+        parent: Option<WindowId>,
+        /// Application driving the new window.
+        application: Box<dyn WindowApplication>,
+    },
+    /// Closes the window identified by `WindowId`.
+    Close(WindowId),
+    /// Restores and requests keyboard focus for the window identified by `WindowId`.
+    Focus(WindowId),
+    /// Exits the native event loop immediately, closing all windows.
+    Exit,
+}
+
+impl core::fmt::Debug for MultiWindowCommand {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Open { id, parent, .. } => formatter
+                .debug_struct("MultiWindowCommand::Open")
+                .field("id", id)
+                .field("parent", parent)
+                .finish_non_exhaustive(),
+            Self::Close(id) => formatter.debug_tuple("MultiWindowCommand::Close").field(id).finish(),
+            Self::Focus(id) => formatter.debug_tuple("MultiWindowCommand::Focus").field(id).finish(),
+            Self::Exit => formatter.write_str("MultiWindowCommand::Exit"),
+        }
+    }
+}
+
+struct WindowManagerState {
+    next_id: u64,
+    commands: VecDeque<MultiWindowCommand>,
+    wake: Rc<dyn Fn()>,
+}
+
+/// Cloneable UI-thread handle for opening, focusing, and closing native windows.
+///
+/// Platform adapters pass one to every window via
+/// [`WindowApplication::attach_window_manager`]. Applications use it to open
+/// dialogs, secondary document windows, or popped-out workspace panels without
+/// depending on a windowing backend.
+#[derive(Clone)]
+pub struct WindowManager {
+    state: Rc<RefCell<WindowManagerState>>,
+}
+
+impl WindowManager {
+    /// Creates a window manager that calls `wake` whenever a command is queued.
+    #[must_use]
+    pub fn new(wake: impl Fn() + 'static) -> Self {
+        Self {
+            state: Rc::new(RefCell::new(WindowManagerState {
+                next_id: 1,
+                commands: VecDeque::new(),
+                wake: Rc::new(wake),
+            })),
+        }
+    }
+
+    /// Creates a window manager whose commands are only recorded in memory.
+    ///
+    /// Useful for headless tests and applications running outside a native
+    /// event loop.
+    #[must_use]
+    pub fn noop() -> Self {
+        Self::new(|| {})
+    }
+
+    /// Allocates a fresh [`WindowId`] without queueing a command.
+    #[must_use]
+    pub fn next_id(&self) -> WindowId {
+        let mut state = self.state.borrow_mut();
+        let id = WindowId(state.next_id);
+        state.next_id = state.next_id.saturating_add(1);
+        id
+    }
+
+    /// Queues opening a new top-level window and returns its assigned [`WindowId`].
+    pub fn open(&self, application: impl WindowApplication + 'static) -> WindowId {
+        self.open_boxed(None, Box::new(application))
+    }
+
+    /// Queues opening a child window owned by `parent` (for example a dialog or
+    /// popped-out panel) and returns its assigned [`WindowId`].
+    pub fn open_child(
+        &self,
+        parent: WindowId,
+        application: impl WindowApplication + 'static,
+    ) -> WindowId {
+        self.open_boxed(Some(parent), Box::new(application))
+    }
+
+    /// Queues opening a boxed [`WindowApplication`] with an optional `parent`.
+    pub fn open_boxed(
+        &self,
+        parent: Option<WindowId>,
+        application: Box<dyn WindowApplication>,
+    ) -> WindowId {
+        let (id, wake) = {
+            let mut state = self.state.borrow_mut();
+            let id = WindowId(state.next_id);
+            state.next_id = state.next_id.saturating_add(1);
+            state.commands.push_back(MultiWindowCommand::Open {
+                id,
+                parent,
+                application,
+            });
+            (id, Rc::clone(&state.wake))
+        };
+        wake();
+        id
+    }
+
+    /// Queues closing `id`.
+    pub fn close(&self, id: WindowId) {
+        let wake = {
+            let mut state = self.state.borrow_mut();
+            state.commands.push_back(MultiWindowCommand::Close(id));
+            Rc::clone(&state.wake)
+        };
+        wake();
+    }
+
+    /// Queues restoring and focusing `id`.
+    pub fn focus(&self, id: WindowId) {
+        let wake = {
+            let mut state = self.state.borrow_mut();
+            state.commands.push_back(MultiWindowCommand::Focus(id));
+            Rc::clone(&state.wake)
+        };
+        wake();
+    }
+
+    /// Queues exiting the native event loop.
+    pub fn exit(&self) {
+        let wake = {
+            let mut state = self.state.borrow_mut();
+            state.commands.push_back(MultiWindowCommand::Exit);
+            Rc::clone(&state.wake)
+        };
+        wake();
+    }
+
+    /// Drains queued commands in FIFO order. Called by platform adapters.
+    #[must_use]
+    pub fn drain_commands(&self) -> Vec<MultiWindowCommand> {
+        self.state.borrow_mut().commands.drain(..).collect()
+    }
+}
+
+impl core::fmt::Debug for WindowManager {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        formatter
+            .debug_struct("WindowManager")
+            .field("pending", &self.state.borrow().commands.len())
+            .finish_non_exhaustive()
+    }
+}
 
 /// A cloneable, thread-safe handle that wakes a native event loop.
 ///
@@ -520,6 +688,17 @@ pub trait WindowApplication {
     /// headless applications on [`NoopFileDialog`](drawen_core::NoopFileDialog)
     /// or [`MemoryFileDialog`](drawen_core::MemoryFileDialog).
     fn attach_file_dialog(&mut self, _dialog: Box<dyn FileDialog>) {}
+
+    /// Supplies the [`WindowId`] assigned to this window by the platform adapter.
+    ///
+    /// Adapters call this once before the first event so applications can
+    /// identify themselves when opening child windows with
+    /// [`WindowManager::open_child`] or routing multi-window state.
+    fn attach_window_id(&mut self, _id: WindowId) {}
+
+    /// Supplies a [`WindowManager`] handle for opening, focusing, and closing
+    /// windows in the same event loop.
+    fn attach_window_manager(&mut self, _manager: WindowManager) {}
 }
 
 #[cfg(test)]
@@ -601,5 +780,56 @@ mod tests {
         assert!(options.maximized);
         assert!(options.fullscreen);
         assert_eq!(options.min_size, Some(minimum));
+    }
+
+    #[test]
+    fn window_manager_assigns_ids_and_drains_commands_in_order() {
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        use drawen_render::DisplayList;
+
+        use super::{MultiWindowCommand, WindowAction, WindowApplication, WindowEvent, WindowManager};
+
+        struct DummyWindow;
+        impl WindowApplication for DummyWindow {
+            fn window_options(&self) -> WindowOptions {
+                WindowOptions::new("Dummy", Size::new(100.0, 100.0).expect("valid"))
+            }
+            fn window_event(&mut self, _event: WindowEvent) -> WindowAction {
+                WindowAction::None
+            }
+            fn redraw(&mut self) -> DisplayList {
+                DisplayList::new()
+            }
+        }
+
+        let wakes = Rc::new(Cell::new(0_usize));
+        let manager = WindowManager::new({
+            let wakes = Rc::clone(&wakes);
+            move || wakes.set(wakes.get() + 1)
+        });
+        let root = manager.open(DummyWindow);
+        let child = manager.open_child(root, DummyWindow);
+        manager.focus(child);
+        manager.close(child);
+        manager.exit();
+
+        assert_eq!(wakes.get(), 5);
+        let commands = manager.drain_commands();
+        assert_eq!(commands.len(), 5);
+        assert!(matches!(
+            &commands[0],
+            MultiWindowCommand::Open { id, parent: None, .. } if *id == root
+        ));
+        assert!(matches!(
+            &commands[1],
+            MultiWindowCommand::Open { id, parent: Some(parent), .. }
+                if *id == child && *parent == root
+        ));
+        assert!(matches!(commands[2], MultiWindowCommand::Focus(id) if id == child));
+        assert!(matches!(commands[3], MultiWindowCommand::Close(id) if id == child));
+        assert!(matches!(commands[4], MultiWindowCommand::Exit));
+        assert!(manager.drain_commands().is_empty());
     }
 }

@@ -7,6 +7,7 @@
 //! [`GpuBackend::Ember`].
 
 use std::{
+    collections::HashMap,
     error::Error,
     fmt,
     sync::Arc,
@@ -23,8 +24,9 @@ use drawen_core::{
     WheelEvent,
 };
 use drawen_platform::{
-    BACKGROUND_FRAME_INTERVAL, WindowAction, WindowApplication, WindowEvent, WindowOptions,
-    WindowPresentation, WindowResizeDirection, WindowWaker,
+    BACKGROUND_FRAME_INTERVAL, MultiWindowCommand, WindowAction, WindowApplication, WindowEvent,
+    WindowId as DrawenWindowId, WindowManager, WindowOptions, WindowPresentation,
+    WindowResizeDirection, WindowWaker,
 };
 use drawen_render::{DisplayList, FrameDamage};
 #[cfg(feature = "gpu-vulkan")]
@@ -188,31 +190,44 @@ pub fn run_with(
     application: impl WindowApplication + 'static,
     backend: GpuBackend,
 ) -> Result<(), RunError> {
+    run_multi_with(vec![Box::new(application)], backend)
+}
+
+/// Runs multiple windows in a single native event loop with the default GPU backend.
+///
+/// Any window can open additional top-level or child windows through the
+/// [`WindowManager`] delivered via
+/// [`WindowApplication::attach_window_manager`]. Closing a window removes it
+/// from the loop; the loop exits when the last window closes.
+///
+/// # Errors
+///
+/// Returns an error when the event loop cannot be created.
+pub fn run_multi(applications: Vec<Box<dyn WindowApplication>>) -> Result<(), RunError> {
+    run_multi_with(applications, GpuBackend::default())
+}
+
+/// Runs multiple windows in a single native event loop with an explicit GPU backend.
+///
+/// # Errors
+///
+/// Returns an error when the event loop cannot be created.
+pub fn run_multi_with(
+    applications: Vec<Box<dyn WindowApplication>>,
+    backend: GpuBackend,
+) -> Result<(), RunError> {
     let event_loop = EventLoop::<UserEvent>::with_user_event()
         .build()
         .map_err(RunError::EventLoop)?;
     let proxy = event_loop.create_proxy();
-    let waker = WindowWaker::new({
+    let window_manager = WindowManager::new({
         let proxy = proxy.clone();
         move || {
-            let _ = proxy.send_event(UserEvent::Wake);
+            let _ = proxy.send_event(UserEvent::WindowManager);
         }
     });
-    let mut application = application;
-    application.attach_waker(waker);
-    application.attach_clipboard(Box::new(ArboardClipboard::new()));
-    #[cfg(feature = "file-dialog")]
-    application.attach_file_dialog(Box::new(NativeFileDialog::new()));
-    #[cfg(feature = "notifications")]
-    {
-        let proxy = proxy.clone();
-        let display_name = application.window_options().title;
-        application.attach_notifier(Box::new(
-            NativeNotifier::new(move |event| {
-                let _ = proxy.send_event(UserEvent::Notification(event));
-            })
-            .with_display_name(display_name),
-        ));
+    for application in applications {
+        let _ = window_manager.open_boxed(None, application);
     }
     // Read the desktop scheme once, synchronously, so the adapter can deliver
     // it before the first layout; the watcher thread only pushes changes.
@@ -225,7 +240,7 @@ pub fn run_with(
             let _ = proxy.send_event(UserEvent::ColorScheme(Box::new(scheme)));
         });
     }
-    let mut adapter = Adapter::new(Box::new(application), proxy, backend);
+    let mut adapter = Adapter::new(proxy, window_manager, backend);
     #[cfg(feature = "system-scheme")]
     {
         adapter.color_scheme = color_scheme;
@@ -240,11 +255,13 @@ pub fn run_with(
 enum UserEvent {
     /// An accessibility request from the platform adapter.
     Accessibility(accesskit_winit::Event),
-    /// A worker asked the UI thread to drain delivered values.
-    Wake,
+    /// A worker asked the UI thread to drain delivered values for a window.
+    Wake(DrawenWindowId),
+    /// A window queued open/close/focus/exit commands on the [`WindowManager`].
+    WindowManager,
     /// A shown system notification resolved on its worker thread.
     #[cfg(feature = "notifications")]
-    Notification(NotificationEvent),
+    Notification(DrawenWindowId, NotificationEvent),
     /// The desktop color scheme changed on the portal watcher thread.
     #[cfg(feature = "system-scheme")]
     ColorScheme(Box<SystemColorScheme>),
@@ -342,7 +359,8 @@ impl Renderer {
     }
 }
 
-struct Adapter {
+struct ManagedWindow {
+    id: DrawenWindowId,
     application: Box<dyn WindowApplication>,
     options: WindowOptions,
     backend: GpuBackend,
@@ -355,6 +373,7 @@ struct Adapter {
     event_loop_proxy: EventLoopProxy<UserEvent>,
     logical_size: Option<Size>,
     needs_render: bool,
+    close_requested: bool,
     state: WindowState,
     presentation: WindowPresentation,
     cursor: Point,
@@ -401,15 +420,19 @@ impl WindowState {
     }
 }
 
-impl Adapter {
+impl ManagedWindow {
     fn new(
+        id: DrawenWindowId,
         application: Box<dyn WindowApplication>,
         event_loop_proxy: EventLoopProxy<UserEvent>,
         backend: GpuBackend,
+        reduced_motion: bool,
+        #[cfg(feature = "system-scheme")] color_scheme: SystemColorScheme,
     ) -> Self {
         let options = application.window_options();
         let state = WindowState::new(options.maximized, options.fullscreen);
         Self {
+            id,
             application,
             options,
             backend,
@@ -420,6 +443,7 @@ impl Adapter {
             event_loop_proxy,
             logical_size: None,
             needs_render: false,
+            close_requested: false,
             state,
             presentation: WindowPresentation::VISIBLE,
             cursor: Point::ZERO,
@@ -428,11 +452,9 @@ impl Adapter {
             animation_deadline: None,
             last_tick: Instant::now(),
             ime_cursor_area: None,
-            reduced_motion: motion::reduced_motion(),
-            // `run_with` replaces this with the startup portal read before
-            // the loop runs.
+            reduced_motion,
             #[cfg(feature = "system-scheme")]
-            color_scheme: SystemColorScheme::default(),
+            color_scheme,
         }
     }
 
@@ -473,21 +495,21 @@ impl Adapter {
         }
     }
 
-    fn hidden_redraw(&mut self, event_loop: &ActiveEventLoop) {
+    fn hidden_redraw(&mut self) {
         match self.application.window_event(WindowEvent::RedrawRequested) {
             WindowAction::Exit => {
-                event_loop.exit();
+                self.close_requested = true;
                 return;
             }
             WindowAction::RequestRedraw => self.needs_render = true,
             WindowAction::None => {}
-            action => self.apply_action(event_loop, action),
+            action => self.apply_action(action),
         }
         self.background_tick();
-        self.schedule_animation(event_loop);
+        self.update_animation_deadline();
     }
 
-    fn sync_presentation(&mut self, event_loop: &ActiveEventLoop) {
+    fn sync_presentation(&mut self) {
         let observed = self.current_presentation();
         if observed == self.presentation {
             return;
@@ -500,33 +522,30 @@ impl Adapter {
         }
         let action = self.application.presentation_changed(observed);
         if observed.is_presented() || action != WindowAction::RequestRedraw {
-            self.apply_action(event_loop, action);
+            self.apply_action(action);
         } else {
             self.needs_render = true;
         }
-        self.schedule_animation(event_loop);
+        self.update_animation_deadline();
     }
 
-    fn schedule_animation(&mut self, event_loop: &ActiveEventLoop) {
+    fn update_animation_deadline(&mut self) {
         if self.window.is_none() {
             return;
         }
         let Some(delay) = self.application.next_frame_in() else {
             self.animation_deadline = None;
-            event_loop.set_control_flow(ControlFlow::Wait);
             return;
         };
         let delay = self.frame_delay(delay);
-        let deadline = Instant::now() + delay;
-        self.animation_deadline = Some(deadline);
-        event_loop.set_control_flow(ControlFlow::WaitUntil(deadline));
+        self.animation_deadline = Some(Instant::now() + delay);
     }
 
-    fn apply_action(&mut self, event_loop: &ActiveEventLoop, action: WindowAction) {
+    fn apply_action(&mut self, action: WindowAction) {
         match action {
             WindowAction::None => {}
             WindowAction::RequestRedraw => self.request_render(),
-            WindowAction::Exit => event_loop.exit(),
+            WindowAction::Exit => self.close_requested = true,
             WindowAction::Minimize => {
                 if let Some(window) = &self.window {
                     window.set_minimized(true);
@@ -565,7 +584,7 @@ impl Adapter {
         }
     }
 
-    fn sync_window_state(&mut self, event_loop: &ActiveEventLoop) {
+    fn sync_window_state(&mut self) {
         let Some(window) = &self.window else {
             return;
         };
@@ -581,51 +600,51 @@ impl Adapter {
         };
         let previous = std::mem::replace(&mut self.state, observed);
         if observed.maximized != previous.maximized {
-            self.dispatch(event_loop, WindowEvent::Maximized(observed.maximized));
+            self.dispatch(WindowEvent::Maximized(observed.maximized));
         }
         if observed.fullscreen != previous.fullscreen {
-            self.dispatch(event_loop, WindowEvent::Fullscreen(observed.fullscreen));
+            self.dispatch(WindowEvent::Fullscreen(observed.fullscreen));
         }
         if observed.minimized != previous.minimized {
-            self.dispatch(event_loop, WindowEvent::Minimized(observed.minimized));
+            self.dispatch(WindowEvent::Minimized(observed.minimized));
         }
         if observed.visible != previous.visible {
-            self.dispatch(event_loop, WindowEvent::Visible(observed.visible));
+            self.dispatch(WindowEvent::Visible(observed.visible));
         }
         if observed.focused && !previous.focused {
             // The user may have toggled the OS animation preference while the
             // window was sidelined; focus regain is the event-driven moment to
             // re-read it without polling.
-            self.sync_motion_preference(event_loop);
+            self.sync_motion_preference();
             // The desktop theme may have changed too: portal signals cover
             // most switches, and this re-read catches palette file changes
             // that arrive without one.
             #[cfg(feature = "system-scheme")]
-            self.sync_color_scheme(event_loop);
+            self.sync_color_scheme();
         }
     }
 
-    fn sync_motion_preference(&mut self, event_loop: &ActiveEventLoop) {
+    fn sync_motion_preference(&mut self) {
         let observed = motion::reduced_motion();
         if observed == self.reduced_motion {
             return;
         }
         self.reduced_motion = observed;
         let action = self.application.motion_preference_changed(observed);
-        self.apply_action(event_loop, action);
-        self.schedule_animation(event_loop);
+        self.apply_action(action);
+        self.update_animation_deadline();
     }
 
     #[cfg(feature = "system-scheme")]
-    fn sync_color_scheme(&mut self, event_loop: &ActiveEventLoop) {
+    fn sync_color_scheme(&mut self) {
         let observed = scheme::current();
         if observed == self.color_scheme {
             return;
         }
         self.color_scheme = observed;
         let action = self.application.color_scheme_changed(observed);
-        self.apply_action(event_loop, action);
-        self.schedule_animation(event_loop);
+        self.apply_action(action);
+        self.update_animation_deadline();
     }
 
     fn create_surface(
@@ -669,28 +688,27 @@ impl Adapter {
 
     fn handle_resize(
         &mut self,
-        event_loop: &ActiveEventLoop,
         physical_size: PhysicalSize<u32>,
         scale_factor: f64,
     ) {
         if self.resize_surface(physical_size, scale_factor).is_ok() {
             if let Some(size) = self.logical_size {
-                self.dispatch(event_loop, WindowEvent::Resized(size));
+                self.dispatch(WindowEvent::Resized(size));
             }
-            self.sync_window_state(event_loop);
+            self.sync_window_state();
         } else {
-            event_loop.exit();
+            self.close_requested = true;
         }
     }
 
-    fn dispatch(&mut self, event_loop: &ActiveEventLoop, event: WindowEvent) {
+    fn dispatch(&mut self, event: WindowEvent) {
         let refresh_accessibility = should_refresh_accessibility(&event);
         let action = self.application.window_event(event);
-        self.apply_action(event_loop, action);
+        self.apply_action(action);
         if refresh_accessibility {
             self.refresh_accessibility();
         }
-        self.schedule_animation(event_loop);
+        self.update_animation_deadline();
     }
 
     fn refresh_accessibility(&mut self) {
@@ -728,7 +746,6 @@ impl Adapter {
 
     fn handle_input_event(
         &mut self,
-        event_loop: &ActiveEventLoop,
         event: WinitWindowEvent,
         scale_factor: f64,
     ) -> bool {
@@ -782,9 +799,9 @@ impl Adapter {
             WinitWindowEvent::KeyboardInput { event, .. } => {
                 if event.state == ElementState::Pressed {
                     let key = key_event(&event, self.modifiers);
-                    self.dispatch(event_loop, WindowEvent::Input(InputEvent::KeyDown(key)));
+                    self.dispatch(WindowEvent::Input(InputEvent::KeyDown(key)));
                     if let Some(text) = text_input(event.text.as_deref(), self.modifiers) {
-                        self.dispatch(event_loop, WindowEvent::Input(InputEvent::TextInput(text)));
+                        self.dispatch(WindowEvent::Input(InputEvent::TextInput(text)));
                     }
                     return true;
                 }
@@ -796,19 +813,19 @@ impl Adapter {
             },
             _ => return false,
         };
-        self.dispatch(event_loop, WindowEvent::Input(input));
+        self.dispatch(WindowEvent::Input(input));
         true
     }
 
-    fn handle_redraw(&mut self, event_loop: &ActiveEventLoop, scale_factor: f64) {
+    fn handle_redraw(&mut self, scale_factor: f64) {
         if self.logical_size.is_none() {
             return;
         }
         if !self.current_presentation().is_presented() {
-            self.hidden_redraw(event_loop);
+            self.hidden_redraw();
             return;
         }
-        self.dispatch(event_loop, WindowEvent::RedrawRequested);
+        self.dispatch(WindowEvent::RedrawRequested);
         self.needs_render = false;
         match self.render_display_list() {
             Ok(RenderStatus::Presented | RenderStatus::Skipped) => {}
@@ -817,13 +834,13 @@ impl Adapter {
                 if self.resize_surface(physical_size, scale_factor).is_ok() {
                     self.request_render();
                 } else {
-                    event_loop.exit();
+                    self.close_requested = true;
                 }
             }
-            Err(_) => event_loop.exit(),
+            Err(_) => self.close_requested = true,
         }
         self.last_tick = Instant::now();
-        self.schedule_animation(event_loop);
+        self.update_animation_deadline();
     }
 
     fn render_display_list(&mut self) -> Result<RenderStatus, RunError> {
@@ -859,61 +876,8 @@ impl Adapter {
         );
         window.set_ime_cursor_area(position, size);
     }
-}
 
-impl ApplicationHandler<UserEvent> for Adapter {
-    fn new_events(&mut self, event_loop: &ActiveEventLoop, cause: StartCause) {
-        if matches!(cause, StartCause::ResumeTimeReached { .. })
-            && self.animation_deadline.take().is_some()
-        {
-            event_loop.set_control_flow(ControlFlow::Wait);
-            if self.current_presentation().is_presented() {
-                self.request_redraw();
-            } else {
-                // Do not depend on the platform delivering a paint request for
-                // a hidden surface. Audio and other background clocks must keep
-                // running even when the compositor drops the window.
-                self.hidden_redraw(event_loop);
-            }
-        }
-    }
-
-    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
-        #[cfg(not(any(feature = "notifications", feature = "system-scheme")))]
-        let _ = event_loop;
-        match event {
-            UserEvent::Accessibility(event) => self.handle_accessibility_event(event),
-            UserEvent::Wake => self.request_render(),
-            #[cfg(feature = "notifications")]
-            UserEvent::Notification(event) => {
-                // Clicking a system notification is an explicit request to
-                // come back to the application: restore and focus the window
-                // before the application routes the correlation id.
-                if event.is_activated()
-                    && let Some(window) = &self.window
-                {
-                    window.set_minimized(false);
-                    window.focus_window();
-                }
-                self.dispatch(event_loop, WindowEvent::Notification(event));
-            }
-            #[cfg(feature = "system-scheme")]
-            UserEvent::ColorScheme(scheme) => {
-                let scheme = *scheme;
-                if scheme != self.color_scheme {
-                    self.color_scheme = scheme;
-                    let action = self.application.color_scheme_changed(scheme);
-                    self.apply_action(event_loop, action);
-                    self.schedule_animation(event_loop);
-                }
-            }
-        }
-    }
-
-    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.window.is_some() {
-            return;
-        }
+    fn open(&mut self, event_loop: &ActiveEventLoop) -> Option<WindowId> {
         let mut attributes = Window::default_attributes()
             .with_title(&self.options.title)
             .with_inner_size(LogicalSize::new(
@@ -942,9 +906,9 @@ impl ApplicationHandler<UserEvent> for Adapter {
             attributes = attributes.with_undecorated_shadow(true);
         }
         let Ok(window) = event_loop.create_window(attributes) else {
-            event_loop.exit();
-            return;
+            return None;
         };
+        let winit_id = window.id();
         self.window = Some(Arc::new(window));
         let window = self.window.as_ref().expect("window was stored");
         {
@@ -965,38 +929,30 @@ impl ApplicationHandler<UserEvent> for Adapter {
         let physical_size = window.inner_size();
         let scale_factor = window.scale_factor();
         if self.create_surface(physical_size, scale_factor).is_err() {
-            event_loop.exit();
-            return;
+            return None;
         }
         // Deliver the OS reduced-motion preference before the first layout so
         // the application can disable animations from the very first frame.
         let action = self
             .application
             .motion_preference_changed(self.reduced_motion);
-        self.apply_action(event_loop, action);
+        self.apply_action(action);
         // Deliver the desktop color scheme before the first layout too, so
         // the very first frame already uses the system appearance.
         #[cfg(feature = "system-scheme")]
         {
             let action = self.application.color_scheme_changed(self.color_scheme);
-            self.apply_action(event_loop, action);
+            self.apply_action(action);
         }
         if let Some(size) = self.logical_size {
-            self.dispatch(event_loop, WindowEvent::Resized(size));
+            self.dispatch(WindowEvent::Resized(size));
         }
         self.request_render();
-        self.sync_presentation(event_loop);
+        self.sync_presentation();
+        Some(winit_id)
     }
 
-    fn window_event(
-        &mut self,
-        event_loop: &ActiveEventLoop,
-        window_id: WindowId,
-        event: WinitWindowEvent,
-    ) {
-        if self.window.as_ref().map(|window| window.id()) != Some(window_id) {
-            return;
-        }
+    fn handle_window_event(&mut self, event: WinitWindowEvent) {
         if let (Some(accessibility), Some(window)) =
             (self.accessibility.as_mut(), self.window.as_ref())
         {
@@ -1005,42 +961,292 @@ impl ApplicationHandler<UserEvent> for Adapter {
         let scale_factor = self.window.as_ref().expect("window exists").scale_factor();
         match event {
             WinitWindowEvent::CloseRequested => {
-                self.dispatch(event_loop, WindowEvent::CloseRequested);
+                self.dispatch(WindowEvent::CloseRequested);
             }
             WinitWindowEvent::Occluded(occluded) => {
                 if self.state.occluded != occluded {
                     self.state.occluded = occluded;
-                    self.dispatch(event_loop, WindowEvent::Occluded(occluded));
+                    self.dispatch(WindowEvent::Occluded(occluded));
                 }
             }
             WinitWindowEvent::Resized(physical_size) => {
-                self.handle_resize(event_loop, physical_size, scale_factor);
+                self.handle_resize(physical_size, scale_factor);
             }
             WinitWindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 let physical_size = self.window.as_ref().expect("window exists").inner_size();
-                self.handle_resize(event_loop, physical_size, scale_factor);
+                self.handle_resize(physical_size, scale_factor);
             }
             WinitWindowEvent::HoveredFile(path) => {
-                self.dispatch(event_loop, WindowEvent::HoveredFile(path));
+                self.dispatch(WindowEvent::HoveredFile(path));
             }
             WinitWindowEvent::DroppedFile(path) => {
-                self.dispatch(event_loop, WindowEvent::DroppedFile(path));
+                self.dispatch(WindowEvent::DroppedFile(path));
             }
             WinitWindowEvent::HoveredFileCancelled => {
-                self.dispatch(event_loop, WindowEvent::HoveredFileCancelled);
+                self.dispatch(WindowEvent::HoveredFileCancelled);
             }
             WinitWindowEvent::RedrawRequested => {
-                self.handle_redraw(event_loop, scale_factor);
+                self.handle_redraw(scale_factor);
             }
             event => {
-                let _ = self.handle_input_event(event_loop, event, scale_factor);
+                let _ = self.handle_input_event(event, scale_factor);
             }
         }
         // Minimized and visible states have no dedicated winit event on every
         // platform, so normalize them after each native event. The helper only
         // dispatches the values that actually changed.
-        self.sync_window_state(event_loop);
-        self.sync_presentation(event_loop);
+        self.sync_window_state();
+        self.sync_presentation();
+    }
+}
+
+struct Adapter {
+    backend: GpuBackend,
+    event_loop_proxy: EventLoopProxy<UserEvent>,
+    window_manager: WindowManager,
+    windows: HashMap<WindowId, ManagedWindow>,
+    drawen_to_winit: HashMap<DrawenWindowId, WindowId>,
+    reduced_motion: bool,
+    #[cfg(feature = "system-scheme")]
+    color_scheme: SystemColorScheme,
+}
+
+impl Adapter {
+    fn new(
+        event_loop_proxy: EventLoopProxy<UserEvent>,
+        window_manager: WindowManager,
+        backend: GpuBackend,
+    ) -> Self {
+        Self {
+            backend,
+            event_loop_proxy,
+            window_manager,
+            windows: HashMap::new(),
+            drawen_to_winit: HashMap::new(),
+            reduced_motion: motion::reduced_motion(),
+            #[cfg(feature = "system-scheme")]
+            color_scheme: SystemColorScheme::default(),
+        }
+    }
+
+    fn attach_capabilities(&self, id: DrawenWindowId, application: &mut dyn WindowApplication) {
+        application.attach_window_id(id);
+        application.attach_window_manager(self.window_manager.clone());
+        let waker = WindowWaker::new({
+            let proxy = self.event_loop_proxy.clone();
+            move || {
+                let _ = proxy.send_event(UserEvent::Wake(id));
+            }
+        });
+        application.attach_waker(waker);
+        application.attach_clipboard(Box::new(ArboardClipboard::new()));
+        #[cfg(feature = "file-dialog")]
+        application.attach_file_dialog(Box::new(NativeFileDialog::new()));
+        #[cfg(feature = "notifications")]
+        {
+            let proxy = self.event_loop_proxy.clone();
+            let display_name = application.window_options().title;
+            application.attach_notifier(Box::new(
+                NativeNotifier::new(move |event| {
+                    let _ = proxy.send_event(UserEvent::Notification(id, event));
+                })
+                .with_display_name(display_name),
+            ));
+        }
+    }
+
+    fn process_commands(&mut self, event_loop: &ActiveEventLoop) {
+        let commands = self.window_manager.drain_commands();
+        for command in commands {
+            match command {
+                MultiWindowCommand::Open {
+                    id,
+                    parent: _,
+                    mut application,
+                } => {
+                    self.attach_capabilities(id, application.as_mut());
+                    let mut managed = ManagedWindow::new(
+                        id,
+                        application,
+                        self.event_loop_proxy.clone(),
+                        self.backend,
+                        self.reduced_motion,
+                        #[cfg(feature = "system-scheme")]
+                        self.color_scheme,
+                    );
+                    if let Some(winit_id) = managed.open(event_loop) {
+                        self.drawen_to_winit.insert(id, winit_id);
+                        self.windows.insert(winit_id, managed);
+                    }
+                }
+                MultiWindowCommand::Close(id) => {
+                    self.close_window(event_loop, id);
+                }
+                MultiWindowCommand::Focus(id) => {
+                    if let Some(winit_id) = self.drawen_to_winit.get(&id).copied()
+                        && let Some(managed) = self.windows.get(&winit_id)
+                        && let Some(window) = &managed.window
+                    {
+                        window.set_minimized(false);
+                        window.focus_window();
+                    }
+                }
+                MultiWindowCommand::Exit => {
+                    self.windows.clear();
+                    self.drawen_to_winit.clear();
+                    event_loop.exit();
+                    return;
+                }
+            }
+        }
+        if self.windows.is_empty() {
+            event_loop.exit();
+        }
+    }
+
+    fn close_window(&mut self, event_loop: &ActiveEventLoop, id: DrawenWindowId) {
+        if let Some(winit_id) = self.drawen_to_winit.remove(&id) {
+            self.windows.remove(&winit_id);
+        }
+        if self.windows.is_empty() {
+            event_loop.exit();
+        }
+    }
+
+    fn schedule_control_flow(&self, event_loop: &ActiveEventLoop) {
+        let earliest = self
+            .windows
+            .values()
+            .filter_map(|window| window.animation_deadline)
+            .min();
+        match earliest {
+            Some(deadline) => event_loop.set_control_flow(ControlFlow::WaitUntil(deadline)),
+            None => event_loop.set_control_flow(ControlFlow::Wait),
+        }
+    }
+}
+
+impl ApplicationHandler<UserEvent> for Adapter {
+    fn new_events(&mut self, event_loop: &ActiveEventLoop, cause: StartCause) {
+        if !matches!(cause, StartCause::ResumeTimeReached { .. }) {
+            return;
+        }
+        let now = Instant::now();
+        let mut to_close = Vec::new();
+        for managed in self.windows.values_mut() {
+            if let Some(deadline) = managed.animation_deadline
+                && deadline <= now
+            {
+                managed.animation_deadline = None;
+                if managed.current_presentation().is_presented() {
+                    managed.request_redraw();
+                } else {
+                    // Do not depend on the platform delivering a paint request
+                    // for a hidden surface. Audio and other background clocks
+                    // must keep running even when the compositor drops the
+                    // window.
+                    managed.hidden_redraw();
+                }
+                if managed.close_requested {
+                    to_close.push(managed.id);
+                }
+            }
+        }
+        for id in to_close {
+            self.close_window(event_loop, id);
+        }
+        self.process_commands(event_loop);
+        self.schedule_control_flow(event_loop);
+    }
+
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
+        match event {
+            UserEvent::Accessibility(event) => {
+                if let Some(managed) = self.windows.get_mut(&event.window_id) {
+                    managed.handle_accessibility_event(event);
+                }
+            }
+            UserEvent::Wake(id) => {
+                if let Some(winit_id) = self.drawen_to_winit.get(&id).copied()
+                    && let Some(managed) = self.windows.get_mut(&winit_id)
+                {
+                    managed.request_render();
+                }
+            }
+            UserEvent::WindowManager => {
+                self.process_commands(event_loop);
+            }
+            #[cfg(feature = "notifications")]
+            UserEvent::Notification(id, event) => {
+                if let Some(winit_id) = self.drawen_to_winit.get(&id).copied()
+                    && let Some(managed) = self.windows.get_mut(&winit_id)
+                {
+                    // Clicking a system notification is an explicit request to
+                    // come back to the application: restore and focus the
+                    // window before the application routes the correlation id.
+                    if event.is_activated()
+                        && let Some(window) = &managed.window
+                    {
+                        window.set_minimized(false);
+                        window.focus_window();
+                    }
+                    managed.dispatch(WindowEvent::Notification(event));
+                    if managed.close_requested {
+                        self.close_window(event_loop, id);
+                    }
+                }
+            }
+            #[cfg(feature = "system-scheme")]
+            UserEvent::ColorScheme(scheme) => {
+                let scheme = *scheme;
+                if scheme != self.color_scheme {
+                    self.color_scheme = scheme;
+                    let mut to_close = Vec::new();
+                    for managed in self.windows.values_mut() {
+                        if managed.color_scheme != scheme {
+                            managed.color_scheme = scheme;
+                            let action = managed.application.color_scheme_changed(scheme);
+                            managed.apply_action(action);
+                            managed.update_animation_deadline();
+                            if managed.close_requested {
+                                to_close.push(managed.id);
+                            }
+                        }
+                    }
+                    for id in to_close {
+                        self.close_window(event_loop, id);
+                    }
+                }
+            }
+        }
+        self.process_commands(event_loop);
+        self.schedule_control_flow(event_loop);
+    }
+
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.windows.is_empty() {
+            self.process_commands(event_loop);
+            self.schedule_control_flow(event_loop);
+        }
+    }
+
+    fn window_event(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        window_id: WindowId,
+        event: WinitWindowEvent,
+    ) {
+        let close_id = if let Some(managed) = self.windows.get_mut(&window_id) {
+            managed.handle_window_event(event);
+            managed.close_requested.then_some(managed.id)
+        } else {
+            None
+        };
+        if let Some(id) = close_id {
+            self.close_window(event_loop, id);
+        }
+        self.process_commands(event_loop);
+        self.schedule_control_flow(event_loop);
     }
 }
 
