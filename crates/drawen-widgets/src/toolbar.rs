@@ -67,22 +67,43 @@ impl Widget for Toolbar {
         let gap = style
             .spacing
             .unwrap_or_else(|| context.environment().theme().spacing());
-        let mut cursor = padding.left;
-        let mut content_height = 0.0_f32;
+        let max_right = if max.width().is_finite() {
+            (max.width() - padding.right).max(padding.left)
+        } else {
+            f32::INFINITY
+        };
+        let mut cursor_x = padding.left;
+        let mut cursor_y = padding.top;
+        let mut row_height = 0.0_f32;
+        let mut row_items = 0_usize;
+        let mut max_line_width = 0.0_f32;
         let mut children = Vec::with_capacity(context.child_count());
         for index in 0..context.child_count() {
             let (id, layout) = context
                 .layout_child(index, Constraints::loose(child_max))
                 .expect("runtime child index is valid");
             let child_size = layout.size();
-            children.push(ChildLayout::new(id, Point::new(cursor, padding.top)));
-            cursor += child_size.width() + gap;
-            content_height = content_height.max(child_size.height());
+            if row_items > 0 && cursor_x + child_size.width() > max_right {
+                max_line_width = max_line_width.max(cursor_x - padding.left - gap);
+                cursor_x = padding.left;
+                cursor_y += row_height + gap;
+                row_height = 0.0;
+                row_items = 0;
+            }
+            children.push(ChildLayout::new(id, Point::new(cursor_x, cursor_y)));
+            cursor_x += child_size.width() + gap;
+            row_height = row_height.max(child_size.height());
+            row_items += 1;
         }
-        let content_width = if context.child_count() == 0 {
+        let content_width = if row_items == 0 {
             0.0
         } else {
-            cursor - padding.left - gap
+            max_line_width.max(cursor_x - padding.left - gap)
+        };
+        let content_height = if context.child_count() == 0 {
+            0.0
+        } else {
+            cursor_y + row_height - padding.top
         };
         let measured = size(
             content_width + padding.horizontal(),
@@ -131,4 +152,41 @@ impl Widget for Toolbar {
 
 fn size(width: f32, height: f32) -> Size {
     Size::new(width, height).expect("toolbar sizes are non-negative and not NaN")
+}
+
+#[cfg(test)]
+mod tests {
+    use drawen_ui::UiRuntime;
+
+    use crate::SizedBox;
+
+    use super::*;
+
+    #[test]
+    fn narrow_toolbar_wraps_children_onto_new_rows() {
+        let mut runtime = UiRuntime::new(Toolbar::new());
+        let root = runtime.root();
+        let a = runtime
+            .append_child(root, SizedBox::new(Some(60.0), Some(20.0)))
+            .expect("child a");
+        let b = runtime
+            .append_child(root, SizedBox::new(Some(60.0), Some(20.0)))
+            .expect("child b");
+        let c = runtime
+            .append_child(root, SizedBox::new(Some(60.0), Some(20.0)))
+            .expect("child c");
+        let width = runtime
+            .layout(Constraints::loose(size(140.0, 200.0)))
+            .expect("layout succeeds")
+            .size()
+            .width();
+        let ba = runtime.bounds(a).expect("a bounds");
+        let bb = runtime.bounds(b).expect("b bounds");
+        let bc = runtime.bounds(c).expect("c bounds");
+        assert!(ba.right() <= width + 0.001);
+        assert!(bb.right() <= width + 0.001);
+        assert!(bc.right() <= width + 0.001);
+        assert!((bb.origin.y - ba.origin.y).abs() < 0.001);
+        assert!(bc.origin.y > ba.origin.y);
+    }
 }

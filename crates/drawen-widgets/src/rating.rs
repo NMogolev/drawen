@@ -59,6 +59,7 @@ pub struct Rating {
     focused: bool,
     pressed: Option<(PointerId, usize)>,
     viewport: Size,
+    star_side: f32,
     cache_key: Option<(u32, u32)>,
     filled_star: Option<Arc<RasterImage>>,
     empty_star: Option<Arc<RasterImage>>,
@@ -79,6 +80,7 @@ impl Rating {
             focused: false,
             pressed: None,
             viewport: Size::ZERO,
+            star_side: STAR_SIDE,
             cache_key: None,
             filled_star: None,
             empty_star: None,
@@ -223,13 +225,19 @@ impl Rating {
     }
 
     #[allow(clippy::cast_precision_loss)]
-    fn cell_rect(index: usize, origin: Point) -> Rect {
+    fn cell_rect(&self, index: usize, origin: Point) -> Rect {
+        let side = self.star_side;
+        let gap = if side < STAR_SIDE {
+            STAR_GAP.min(side * 0.25)
+        } else {
+            STAR_GAP
+        };
         Rect::new(
             Point::new(
-                origin.x + PADDING + index as f32 * (STAR_SIDE + STAR_GAP),
-                origin.y + PADDING,
+                origin.x + PADDING + index as f32 * (side + gap),
+                origin.y + (self.viewport.height() - side) / 2.0,
             ),
-            size(STAR_SIDE, STAR_SIDE),
+            size(side, side),
         )
     }
 
@@ -239,10 +247,20 @@ impl Rating {
         clippy::cast_precision_loss
     )]
     fn star_at(&self, position: Point) -> Option<usize> {
-        if position.y < PADDING || position.y > PADDING + STAR_SIDE {
+        let side = self.star_side;
+        let gap = if side < STAR_SIDE {
+            STAR_GAP.min(side * 0.25)
+        } else {
+            STAR_GAP
+        };
+        let top = (self.viewport.height() - side) / 2.0;
+        if position.y < top || position.y > top + side {
             return None;
         }
-        let span = STAR_SIDE + STAR_GAP;
+        let span = side + gap;
+        if span <= 0.0 {
+            return None;
+        }
         let offset = position.x - PADDING;
         if offset < 0.0 {
             return None;
@@ -252,7 +270,7 @@ impl Rating {
             return None;
         }
         // Gaps between stars belong to no star.
-        if offset - index as f32 * span > STAR_SIDE {
+        if offset - index as f32 * span > side {
             return None;
         }
         Some(index)
@@ -304,10 +322,31 @@ impl Widget for Rating {
         let filled = style.accent_or(theme.accent());
         let empty = style.foreground_or(theme.foreground()).with_alpha(0.3);
         self.refresh_stars(filled, empty);
-        let width =
+        let natural_width =
             PADDING * 2.0 + f32::from(self.max) * STAR_SIDE + f32::from(self.max - 1) * STAR_GAP;
         let height = PADDING * 2.0 + STAR_SIDE;
-        self.viewport = constraints.constrain(size(width, height));
+        self.viewport = constraints.constrain(size(natural_width, height));
+        let count = f32::from(self.max);
+        let inner_w = (self.viewport.width() - PADDING * 2.0).max(0.0);
+        let inner_h = (self.viewport.height() - PADDING * 2.0).max(0.0);
+        self.star_side = if natural_width > self.viewport.width() || height > self.viewport.height()
+        {
+            let fit_w = if count > 0.0 {
+                // Keep gap proportional when scaled down so stars stay crisp and fit.
+                let gap_budget = f32::from(self.max - 1) * STAR_GAP;
+                let side_with_full_gap = (inner_w - gap_budget) / count;
+                if side_with_full_gap >= STAR_GAP {
+                    side_with_full_gap
+                } else {
+                    inner_w / (count + f32::from(self.max - 1) * 0.25)
+                }
+            } else {
+                STAR_SIDE
+            };
+            fit_w.min(inner_h).clamp(0.0, STAR_SIDE)
+        } else {
+            STAR_SIDE
+        };
         LayoutResult::new(self.viewport)
     }
 
@@ -336,32 +375,34 @@ impl Widget for Rating {
                 style.accent_or(theme.accent()).with_alpha(0.6),
             );
         }
-        for index in 0..usize::from(self.max) {
-            let cell = Self::cell_rect(index, bounds.origin);
-            let fraction = (self.committed - index as f32).clamp(0.0, 1.0);
-            if fraction <= 0.0 {
-                if let Some(image) = &self.empty_star {
-                    context.draw_image(Arc::clone(image), cell);
-                }
-            } else if fraction >= 1.0 {
-                if let Some(image) = &self.filled_star {
-                    context.draw_image(Arc::clone(image), cell);
-                }
-            } else {
-                if let Some(image) = &self.empty_star {
-                    context.draw_image(Arc::clone(image), cell);
-                }
-                if let Some(image) = &self.filled_star {
-                    let left = Rect::new(
-                        cell.origin,
-                        size(cell.size.width() * fraction, cell.size.height()),
-                    );
-                    context.with_clip(left, |context| {
+        context.with_clip(bounds, |context| {
+            for index in 0..usize::from(self.max) {
+                let cell = self.cell_rect(index, bounds.origin);
+                let fraction = (self.committed - index as f32).clamp(0.0, 1.0);
+                if fraction <= 0.0 {
+                    if let Some(image) = &self.empty_star {
                         context.draw_image(Arc::clone(image), cell);
-                    });
+                    }
+                } else if fraction >= 1.0 {
+                    if let Some(image) = &self.filled_star {
+                        context.draw_image(Arc::clone(image), cell);
+                    }
+                } else {
+                    if let Some(image) = &self.empty_star {
+                        context.draw_image(Arc::clone(image), cell);
+                    }
+                    if let Some(image) = &self.filled_star {
+                        let left = Rect::new(
+                            cell.origin,
+                            size(cell.size.width() * fraction, cell.size.height()),
+                        );
+                        context.with_clip(left, |context| {
+                            context.draw_image(Arc::clone(image), cell);
+                        });
+                    }
                 }
             }
-        }
+        });
     }
 
     #[allow(clippy::cast_precision_loss)]
@@ -386,7 +427,7 @@ impl Widget for Rating {
                 };
                 context.release_pointer(pointer.pointer_id);
                 if id == pointer.pointer_id && self.star_at(pointer.position) == Some(index) {
-                    let cell = Self::cell_rect(index, Point::new(0.0, 0.0));
+                    let cell = self.cell_rect(index, Point::new(0.0, 0.0));
                     let left_half = pointer.position.x < cell.origin.x + cell.size.width() / 2.0;
                     let value = if self.half_steps && left_half {
                         index as f32 + 0.5
@@ -772,6 +813,20 @@ mod tests {
                 .iter()
                 .any(|command| matches!(command, DisplayCommand::PushClip { .. }))
         );
+    }
+
+    #[test]
+    fn narrow_width_scales_stars_to_fit_bounds() {
+        let rating = Rating::new().with_max(10);
+        let mut runtime = UiRuntime::new(rating);
+        let narrow = Constraints::new(Size::ZERO, size(100.0, f32::INFINITY)).expect("constraints");
+        runtime.layout(narrow).expect("layout succeeds");
+        let root = runtime
+            .widget_as::<Rating>(runtime.root())
+            .expect("root is Rating");
+        let last = root.cell_rect(9, Point::ZERO);
+        assert!(last.right() <= 100.0 - PADDING + 0.001);
+        assert!(root.star_side < STAR_SIDE);
     }
 
     #[test]

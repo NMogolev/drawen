@@ -1111,19 +1111,34 @@ impl Widget for Plot {
                 ),
             );
         }
-        let mut legend_x = area.origin.x;
-        let legend_y = bounds.origin.y + 4.0;
-        for (color, layout) in &self.legend {
-            context.fill_rounded_rect(
-                Rect::new(
-                    Point::new(legend_x, legend_y + layout.size().height() / 2.0 - 1.5),
-                    size(12.0, 3.0),
+        if !self.legend.is_empty() {
+            let legend_right = bounds.right() - 4.0;
+            let legend_clip = Rect::new(
+                Point::new(area.origin.x, bounds.origin.y),
+                size(
+                    (legend_right - area.origin.x).max(0.0),
+                    (area.origin.y - bounds.origin.y).max(0.0),
                 ),
-                1.5,
-                *color,
             );
-            context.draw_text(layout.clone(), Point::new(legend_x + 16.0, legend_y));
-            legend_x += 16.0 + layout.size().width() + 16.0;
+            context.with_clip(legend_clip, |context| {
+                let mut legend_x = area.origin.x;
+                let legend_y = bounds.origin.y + 4.0;
+                for (color, layout) in &self.legend {
+                    if legend_x >= legend_right {
+                        break;
+                    }
+                    context.fill_rounded_rect(
+                        Rect::new(
+                            Point::new(legend_x, legend_y + layout.size().height() / 2.0 - 1.5),
+                            size(12.0, 3.0),
+                        ),
+                        1.5,
+                        *color,
+                    );
+                    context.draw_text(layout.clone(), Point::new(legend_x + 16.0, legend_y));
+                    legend_x += 16.0 + layout.size().width() + 16.0;
+                }
+            });
         }
         if let Some(title) = &self.x_title {
             context.draw_text(

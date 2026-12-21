@@ -106,8 +106,14 @@ impl Widget for StatusBar {
                 children.push(ChildLayout::with_visibility(id, Point::ZERO, false));
                 continue;
             }
+            let child_constraints = if index == 1 && max.width().is_finite() {
+                let remaining = (max.width() - padding.horizontal() - left.width() - gap).max(0.0);
+                Constraints::loose(size(remaining, child_max.height()))
+            } else {
+                Constraints::loose(child_max)
+            };
             let (id, layout) = context
-                .layout_child(index, Constraints::loose(child_max))
+                .layout_child(index, child_constraints)
                 .expect("runtime child index is valid");
             let child_size = layout.size();
             if index == 0 {
@@ -138,8 +144,7 @@ impl Widget for StatusBar {
             );
         }
         if has_right {
-            let right_x = (total.width() - padding.right - right.width())
-                .max(padding.left + left.width() + gap);
+            let right_x = (total.width() - padding.right - right.width()).max(padding.left);
             children[1] = ChildLayout::new(
                 children[1].id(),
                 Point::new(right_x, padding.top + (inner_height - right.height()) / 2.0),
@@ -297,5 +302,17 @@ mod tests {
             .expect("layout succeeds");
         let bounds = runtime.bounds(left).expect("left group is laid out");
         assert_eq!(bounds.origin, Point::new(8.0, 4.0));
+    }
+
+    #[test]
+    fn narrow_bar_keeps_right_group_inside_bounds() {
+        let (mut runtime, groups) = bar_with_groups();
+        let width = runtime
+            .layout(Constraints::loose(size(120.0, 40.0)))
+            .expect("layout succeeds")
+            .size()
+            .width();
+        let right = runtime.bounds(groups[1]).expect("right group is laid out");
+        assert!(right.right() <= width - 8.0 + 0.001);
     }
 }

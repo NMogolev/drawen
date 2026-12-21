@@ -374,16 +374,38 @@ impl Widget for CalendarHeatmap {
             + 4.0;
 
         let max = constraints.max();
-        let (width, height, side) = if max.width().is_finite() && max.height().is_finite() {
+        let (width, height, side, pitch) = if max.width().is_finite() {
             let avail_w = (max.width() - left - 4.0).max(0.0);
-            let avail_h = (max.height() - top - 4.0).max(0.0);
-            let side = if self.weeks == 0 {
-                DEFAULT_SIDE
+            let avail_h = if max.height().is_finite() {
+                Some((max.height() - top - 4.0).max(0.0))
             } else {
-                (avail_w / usize_to_f32(self.weeks)).min(avail_h / 7.0) - GAP
+                None
             };
-            let side = side.clamp(2.0, MAX_SIDE);
-            (max.width(), max.height(), side)
+            let (side, pitch) = if self.weeks == 0 {
+                (DEFAULT_SIDE, DEFAULT_SIDE + GAP)
+            } else {
+                let pitch_w = avail_w / usize_to_f32(self.weeks);
+                let pitch_cap = avail_h.map_or(pitch_w, |h| pitch_w.min(h / 7.0));
+                let max_side = if avail_h.is_some() {
+                    MAX_SIDE
+                } else {
+                    DEFAULT_SIDE
+                };
+                if pitch_cap >= GAP + 1.0 {
+                    let side = (pitch_cap - GAP).min(max_side);
+                    (side, side + GAP)
+                } else {
+                    let gap = (pitch_cap * 0.2).min(GAP);
+                    let side = (pitch_cap - gap).max(0.0).min(max_side);
+                    (side, side + gap)
+                }
+            };
+            let height = if max.height().is_finite() {
+                max.height()
+            } else {
+                top + 7.0 * pitch + 4.0
+            };
+            (max.width(), height, side, pitch)
         } else {
             let side = DEFAULT_SIDE;
             let pitch = side + GAP;
@@ -400,10 +422,11 @@ impl Widget for CalendarHeatmap {
                 grid_right.max(label_right) + 4.0,
                 top + 7.0 * pitch + 4.0,
                 side,
+                pitch,
             )
         };
         self.side = side;
-        self.pitch = side + GAP;
+        self.pitch = pitch;
         self.grid = Point::new(left, top);
         self.size = constraints.constrain(size(width, height));
         LayoutResult::new(self.size)
@@ -442,66 +465,68 @@ impl Widget for CalendarHeatmap {
         let grid_y = bounds.origin.y + self.grid.y;
         let (start, end) = self.bounds();
 
-        for &(week, ref layout) in &self.month_labels {
-            let x = (grid_x + usize_to_f32(week) * self.pitch)
-                .min(bounds.origin.x + bounds.size.width() - layout.size().width() - 2.0)
-                .max(bounds.origin.x + 2.0);
-            context.draw_text(
-                layout.clone(),
-                Point::new(
-                    x,
-                    bounds.origin.y + (self.grid.y - layout.size().height()) / 2.0,
-                ),
-            );
-        }
-        for &(row, ref layout) in &self.weekday_labels {
-            context.draw_text(
-                layout.clone(),
-                Point::new(
-                    bounds.origin.x + (self.grid.x - 4.0 - layout.size().width()).max(0.0),
-                    grid_y
-                        + usize_to_f32(row) * self.pitch
-                        + (self.side - layout.size().height()) / 2.0,
-                ),
-            );
-        }
-
-        let selected = self.selected.get();
-        for week in 0..self.weeks {
-            for row in 0..7_usize {
-                let Some(day) = self
-                    .first_monday
-                    .add_days(i32::try_from(week * 7 + row).unwrap_or(i32::MAX))
-                else {
-                    continue;
-                };
-                if day < start || day > end {
-                    continue;
-                }
-                let rect = Rect::new(
+        context.with_clip(bounds, |context| {
+            for &(week, ref layout) in &self.month_labels {
+                let x = (grid_x + usize_to_f32(week) * self.pitch)
+                    .min(bounds.origin.x + bounds.size.width() - layout.size().width() - 2.0)
+                    .max(bounds.origin.x + 2.0);
+                context.draw_text(
+                    layout.clone(),
                     Point::new(
-                        grid_x + usize_to_f32(week) * self.pitch,
-                        grid_y + usize_to_f32(row) * self.pitch,
+                        x,
+                        bounds.origin.y + (self.grid.y - layout.size().height()) / 2.0,
                     ),
-                    size(self.side, self.side),
                 );
-                let value = self.value_at(day);
-                let mut color = if value.is_finite() {
-                    heat_color(low, high, heat_fraction(value, lo, hi))
-                } else {
-                    empty
-                };
-                if self.hovered == Some(day) {
-                    color = color.lighten(0.12);
-                }
-                context.fill_rounded_rect(rect, CELL_RADIUS, color);
-                if selected == Some(day) {
-                    context.stroke_rounded_rect(rect, CELL_RADIUS, 1.5, accent);
-                } else if self.focused && self.cursor == Some(day) {
-                    context.stroke_rounded_rect(rect, CELL_RADIUS, 1.0, accent.with_alpha(0.6));
+            }
+            for &(row, ref layout) in &self.weekday_labels {
+                context.draw_text(
+                    layout.clone(),
+                    Point::new(
+                        bounds.origin.x + (self.grid.x - 4.0 - layout.size().width()).max(0.0),
+                        grid_y
+                            + usize_to_f32(row) * self.pitch
+                            + (self.side - layout.size().height()) / 2.0,
+                    ),
+                );
+            }
+
+            let selected = self.selected.get();
+            for week in 0..self.weeks {
+                for row in 0..7_usize {
+                    let Some(day) = self
+                        .first_monday
+                        .add_days(i32::try_from(week * 7 + row).unwrap_or(i32::MAX))
+                    else {
+                        continue;
+                    };
+                    if day < start || day > end {
+                        continue;
+                    }
+                    let rect = Rect::new(
+                        Point::new(
+                            grid_x + usize_to_f32(week) * self.pitch,
+                            grid_y + usize_to_f32(row) * self.pitch,
+                        ),
+                        size(self.side, self.side),
+                    );
+                    let value = self.value_at(day);
+                    let mut color = if value.is_finite() {
+                        heat_color(low, high, heat_fraction(value, lo, hi))
+                    } else {
+                        empty
+                    };
+                    if self.hovered == Some(day) {
+                        color = color.lighten(0.12);
+                    }
+                    context.fill_rounded_rect(rect, CELL_RADIUS, color);
+                    if selected == Some(day) {
+                        context.stroke_rounded_rect(rect, CELL_RADIUS, 1.5, accent);
+                    } else if self.focused && self.cursor == Some(day) {
+                        context.stroke_rounded_rect(rect, CELL_RADIUS, 1.0, accent.with_alpha(0.6));
+                    }
                 }
             }
-        }
+        });
     }
 
     fn handle_event(&mut self, context: &mut EventContext<'_>, event: &InputEvent) -> EventStatus {
@@ -844,5 +869,21 @@ mod tests {
         let mut single = CalendarHeatmap::new(date(2024, 1, 1), date(2024, 1, 1));
         single.relayout(&environment, &DssStyle::default());
         assert_eq!(single.weeks(), 1);
+    }
+
+    #[test]
+    fn finite_width_with_unbounded_height_shrinks_cells_to_fit() {
+        let calendar = year_calendar();
+        let mut runtime = UiRuntime::new(calendar);
+        let narrow = Constraints::new(Size::ZERO, size(240.0, f32::INFINITY)).expect("constraints");
+        runtime.layout(narrow).expect("layout succeeds");
+        let root = runtime
+            .widget_as::<CalendarHeatmap>(runtime.root())
+            .expect("root is CalendarHeatmap");
+        let grid_right = root.grid.x + usize_to_f32(root.weeks) * root.pitch;
+        assert!(
+            grid_right <= 240.0,
+            "grid_right {grid_right} exceeded narrow width 240.0"
+        );
     }
 }
