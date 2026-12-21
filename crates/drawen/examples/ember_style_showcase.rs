@@ -1393,6 +1393,7 @@ impl WindowApplication for EmberStyleShowcase {
                 WindowAction::None
             }
             WindowEvent::Notification(_)
+            | WindowEvent::Tray(_)
             | WindowEvent::HoveredFile(_)
             | WindowEvent::DroppedFile(_)
             | WindowEvent::HoveredFileCancelled => WindowAction::None,

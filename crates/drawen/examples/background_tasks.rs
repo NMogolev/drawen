@@ -262,6 +262,7 @@ impl WindowApplication for TaskApp {
                 WindowAction::RequestRedraw
             }
             WindowEvent::Notification(_)
+            | WindowEvent::Tray(_)
             | WindowEvent::HoveredFile(_)
             | WindowEvent::DroppedFile(_)
             | WindowEvent::HoveredFileCancelled => WindowAction::None,

@@ -201,6 +201,7 @@ impl WindowApplication for StratagemApp {
             }
             WindowEvent::Maximized(_) | WindowEvent::Fullscreen(_) => WindowAction::RequestRedraw,
             WindowEvent::Notification(_)
+            | WindowEvent::Tray(_)
             | WindowEvent::HoveredFile(_)
             | WindowEvent::DroppedFile(_)
             | WindowEvent::HoveredFileCancelled

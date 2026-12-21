@@ -1275,6 +1275,7 @@ fn should_refresh_accessibility(event: &WindowEvent) -> bool {
         | WindowEvent::RedrawRequested
         | WindowEvent::CloseRequested
         | WindowEvent::Notification(_)
+        | WindowEvent::Tray(_)
         | WindowEvent::HoveredFile(_)
         | WindowEvent::DroppedFile(_)
         | WindowEvent::HoveredFileCancelled => false,

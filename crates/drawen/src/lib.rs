@@ -68,13 +68,14 @@
 //! omits `wgpu`, Servo interop, and the Paleo media stack.
 
 pub use drawen_core::{
-    Affine, Clipboard, Color, ColorSchemePreference, ConstraintError, Constraints, CornerRadii,
-    CursorIcon, Diagnostic, DiagnosticReporter, DiagnosticSeverity, FileDialog, FileDialogOptions,
-    FileFilter, FocusChanged, InputEvent, Insets, Key, KeyCode, KeyEvent, MemoryClipboard,
-    MemoryFileDialog, MemoryNotifier, Modifiers, NamedKey, NoopClipboard, NoopFileDialog,
-    NoopNotifier, NotificationEvent, Notifier, Oklab, PanicOnDiagnostic, Point, PointerButton,
-    PointerButtons, PointerEvent, PointerId, Rect, ShapeCorners, Size, SizeError,
-    SystemColorScheme, SystemNotification, SystemPalette, TextPreedit, WheelDelta, WheelEvent,
+    Affine, AppMenu, AppMenuItem, Clipboard, Color, ColorSchemePreference, ConstraintError,
+    Constraints, CornerRadii, CursorIcon, Diagnostic, DiagnosticReporter, DiagnosticSeverity,
+    FileDialog, FileDialogOptions, FileFilter, FocusChanged, InputEvent, Insets, Key, KeyCode,
+    KeyEvent, MemoryClipboard, MemoryFileDialog, MemoryNotifier, MemoryTrayIcon, Modifiers,
+    NamedKey, NoopClipboard, NoopFileDialog, NoopNotifier, NoopTrayIcon, NotificationEvent,
+    Notifier, Oklab, PanicOnDiagnostic, Point, PointerButton, PointerButtons, PointerEvent,
+    PointerId, Rect, ShapeCorners, Size, SizeError, SystemColorScheme, SystemNotification,
+    SystemPalette, TextPreedit, TrayEvent, TrayIcon, TrayIconSpec, WheelDelta, WheelEvent,
     WidgetId, linear_to_srgb, srgb_to_linear,
 };
 #[cfg(feature = "director")]

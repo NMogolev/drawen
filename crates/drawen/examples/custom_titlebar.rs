@@ -311,6 +311,7 @@ impl WindowApplication for CustomTitleBar {
                 WindowAction::None
             }
             WindowEvent::Notification(_)
+            | WindowEvent::Tray(_)
             | WindowEvent::HoveredFile(_)
             | WindowEvent::DroppedFile(_)
             | WindowEvent::HoveredFileCancelled

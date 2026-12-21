@@ -255,6 +255,7 @@ impl WindowApplication for CalculatorApp {
             | WindowEvent::Fullscreen(_)
             | WindowEvent::RedrawRequested => WindowAction::RequestRedraw,
             WindowEvent::Notification(_)
+            | WindowEvent::Tray(_)
             | WindowEvent::HoveredFile(_)
             | WindowEvent::DroppedFile(_)
             | WindowEvent::HoveredFileCancelled => WindowAction::None,

@@ -13,6 +13,7 @@ mod geometry;
 mod id;
 mod input;
 mod notification;
+mod tray;
 
 pub use clipboard::{Clipboard, MemoryClipboard, NoopClipboard};
 pub use color::{Color, Oklab, linear_to_srgb, srgb_to_linear};
@@ -30,4 +31,7 @@ pub use input::{
 };
 pub use notification::{
     MemoryNotifier, NoopNotifier, NotificationEvent, Notifier, SystemNotification,
+};
+pub use tray::{
+    AppMenu, AppMenuItem, MemoryTrayIcon, NoopTrayIcon, TrayEvent, TrayIcon, TrayIconSpec,
 };

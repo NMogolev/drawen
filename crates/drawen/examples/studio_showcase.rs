@@ -1971,6 +1971,7 @@ impl WindowApplication for StudioApp {
                 WindowAction::None
             }
             WindowEvent::Notification(_)
+            | WindowEvent::Tray(_)
             | WindowEvent::HoveredFile(_)
             | WindowEvent::DroppedFile(_)
             | WindowEvent::HoveredFileCancelled => WindowAction::None,

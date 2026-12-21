@@ -221,6 +221,7 @@ impl WindowApplication for MessengerApp {
                 WindowAction::RequestRedraw
             }
             WindowEvent::Notification(NotificationEvent::Closed { .. })
+            | WindowEvent::Tray(_)
             | WindowEvent::HoveredFile(_)
             | WindowEvent::DroppedFile(_)
             | WindowEvent::HoveredFileCancelled

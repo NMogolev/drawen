@@ -13,7 +13,7 @@ use std::{cell::RefCell, collections::VecDeque, path::PathBuf, rc::Rc, sync::Arc
 
 use drawen_core::{
     Clipboard, CursorIcon, FileDialog, InputEvent, NotificationEvent, Notifier, Rect, Size,
-    SystemColorScheme,
+    SystemColorScheme, TrayEvent, TrayIcon,
 };
 use drawen_render::{DisplayList, FrameDamage};
 
@@ -444,6 +444,8 @@ pub enum WindowEvent {
     /// the window before delivering the event, so the application only needs
     /// to navigate to the content the correlation id refers to.
     Notification(NotificationEvent),
+    /// The user interacted with the OS system tray icon or its context menu.
+    Tray(TrayEvent),
     /// A file dragged from the operating system is hovering over the window.
     HoveredFile(PathBuf),
     /// A file from the operating system was dropped onto the window.
@@ -699,6 +701,15 @@ pub trait WindowApplication {
     /// Supplies a [`WindowManager`] handle for opening, focusing, and closing
     /// windows in the same event loop.
     fn attach_window_manager(&mut self, _manager: WindowManager) {}
+
+    /// Installs the platform system tray icon controller for this application.
+    ///
+    /// Adapters that ship a native tray backend call this once before the first
+    /// event; user interactions arrive back as [`WindowEvent::Tray`]. The
+    /// default ignores it, keeping headless applications on
+    /// [`NoopTrayIcon`](drawen_core::NoopTrayIcon) or
+    /// [`MemoryTrayIcon`](drawen_core::MemoryTrayIcon).
+    fn attach_tray_icon(&mut self, _tray: Box<dyn TrayIcon>) {}
 }
 
 #[cfg(test)]
