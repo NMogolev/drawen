@@ -11,17 +11,26 @@ use drawen_render::{Easing, PaintContext, Progress, TextLayout, TextStyle};
 use drawen_ui::{
     Accessibility, AccessibilityAction, AccessibilityActions, AccessibilityRole, DssStyle,
     EventContext, EventStatus, LayoutContext, LayoutResult, Signal, StyleTarget, UiEnvironment,
-    Widget,
+    Widget, tint_surface,
 };
+
+use crate::icon::{IconName, paint_glyph};
 
 const DEFAULT_DURATION: Duration = Duration::from_secs(4);
 const MAX_VISIBLE_TOASTS: usize = 5;
-const MIN_WIDTH: f32 = 240.0;
-const MAX_WIDTH: f32 = 360.0;
-const STRIPE_WIDTH: f32 = 3.0;
+const MIN_WIDTH: f32 = 260.0;
+const MAX_WIDTH: f32 = 380.0;
 const DEFAULT_MARGIN: f32 = 16.0;
-const GAP: f32 = 8.0;
-const CARD_PADDING: Insets = Insets::new(10.0, 14.0, 10.0, 16.0);
+const GAP: f32 = 10.0;
+const CARD_PADDING: Insets = Insets::new(12.0, 12.0, 12.0, 12.0);
+const CARD_ELEVATION: f32 = 8.0;
+const ICON_BADGE_SIZE: f32 = 28.0;
+const ICON_SIZE: f32 = 16.0;
+const ICON_GAP: f32 = 10.0;
+const CLOSE_BUTTON_SIZE: f32 = 22.0;
+const CLOSE_ICON_SIZE: f32 = 11.0;
+const CLOSE_GAP: f32 = 6.0;
+const SLIDE_DISTANCE: f32 = 14.0;
 
 /// Semantic color family used by a [`Toast`].
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -44,6 +53,15 @@ impl ToastTone {
             Self::Success => theme.success(),
             Self::Warning => theme.warning(),
             Self::Danger => theme.danger(),
+        }
+    }
+
+    const fn icon(self) -> IconName {
+        match self {
+            Self::Info => IconName::Info,
+            Self::Success => IconName::Check,
+            Self::Warning => IconName::Warning,
+            Self::Danger => IconName::Error,
         }
     }
 }
@@ -279,10 +297,26 @@ pub struct ToastHost {
     shown: Signal<u64>,
     dismissed: Signal<u64>,
     action_clicked: Signal<u64>,
-    hovered: Cell<Option<u64>>,
+    hovered: Cell<Option<HoverTarget>>,
     pressed: Cell<Option<Press>>,
     origin: Cell<Point>,
     cards: RefCell<Vec<CardGeometry>>,
+}
+
+/// Which part of a toast card the pointer is hovering.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum HoverTarget {
+    Body(u64),
+    Action(u64),
+    Close(u64),
+}
+
+impl HoverTarget {
+    const fn id(self) -> u64 {
+        match self {
+            Self::Body(id) | Self::Action(id) | Self::Close(id) => id,
+        }
+    }
 }
 
 /// The card a pointer press landed on, and whether it hit the action button.
@@ -299,6 +333,7 @@ struct CardGeometry {
     id: u64,
     rect: Rect,
     action: Option<Rect>,
+    close: Rect,
 }
 
 /// One positioned card with its shaped content, produced by [`ToastHost::place_cards`].
@@ -306,6 +341,9 @@ struct PlacedCard {
     id: u64,
     rect: Rect,
     tone: Color,
+    icon: IconName,
+    icon_badge: Rect,
+    close: Rect,
     alpha: f32,
     message: TextLayout,
     action: Option<(Rect, TextLayout)>,
@@ -375,11 +413,12 @@ impl ToastHost {
         self.action_clicked.clone()
     }
 
-    /// Returns the alpha of a toast: it rises over `fade_in`, holds, and falls
-    /// over `fade_out`, both legs eased with the theme's motion curve.
-    fn alpha(&self, entry: &ToastEntry) -> f32 {
+    /// Returns the alpha and horizontal slide offset of a toast: it rises and
+    /// slides in over `fade_in`, holds still at full alpha, and fades/slides
+    /// out over `fade_out`, both legs eased with the theme's motion curve.
+    fn transition(&self, entry: &ToastEntry) -> (f32, f32) {
         if self.reduced_motion || self.fade_in.is_zero() {
-            return 1.0;
+            return (1.0, 0.0);
         }
         // Each leg is linear progress through the unit interval.
         let fade_in = Progress::at(entry.elapsed.as_secs_f32() / self.fade_in.as_secs_f32());
@@ -387,10 +426,16 @@ impl ToastHost {
             entry.remaining.as_secs_f32() / self.fade_out.as_secs_f32().max(f32::EPSILON),
         );
         // A custom curve may overshoot; an alpha never leaves the unit interval.
-        fade_in
+        let alpha = fade_in
             .eased(self.curve)
             .min(fade_out.eased(self.curve))
-            .clamp(0.0, 1.0)
+            .clamp(0.0, 1.0);
+        let direction = match self.corner {
+            ToastCorner::TopLeft | ToastCorner::BottomLeft => -1.0,
+            ToastCorner::TopRight | ToastCorner::BottomRight => 1.0,
+        };
+        let slide = (1.0 - alpha) * SLIDE_DISTANCE * direction;
+        (alpha, slide)
     }
 
     /// Shapes and positions every queued card in window space.
@@ -408,49 +453,71 @@ impl ToastHost {
         let theme = environment.theme();
         let font = environment.font_for(&DssStyle::default());
         let shaper = environment.text_shaper();
-        let action_pad_h = theme.spacing_sm();
+        let action_pad_h = theme.spacing_sm() * 1.25;
         let action_pad_v = theme.spacing_xs();
         let action_gap = theme.spacing_sm();
+        let icon_reserved = ICON_BADGE_SIZE + ICON_GAP;
+        let close_reserved = CLOSE_BUTTON_SIZE + CLOSE_GAP;
 
         let mut cards: Vec<PlacedCard> = Vec::new();
         let mut total_height = 0.0;
         for entry in &queue.entries {
             let tone = entry.toast.tone().color(theme);
+            let icon = entry.toast.tone().icon();
+            let (alpha, slide) = self.transition(entry);
             // Shape the action first so the message reserves its width.
             let action = entry.toast.action().map(|label| {
                 let layout = shaper.layout(
                     label,
-                    &TextStyle::new_with_font(font.clone(), theme.accent_foreground()),
+                    &TextStyle::new_with_font(font.clone(), theme.foreground()),
                     None,
                 );
                 let width = layout.size().width() + 2.0 * action_pad_h;
                 let height = layout.size().height() + 2.0 * action_pad_v;
                 (layout, size(width, height))
             });
-            let reserved = action
+            let action_reserved = action
                 .as_ref()
                 .map_or(0.0, |(_, action_size)| action_size.width() + action_gap);
-            let max_text_width = (MAX_WIDTH - self.padding.horizontal() - reserved).max(1.0);
+            let max_text_width = (MAX_WIDTH
+                - self.padding.horizontal()
+                - icon_reserved
+                - action_reserved
+                - close_reserved)
+                .max(1.0);
             let message = shaper.layout(
                 entry.toast.message(),
                 &TextStyle::new_with_font(font.clone(), theme.foreground()),
                 Some(max_text_width),
             );
-            let width = (message.size().width() + reserved + self.padding.horizontal())
-                .clamp(MIN_WIDTH, MAX_WIDTH);
+            let width = (message.size().width()
+                + icon_reserved
+                + action_reserved
+                + close_reserved
+                + self.padding.horizontal())
+            .clamp(MIN_WIDTH, MAX_WIDTH);
             let action_height = action.as_ref().map_or(0.0, |(_, s)| s.height());
-            let height = message.size().height().max(action_height) + self.padding.vertical();
+            let content_height = message
+                .size()
+                .height()
+                .max(action_height)
+                .max(ICON_BADGE_SIZE)
+                .max(CLOSE_BUTTON_SIZE);
+            let height = content_height + self.padding.vertical();
             let x = match self.corner {
                 ToastCorner::TopLeft | ToastCorner::BottomLeft => viewport.origin.x + self.margin,
                 ToastCorner::TopRight | ToastCorner::BottomRight => {
                     viewport.right() - self.margin - width
                 }
-            };
+            } + slide;
             cards.push(PlacedCard {
                 id: entry.id,
                 rect: Rect::new(Point::new(x, 0.0), size(width, height)),
                 tone,
-                alpha: self.alpha(entry),
+                icon,
+                icon_badge: Rect::new(Point::ZERO, size(ICON_BADGE_SIZE, ICON_BADGE_SIZE)),
+                close: Rect::new(Point::ZERO, size(CLOSE_BUTTON_SIZE, CLOSE_BUTTON_SIZE)),
+                alpha,
                 message,
                 action: action
                     .map(|(layout, action_size)| (Rect::new(Point::ZERO, action_size), layout)),
@@ -467,6 +534,11 @@ impl ToastHost {
                 viewport.bottom() - self.margin - total_height
             }
         };
+        self.position_cards(&mut cards, top);
+        cards
+    }
+
+    fn position_cards(&self, cards: &mut [PlacedCard], top: f32) {
         // Bottom corners keep the newest toast at the bottom edge; top corners
         // keep the newest at the top edge.
         let ordered: Vec<usize> = match self.corner {
@@ -477,15 +549,122 @@ impl ToastHost {
         for index in ordered {
             let card = &mut cards[index];
             card.rect.origin.y = y;
+            card.icon_badge.origin = Point::new(
+                card.rect.origin.x + self.padding.left,
+                y + (card.rect.size.height() - ICON_BADGE_SIZE) / 2.0,
+            );
+            card.close.origin = Point::new(
+                card.rect.right() - self.padding.right - CLOSE_BUTTON_SIZE,
+                y + (card.rect.size.height() - CLOSE_BUTTON_SIZE) / 2.0,
+            );
             if let Some((action_rect, _)) = &mut card.action {
-                action_rect.origin.x =
-                    card.rect.right() - self.padding.right - action_rect.size.width();
+                action_rect.origin.x = card.close.origin.x - CLOSE_GAP - action_rect.size.width();
                 action_rect.origin.y =
                     y + (card.rect.size.height() - action_rect.size.height()) / 2.0;
             }
             y += card.rect.size.height() + GAP;
         }
-        cards
+    }
+
+    fn paint_card(
+        &self,
+        context: &mut PaintContext<'_>,
+        theme: &dyn drawen_ui::Theme,
+        base_surface: Color,
+        card: &PlacedCard,
+    ) {
+        let hovered = self.hovered.get();
+        let pressed = self.pressed.get();
+        let rect = card.rect;
+        let alpha = card.alpha;
+        let tone = card.tone;
+        let card_hovered = hovered.map(HoverTarget::id) == Some(card.id);
+        let card_pressed = pressed.is_some_and(|press| press.id == card.id && !press.action);
+        let action_hovered = hovered == Some(HoverTarget::Action(card.id));
+        let action_pressed = pressed.is_some_and(|press| press.id == card.id && press.action);
+        let close_hovered = hovered == Some(HoverTarget::Close(card.id));
+        let badge_radius = theme.corner_radius_md();
+        let button_radius = theme.corner_radius_sm();
+        let icon_inset = (ICON_BADGE_SIZE - ICON_SIZE) / 2.0;
+        let close_inset = (CLOSE_BUTTON_SIZE - CLOSE_ICON_SIZE) / 2.0;
+
+        // Elevation shadow preserves the theme's native shadow opacity.
+        let shadow = theme.shadow();
+        context.draw_elevation(
+            rect,
+            self.radius,
+            CARD_ELEVATION,
+            shadow.with_alpha(shadow.alpha * alpha),
+        );
+        // Subtle linear-light tone wash on top of the elevated surface keeps
+        // the card clean and legible in both dark and light themes.
+        context.fill_rounded_rect(
+            rect,
+            self.radius,
+            base_surface.mix_linear(tone, 0.04).with_alpha(alpha),
+        );
+        // Hovering or pressing the card body lifts it gently toward foreground.
+        let tint = if card_pressed {
+            Some(theme.overlay(0.08))
+        } else if card_hovered && !action_hovered && !close_hovered {
+            Some(theme.overlay(0.04))
+        } else {
+            None
+        };
+        if let Some(tint) = tint {
+            context.fill_rounded_rect(rect, self.radius, tint.with_alpha(alpha));
+        }
+        // Refined border that softens at rest and warms toward the tone on hover.
+        let border_color = theme
+            .border()
+            .mix_linear(tone, if card_hovered { 0.28 } else { 0.14 })
+            .with_alpha((if card_hovered { 0.90 } else { 0.72 }) * alpha);
+        context.stroke_rounded_rect(rect, self.radius, 1.0, border_color);
+
+        // Tinted badge with the semantic tone glyph.
+        context.fill_rounded_rect(card.icon_badge, badge_radius, tone.with_alpha(0.14 * alpha));
+        context.stroke_rounded_rect(
+            card.icon_badge,
+            badge_radius,
+            1.0,
+            tone.with_alpha(0.24 * alpha),
+        );
+        paint_glyph(
+            context,
+            card.icon,
+            Rect::new(
+                Point::new(
+                    card.icon_badge.origin.x + icon_inset,
+                    card.icon_badge.origin.y + icon_inset,
+                ),
+                size(ICON_SIZE, ICON_SIZE),
+            ),
+            (ICON_SIZE * 0.115).max(1.5),
+            tone.with_alpha(alpha),
+        );
+
+        // Message text.
+        let text_height = card.message.size().height();
+        context.draw_text(
+            card.message
+                .clone()
+                .with_color(theme.foreground().with_alpha(alpha)),
+            Point::new(
+                card.icon_badge.right() + ICON_GAP,
+                rect.origin.y + (rect.size.height() - text_height) / 2.0,
+            ),
+        );
+
+        paint_card_controls(
+            context,
+            theme,
+            card,
+            button_radius,
+            action_hovered,
+            action_pressed,
+            close_hovered,
+            close_inset,
+        );
     }
 
     /// Converts a widget-local pointer position to window space.
@@ -511,7 +690,7 @@ impl ToastHost {
             .entries
             .retain(|entry| entry.id != id);
         self.cards.borrow_mut().retain(|card| card.id != id);
-        if self.hovered.get() == Some(id) {
+        if self.hovered.get().map(HoverTarget::id) == Some(id) {
             self.hovered.set(None);
         }
         if self.pressed.get().is_some_and(|press| press.id == id) {
@@ -545,7 +724,7 @@ impl Widget for ToastHost {
         let theme = environment.theme();
         self.viewport = context.viewport();
         self.padding = style.padding.unwrap_or(CARD_PADDING);
-        self.radius = style.corner_radius_or(theme.corner_radius());
+        self.radius = style.corner_radius_or(theme.corner_radius_lg());
         self.fade_in = theme.animation_duration();
         self.fade_out = self.fade_in.saturating_mul(2);
         self.curve = theme.motion_curve();
@@ -575,78 +754,17 @@ impl Widget for ToastHost {
                     id: card.id,
                     rect: card.rect,
                     action: card.action.as_ref().map(|(rect, _)| *rect),
+                    close: card.close,
                 });
             }
         }
         let theme = environment.theme();
-        let hovered = self.hovered.get();
-        let pressed = self.pressed.get();
+        let base_surface = tint_surface(
+            theme.raised_surface(),
+            theme.elevation_tint(CARD_ELEVATION),
+        );
         for card in &cards {
-            let rect = card.rect;
-            let alpha = card.alpha;
-            let tone = card.tone;
-            context.draw_elevation(
-                rect,
-                self.radius,
-                6.0,
-                theme.shadow().with_alpha(0.35 * alpha),
-            );
-            context.fill_rounded_rect(
-                rect,
-                self.radius,
-                blend(theme.raised_surface(), tone, 0.10).with_alpha(alpha),
-            );
-            // A hovered or pressed card lifts slightly toward the foreground.
-            let tint = if pressed.is_some_and(|press| press.id == card.id) {
-                Some(theme.overlay(0.10))
-            } else if hovered == Some(card.id) {
-                Some(theme.overlay(0.05))
-            } else {
-                None
-            };
-            if let Some(tint) = tint {
-                context.fill_rounded_rect(rect, self.radius, tint.with_alpha(alpha));
-            }
-            context.stroke_rounded_rect(rect, self.radius, 1.0, theme.border().with_alpha(alpha));
-            let stripe_height = (rect.size.height() - 12.0).max(0.0);
-            if stripe_height > 0.0 {
-                context.fill_rounded_rect(
-                    Rect::new(
-                        Point::new(rect.origin.x + 5.0, rect.origin.y + 6.0),
-                        size(STRIPE_WIDTH, stripe_height),
-                    ),
-                    STRIPE_WIDTH / 2.0,
-                    tone.with_alpha(alpha),
-                );
-            }
-            let text_height = card.message.size().height();
-            context.draw_text(
-                card.message
-                    .clone()
-                    .with_color(theme.foreground().with_alpha(alpha)),
-                Point::new(
-                    rect.origin.x + self.padding.left,
-                    rect.origin.y + (rect.size.height() - text_height) / 2.0,
-                ),
-            );
-            if let Some((action_rect, label)) = &card.action {
-                context.fill_rounded_rect(
-                    *action_rect,
-                    theme.corner_radius_sm(),
-                    theme.accent().with_alpha(alpha),
-                );
-                context.draw_text(
-                    label
-                        .clone()
-                        .with_color(theme.accent_foreground().with_alpha(alpha)),
-                    Point::new(
-                        action_rect.origin.x
-                            + (action_rect.size.width() - label.size().width()) / 2.0,
-                        action_rect.origin.y
-                            + (action_rect.size.height() - label.size().height()) / 2.0,
-                    ),
-                );
-            }
+            self.paint_card(context, theme, base_surface, card);
         }
     }
 
@@ -661,7 +779,15 @@ impl Widget for ToastHost {
         match event {
             InputEvent::PointerEnter(pointer) | InputEvent::PointerMove(pointer) => {
                 let position = self.to_window(pointer.position);
-                let next = self.card_at(position).map(|card| card.id);
+                let next = self.card_at(position).map(|card| {
+                    if card.action.is_some_and(|rect| rect.contains(position)) {
+                        HoverTarget::Action(card.id)
+                    } else if card.close.contains(position) {
+                        HoverTarget::Close(card.id)
+                    } else {
+                        HoverTarget::Body(card.id)
+                    }
+                });
                 if self.hovered.replace(next) != next {
                     context.request_redraw();
                 }
@@ -728,7 +854,7 @@ impl Widget for ToastHost {
 
     fn advance_animation(&mut self, delta: Duration, settle: bool) -> bool {
         let fade_in = self.fade_in;
-        let hovered = self.hovered.get();
+        let hovered = self.hovered.get().map(HoverTarget::id);
         let mut queue = self.queue.borrow_mut();
         let mut changed = false;
         queue.entries.retain_mut(|entry| {
@@ -765,8 +891,8 @@ impl Widget for ToastHost {
         if queue.entries.is_empty() {
             return None;
         }
-        let hovered = self.hovered.get();
-        // Mirrors `alpha`: with reduced motion (or a zero fade-in) the card
+        let hovered = self.hovered.get().map(HoverTarget::id);
+        // Mirrors `transition`: with reduced motion (or a zero fade-in) the card
         // holds full alpha and only changes when it expires.
         let static_alpha = self.reduced_motion || self.fade_in.is_zero();
         let mut wait: Option<Duration> = None;
@@ -842,14 +968,69 @@ fn size(width: f32, height: f32) -> Size {
     Size::new(width, height).expect("toast sizes are non-negative and not NaN")
 }
 
-fn blend(base: Color, overlay: Color, amount: f32) -> Color {
-    let amount = amount.clamp(0.0, 1.0);
-    Color::rgba(
-        base.red + (overlay.red - base.red) * amount,
-        base.green + (overlay.green - base.green) * amount,
-        base.blue + (overlay.blue - base.blue) * amount,
-        base.alpha + (overlay.alpha - base.alpha) * amount,
-    )
+#[allow(clippy::too_many_arguments)]
+fn paint_card_controls(
+    context: &mut PaintContext<'_>,
+    theme: &dyn drawen_ui::Theme,
+    card: &PlacedCard,
+    button_radius: f32,
+    action_hovered: bool,
+    action_pressed: bool,
+    close_hovered: bool,
+    close_inset: f32,
+) {
+    let alpha = card.alpha;
+    let tone = card.tone;
+    if let Some((action_rect, label)) = &card.action {
+        let bg_alpha = if action_pressed {
+            0.30
+        } else if action_hovered {
+            0.22
+        } else {
+            0.14
+        };
+        context.fill_rounded_rect(
+            *action_rect,
+            button_radius,
+            tone.with_alpha(bg_alpha * alpha),
+        );
+        context.stroke_rounded_rect(
+            *action_rect,
+            button_radius,
+            1.0,
+            tone.with_alpha((if action_hovered { 0.45 } else { 0.30 }) * alpha),
+        );
+        context.draw_text(
+            label
+                .clone()
+                .with_color(theme.foreground().with_alpha(alpha)),
+            Point::new(
+                action_rect.origin.x + (action_rect.size.width() - label.size().width()) / 2.0,
+                action_rect.origin.y + (action_rect.size.height() - label.size().height()) / 2.0,
+            ),
+        );
+    }
+    if close_hovered {
+        context.fill_rounded_rect(card.close, button_radius, theme.overlay(0.10 * alpha));
+    }
+    let close_color = if close_hovered {
+        theme.foreground().with_alpha(alpha)
+    } else {
+        theme.muted_foreground().with_alpha(0.65 * alpha)
+    };
+    paint_glyph(
+        context,
+        IconName::Close,
+        Rect::new(
+            Point::new(
+                card.close.origin.x + close_inset,
+                card.close.origin.y + close_inset,
+            ),
+            size(CLOSE_ICON_SIZE, CLOSE_ICON_SIZE),
+        ),
+        1.4,
+        close_color,
+    );
 }
 
 #[cfg(test)]
@@ -1247,5 +1428,77 @@ mod tests {
         assert_eq!(handle.len(), 1);
         assert_eq!(*dismissed.borrow(), vec![newer]);
         assert!(!runtime.perform_accessibility_action(root, &AccessibilityAction::Increment));
+    }
+
+    #[test]
+    fn toasts_slide_in_and_settle_at_rest() {
+        let (mut runtime, handle) = laid_out(ToastHost::new());
+        let _ = handle.show(Toast::new("Sliding").with_duration(Duration::from_secs(2)));
+
+        // At a quarter of fade-in the card is offset to the right of its rest x.
+        runtime.advance_animations(LightTheme.animation_duration() / 4);
+        let entering = text_origin(&mut runtime, "Sliding");
+
+        runtime.advance_animations(Duration::from_millis(200));
+        let resting = text_origin(&mut runtime, "Sliding");
+        assert!(
+            entering.x > resting.x,
+            "expected entering x ({}) > resting x ({})",
+            entering.x,
+            resting.x
+        );
+    }
+
+    #[test]
+    fn clicking_the_close_button_dismisses_and_emits_dismissed() {
+        let (mut runtime, handle) = laid_out(ToastHost::new());
+        let dismissed = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let _subscription = handle.dismissed().subscribe({
+            let dismissed = std::rc::Rc::clone(&dismissed);
+            move |id| dismissed.borrow_mut().push(*id)
+        });
+        let id = handle.show(Toast::new("Closable").with_action("Undo"));
+        runtime.advance_animations(Duration::from_millis(200));
+        // Paint once to populate cached close button geometry.
+        let _ = text_origin(&mut runtime, "Closable");
+        let close = {
+            let mut display_list = DisplayList::new();
+            runtime
+                .paint(&mut PaintContext::new(&mut display_list))
+                .expect("paint succeeds");
+            // Card right edge sits at viewport.right() - margin = 400 - 16 = 384;
+            // close button sits inside right padding (12) with size 22.
+            let text_y = text_origin(&mut runtime, "Closable").y;
+            Point::new(384.0 - 12.0 - 11.0, text_y + 4.0)
+        };
+        click(&mut runtime, close);
+        assert!(handle.is_empty(), "close click dismisses the toast");
+        assert_eq!(*dismissed.borrow(), vec![id]);
+    }
+
+    #[test]
+    fn toast_shadow_preserves_the_theme_shadow_opacity() {
+        let (mut runtime, handle) = laid_out(ToastHost::new());
+        let _ = handle.show(Toast::new("Shadowed"));
+        runtime.advance_animations(Duration::from_millis(200));
+        runtime.invalidate_paint();
+        let mut display_list = DisplayList::new();
+        runtime
+            .paint(&mut PaintContext::new(&mut display_list))
+            .expect("paint succeeds");
+        let max_shadow_alpha = display_list
+            .commands()
+            .iter()
+            .filter_map(|command| match command {
+                DisplayCommand::Shadow { color, .. } => Some(color.alpha),
+                _ => None,
+            })
+            .fold(0.0_f32, f32::max);
+        assert!(max_shadow_alpha > 0.0);
+        assert!(
+            max_shadow_alpha <= LightTheme.shadow().alpha + f32::EPSILON,
+            "shadow alpha {max_shadow_alpha} exceeded theme shadow alpha {}",
+            LightTheme.shadow().alpha
+        );
     }
 }

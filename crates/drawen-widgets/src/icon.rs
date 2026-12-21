@@ -244,7 +244,7 @@ impl Widget for Icon {
 ///
 /// Every capsule records one composed transform, matching the control-glyph
 /// idiom; nothing nests, so the geometry is identical on every backend.
-fn paint_glyph(
+pub(crate) fn paint_glyph(
     context: &mut PaintContext<'_>,
     name: IconName,
     bounds: Rect,
