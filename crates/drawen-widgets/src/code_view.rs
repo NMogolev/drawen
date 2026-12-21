@@ -1,10 +1,11 @@
-//! A read-only code viewer with syntax highlighting and line numbers.
+//! A syntax-highlighted code view with optional inline editing and line numbers.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 use drawen_core::{
     Constraints, InputEvent, Key, Modifiers, NamedKey, Point, PointerButton, PointerEvent, Rect,
@@ -26,6 +27,9 @@ const DEFAULT_ROW_HEIGHT_COMPACT: f32 = 22.0;
 const NUMBER_GAP: f32 = 8.0;
 const OVERSCAN: usize = 1;
 const CACHE_LIMIT: usize = 2048;
+const BLINK_INTERVAL: Duration = Duration::from_millis(530);
+const CARET_WIDTH: f32 = 1.5;
+const TAB_SPACES: &str = "    ";
 
 /// The language whose syntax a [`CodeView`] highlights.
 ///
@@ -211,6 +215,12 @@ impl CodeViewHandle {
         data.source = source.into();
         data.revision += 1;
     }
+
+    /// Returns the current source text.
+    #[must_use]
+    pub fn source(&self) -> String {
+        self.data.borrow().source.clone()
+    }
 }
 
 /// One shaped token fragment positioned within a row.
@@ -259,12 +269,14 @@ struct VisibleLine {
 pub struct CodeView {
     data: Rc<RefCell<CodeData>>,
     language: Property<CodeLanguage>,
+    editable: Property<bool>,
     lines: Vec<String>,
     lines_revision: Option<u64>,
     tokens: Vec<Vec<Token>>,
     tokens_key: Option<(u64, CodeLanguage)>,
     selection: Property<Option<usize>>,
     selection_changed: Signal<Option<usize>>,
+    source_changed: Signal<String>,
     offset: Property<f32>,
     viewport: Size,
     gutter: f32,
@@ -272,6 +284,9 @@ pub struct CodeView {
     visible: Vec<VisibleLine>,
     cache: HashMap<u64, LineVisual>,
     cursor: Option<usize>,
+    caret_col: usize,
+    blink_elapsed: Duration,
+    blink_enabled: bool,
     keyboard_focus: bool,
     label: Option<String>,
     bar: Scrollbar,
@@ -279,7 +294,7 @@ pub struct CodeView {
 }
 
 impl CodeView {
-    /// Creates a plain-text view over `source`.
+    /// Creates a plain-text editable code view over `source`.
     #[must_use]
     pub fn new(source: impl Into<String>) -> Self {
         let mut view = Self {
@@ -288,12 +303,14 @@ impl CodeView {
                 revision: 0,
             })),
             language: Property::new(CodeLanguage::Plain),
+            editable: Property::new(true),
             lines: Vec::new(),
             lines_revision: None,
             tokens: Vec::new(),
             tokens_key: None,
             selection: Property::new(None),
             selection_changed: Signal::new(),
+            source_changed: Signal::new(),
             offset: Property::normalized(0.0, normalize_offset),
             viewport: Size::ZERO,
             gutter: 0.0,
@@ -301,6 +318,9 @@ impl CodeView {
             visible: Vec::new(),
             cache: HashMap::new(),
             cursor: None,
+            caret_col: 0,
+            blink_elapsed: Duration::ZERO,
+            blink_enabled: true,
             keyboard_focus: false,
             label: None,
             bar: Scrollbar::new(),
@@ -308,6 +328,35 @@ impl CodeView {
         };
         view.rebuild();
         view
+    }
+
+    /// Returns this view with inline editing enabled or disabled.
+    #[must_use]
+    pub fn with_editable(self, editable: bool) -> Self {
+        self.editable.set(editable);
+        self
+    }
+
+    /// Enables or disables inline editing.
+    pub fn set_editable(&mut self, editable: bool) {
+        self.editable.set(editable);
+    }
+
+    /// Returns the editable property shared with this view.
+    pub fn editable(&self) -> Property<bool> {
+        self.editable.clone()
+    }
+
+    /// Returns the current source text.
+    #[must_use]
+    pub fn source(&self) -> String {
+        self.data.borrow().source.clone()
+    }
+
+    /// Returns a signal emitted with the full source after each user edit.
+    #[must_use]
+    pub fn source_changed(&self) -> Signal<String> {
+        self.source_changed.clone()
     }
 
     /// Returns this view highlighting `language`.
@@ -402,7 +451,7 @@ impl CodeView {
         let revision = self.data.borrow().revision;
         if self.lines_revision != Some(revision) {
             let data = self.data.borrow();
-            self.lines = data.source.lines().map(str::to_string).collect();
+            self.lines = split_lines(&data.source, self.editable.get());
             self.lines_revision = Some(revision);
             self.tokens_key = None;
             if self
@@ -415,13 +464,242 @@ impl CodeView {
             if self.cursor.is_some_and(|cursor| cursor >= self.lines.len()) {
                 self.cursor = self.lines.len().checked_sub(1);
             }
+            drop(data);
+            self.clamp_caret_col();
         }
         let language = self.language.get();
         if self.tokens_key != Some((revision, language)) {
-            let data = self.data.borrow();
-            self.tokens = tokenize(&data.source, language);
+            let lines = self.lines.clone();
+            self.tokens = tokenize_lines(&lines, language);
             self.tokens_key = Some((revision, language));
         }
+    }
+
+    fn caret_visible(&self) -> bool {
+        if !self.blink_enabled {
+            return true;
+        }
+        (self.blink_elapsed.as_millis() / BLINK_INTERVAL.as_millis()).is_multiple_of(2)
+    }
+
+    fn reset_blink(&mut self) {
+        self.blink_elapsed = Duration::ZERO;
+    }
+
+    fn line_len_chars(&self, index: usize) -> usize {
+        self.lines
+            .get(index)
+            .map_or(0, |line| line.chars().count())
+    }
+
+    fn clamp_caret_col(&mut self) {
+        if let Some(line) = self.cursor {
+            self.caret_col = self.caret_col.min(self.line_len_chars(line));
+        } else {
+            self.caret_col = 0;
+        }
+    }
+
+    fn ensure_caret_row(&mut self) -> usize {
+        if self.lines.is_empty() {
+            self.lines.push(String::new());
+        }
+        let row = self
+            .cursor
+            .filter(|&cursor| cursor < self.lines.len())
+            .unwrap_or(0);
+        self.cursor = Some(row);
+        self.clamp_caret_col();
+        row
+    }
+
+    fn caret_x_for_line(line: &VisibleLine, col: usize) -> f32 {
+        let mut remaining_chars = col;
+        for fragment in &line.fragments {
+            let frag_text = fragment.layout.text();
+            let frag_chars = frag_text.chars().count();
+            if remaining_chars <= frag_chars {
+                let local_byte = char_to_byte(frag_text, remaining_chars);
+                return fragment.x + fragment.layout.caret_x(local_byte);
+            }
+            remaining_chars -= frag_chars;
+        }
+        line.fragments
+            .last()
+            .map_or(0.0, |frag| frag.x + frag.layout.size().width())
+    }
+
+    fn col_at_x(&self, line_index: usize, window_x: f32) -> usize {
+        let target_x = (window_x - self.gutter).max(0.0);
+        let Some(visible) = self.visible.iter().find(|line| line.index == line_index) else {
+            return self.line_len_chars(line_index);
+        };
+        let mut best_col = 0;
+        let mut best_dist = target_x;
+        let mut char_offset = 0;
+        for fragment in &visible.fragments {
+            let frag_text = fragment.layout.text();
+            for (local_idx, (byte, _)) in frag_text.char_indices().enumerate() {
+                let x = fragment.x + fragment.layout.caret_x(byte);
+                let dist = (target_x - x).abs();
+                if dist < best_dist {
+                    best_dist = dist;
+                    best_col = char_offset + local_idx;
+                }
+            }
+            char_offset += frag_text.chars().count();
+            let end_x = fragment.x + fragment.layout.size().width();
+            let end_dist = (target_x - end_x).abs();
+            if end_dist < best_dist {
+                best_dist = end_dist;
+                best_col = char_offset;
+            }
+        }
+        best_col
+    }
+
+    fn commit_edit(&mut self, context: &mut EventContext<'_>) {
+        let source = self.lines.join("\n");
+        let revision = {
+            let mut data = self.data.borrow_mut();
+            data.revision += 1;
+            data.source.clone_from(&source);
+            data.revision
+        };
+        self.lines_revision = Some(revision);
+        let language = self.language.get();
+        self.tokens = tokenize_lines(&self.lines, language);
+        self.tokens_key = Some((revision, language));
+        let row = self.ensure_caret_row();
+        if self.selection.get() != Some(row) {
+            self.selection.set(Some(row));
+            self.selection_changed.emit(&Some(row));
+        }
+        self.reset_blink();
+        self.ensure_visible(row);
+        self.source_changed.emit(&source);
+        context.request_layout();
+    }
+
+    fn insert_text(&mut self, text: &str, context: &mut EventContext<'_>) {
+        if text.is_empty() {
+            return;
+        }
+        let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+        let mut row = self.ensure_caret_row();
+        let mut col = self.caret_col;
+        let parts: Vec<&str> = normalized.split('\n').collect();
+        if parts.len() == 1 {
+            let line = &mut self.lines[row];
+            let byte = char_to_byte(line, col);
+            line.insert_str(byte, parts[0]);
+            col += parts[0].chars().count();
+        } else {
+            let line = &mut self.lines[row];
+            let byte = char_to_byte(line, col);
+            let tail = line.split_off(byte);
+            line.push_str(parts[0]);
+            for middle in &parts[1..parts.len() - 1] {
+                row += 1;
+                self.lines.insert(row, (*middle).to_string());
+            }
+            let last = parts[parts.len() - 1];
+            let mut new_last = last.to_string();
+            new_last.push_str(&tail);
+            row += 1;
+            self.lines.insert(row, new_last);
+            col = last.chars().count();
+        }
+        self.cursor = Some(row);
+        self.caret_col = col;
+        self.commit_edit(context);
+    }
+
+    fn insert_newline(&mut self, context: &mut EventContext<'_>) {
+        let row = self.ensure_caret_row();
+        let col = self.caret_col;
+        let indent: String = self.lines[row]
+            .chars()
+            .take_while(|ch| *ch == ' ' || *ch == '\t')
+            .collect();
+        let line = &mut self.lines[row];
+        let byte = char_to_byte(line, col);
+        let tail = line.split_off(byte);
+        let mut next_line = indent.clone();
+        next_line.push_str(&tail);
+        self.lines.insert(row + 1, next_line);
+        self.cursor = Some(row + 1);
+        self.caret_col = indent.chars().count();
+        self.commit_edit(context);
+    }
+
+    fn delete_backward(&mut self, context: &mut EventContext<'_>) {
+        let row = self.ensure_caret_row();
+        if self.caret_col > 0 {
+            let line = &mut self.lines[row];
+            let end = char_to_byte(line, self.caret_col);
+            let start = char_to_byte(line, self.caret_col - 1);
+            line.replace_range(start..end, "");
+            self.caret_col -= 1;
+            self.commit_edit(context);
+        } else if row > 0 {
+            let current = self.lines.remove(row);
+            let prev = &mut self.lines[row - 1];
+            let new_col = prev.chars().count();
+            prev.push_str(&current);
+            self.cursor = Some(row - 1);
+            self.caret_col = new_col;
+            self.commit_edit(context);
+        }
+    }
+
+    fn delete_forward(&mut self, context: &mut EventContext<'_>) {
+        let row = self.ensure_caret_row();
+        let len = self.line_len_chars(row);
+        if self.caret_col < len {
+            let line = &mut self.lines[row];
+            let start = char_to_byte(line, self.caret_col);
+            let end = char_to_byte(line, self.caret_col + 1);
+            line.replace_range(start..end, "");
+            self.commit_edit(context);
+        } else if row + 1 < self.lines.len() {
+            let next = self.lines.remove(row + 1);
+            self.lines[row].push_str(&next);
+            self.commit_edit(context);
+        }
+    }
+
+    fn paste(&mut self, context: &mut EventContext<'_>) -> EventStatus {
+        if let Some(text) = context.read_clipboard() {
+            self.insert_text(&text, context);
+        }
+        EventStatus::Handled
+    }
+
+    fn move_caret_left(&mut self, context: &mut EventContext<'_>) -> EventStatus {
+        let row = self.ensure_caret_row();
+        if self.caret_col > 0 {
+            self.caret_col -= 1;
+            self.reset_blink();
+            context.request_redraw();
+        } else if row > 0 {
+            self.caret_col = self.line_len_chars(row - 1);
+            self.select_row(row - 1, context, true);
+        }
+        EventStatus::Handled
+    }
+
+    fn move_caret_right(&mut self, context: &mut EventContext<'_>) -> EventStatus {
+        let row = self.ensure_caret_row();
+        if self.caret_col < self.line_len_chars(row) {
+            self.caret_col += 1;
+            self.reset_blink();
+            context.request_redraw();
+        } else if row + 1 < self.lines.len() {
+            self.caret_col = 0;
+            self.select_row(row + 1, context, true);
+        }
+        EventStatus::Handled
     }
 
     fn max_scroll(&self) -> f32 {
@@ -505,6 +783,8 @@ impl CodeView {
 
     fn select_row(&mut self, index: usize, context: &mut EventContext<'_>, user: bool) {
         self.cursor = Some(index);
+        self.clamp_caret_col();
+        self.reset_blink();
         if self.selection.get() != Some(index) {
             self.selection.set(Some(index));
             if user {
@@ -541,19 +821,24 @@ impl CodeView {
     ) -> EventStatus {
         let command =
             key.modifiers.contains(Modifiers::CONTROL) || key.modifiers.contains(Modifiers::META);
+        let editable = self.editable.get();
         if let Key::Character(character) = &key.key
             && command
-            && character.eq_ignore_ascii_case("c")
         {
-            if let Some(line) = self.selection.get()
-                && let Some(text) = self.lines.get(line)
-            {
-                let text = text.clone();
-                context.write_clipboard(&text);
+            if character.eq_ignore_ascii_case("c") {
+                if let Some(line) = self.selection.get()
+                    && let Some(text) = self.lines.get(line)
+                {
+                    let text = text.clone();
+                    context.write_clipboard(&text);
+                }
+                return EventStatus::Handled;
             }
-            return EventStatus::Handled;
+            if editable && character.eq_ignore_ascii_case("v") {
+                return self.paste(context);
+            }
         }
-        if self.lines.is_empty() {
+        if self.lines.is_empty() && !editable {
             return EventStatus::Ignored;
         }
         // Page keys scroll the viewport without moving the selection or
@@ -566,6 +851,36 @@ impl CodeView {
                 return self.scroll_page(self.viewport.height(), context);
             }
             _ => {}
+        }
+        if editable {
+            match key.key {
+                Key::Named(NamedKey::Backspace) => {
+                    self.delete_backward(context);
+                    return EventStatus::Handled;
+                }
+                Key::Named(NamedKey::Delete) => {
+                    self.delete_forward(context);
+                    return EventStatus::Handled;
+                }
+                Key::Named(NamedKey::Enter) => {
+                    self.insert_newline(context);
+                    return EventStatus::Handled;
+                }
+                Key::Named(NamedKey::Tab) => {
+                    self.insert_text(TAB_SPACES, context);
+                    return EventStatus::Handled;
+                }
+                Key::Named(NamedKey::ArrowLeft) => {
+                    return self.move_caret_left(context);
+                }
+                Key::Named(NamedKey::ArrowRight) => {
+                    return self.move_caret_right(context);
+                }
+                _ => {}
+            }
+        }
+        if self.lines.is_empty() {
+            return EventStatus::Ignored;
         }
         let cursor = self
             .cursor
@@ -583,11 +898,14 @@ impl CodeView {
                 EventStatus::Handled
             }
             Key::Named(NamedKey::Home) => {
+                self.caret_col = 0;
                 self.select_row(0, context, true);
                 EventStatus::Handled
             }
             Key::Named(NamedKey::End) => {
-                self.select_row(self.lines.len() - 1, context, true);
+                let last = self.lines.len() - 1;
+                self.caret_col = self.line_len_chars(last);
+                self.select_row(last, context, true);
                 EventStatus::Handled
             }
             _ => EventStatus::Ignored,
@@ -656,6 +974,7 @@ impl Widget for CodeView {
 
     fn register_properties(&self, properties: &PropertyRegistration<'_>) {
         properties.layout(&self.language);
+        properties.layout(&self.editable);
         properties.layout(&self.selection);
         properties.layout(&self.offset);
     }
@@ -673,6 +992,7 @@ impl Widget for CodeView {
         let environment = context.environment();
         self.bar_metrics = Some(ScrollbarMetrics::from_theme(environment.theme()));
         self.row_height = environment.theme().row_height_compact();
+        self.blink_enabled = environment.animations_enabled();
         self.rebuild();
 
         let max = constraints.max();
@@ -775,6 +1095,18 @@ impl Widget for CodeView {
                             Point::new(text_x + fragment.x, y),
                         );
                     }
+                    if focused && self.editable.get() && self.caret_visible() {
+                        let caret_x = Self::caret_x_for_line(line, self.caret_col);
+                        let caret_inset = 3.0;
+                        let caret_height = (self.row_height - 2.0 * caret_inset).max(2.0);
+                        context.fill_rect(
+                            Rect::new(
+                                Point::new(text_x + caret_x, row_bounds.origin.y + caret_inset),
+                                size(CARET_WIDTH, caret_height),
+                            ),
+                            accent,
+                        );
+                    }
                 });
             }
         });
@@ -828,6 +1160,7 @@ impl Widget for CodeView {
                 let Some(index) = self.row_at(pointer.position) else {
                     return EventStatus::Ignored;
                 };
+                self.caret_col = self.col_at_x(index, pointer.position.x);
                 self.select_row(index, context, true);
                 EventStatus::Handled
             }
@@ -870,14 +1203,50 @@ impl Widget for CodeView {
                 }
                 status
             }
+            InputEvent::TextInput(text) => {
+                if !self.editable.get() {
+                    return EventStatus::Ignored;
+                }
+                self.insert_text(text, context);
+                EventStatus::Handled
+            }
             InputEvent::KeyDown(key) => self.handle_key(context, key),
             InputEvent::FocusChanged(focus) => {
                 self.keyboard_focus = focus.focused == Some(context.current_target());
+                if self.keyboard_focus {
+                    self.reset_blink();
+                }
                 context.request_redraw();
                 EventStatus::Handled
             }
             _ => EventStatus::Ignored,
         }
+    }
+
+    fn advance_animation(&mut self, delta: Duration, settle: bool) -> bool {
+        if !settle && self.keyboard_focus && self.editable.get() && self.blink_enabled {
+            let before = self.caret_visible();
+            self.blink_elapsed = self.blink_elapsed.saturating_add(delta);
+            return before != self.caret_visible();
+        }
+        false
+    }
+
+    fn is_animating(&self) -> bool {
+        self.keyboard_focus && self.editable.get() && self.blink_enabled
+    }
+
+    fn next_animation_change_in(&self) -> Option<Duration> {
+        if !self.is_animating() {
+            return None;
+        }
+        let interval = BLINK_INTERVAL.as_millis();
+        let wait = interval - self.blink_elapsed.as_millis() % interval;
+        Some(Duration::from_millis(u64::try_from(wait).unwrap_or(0)))
+    }
+
+    fn local_animation_damage(&self) -> bool {
+        true
     }
 
     fn accepts_focus(&self) -> bool {
@@ -915,17 +1284,43 @@ fn tinted(layout: &Arc<TextLayout>, color: drawen_core::Color) -> Arc<TextLayout
     }
 }
 
-/// Tokenizes the whole source, carrying block-comment state across lines.
-fn tokenize(source: &str, language: CodeLanguage) -> Vec<Vec<Token>> {
+/// Splits source into logical lines, treating a single trailing newline as a
+/// line terminator (matching `str::lines`) while preserving an empty buffer as
+/// one editable line when `keep_empty` is set.
+fn split_lines(source: &str, keep_empty: bool) -> Vec<String> {
+    if source.is_empty() {
+        return if keep_empty {
+            vec![String::new()]
+        } else {
+            Vec::new()
+        };
+    }
+    let trimmed = source.strip_suffix('\n').unwrap_or(source);
+    let trimmed = trimmed.strip_suffix('\r').unwrap_or(trimmed);
+    trimmed
+        .split('\n')
+        .map(|line| line.strip_suffix('\r').unwrap_or(line).to_string())
+        .collect()
+}
+
+/// Converts a char index within `text` into a UTF-8 byte offset.
+fn char_to_byte(text: &str, char_index: usize) -> usize {
+    text.char_indices()
+        .nth(char_index)
+        .map_or(text.len(), |(byte, _)| byte)
+}
+
+/// Tokenizes pre-split lines, carrying block-comment state across lines.
+fn tokenize_lines(lines: &[String], language: CodeLanguage) -> Vec<Vec<Token>> {
     if language == CodeLanguage::Plain {
-        return source
-            .lines()
+        return lines
+            .iter()
             .map(|line| {
                 if line.is_empty() {
                     Vec::new()
                 } else {
                     vec![Token {
-                        text: line.to_string(),
+                        text: line.clone(),
                         kind: TokenKind::Plain,
                     }]
                 }
@@ -933,14 +1328,21 @@ fn tokenize(source: &str, language: CodeLanguage) -> Vec<Vec<Token>> {
             .collect();
     }
     let syntax = syntax_for(language);
-    let mut lines = Vec::new();
+    let mut out = Vec::with_capacity(lines.len());
     let mut in_block = false;
-    for line in source.lines() {
+    for line in lines {
         let (tokens, still_open) = tokenize_line(line, &syntax, in_block);
         in_block = still_open;
-        lines.push(tokens);
+        out.push(tokens);
     }
-    lines
+    out
+}
+
+/// Tokenizes the whole source, carrying block-comment state across lines.
+#[cfg(test)]
+fn tokenize(source: &str, language: CodeLanguage) -> Vec<Vec<Token>> {
+    let lines = split_lines(source, false);
+    tokenize_lines(&lines, language)
 }
 
 /// Tokenizes one line; returns the tokens and whether a block comment stays
@@ -1744,5 +2146,133 @@ mod tests {
         // Adjacent lines sit one themed compact row height apart.
         let pitch = text_origin(&list, "b").y - text_origin(&list, "a").y;
         assert!((pitch - TallRows(LightTheme).row_height_compact()).abs() < f32::EPSILON);
+    }
+
+    fn focused_code(source: &str) -> (UiRuntime, CodeViewHandle) {
+        let view = CodeView::new(source).with_language(CodeLanguage::Rust);
+        let handle = view.handle();
+        let (mut runtime, _) = painted(view, 560.0, 280.0);
+        runtime
+            .focus_widget(runtime.root())
+            .expect("code view accepts focus");
+        (runtime, handle)
+    }
+
+    #[test]
+    fn typing_inserts_text_and_emits_source_changed() {
+        let view = CodeView::new("let x = 1;").with_language(CodeLanguage::Rust);
+        let handle = view.handle();
+        let changes = Rc::new(RefCell::new(Vec::new()));
+        let _subscription = view.source_changed().subscribe({
+            let changes = Rc::clone(&changes);
+            move |next| changes.borrow_mut().push(next.clone())
+        });
+        let (mut runtime, _) = painted(view, 560.0, 280.0);
+        runtime
+            .focus_widget(runtime.root())
+            .expect("code view accepts focus");
+        let _ = runtime.dispatch_event(&key_event(NamedKey::End));
+        assert_eq!(
+            runtime.dispatch_event(&InputEvent::TextInput(" // ok".into())),
+            EventStatus::Handled
+        );
+        assert_eq!(handle.source(), "let x = 1; // ok");
+        assert_eq!(changes.borrow().last().map(String::as_str), Some("let x = 1; // ok"));
+    }
+
+    #[test]
+    fn enter_splits_line_with_auto_indent_and_backspace_merges() {
+        let (mut runtime, handle) = focused_code("    let a = 1;");
+        let _ = runtime.dispatch_event(&key_event(NamedKey::End));
+        assert_eq!(
+            runtime.dispatch_event(&key_event(NamedKey::Enter)),
+            EventStatus::Handled
+        );
+        assert_eq!(
+            runtime.dispatch_event(&InputEvent::TextInput("let b = 2;".into())),
+            EventStatus::Handled
+        );
+        assert_eq!(handle.source(), "    let a = 1;\n    let b = 2;");
+
+        // Move to start of the second line and delete the newline to merge back.
+        for _ in 0..14 {
+            let _ = runtime.dispatch_event(&key_event(NamedKey::ArrowLeft));
+        }
+        assert_eq!(
+            runtime.dispatch_event(&key_event(NamedKey::Backspace)),
+            EventStatus::Handled
+        );
+        assert_eq!(handle.source(), "    let a = 1;    let b = 2;");
+    }
+
+    #[test]
+    fn delete_and_tab_edit_in_place() {
+        let (mut runtime, handle) = focused_code("ab\ncd");
+        let _ = runtime.dispatch_event(&key_event(NamedKey::Home));
+        let _ = runtime.dispatch_event(&key_event(NamedKey::Tab));
+        assert_eq!(handle.source(), "    ab\ncd");
+        let _ = runtime.dispatch_event(&key_event(NamedKey::Delete));
+        assert_eq!(handle.source(), "    b\ncd");
+        let _ = runtime.dispatch_event(&key_event(NamedKey::ArrowRight));
+        let _ = runtime.dispatch_event(&key_event(NamedKey::Delete));
+        assert_eq!(handle.source(), "    bcd");
+    }
+
+    #[test]
+    fn ctrl_v_pastes_multiline_text() {
+        let view = CodeView::new("a");
+        let handle = view.handle();
+        let mut runtime = UiRuntime::new(view);
+        let mut clipboard = SharedClipboard::default();
+        clipboard.write_text("1\n2");
+        runtime.set_clipboard(clipboard);
+        runtime
+            .layout(viewport(560.0, 280.0))
+            .expect("code view layout succeeds");
+        runtime
+            .focus_widget(runtime.root())
+            .expect("code view accepts focus");
+        let _ = runtime.dispatch_event(&key_event(NamedKey::End));
+        let paste = InputEvent::KeyDown(drawen_core::KeyEvent {
+            key: Key::Character("v".into()),
+            code: KeyCode::Unidentified,
+            repeat: false,
+            modifiers: Modifiers::CONTROL,
+        });
+        assert_eq!(runtime.dispatch_event(&paste), EventStatus::Handled);
+        assert_eq!(handle.source(), "a1\n2");
+    }
+
+    #[test]
+    fn read_only_code_view_ignores_editing() {
+        let view = CodeView::new("let x = 1;").with_editable(false);
+        let handle = view.handle();
+        let (mut runtime, _) = painted(view, 560.0, 280.0);
+        runtime
+            .focus_widget(runtime.root())
+            .expect("code view accepts focus");
+        assert_eq!(
+            runtime.dispatch_event(&InputEvent::TextInput("x".into())),
+            EventStatus::Ignored
+        );
+        assert_eq!(
+            runtime.dispatch_event(&key_event(NamedKey::Enter)),
+            EventStatus::Ignored
+        );
+        assert_eq!(handle.source(), "let x = 1;");
+        runtime.settle_animations();
+        assert!(runtime.next_frame_in().is_none());
+    }
+
+    #[test]
+    fn focused_editable_caret_sleeps_between_blinks() {
+        let view = CodeView::new("let x = 1;");
+        let (mut runtime, _) = painted(view, 560.0, 280.0);
+        assert!(runtime.next_frame_in().is_none());
+        runtime
+            .focus_widget(runtime.root())
+            .expect("code view accepts focus");
+        runtime.settle_animations();
+        assert_eq!(runtime.next_frame_in(), Some(BLINK_INTERVAL));
     }
 }
