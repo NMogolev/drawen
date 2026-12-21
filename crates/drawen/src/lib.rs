@@ -162,9 +162,9 @@ pub use drawen_workspace::{
 /// Platform-independent native-window contracts.
 pub mod platform {
     pub use drawen_platform::{
-        BACKGROUND_FRAME_INTERVAL, INACTIVE_FRAME_INTERVAL, MultiWindowCommand, WindowAction,
-        WindowApplication, WindowEvent, WindowId, WindowManager, WindowOptions, WindowPresentation,
-        WindowResizeDirection, WindowWaker,
+        BACKGROUND_FRAME_INTERVAL, INACTIVE_FRAME_INTERVAL, MultiWindowCommand,
+        UserAttentionLevel, WindowAction, WindowApplication, WindowEvent, WindowIcon, WindowId,
+        WindowManager, WindowOptions, WindowPresentation, WindowResizeDirection, WindowWaker,
     };
 
     use drawen_ui::{ResizeEdge, WindowCommand};

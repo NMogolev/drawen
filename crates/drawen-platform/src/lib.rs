@@ -12,7 +12,7 @@
 use std::{cell::RefCell, collections::VecDeque, path::PathBuf, rc::Rc, sync::Arc, time::Duration};
 
 use drawen_core::{
-    Clipboard, CursorIcon, FileDialog, InputEvent, NotificationEvent, Notifier, Rect, Size,
+    Clipboard, CursorIcon, FileDialog, InputEvent, NotificationEvent, Notifier, Point, Rect, Size,
     SystemColorScheme, TrayEvent, TrayIcon,
 };
 use drawen_render::{DisplayList, FrameDamage};
@@ -20,6 +20,47 @@ use drawen_render::{DisplayList, FrameDamage};
 /// Platform-independent identifier for a native window within a session.
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct WindowId(pub u64);
+
+/// Urgency level for requesting user attention on a native window.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum UserAttentionLevel {
+    /// A persistent alert (for example bouncing or flashing continuously).
+    Critical,
+    /// A gentle, informational alert.
+    Informational,
+}
+
+/// An RGBA8 bitmap used for a native window icon.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct WindowIcon {
+    /// Width in pixels.
+    pub width: u32,
+    /// Height in pixels.
+    pub height: u32,
+    /// Tightly packed row-major RGBA8 pixels (`width * height * 4` bytes).
+    pub rgba: Vec<u8>,
+}
+
+impl WindowIcon {
+    /// Creates an icon from tightly packed RGBA8 pixel data.
+    ///
+    /// Returns `None` when either dimension is zero or `rgba.len()` does not
+    /// equal `width * height * 4`.
+    #[must_use]
+    pub fn from_rgba(rgba: Vec<u8>, width: u32, height: u32) -> Option<Self> {
+        let expected = (width as usize)
+            .checked_mul(height as usize)?
+            .checked_mul(4)?;
+        if width == 0 || height == 0 || rgba.len() != expected {
+            return None;
+        }
+        Some(Self {
+            width,
+            height,
+            rgba,
+        })
+    }
+}
 
 /// A deferred window-management command issued by a [`WindowManager`].
 pub enum MultiWindowCommand {
@@ -36,6 +77,16 @@ pub enum MultiWindowCommand {
     Close(WindowId),
     /// Restores and requests keyboard focus for the window identified by `WindowId`.
     Focus(WindowId),
+    /// Updates the title of the window identified by `WindowId`.
+    SetTitle(WindowId, String),
+    /// Updates the minimum logical content size of the window.
+    SetMinSize(WindowId, Option<Size>),
+    /// Enables or disables user resizing for the window.
+    SetResizable(WindowId, bool),
+    /// Updates or clears the window's icon bitmap.
+    SetIcon(WindowId, Option<WindowIcon>),
+    /// Requests or clears user attention on the window.
+    RequestUserAttention(WindowId, Option<UserAttentionLevel>),
     /// Exits the native event loop immediately, closing all windows.
     Exit,
 }
@@ -50,6 +101,31 @@ impl core::fmt::Debug for MultiWindowCommand {
                 .finish_non_exhaustive(),
             Self::Close(id) => formatter.debug_tuple("MultiWindowCommand::Close").field(id).finish(),
             Self::Focus(id) => formatter.debug_tuple("MultiWindowCommand::Focus").field(id).finish(),
+            Self::SetTitle(id, title) => formatter
+                .debug_tuple("MultiWindowCommand::SetTitle")
+                .field(id)
+                .field(title)
+                .finish(),
+            Self::SetMinSize(id, size) => formatter
+                .debug_tuple("MultiWindowCommand::SetMinSize")
+                .field(id)
+                .field(size)
+                .finish(),
+            Self::SetResizable(id, resizable) => formatter
+                .debug_tuple("MultiWindowCommand::SetResizable")
+                .field(id)
+                .field(resizable)
+                .finish(),
+            Self::SetIcon(id, icon) => formatter
+                .debug_tuple("MultiWindowCommand::SetIcon")
+                .field(id)
+                .field(&icon.as_ref().map(|i| (i.width, i.height)))
+                .finish(),
+            Self::RequestUserAttention(id, level) => formatter
+                .debug_tuple("MultiWindowCommand::RequestUserAttention")
+                .field(id)
+                .field(level)
+                .finish(),
             Self::Exit => formatter.write_str("MultiWindowCommand::Exit"),
         }
     }
@@ -154,6 +230,66 @@ impl WindowManager {
         let wake = {
             let mut state = self.state.borrow_mut();
             state.commands.push_back(MultiWindowCommand::Focus(id));
+            Rc::clone(&state.wake)
+        };
+        wake();
+    }
+
+    /// Queues updating the title of `id`.
+    pub fn set_title(&self, id: WindowId, title: impl Into<String>) {
+        let wake = {
+            let mut state = self.state.borrow_mut();
+            state
+                .commands
+                .push_back(MultiWindowCommand::SetTitle(id, title.into()));
+            Rc::clone(&state.wake)
+        };
+        wake();
+    }
+
+    /// Queues updating the minimum logical content size of `id`.
+    pub fn set_min_size(&self, id: WindowId, min_size: Option<Size>) {
+        let wake = {
+            let mut state = self.state.borrow_mut();
+            state
+                .commands
+                .push_back(MultiWindowCommand::SetMinSize(id, min_size));
+            Rc::clone(&state.wake)
+        };
+        wake();
+    }
+
+    /// Queues enabling or disabling user resizing on `id`.
+    pub fn set_resizable(&self, id: WindowId, resizable: bool) {
+        let wake = {
+            let mut state = self.state.borrow_mut();
+            state
+                .commands
+                .push_back(MultiWindowCommand::SetResizable(id, resizable));
+            Rc::clone(&state.wake)
+        };
+        wake();
+    }
+
+    /// Queues setting or clearing the icon bitmap of `id`.
+    pub fn set_icon(&self, id: WindowId, icon: Option<WindowIcon>) {
+        let wake = {
+            let mut state = self.state.borrow_mut();
+            state
+                .commands
+                .push_back(MultiWindowCommand::SetIcon(id, icon));
+            Rc::clone(&state.wake)
+        };
+        wake();
+    }
+
+    /// Queues requesting or clearing user attention on `id`.
+    pub fn request_user_attention(&self, id: WindowId, level: Option<UserAttentionLevel>) {
+        let wake = {
+            let mut state = self.state.borrow_mut();
+            state
+                .commands
+                .push_back(MultiWindowCommand::RequestUserAttention(id, level));
             Rc::clone(&state.wake)
         };
         wake();
@@ -411,6 +547,11 @@ impl WindowPresentation {
 pub enum WindowEvent {
     /// The content area changed to this logical size.
     Resized(Size),
+    /// The window's display DPI scale factor changed (for example when moving
+    /// between monitors).
+    ScaleFactorChanged(f32),
+    /// The window moved to this outer position in logical desktop coordinates.
+    Moved(Point),
     /// The window entered or left the maximized state.
     Maximized(bool),
     /// The window entered or left fullscreen mode.
@@ -487,6 +628,12 @@ pub enum WindowAction {
     StartResize(WindowResizeDirection),
     /// Show `cursor` while the pointer is over the window's content area.
     SetCursor(CursorIcon),
+    /// Restore and request keyboard focus for this window.
+    Focus,
+    /// Enable or disable user resizing for this window.
+    SetResizable(bool),
+    /// Request or clear user attention for this window.
+    RequestUserAttention(Option<UserAttentionLevel>),
 }
 
 /// An edge or corner from which a native window resize can start.
@@ -842,5 +989,41 @@ mod tests {
         assert!(matches!(commands[3], MultiWindowCommand::Close(id) if id == child));
         assert!(matches!(commands[4], MultiWindowCommand::Exit));
         assert!(manager.drain_commands().is_empty());
+    }
+
+    #[test]
+    fn window_icon_validates_dimensions_and_byte_length() {
+        use super::WindowIcon;
+
+        assert!(WindowIcon::from_rgba(vec![0; 16], 2, 2).is_some());
+        assert!(WindowIcon::from_rgba(vec![0; 15], 2, 2).is_none());
+        assert!(WindowIcon::from_rgba(vec![], 0, 2).is_none());
+    }
+
+    #[test]
+    fn window_manager_queues_post_creation_window_controls() {
+        use super::{MultiWindowCommand, UserAttentionLevel, WindowIcon, WindowManager};
+
+        let manager = WindowManager::noop();
+        let id = manager.next_id();
+        let min_size = Size::new(320.0, 240.0).expect("valid size");
+        let icon = WindowIcon::from_rgba(vec![255; 4], 1, 1).expect("valid icon");
+
+        manager.set_title(id, "Renamed");
+        manager.set_min_size(id, Some(min_size));
+        manager.set_resizable(id, false);
+        manager.set_icon(id, Some(icon.clone()));
+        manager.request_user_attention(id, Some(UserAttentionLevel::Critical));
+
+        let commands = manager.drain_commands();
+        assert_eq!(commands.len(), 5);
+        assert!(matches!(&commands[0], MultiWindowCommand::SetTitle(w, t) if *w == id && t == "Renamed"));
+        assert!(matches!(&commands[1], MultiWindowCommand::SetMinSize(w, Some(s)) if *w == id && *s == min_size));
+        assert!(matches!(&commands[2], MultiWindowCommand::SetResizable(w, false) if *w == id));
+        assert!(matches!(&commands[3], MultiWindowCommand::SetIcon(w, Some(i)) if *w == id && *i == icon));
+        assert!(matches!(
+            &commands[4],
+            MultiWindowCommand::RequestUserAttention(w, Some(UserAttentionLevel::Critical)) if *w == id
+        ));
     }
 }

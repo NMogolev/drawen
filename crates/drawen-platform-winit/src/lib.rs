@@ -24,9 +24,9 @@ use drawen_core::{
     WheelEvent,
 };
 use drawen_platform::{
-    BACKGROUND_FRAME_INTERVAL, MultiWindowCommand, WindowAction, WindowApplication, WindowEvent,
-    WindowId as DrawenWindowId, WindowManager, WindowOptions, WindowPresentation,
-    WindowResizeDirection, WindowWaker,
+    BACKGROUND_FRAME_INTERVAL, MultiWindowCommand, UserAttentionLevel, WindowAction,
+    WindowApplication, WindowEvent, WindowIcon, WindowId as DrawenWindowId, WindowManager,
+    WindowOptions, WindowPresentation, WindowResizeDirection, WindowWaker,
 };
 use drawen_render::{DisplayList, FrameDamage};
 #[cfg(feature = "gpu-vulkan")]
@@ -581,6 +581,22 @@ impl ManagedWindow {
                     window.set_cursor(cursor_icon(cursor));
                 }
             }
+            WindowAction::Focus => {
+                if let Some(window) = &self.window {
+                    window.set_minimized(false);
+                    window.focus_window();
+                }
+            }
+            WindowAction::SetResizable(resizable) => {
+                if let Some(window) = &self.window {
+                    window.set_resizable(resizable);
+                }
+            }
+            WindowAction::RequestUserAttention(level) => {
+                if let Some(window) = &self.window {
+                    window.request_user_attention(user_attention_type(level));
+                }
+            }
         }
     }
 
@@ -972,7 +988,17 @@ impl ManagedWindow {
             WinitWindowEvent::Resized(physical_size) => {
                 self.handle_resize(physical_size, scale_factor);
             }
+            WinitWindowEvent::Moved(physical_position) => {
+                let logical: LogicalPosition<f64> = physical_position.to_logical(scale_factor);
+                self.dispatch(WindowEvent::Moved(Point::new(
+                    to_logical_coordinate(logical.x),
+                    to_logical_coordinate(logical.y),
+                )));
+            }
             WinitWindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                if let Ok(factor) = to_scale_factor(scale_factor) {
+                    self.dispatch(WindowEvent::ScaleFactorChanged(factor));
+                }
                 let physical_size = self.window.as_ref().expect("window exists").inner_size();
                 self.handle_resize(physical_size, scale_factor);
             }
@@ -1089,6 +1115,48 @@ impl Adapter {
                     {
                         window.set_minimized(false);
                         window.focus_window();
+                    }
+                }
+                MultiWindowCommand::SetTitle(id, title) => {
+                    if let Some(winit_id) = self.drawen_to_winit.get(&id).copied()
+                        && let Some(managed) = self.windows.get(&winit_id)
+                        && let Some(window) = &managed.window
+                    {
+                        window.set_title(&title);
+                    }
+                }
+                MultiWindowCommand::SetMinSize(id, min_size) => {
+                    if let Some(winit_id) = self.drawen_to_winit.get(&id).copied()
+                        && let Some(managed) = self.windows.get(&winit_id)
+                        && let Some(window) = &managed.window
+                    {
+                        window.set_min_inner_size(min_size.map(|size| {
+                            LogicalSize::new(f64::from(size.width()), f64::from(size.height()))
+                        }));
+                    }
+                }
+                MultiWindowCommand::SetResizable(id, resizable) => {
+                    if let Some(winit_id) = self.drawen_to_winit.get(&id).copied()
+                        && let Some(managed) = self.windows.get(&winit_id)
+                        && let Some(window) = &managed.window
+                    {
+                        window.set_resizable(resizable);
+                    }
+                }
+                MultiWindowCommand::SetIcon(id, icon) => {
+                    if let Some(winit_id) = self.drawen_to_winit.get(&id).copied()
+                        && let Some(managed) = self.windows.get(&winit_id)
+                        && let Some(window) = &managed.window
+                    {
+                        window.set_window_icon(icon.and_then(winit_window_icon));
+                    }
+                }
+                MultiWindowCommand::RequestUserAttention(id, level) => {
+                    if let Some(winit_id) = self.drawen_to_winit.get(&id).copied()
+                        && let Some(managed) = self.windows.get(&winit_id)
+                        && let Some(window) = &managed.window
+                    {
+                        window.request_user_attention(user_attention_type(level));
                     }
                 }
                 MultiWindowCommand::Exit => {
@@ -1276,6 +1344,8 @@ fn should_refresh_accessibility(event: &WindowEvent) -> bool {
         | WindowEvent::CloseRequested
         | WindowEvent::Notification(_)
         | WindowEvent::Tray(_)
+        | WindowEvent::ScaleFactorChanged(_)
+        | WindowEvent::Moved(_)
         | WindowEvent::HoveredFile(_)
         | WindowEvent::DroppedFile(_)
         | WindowEvent::HoveredFileCancelled => false,
@@ -1376,6 +1446,19 @@ fn text_input(text: Option<&str>, modifiers: Modifiers) -> Option<String> {
         }
     }
     (!result.is_empty()).then_some(result)
+}
+
+fn user_attention_type(
+    level: Option<UserAttentionLevel>,
+) -> Option<winit::window::UserAttentionType> {
+    level.map(|level| match level {
+        UserAttentionLevel::Critical => winit::window::UserAttentionType::Critical,
+        UserAttentionLevel::Informational => winit::window::UserAttentionType::Informational,
+    })
+}
+
+fn winit_window_icon(icon: WindowIcon) -> Option<winit::window::Icon> {
+    winit::window::Icon::from_rgba(icon.rgba, icon.width, icon.height).ok()
 }
 
 fn resize_direction(direction: WindowResizeDirection) -> ResizeDirection {

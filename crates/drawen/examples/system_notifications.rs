@@ -222,6 +222,8 @@ impl WindowApplication for MessengerApp {
             }
             WindowEvent::Notification(NotificationEvent::Closed { .. })
             | WindowEvent::Tray(_)
+            | WindowEvent::ScaleFactorChanged(_)
+            | WindowEvent::Moved(_)
             | WindowEvent::HoveredFile(_)
             | WindowEvent::DroppedFile(_)
             | WindowEvent::HoveredFileCancelled
