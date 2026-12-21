@@ -372,6 +372,21 @@ impl Widget for DropZone {
                 context.request_redraw();
                 EventStatus::Handled
             }
+            InputEvent::HoveredFile(_) => {
+                self.dragging.set(true);
+                context.request_redraw();
+                EventStatus::Handled
+            }
+            InputEvent::HoveredFileCancelled => {
+                self.dragging.set(false);
+                context.request_redraw();
+                EventStatus::Handled
+            }
+            InputEvent::DroppedFile(path) => {
+                let _ = self.drop_files(vec![path.clone()]);
+                context.request_redraw();
+                EventStatus::Handled
+            }
             _ => EventStatus::Ignored,
         }
     }
@@ -508,5 +523,53 @@ mod tests {
             vec![PathBuf::from("photo.png"), PathBuf::from("cover.jpg")]
         );
         assert_eq!(*dropped.borrow(), accepted);
+    }
+
+    #[test]
+    fn file_drag_events_drive_dragging_and_drop_files() {
+        let zone = DropZone::new().with_accept(["png"]);
+        let dragging = zone.dragging();
+        let dropped = Rc::new(RefCell::new(Vec::new()));
+        let _sub = zone.files_dropped().subscribe({
+            let dropped = Rc::clone(&dropped);
+            move |paths| *dropped.borrow_mut() = paths.clone()
+        });
+        let mut runtime = UiRuntime::new(zone);
+        runtime
+            .layout(Constraints::loose(size(400.0, 200.0)))
+            .expect("layout succeeds");
+        let down = InputEvent::PointerDown(PointerEvent {
+            pointer_id: PointerId(1),
+            position: Point::new(80.0, 60.0),
+            button: Some(PointerButton::Primary),
+            buttons: PointerButtons::PRIMARY,
+            modifiers: Modifiers::NONE,
+        });
+        assert_eq!(runtime.dispatch_event(&down), EventStatus::Handled);
+
+        assert_eq!(
+            runtime.dispatch_event(&InputEvent::HoveredFile(PathBuf::from("photo.png"))),
+            EventStatus::Handled
+        );
+        assert!(dragging.get());
+
+        assert_eq!(
+            runtime.dispatch_event(&InputEvent::HoveredFileCancelled),
+            EventStatus::Handled
+        );
+        assert!(!dragging.get());
+
+        assert_eq!(
+            runtime.dispatch_event(&InputEvent::HoveredFile(PathBuf::from("photo.png"))),
+            EventStatus::Handled
+        );
+        assert!(dragging.get());
+
+        assert_eq!(
+            runtime.dispatch_event(&InputEvent::DroppedFile(PathBuf::from("photo.png"))),
+            EventStatus::Handled
+        );
+        assert!(!dragging.get());
+        assert_eq!(*dropped.borrow(), vec![PathBuf::from("photo.png")]);
     }
 }

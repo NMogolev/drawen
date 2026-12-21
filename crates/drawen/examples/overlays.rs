@@ -753,7 +753,11 @@ impl WindowApplication for OverlayDemo {
                 WindowAction::None
             }
             WindowEvent::Maximized(_) | WindowEvent::Fullscreen(_) => WindowAction::RequestRedraw,
-            WindowEvent::Notification(_) | WindowEvent::RedrawRequested => WindowAction::None,
+            WindowEvent::Notification(_)
+            | WindowEvent::HoveredFile(_)
+            | WindowEvent::DroppedFile(_)
+            | WindowEvent::HoveredFileCancelled
+            | WindowEvent::RedrawRequested => WindowAction::None,
         }
     }
 

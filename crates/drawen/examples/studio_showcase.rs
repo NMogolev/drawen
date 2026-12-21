@@ -1970,7 +1970,10 @@ impl WindowApplication for StudioApp {
             WindowEvent::Visible(_) | WindowEvent::Minimized(_) | WindowEvent::Occluded(_) => {
                 WindowAction::None
             }
-            WindowEvent::Notification(_) => WindowAction::None,
+            WindowEvent::Notification(_)
+            | WindowEvent::HoveredFile(_)
+            | WindowEvent::DroppedFile(_)
+            | WindowEvent::HoveredFileCancelled => WindowAction::None,
         }
     }
 

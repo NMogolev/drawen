@@ -273,7 +273,10 @@ pub(crate) fn pointer_position(event: &InputEvent) -> Option<Point> {
         | InputEvent::TextInput(_)
         | InputEvent::TextPreedit(_)
         | InputEvent::FocusChanged(_)
-        | InputEvent::WindowFocusChanged(_) => None,
+        | InputEvent::WindowFocusChanged(_)
+        | InputEvent::HoveredFile(_)
+        | InputEvent::DroppedFile(_)
+        | InputEvent::HoveredFileCancelled => None,
     }
 }
 
@@ -298,7 +301,10 @@ pub(crate) fn with_local_position(event: &InputEvent, origin: Point) -> InputEve
         | InputEvent::TextInput(_)
         | InputEvent::TextPreedit(_)
         | InputEvent::FocusChanged(_)
-        | InputEvent::WindowFocusChanged(_) => {}
+        | InputEvent::WindowFocusChanged(_)
+        | InputEvent::HoveredFile(_)
+        | InputEvent::DroppedFile(_)
+        | InputEvent::HoveredFileCancelled => {}
     }
     event
 }

@@ -1013,6 +1013,15 @@ impl ApplicationHandler<UserEvent> for Adapter {
                 let physical_size = self.window.as_ref().expect("window exists").inner_size();
                 self.handle_resize(event_loop, physical_size, scale_factor);
             }
+            WinitWindowEvent::HoveredFile(path) => {
+                self.dispatch(event_loop, WindowEvent::HoveredFile(path));
+            }
+            WinitWindowEvent::DroppedFile(path) => {
+                self.dispatch(event_loop, WindowEvent::DroppedFile(path));
+            }
+            WinitWindowEvent::HoveredFileCancelled => {
+                self.dispatch(event_loop, WindowEvent::HoveredFileCancelled);
+            }
             WinitWindowEvent::RedrawRequested => {
                 self.handle_redraw(event_loop, scale_factor);
             }
@@ -1052,7 +1061,10 @@ fn should_refresh_accessibility(event: &WindowEvent) -> bool {
         | WindowEvent::Occluded(_)
         | WindowEvent::RedrawRequested
         | WindowEvent::CloseRequested
-        | WindowEvent::Notification(_) => false,
+        | WindowEvent::Notification(_)
+        | WindowEvent::HoveredFile(_)
+        | WindowEvent::DroppedFile(_)
+        | WindowEvent::HoveredFileCancelled => false,
         WindowEvent::Resized(_) | WindowEvent::Input(_) => true,
     }
 }

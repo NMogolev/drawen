@@ -4923,7 +4923,10 @@ fn pointer_id(event: &InputEvent) -> Option<PointerId> {
         | InputEvent::TextInput(_)
         | InputEvent::TextPreedit(_)
         | InputEvent::FocusChanged(_)
-        | InputEvent::WindowFocusChanged(_) => None,
+        | InputEvent::WindowFocusChanged(_)
+        | InputEvent::HoveredFile(_)
+        | InputEvent::DroppedFile(_)
+        | InputEvent::HoveredFileCancelled => None,
     }
 }
 

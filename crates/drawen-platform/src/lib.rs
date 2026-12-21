@@ -9,7 +9,7 @@
 //! and reports logical sizes, so layout and hit testing are independent of the
 //! display DPI.
 
-use std::{sync::Arc, time::Duration};
+use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use drawen_core::{
     Clipboard, CursorIcon, InputEvent, NotificationEvent, Notifier, Rect, Size, SystemColorScheme,
@@ -275,6 +275,12 @@ pub enum WindowEvent {
     /// the window before delivering the event, so the application only needs
     /// to navigate to the content the correlation id refers to.
     Notification(NotificationEvent),
+    /// A file dragged from the operating system is hovering over the window.
+    HoveredFile(PathBuf),
+    /// A file from the operating system was dropped onto the window.
+    DroppedFile(PathBuf),
+    /// An operating system file drag was cancelled or left the window.
+    HoveredFileCancelled,
     /// The operating system requested a new frame.
     RedrawRequested,
     /// The user requested that the window be closed.

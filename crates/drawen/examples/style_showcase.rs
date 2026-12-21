@@ -1605,7 +1605,10 @@ impl WindowApplication for StyleShowcase {
             WindowEvent::Visible(_) | WindowEvent::Minimized(_) | WindowEvent::Occluded(_) => {
                 WindowAction::None
             }
-            WindowEvent::Notification(_) => WindowAction::None,
+            WindowEvent::Notification(_)
+            | WindowEvent::HoveredFile(_)
+            | WindowEvent::DroppedFile(_)
+            | WindowEvent::HoveredFileCancelled => WindowAction::None,
             WindowEvent::RedrawRequested => {
                 self.drain_tasks();
                 if self.runtime.take_redraw_request() {

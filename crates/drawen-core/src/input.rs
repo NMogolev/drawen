@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, path::PathBuf};
 
 use core::ops::{BitAnd, BitAndAssign, BitOr, BitOrAssign, Not};
 
@@ -393,6 +393,12 @@ pub enum InputEvent {
     FocusChanged(FocusChanged),
     /// The native window gained or lost keyboard focus.
     WindowFocusChanged(bool),
+    /// A file dragged from the operating system is hovering over the window.
+    HoveredFile(PathBuf),
+    /// A file from the operating system was dropped onto the window.
+    DroppedFile(PathBuf),
+    /// An operating system file drag was cancelled or left the window.
+    HoveredFileCancelled,
 }
 
 #[cfg(test)]
