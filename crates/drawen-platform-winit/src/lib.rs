@@ -160,6 +160,23 @@ impl Clipboard for ArboardClipboard {
             let _ = clipboard.set_text(text.to_owned());
         }
     }
+
+    fn read_image(&mut self) -> Option<drawen_core::ClipboardImage> {
+        let image = self.clipboard.as_mut()?.get_image().ok()?;
+        let width = u32::try_from(image.width).ok()?;
+        let height = u32::try_from(image.height).ok()?;
+        drawen_core::ClipboardImage::from_rgba(image.bytes.into_owned(), width, height)
+    }
+
+    fn write_image(&mut self, image: &drawen_core::ClipboardImage) {
+        if let Some(clipboard) = self.clipboard.as_mut() {
+            let _ = clipboard.set_image(arboard::ImageData {
+                width: image.width as usize,
+                height: image.height as usize,
+                bytes: std::borrow::Cow::Borrowed(&image.rgba),
+            });
+        }
+    }
 }
 
 /// Runs `application` in a native event loop.

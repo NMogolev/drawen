@@ -68,7 +68,7 @@
 //! omits `wgpu`, Servo interop, and the Paleo media stack.
 
 pub use drawen_core::{
-    Affine, AppMenu, AppMenuItem, Clipboard, Color, ColorSchemePreference, ConstraintError,
+    Affine, AppMenu, AppMenuItem, Clipboard, ClipboardFormat, ClipboardImage, Color, ColorSchemePreference, ConstraintError,
     Constraints, CornerRadii, CursorIcon, Diagnostic, DiagnosticReporter, DiagnosticSeverity,
     FileDialog, FileDialogOptions, FileFilter, FocusChanged, InputEvent, Insets, Key, KeyCode,
     KeyEvent, MemoryClipboard, MemoryFileDialog, MemoryNotifier, MemoryTrayIcon, Modifiers,

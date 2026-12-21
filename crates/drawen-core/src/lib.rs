@@ -15,7 +15,7 @@ mod input;
 mod notification;
 mod tray;
 
-pub use clipboard::{Clipboard, MemoryClipboard, NoopClipboard};
+pub use clipboard::{Clipboard, ClipboardFormat, ClipboardImage, MemoryClipboard, NoopClipboard};
 pub use color::{Color, Oklab, linear_to_srgb, srgb_to_linear};
 pub use color_scheme::{ColorSchemePreference, SystemColorScheme, SystemPalette};
 pub use constraints::{ConstraintError, Constraints};
