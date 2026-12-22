@@ -549,6 +549,7 @@ file import controls.
 - [The visual system: tokens, depth, and motion](https://github.com/NMogolev/drawen/blob/main/docs/VISUAL_SYSTEM.md)
 - [Docking, MDI, and persisted workspaces](https://github.com/NMogolev/drawen/blob/main/docs/DOCKING.md)
 - [Custom window chrome](https://github.com/NMogolev/drawen/blob/main/docs/WINDOW_CHROME.md)
+- [Platform capabilities, input, drag-and-drop, vector drawing, and reactivity](https://github.com/NMogolev/drawen/blob/main/docs/PLATFORM_AND_INPUT.md)
 - [Media pipeline and backends](https://github.com/NMogolev/drawen/blob/main/docs/MEDIA.md)
 - [Paleo media layer](https://github.com/NMogolev/drawen/blob/main/docs/PALEO.md)
 - [Hardware video decoding](https://github.com/NMogolev/drawen/blob/main/docs/HW_DECODE.md)

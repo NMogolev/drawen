@@ -132,6 +132,9 @@ both passes; that class of bug needs a correct cache key, not a runtime check.
 | CSS sibling selectors, keyframes, media queries | DSS has descendant and child combinators, structural and custom states, and the node properties `transition`, `elevation`, and `opacity`; no keyframes or sibling combinators |
 | `signal.connect` from any thread | `Signal::subscribe` on the UI thread, returns `drop`-based `Subscription` |
 | A `Signal<T>` that stores a value | `Signal` is value-less; `Property<T>` stores a value and emits `changed` |
+| Calling `rfd::FileDialog` directly in app code | Use `WindowApplication::attach_file_dialog` and `FileDialog` / `FileDialogOptions` — see [PLATFORM_AND_INPUT.md](PLATFORM_AND_INPUT.md) |
+| Building a custom global drag bus | Use `EventContext::start_drag_with_preview`, `DragPayload`, and `Widget::on_drag_over`/`on_drop` — see [PLATFORM_AND_INPUT.md](PLATFORM_AND_INPUT.md) |
+| Manually calling `p.set(f(p.get()))` or hand-wiring derived properties | Use `Property::update`, `Property::map`, `Property::combine`, `Signal::subscribe_once`, and `batch` |
 | `button.enabled = state.is_valid` | `runtime.bind(&button.enabled(), &state.is_valid)`, keep the `Binding` |
 | `checkbox.checked = state.agreed` | `runtime.bind(&checkbox.checked(), &state.agreed)`; `Switch::checked()` too |
 | `slider.value = state.volume` | `runtime.bind(&slider.value(), &state.volume)`; copies are clamped to the range |

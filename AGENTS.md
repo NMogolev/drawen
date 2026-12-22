@@ -255,6 +255,26 @@ Non-negotiables:
   immutable data behind `Arc`, keep GPU buffers persistent or recycled, and
   schedule no frames while idle. Defaults must work untuned — frugality never
   costs API convenience. See `docs/PERFORMANCE.md` ("Frugal by default").
+- Native capabilities follow the `attach_*` contract (`attach_clipboard` with
+  text/image/files/MIME queries, `attach_notifier`, `attach_file_dialog`,
+  `attach_tray_icon`, `attach_window_id`/`attach_window_manager`). Do not call
+  `rfd` directly from app code. Multi-window loops use
+  `drawen_platform_winit::run_multi`/`run_multi_with`.
+- Input & drag-and-drop: OS file drops arrive as `WindowEvent`/`InputEvent`
+  `HoveredFile`/`DroppedFile`/`HoveredFileCancelled` (`DropZone` consumes them).
+  Internal widget drag-and-drop uses `DragPayload`, `DragPreview`,
+  `EventContext::start_drag[_with_preview]`, and `Widget::on_drag_over`/
+  `on_drag_leave`/`on_drop`/`on_drag_end`. `PointerEvent` carries `pointer_type`,
+  `pressure`, and `click_count`; gestures arrive as `Pinch`/`Rotation`;
+  `KeyChord::parse`/`format` handle shortcuts.
+- Vector primitives (`Path`, `StrokeStyle`, `FillRule`, `ImageFilter`,
+  `DisplayCommand::{DrawLine, FillPath, StrokePath, FillCircle, StrokeCircle,
+  FillEllipse, StrokeEllipse, StrokeArc, DrawImageRegion, PushRoundedClip,
+  PushPathClip}`) and reactivity helpers (`batch`, `Signal::subscribe_once`,
+  `Property::{update, map, combine, unwatch}`, `KeyboardCommand` enable/scope,
+  `UiRuntime::{unregister_command, clear_commands, unwatch, local_to_window,
+  window_to_local, is_visible, ensure_visible}`) are documented in
+  `docs/PLATFORM_AND_INPUT.md`.
 
 Canonical files:
 
@@ -273,3 +293,4 @@ Canonical files:
 - `docs/SQL.md`
 - `docs/THREADING.md`
 - `docs/PERFORMANCE.md`
+- `docs/PLATFORM_AND_INPUT.md`
