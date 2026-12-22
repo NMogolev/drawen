@@ -1,6 +1,7 @@
 use core::{fmt, str::FromStr};
+use std::{cell::Cell, rc::Rc};
 
-use drawen_core::{Key, KeyEvent, Modifiers, NamedKey};
+use drawen_core::{Key, KeyEvent, Modifiers, NamedKey, WidgetId};
 
 use crate::Signal;
 
@@ -279,16 +280,57 @@ fn format_key(key: &Key) -> String {
 pub struct KeyboardCommand {
     shortcut: KeyChord,
     activated: Signal<()>,
+    enabled: Rc<Cell<bool>>,
+    scope: Option<WidgetId>,
 }
 
 impl KeyboardCommand {
-    /// Creates a command for `shortcut`.
+    /// Creates an enabled global command for `shortcut`.
     #[must_use]
     pub fn new(shortcut: KeyChord) -> Self {
         Self {
             shortcut,
             activated: Signal::new(),
+            enabled: Rc::new(Cell::new(true)),
+            scope: None,
         }
+    }
+
+    /// Returns a command initially enabled or disabled.
+    #[must_use]
+    pub fn with_enabled(self, enabled: bool) -> Self {
+        self.enabled.set(enabled);
+        self
+    }
+
+    /// Restricts this command to activate only when focus is inside `scope`.
+    #[must_use]
+    pub fn with_scope(mut self, scope: WidgetId) -> Self {
+        self.scope = Some(scope);
+        self
+    }
+
+    /// Returns whether this command is currently enabled.
+    #[must_use]
+    pub fn is_enabled(&self) -> bool {
+        self.enabled.get()
+    }
+
+    /// Enables or disables this command without re-registering it.
+    pub fn set_enabled(&self, enabled: bool) {
+        self.enabled.set(enabled);
+    }
+
+    /// Returns the optional subtree scope that must contain focus.
+    #[must_use]
+    pub const fn scope(&self) -> Option<WidgetId> {
+        self.scope
+    }
+
+    /// Returns whether `other` refers to the same command registration.
+    #[must_use]
+    pub fn same_command(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.enabled, &other.enabled)
     }
 
     /// Returns the shortcut that activates this command.

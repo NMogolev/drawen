@@ -2710,6 +2710,81 @@ impl UiRuntime {
         self.pointer_capture.get(&pointer_id).copied()
     }
 
+    /// Removes a previously registered keyboard command.
+    ///
+    /// Returns `true` if a matching command registration was removed.
+    pub fn unregister_command(&mut self, command: &KeyboardCommand) -> bool {
+        let before = self.commands.len();
+        self.commands
+            .retain(|existing| !existing.same_command(command));
+        self.commands.len() != before
+    }
+
+    /// Removes all registered keyboard commands.
+    pub fn clear_commands(&mut self) {
+        self.commands.clear();
+    }
+
+    /// Removes the damage watch installed by [`Self::watch`] or
+    /// [`Self::watch_layout`] for `property`.
+    pub fn unwatch<T: Clone + PartialEq + 'static>(&self, property: &Property<T>) -> bool {
+        property.unwatch(&self.property_damage)
+    }
+
+    /// Translates `point` from `node`'s local coordinates to window coordinates.
+    #[must_use]
+    pub fn local_to_window(&self, node: WidgetId, point: Point) -> Option<Point> {
+        let origin = self.node(node)?.bounds.origin;
+        Some(Point::new(point.x + origin.x, point.y + origin.y))
+    }
+
+    /// Translates `point` from window coordinates to `node`'s local coordinates.
+    #[must_use]
+    pub fn window_to_local(&self, node: WidgetId, point: Point) -> Option<Point> {
+        let origin = self.node(node)?.bounds.origin;
+        Some(Point::new(point.x - origin.x, point.y - origin.y))
+    }
+
+    /// Scrolls any scrollable ancestors of `id` so the node's bounds become visible.
+    ///
+    /// Returns `true` if at least one ancestor changed its scroll offset.
+    pub fn ensure_visible(&mut self, id: WidgetId) -> bool {
+        let Some(child_bounds) = self.bounds(id) else {
+            return false;
+        };
+        let mut ancestors = Vec::new();
+        let mut current = self.node(id).and_then(|node| node.parent);
+        while let Some(ancestor) = current {
+            ancestors.push(ancestor);
+            current = self.node(ancestor).and_then(|node| node.parent);
+        }
+        let mut scrolled = false;
+        for ancestor in ancestors {
+            let Some(container_bounds) = self.bounds(ancestor) else {
+                continue;
+            };
+            let Some(mut widget) = self.node_mut(ancestor).and_then(|node| node.widget.take())
+            else {
+                continue;
+            };
+            let changed = catch_unwind(AssertUnwindSafe(|| {
+                widget.scroll_into_view(child_bounds, container_bounds)
+            }));
+            if let Some(node) = self.node_mut(ancestor) {
+                node.widget = Some(widget);
+            }
+            match changed {
+                Ok(true) => scrolled = true,
+                Ok(false) => {}
+                Err(payload) => self.report_panic("scroll_into_view", payload),
+            }
+        }
+        if scrolled {
+            self.invalidate_layout();
+        }
+        scrolled
+    }
+
     /// Registers an application keyboard command.
     pub fn register_command(&mut self, command: KeyboardCommand) {
         self.commands.push(command);
@@ -4323,11 +4398,16 @@ impl UiRuntime {
     }
 
     fn dispatch_command(&mut self, key: &drawen_core::KeyEvent) -> bool {
-        let Some(command) = self
-            .commands
-            .iter()
-            .find(|command| command.shortcut().matches(key))
-        else {
+        let focused = self.focused;
+        let Some(command) = self.commands.iter().find(|command| {
+            if !command.is_enabled() || !command.shortcut().matches(key) {
+                return false;
+            }
+            match command.scope() {
+                None => true,
+                Some(scope) => focused.is_some_and(|target| self.is_descendant_or_self(target, scope)),
+            }
+        }) else {
             return false;
         };
         command.activate();
@@ -4335,6 +4415,17 @@ impl UiRuntime {
         // effects, so a triggered command always invalidates paint.
         self.invalidate_paint();
         true
+    }
+
+    fn is_descendant_or_self(&self, target: WidgetId, ancestor: WidgetId) -> bool {
+        let mut current = Some(target);
+        while let Some(id) = current {
+            if id == ancestor {
+                return true;
+            }
+            current = self.node(id).and_then(|node| node.parent);
+        }
+        false
     }
 
     /// Returns the traversal direction of a navigational Tab press:
@@ -4492,7 +4583,9 @@ impl UiRuntime {
         route.reverse();
     }
 
-    fn is_visible(&self, id: WidgetId) -> bool {
+    /// Returns whether `id` and all of its ancestors are visible.
+    #[must_use]
+    pub fn is_visible(&self, id: WidgetId) -> bool {
         let mut current = Some(id);
         while let Some(node_id) = current {
             let Some(node) = self.node(node_id) else {

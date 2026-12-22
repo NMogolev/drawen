@@ -165,6 +165,10 @@ where
         self.inner.on_drag_end(result);
     }
 
+    fn scroll_into_view(&mut self, child_bounds: Rect, container_bounds: Rect) -> bool {
+        self.inner.scroll_into_view(child_bounds, container_bounds)
+    }
+
     fn accepts_focus(&self) -> bool {
         self.inner.accepts_focus()
     }

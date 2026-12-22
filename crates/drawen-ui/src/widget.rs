@@ -319,6 +319,15 @@ pub trait Widget {
         false
     }
 
+    /// Scrolls this container so `child_bounds` is visible inside `container_bounds`.
+    ///
+    /// Both rectangles are in window coordinates. `UiRuntime::ensure_visible`
+    /// walks ancestors bottom-up and calls this hook on each one. Return `true`
+    /// if the scroll position changed.
+    fn scroll_into_view(&mut self, _child_bounds: Rect, _container_bounds: Rect) -> bool {
+        false
+    }
+
     /// Returns whether this widget may receive keyboard focus.
     fn accepts_focus(&self) -> bool {
         false
@@ -553,6 +562,10 @@ where
 
     fn dismiss_overlay(&mut self) -> bool {
         (**self).dismiss_overlay()
+    }
+
+    fn scroll_into_view(&mut self, child_bounds: Rect, container_bounds: Rect) -> bool {
+        (**self).scroll_into_view(child_bounds, container_bounds)
     }
 
     fn accepts_focus(&self) -> bool {

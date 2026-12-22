@@ -327,6 +327,32 @@ impl Widget for ScrollView {
         properties.layout(&self.offset);
     }
 
+    fn scroll_into_view(&mut self, child_bounds: Rect, container_bounds: Rect) -> bool {
+        let old = self.offset.get();
+        let next = match self.axis {
+            ScrollAxis::Vertical => {
+                if child_bounds.origin.y < container_bounds.origin.y {
+                    old - (container_bounds.origin.y - child_bounds.origin.y)
+                } else if child_bounds.bottom() > container_bounds.bottom() {
+                    old + (child_bounds.bottom() - container_bounds.bottom())
+                } else {
+                    return false;
+                }
+            }
+            ScrollAxis::Horizontal => {
+                if child_bounds.origin.x < container_bounds.origin.x {
+                    old - (container_bounds.origin.x - child_bounds.origin.x)
+                } else if child_bounds.right() > container_bounds.right() {
+                    old + (child_bounds.right() - container_bounds.right())
+                } else {
+                    return false;
+                }
+            }
+        };
+        self.set_offset(next);
+        (self.offset.get() - old).abs() > f32::EPSILON
+    }
+
     fn style_target(&self) -> StyleTarget {
         StyleTarget::new("scroll-view")
     }

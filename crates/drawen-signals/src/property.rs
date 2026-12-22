@@ -6,6 +6,60 @@ use std::{
 
 use crate::{Signal, Subscription};
 
+thread_local! {
+    static BATCH_DEPTH: Cell<usize> = const { Cell::new(0) };
+    static BATCH_PENDING: RefCell<Vec<PendingFlush>> = const { RefCell::new(Vec::new()) };
+}
+
+struct PendingFlush {
+    key: usize,
+    flush: Box<dyn FnOnce()>,
+}
+
+/// Runs `f` while deferring property watcher and change-signal notifications.
+///
+/// Nested batches coalesce into the outermost batch: each changed property
+/// notifies its watchers and listeners once with its final value when `f`
+/// returns.
+pub fn batch<R>(f: impl FnOnce() -> R) -> R {
+    BATCH_DEPTH.with(|depth| depth.set(depth.get() + 1));
+    let result = f();
+    let remaining = BATCH_DEPTH.with(|depth| {
+        let next = depth.get().saturating_sub(1);
+        depth.set(next);
+        next
+    });
+    if remaining == 0 {
+        loop {
+            let pending = BATCH_PENDING.with(|queue| std::mem::take(&mut *queue.borrow_mut()));
+            if pending.is_empty() {
+                break;
+            }
+            for item in pending {
+                (item.flush)();
+            }
+        }
+    }
+    result
+}
+
+fn enqueue_batch_flush(key: usize, flush: impl FnOnce() + 'static) -> bool {
+    let in_batch = BATCH_DEPTH.with(|depth| depth.get() > 0);
+    if !in_batch {
+        return false;
+    }
+    BATCH_PENDING.with(|queue| {
+        let mut queue = queue.borrow_mut();
+        if !queue.iter().any(|item| item.key == key) {
+            queue.push(PendingFlush {
+                key,
+                flush: Box::new(flush),
+            });
+        }
+    });
+    true
+}
+
 /// Shared invalidation flags a runtime drains after watched properties change.
 ///
 /// A [`Property`] holds a weak handle to the flag installed by
@@ -164,10 +218,95 @@ impl<T: Clone + PartialEq + 'static> Property<T> {
             }
             *current = value;
         }
+        let key = Rc::as_ptr(&self.inner) as usize;
+        let weak = Rc::downgrade(&self.inner);
+        if enqueue_batch_flush(key, move || {
+            let Some(inner) = weak.upgrade() else {
+                return;
+            };
+            let prop = Property { inner };
+            prop.notify_watchers();
+            let value = prop.inner.value.borrow().clone();
+            prop.inner.changed.emit(&value);
+        }) {
+            return true;
+        }
         self.notify_watchers();
         let value = self.inner.value.borrow().clone();
         self.inner.changed.emit(&value);
         true
+    }
+
+    /// Mutates the stored value in place and notifies only if it changed.
+    ///
+    /// If the property has a normalizer, it runs after `f` returns.
+    pub fn update(&self, f: impl FnOnce(&mut T)) -> bool {
+        let mut next = self.get();
+        f(&mut next);
+        self.set(next)
+    }
+
+    /// Creates a derived property whose value is recomputed whenever `self` changes.
+    ///
+    /// Keep the returned [`Subscription`] alive for as long as the derived
+    /// property should stay synchronized.
+    #[must_use = "keep the subscription alive to update the derived property"]
+    pub fn map<U: Clone + PartialEq + 'static>(
+        &self,
+        f: impl Fn(&T) -> U + 'static,
+    ) -> (Property<U>, Subscription) {
+        let derived = Property::new(self.with(&f));
+        let target = derived.clone();
+        let subscription = self.subscribe(move |value| {
+            target.set(f(value));
+        });
+        (derived, subscription)
+    }
+
+    /// Creates a derived property computed from `self` and `other`.
+    ///
+    /// Keep the returned [`Subscription`] alive for as long as the derived
+    /// property should stay synchronized.
+    #[must_use = "keep the subscription alive to update the derived property"]
+    pub fn combine<U: Clone + PartialEq + 'static, R: Clone + PartialEq + 'static>(
+        &self,
+        other: &Property<U>,
+        f: impl Fn(&T, &U) -> R + 'static,
+    ) -> (Property<R>, Subscription) {
+        let combiner = Rc::new(f);
+        let initial = {
+            let a = self.inner.value.borrow();
+            let b = other.inner.value.borrow();
+            combiner(&a, &b)
+        };
+        let derived = Property::new(initial);
+        let sub_a = {
+            let other = other.clone();
+            let target = derived.clone();
+            let combiner = Rc::clone(&combiner);
+            self.subscribe(move |a| {
+                let b = other.inner.value.borrow();
+                target.set(combiner(a, &b));
+            })
+        };
+        let sub_b = {
+            let first = self.clone();
+            let target = derived.clone();
+            other.subscribe(move |b| {
+                let a = first.inner.value.borrow();
+                target.set(combiner(&a, b));
+            })
+        };
+        (derived, sub_a.merge(sub_b))
+    }
+
+    /// Removes the watcher registered for `damage`, if present.
+    pub fn unwatch(&self, damage: &Rc<PropertyDamage>) -> bool {
+        let target = Rc::downgrade(damage);
+        let mut watchers = self.inner.watchers.borrow_mut();
+        let before = watchers.len();
+        watchers.retain(|watcher| !watcher.damage.ptr_eq(&target));
+        watchers.len() != before
     }
 
     /// Returns the signal emitted with each changed value.
@@ -422,6 +561,48 @@ mod tests {
 
         assert!(property.set(40));
         assert_eq!(*observed.borrow(), vec![40]);
+    }
+
+    #[test]
+    fn update_map_combine_unwatch_and_batch_work_together() {
+        use super::batch;
+
+        let count = Property::new(1_i32);
+        let enabled = Property::new(false);
+        let damage = Rc::new(PropertyDamage::new());
+        count.watch(&damage, false);
+
+        let (label, _label_sub) = count.map(|value| format!("Count: {value}"));
+        let (can_submit, _combine_sub) =
+            count.combine(&enabled, |value, on| *on && *value > 0);
+
+        assert_eq!(label.get(), "Count: 1");
+        assert!(!can_submit.get());
+
+        let observed = Rc::new(RefCell::new(Vec::new()));
+        let _sub = count.subscribe({
+            let observed = Rc::clone(&observed);
+            move |value| observed.borrow_mut().push(*value)
+        });
+
+        batch(|| {
+            count.update(|value| *value += 1);
+            count.update(|value| *value += 3);
+            enabled.set(true);
+            assert!(observed.borrow().is_empty());
+            assert!(!damage.take_paint());
+        });
+
+        assert_eq!(count.get(), 5);
+        assert_eq!(*observed.borrow(), vec![5]);
+        assert!(damage.take_paint());
+        assert_eq!(label.get(), "Count: 5");
+        assert!(can_submit.get());
+
+        assert!(count.unwatch(&damage));
+        assert!(!count.unwatch(&damage));
+        count.set(6);
+        assert!(!damage.take_paint());
     }
 
     #[test]

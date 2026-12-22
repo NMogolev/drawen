@@ -14,5 +14,5 @@
 mod property;
 mod signal;
 
-pub use property::{Binding, Property, PropertyDamage};
+pub use property::{Binding, Property, PropertyDamage, batch};
 pub use signal::{Signal, Subscription};

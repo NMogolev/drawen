@@ -28,6 +28,23 @@ impl Subscription {
             disconnect();
         }
     }
+
+    /// Combines two subscriptions so dropping either handle disconnects both.
+    #[must_use]
+    pub fn merge(mut self, mut other: Self) -> Self {
+        let first = self.disconnect.take();
+        let second = other.disconnect.take();
+        Self {
+            disconnect: Some(Box::new(move || {
+                if let Some(disconnect) = first {
+                    disconnect();
+                }
+                if let Some(disconnect) = second {
+                    disconnect();
+                }
+            })),
+        }
+    }
 }
 
 impl Drop for Subscription {
@@ -71,6 +88,44 @@ impl<T: 'static> Signal<T> {
                 listeners.len() - 1
             }
         };
+        let listeners = Rc::downgrade(&self.listeners);
+        Subscription {
+            disconnect: Some(Box::new(move || disconnect(&listeners, index, &slot))),
+        }
+    }
+
+    /// Adds a listener that fires at most once and then disconnects automatically.
+    pub fn subscribe_once(&self, listener: impl FnOnce(&T) + 'static) -> Subscription {
+        let listener = Rc::new(RefCell::new(Some(listener)));
+        let slot = Rc::new(RefCell::new(Slot {
+            callback: None,
+            connected: true,
+        }));
+        let listeners_weak = Rc::downgrade(&self.listeners);
+        let slot_for_cb = Rc::clone(&slot);
+        let index_holder = Rc::new(RefCell::new(0_usize));
+        let index_for_cb = Rc::clone(&index_holder);
+
+        slot.borrow_mut().callback = Some(Box::new(move |value: &T| {
+            let index = *index_for_cb.borrow();
+            disconnect(&listeners_weak, index, &slot_for_cb);
+            if let Some(cb) = listener.borrow_mut().take() {
+                cb(value);
+            }
+        }));
+
+        let index = {
+            let mut listeners = self.listeners.borrow_mut();
+            if let Some(index) = listeners.iter().position(Option::is_none) {
+                listeners[index] = Some(Rc::clone(&slot));
+                index
+            } else {
+                listeners.push(Some(Rc::clone(&slot)));
+                listeners.len() - 1
+            }
+        };
+        *index_holder.borrow_mut() = index;
+
         let listeners = Rc::downgrade(&self.listeners);
         Subscription {
             disconnect: Some(Box::new(move || disconnect(&listeners, index, &slot))),
@@ -200,6 +255,22 @@ mod tests {
 
         assert!(!signal.has_listeners());
         assert_eq!(observed.get(), 0);
+    }
+
+    #[test]
+    fn subscribe_once_fires_at_most_once_and_disconnects() {
+        let signal = Signal::new();
+        let observed = Rc::new(RefCell::new(Vec::new()));
+        let _subscription = signal.subscribe_once({
+            let observed = Rc::clone(&observed);
+            move |value: &u32| observed.borrow_mut().push(*value)
+        });
+
+        assert!(signal.has_listeners());
+        signal.emit(&1);
+        assert!(!signal.has_listeners());
+        signal.emit(&2);
+        assert_eq!(*observed.borrow(), vec![1]);
     }
 
     #[test]
