@@ -2,9 +2,7 @@
 
 use std::path::PathBuf;
 
-use drawen_core::{
-    Constraints, InputEvent, Key, NamedKey, Point, PointerButton, Rect, Size,
-};
+use drawen_core::{Constraints, InputEvent, Key, NamedKey, Point, PointerButton, Rect, Size};
 use drawen_render::{PaintContext, TextStyle};
 use drawen_ui::{
     Accessibility, AccessibilityAction, AccessibilityActions, AccessibilityRole,
@@ -465,8 +463,7 @@ fn paint_dashed_border(
 }
 
 fn size(width: f32, height: f32) -> Size {
-    Size::new(width.max(0.0), height.max(0.0))
-        .expect("drop zone sizes are non-negative and finite")
+    Size::new(width.max(0.0), height.max(0.0)).expect("drop zone sizes are non-negative and finite")
 }
 
 #[cfg(test)]

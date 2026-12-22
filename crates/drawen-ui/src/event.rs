@@ -269,6 +269,7 @@ impl<'a> EventContext<'a> {
     }
 }
 
+#[allow(clippy::struct_excessive_bools)]
 pub(crate) struct EventEffects {
     pub(crate) propagation_stopped: bool,
     /// The live capture map, moved out of the runtime for the duration of the

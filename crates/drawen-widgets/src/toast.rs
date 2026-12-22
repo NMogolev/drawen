@@ -759,10 +759,8 @@ impl Widget for ToastHost {
             }
         }
         let theme = environment.theme();
-        let base_surface = tint_surface(
-            theme.raised_surface(),
-            theme.elevation_tint(CARD_ELEVATION),
-        );
+        let base_surface =
+            tint_surface(theme.raised_surface(), theme.elevation_tint(CARD_ELEVATION));
         for card in &cards {
             self.paint_card(context, theme, base_surface, card);
         }

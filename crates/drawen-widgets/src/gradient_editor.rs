@@ -127,7 +127,10 @@ impl GradientEditor {
     fn bar_rect(&self, origin: Point) -> Rect {
         Rect::new(
             Point::new(origin.x + HANDLE_RADIUS, origin.y),
-            size((self.size.width() - 2.0 * HANDLE_RADIUS).max(1.0), BAR_HEIGHT),
+            size(
+                (self.size.width() - 2.0 * HANDLE_RADIUS).max(1.0),
+                BAR_HEIGHT,
+            ),
         )
     }
 
@@ -174,7 +177,12 @@ impl GradientEditor {
         context.request_redraw();
     }
 
-    fn move_stop(&mut self, index: usize, new_offset: f32, context: &mut EventContext<'_>) -> usize {
+    fn move_stop(
+        &mut self,
+        index: usize,
+        new_offset: f32,
+        context: &mut EventContext<'_>,
+    ) -> usize {
         let mut stops = self.stops.get();
         let Some(stop) = stops.get_mut(index) else {
             return index;
@@ -221,7 +229,10 @@ impl GradientEditor {
 
 impl Default for GradientEditor {
     fn default() -> Self {
-        Self::between(Color::rgba8(59, 130, 246, 255), Color::rgba8(168, 85, 247, 255))
+        Self::between(
+            Color::rgba8(59, 130, 246, 255),
+            Color::rgba8(168, 85, 247, 255),
+        )
     }
 }
 
@@ -349,7 +360,10 @@ impl Widget for GradientEditor {
                 EventStatus::Handled
             }
             InputEvent::PointerUp(pointer) | InputEvent::PointerCancel(pointer) => {
-                if self.dragging.is_some_and(|(id, _)| id == pointer.pointer_id) {
+                if self
+                    .dragging
+                    .is_some_and(|(id, _)| id == pointer.pointer_id)
+                {
                     self.dragging = None;
                     context.release_pointer(pointer.pointer_id);
                     return EventStatus::Handled;

@@ -201,7 +201,7 @@ fn parse_key(token: &str) -> Option<Key> {
         "audiovolumedown" | "volumedown" => NamedKey::AudioVolumeDown,
         "audiovolumemute" | "volumemute" | "mute" => NamedKey::AudioVolumeMute,
         _ => {
-            return (token.chars().count() == 1).then(|| Key::Character(normalized));
+            return (token.chars().count() == 1).then_some(Key::Character(normalized));
         }
     };
     Some(Key::Named(named))
@@ -338,7 +338,11 @@ mod tests {
     #[test]
     fn rejects_invalid_shortcuts() {
         for invalid in ["", "   ", "Ctrl", "Ctrl+", "Ctrl+A+B", "Ctrl+UnknownKey"] {
-            assert_eq!(invalid.parse::<KeyChord>(), Err(ParseKeyChordError), "{invalid:?}");
+            assert_eq!(
+                invalid.parse::<KeyChord>(),
+                Err(ParseKeyChordError),
+                "{invalid:?}"
+            );
         }
     }
 }

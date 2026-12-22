@@ -68,15 +68,16 @@
 //! omits `wgpu`, Servo interop, and the Paleo media stack.
 
 pub use drawen_core::{
-    Affine, AppMenu, AppMenuItem, Clipboard, ClipboardFormat, ClipboardImage, Color, ColorSchemePreference, ConstraintError,
-    Constraints, CornerRadii, CursorIcon, Diagnostic, DiagnosticReporter, DiagnosticSeverity,
-    FileDialog, FileDialogOptions, FileFilter, FocusChanged, GesturePhase, InputEvent, Insets, Key,
-    KeyCode, KeyEvent, MemoryClipboard, MemoryFileDialog, MemoryNotifier, MemoryTrayIcon,
-    Modifiers, NamedKey, NoopClipboard, NoopFileDialog, NoopNotifier, NoopTrayIcon,
-    NotificationEvent, Notifier, Oklab, PanicOnDiagnostic, PinchEvent, Point, PointerButton,
-    PointerButtons, PointerEvent, PointerId, PointerType, Rect, RotationEvent, ShapeCorners, Size, SizeError, SystemColorScheme, SystemNotification,
-    SystemPalette, TextPreedit, TrayEvent, TrayIcon, TrayIconSpec, WheelDelta, WheelEvent,
-    WidgetId, linear_to_srgb, srgb_to_linear,
+    Affine, AppMenu, AppMenuItem, Clipboard, ClipboardFormat, ClipboardImage, Color,
+    ColorSchemePreference, ConstraintError, Constraints, CornerRadii, CursorIcon, Diagnostic,
+    DiagnosticReporter, DiagnosticSeverity, FileDialog, FileDialogOptions, FileFilter,
+    FocusChanged, GesturePhase, InputEvent, Insets, Key, KeyCode, KeyEvent, MemoryClipboard,
+    MemoryFileDialog, MemoryNotifier, MemoryTrayIcon, Modifiers, NamedKey, NoopClipboard,
+    NoopFileDialog, NoopNotifier, NoopTrayIcon, NotificationEvent, Notifier, Oklab,
+    PanicOnDiagnostic, PinchEvent, Point, PointerButton, PointerButtons, PointerEvent, PointerId,
+    PointerType, Rect, RotationEvent, ShapeCorners, Size, SizeError, SystemColorScheme,
+    SystemNotification, SystemPalette, TextPreedit, TrayEvent, TrayIcon, TrayIconSpec, WheelDelta,
+    WheelEvent, WidgetId, linear_to_srgb, srgb_to_linear,
 };
 #[cfg(feature = "director")]
 pub use drawen_director::{
@@ -91,13 +92,12 @@ pub use drawen_ui::{
     FontFamily, FontMetrics, FontSize, FontStyle, FontWeight, FrameDiagnostics, Gem, GemContext,
     JustifyContent, KeyChord, KeyboardCommand, LayoutContext, LayoutResult, LightTheme,
     MAX_EXPANSION_DEPTH, OverlayAlign, OverlayOptions, OverlayPlacement, OverlaySide,
-    ParseKeyChordError, PlacedGem,
-    Property, PropertyDamage, PropertyRegistration, PseudoClass, ResizeEdge, ResolvedOverlay, Row,
-    RuntimeStats, Scrollbar, ScrollbarAxis, ScrollbarGeometry, ScrollbarMetrics, ScrollbarPress,
-    Selector, SemanticNode, SemanticTree, Signal, SlotInfo, SlotKey, SlotRef, Slots, Stratagem,
-    StratagemError, StyleRule, StyleSheet, StyleTarget, Styled, Subscription, SurfaceStyle,
-    SystemAppearance, SystemTheme, Theme, TransitionStyle, UiEnvironment, UiRuntime,
-    UiRuntimeError, Widget, WindowCommand, place_overlay, tint_surface,
+    ParseKeyChordError, PlacedGem, Property, PropertyDamage, PropertyRegistration, PseudoClass,
+    ResizeEdge, ResolvedOverlay, Row, RuntimeStats, Scrollbar, ScrollbarAxis, ScrollbarGeometry,
+    ScrollbarMetrics, ScrollbarPress, Selector, SemanticNode, SemanticTree, Signal, SlotInfo,
+    SlotKey, SlotRef, Slots, Stratagem, StratagemError, StyleRule, StyleSheet, StyleTarget, Styled,
+    Subscription, SurfaceStyle, SystemAppearance, SystemTheme, Theme, TransitionStyle,
+    UiEnvironment, UiRuntime, UiRuntimeError, Widget, WindowCommand, place_overlay, tint_surface,
 };
 #[cfg(feature = "audio")]
 pub use drawen_widgets::AudioPaleoSession;
@@ -118,30 +118,25 @@ pub use drawen_widgets::{
     DateRangePicker, Dialog, DiffKind, DiffMode, DiffStats, DiffView, DiffViewHandle, Divider,
     DividerAxis, DockArea, DockAreaError, DockChange, DockItem, DockTarget, Drawer, DrawerEdge,
     DrawerHandle, DropZone, Dropdown, DropdownPopup, EmptyState, ErrorState, Expander,
-    FileDropArea, Flexible,
-    FloatingChange, FloatingHost, Form, FormField, Gauge, GaugeCacheStats, GradientEditor,
-    GradientStop, Grid,
-    Heatmap, HeatmapHandle, Histogram, HistogramBin, HistogramHandle, Icon, IconName, Image,
-    ImageFit, ImageViewer, Inspector, Keybind, KeybindInput, Knob, Legend, LegendHandle, LegendItem,
-    ListView, LogEntry,
-    LogLevel, LogView, LogViewHandle, MarkdownCacheStats, MarkdownView, MarkdownViewHandle, Menu,
-    MenuBar, MenuEntry, Modal, ModalHandle, MultiSelect, NavigationItem, NavigationRail,
-    NavigationSplitView, NumberInput, OtpInput, Padding, Pagination, PaletteCommand, PanelMeta,
-    PasswordField, PasswordStrength, PatternKind,
-    PieChart, PieChartCacheStats, PieChartHandle, PinInput, Plot, PlotHandle, PlotSeries, PlotView,
-    Popover,
-    PopoverTrigger, ProgressBar, PropertyEntry, PropertyGrid, PropertyGridHandle, PropertyValue,
-    RadialProgress, RadialProgressCacheStats, RadioButton, RadioGroup, RangeSlider, Rating,
-    RatingCacheStats, ScrollAxis, ScrollView, SearchField, SegmentedControl, SelectionMode,
-    SelectionModel, ShortcutRecorder, Sidebar, SizedBox, Skeleton, Slice, Slider, SortDirection,
-    RotaryDial, Spacer, Sparkline,
-    SparklineHandle, Spinner, SplitAxis, SplitButton, Splitter, Stack, StatusBar, Stepper,
-    StepperOrientation, StepperStep, Switch, TabBar, TabTextCacheStats, TableSort, TagInput, Text,
-    TextEdit, TextField, TextInput, TextLink, Time, TimePicker, TitleBar, TitleBarStyle, Toast,
-    ToastCorner, ToastHandle, ToastHost, ToastTone, Toolbar, Tooltip, TreeNode, TreeTable,
-    TreeTableHandle, TreeTableRow, TreeView, VirtualDataSource, VirtualList, VirtualListHandle,
-    VirtualTable, VirtualTableSource, WindowChromeState, WindowControl, WindowFrame, Wizard,
-    WizardHandle, Wrap,
+    FileDropArea, Flexible, FloatingChange, FloatingHost, Form, FormField, Gauge, GaugeCacheStats,
+    GradientEditor, GradientStop, Grid, Heatmap, HeatmapHandle, Histogram, HistogramBin,
+    HistogramHandle, Icon, IconName, Image, ImageFit, ImageViewer, Inspector, Keybind,
+    KeybindInput, Knob, Legend, LegendHandle, LegendItem, ListView, LogEntry, LogLevel, LogView,
+    LogViewHandle, MarkdownCacheStats, MarkdownView, MarkdownViewHandle, Menu, MenuBar, MenuEntry,
+    Modal, ModalHandle, MultiSelect, NavigationItem, NavigationRail, NavigationSplitView,
+    NumberInput, OtpInput, Padding, Pagination, PaletteCommand, PanelMeta, PasswordField,
+    PasswordStrength, PatternKind, PieChart, PieChartCacheStats, PieChartHandle, PinInput, Plot,
+    PlotHandle, PlotSeries, PlotView, Popover, PopoverTrigger, ProgressBar, PropertyEntry,
+    PropertyGrid, PropertyGridHandle, PropertyValue, RadialProgress, RadialProgressCacheStats,
+    RadioButton, RadioGroup, RangeSlider, Rating, RatingCacheStats, RotaryDial, ScrollAxis,
+    ScrollView, SearchField, SegmentedControl, SelectionMode, SelectionModel, ShortcutRecorder,
+    Sidebar, SizedBox, Skeleton, Slice, Slider, SortDirection, Spacer, Sparkline, SparklineHandle,
+    Spinner, SplitAxis, SplitButton, Splitter, Stack, StatusBar, Stepper, StepperOrientation,
+    StepperStep, Switch, TabBar, TabTextCacheStats, TableSort, TagInput, Text, TextEdit, TextField,
+    TextInput, TextLink, Time, TimePicker, TitleBar, TitleBarStyle, Toast, ToastCorner,
+    ToastHandle, ToastHost, ToastTone, Toolbar, Tooltip, TreeNode, TreeTable, TreeTableHandle,
+    TreeTableRow, TreeView, VirtualDataSource, VirtualList, VirtualListHandle, VirtualTable,
+    VirtualTableSource, WindowChromeState, WindowControl, WindowFrame, Wizard, WizardHandle, Wrap,
 };
 #[cfg(feature = "media")]
 pub use drawen_widgets::{
@@ -163,9 +158,9 @@ pub use drawen_workspace::{
 /// Platform-independent native-window contracts.
 pub mod platform {
     pub use drawen_platform::{
-        BACKGROUND_FRAME_INTERVAL, INACTIVE_FRAME_INTERVAL, MultiWindowCommand,
-        UserAttentionLevel, WindowAction, WindowApplication, WindowEvent, WindowIcon, WindowId,
-        WindowManager, WindowOptions, WindowPresentation, WindowResizeDirection, WindowWaker,
+        BACKGROUND_FRAME_INTERVAL, INACTIVE_FRAME_INTERVAL, MultiWindowCommand, UserAttentionLevel,
+        WindowAction, WindowApplication, WindowEvent, WindowIcon, WindowId, WindowManager,
+        WindowOptions, WindowPresentation, WindowResizeDirection, WindowWaker,
     };
 
     use drawen_ui::{ResizeEdge, WindowCommand};

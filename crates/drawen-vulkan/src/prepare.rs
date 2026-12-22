@@ -657,7 +657,8 @@ impl PreparedFrame {
                     let dy = to.y - from.y;
                     let len = dx.hypot(dy);
                     let w = stroke.width.max(0.0);
-                    if len > 0.0 && w > 0.0
+                    if len > 0.0
+                        && w > 0.0
                         && let Ok(size) = drawen_core::Size::new(len, w)
                     {
                         let angle = dy.atan2(dx);
@@ -687,14 +688,19 @@ impl PreparedFrame {
                     path.arc(*center, *radius, *start_angle, *sweep_angle);
                     let w = stroke.width.max(0.0);
                     for (points, closed) in path.flatten(1.0) {
-                        let count = if closed { points.len() } else { points.len().saturating_sub(1) };
+                        let count = if closed {
+                            points.len()
+                        } else {
+                            points.len().saturating_sub(1)
+                        };
                         for i in 0..count {
                             let from = points[i];
                             let to = points[(i + 1) % points.len()];
                             let dx = to.x - from.x;
                             let dy = to.y - from.y;
                             let len = dx.hypot(dy);
-                            if len > 0.0 && w > 0.0
+                            if len > 0.0
+                                && w > 0.0
                                 && let Ok(size) = drawen_core::Size::new(len, w)
                             {
                                 let angle = dy.atan2(dx);
@@ -703,7 +709,13 @@ impl PreparedFrame {
                                     .then(Affine::translate(from.x, from.y))
                                     .then(Affine::rotate(angle));
                                 let rect = Rect::new(Point::new(0.0, -w * 0.5), size);
-                                self.add_shape(rect, ShapeCorners::uniform(w * 0.5), 0.0, 0.0, *color)?;
+                                self.add_shape(
+                                    rect,
+                                    ShapeCorners::uniform(w * 0.5),
+                                    0.0,
+                                    0.0,
+                                    *color,
+                                )?;
                                 self.state.transform = saved;
                             }
                         }
@@ -721,14 +733,19 @@ impl PreparedFrame {
                 } => {
                     let w = stroke.width.max(0.0);
                     for (points, closed) in path.flatten(1.0) {
-                        let count = if closed { points.len() } else { points.len().saturating_sub(1) };
+                        let count = if closed {
+                            points.len()
+                        } else {
+                            points.len().saturating_sub(1)
+                        };
                         for i in 0..count {
                             let from = points[i];
                             let to = points[(i + 1) % points.len()];
                             let dx = to.x - from.x;
                             let dy = to.y - from.y;
                             let len = dx.hypot(dy);
-                            if len > 0.0 && w > 0.0
+                            if len > 0.0
+                                && w > 0.0
                                 && let Ok(size) = drawen_core::Size::new(len, w)
                             {
                                 let angle = dy.atan2(dx);

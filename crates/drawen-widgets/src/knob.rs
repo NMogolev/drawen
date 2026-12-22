@@ -282,10 +282,7 @@ impl Widget for Knob {
         let angle = START_ANGLE + SWEEP_ANGLE * t;
         let needle_len = knob_radius * 0.42;
         let needle_r = knob_radius * 0.56;
-        let needle_center = Point::new(
-            cx + angle.cos() * needle_r,
-            cy + angle.sin() * needle_r,
-        );
+        let needle_center = Point::new(cx + angle.cos() * needle_r, cy + angle.sin() * needle_r);
         segment(context, needle_center, needle_len, angle, 2.2, accent);
 
         // Numeric readout.
@@ -301,10 +298,7 @@ impl Widget for Knob {
         let value_y = bounds.origin.y + self.diameter + 2.0;
         context.draw_text(
             value_layout.clone(),
-            Point::new(
-                cx - value_layout.size().width() / 2.0,
-                value_y,
-            ),
+            Point::new(cx - value_layout.size().width() / 2.0, value_y),
         );
 
         // Optional caption label.
@@ -365,7 +359,10 @@ impl Widget for Knob {
                 EventStatus::Handled
             }
             InputEvent::PointerUp(pointer) | InputEvent::PointerCancel(pointer) => {
-                if self.drag.is_some_and(|drag| drag.pointer == pointer.pointer_id) {
+                if self
+                    .drag
+                    .is_some_and(|drag| drag.pointer == pointer.pointer_id)
+                {
                     self.drag = None;
                     context.release_pointer(pointer.pointer_id);
                     context.request_redraw();
@@ -450,7 +447,11 @@ impl Widget for Knob {
     }
 }
 
-#[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+#[allow(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss
+)]
 fn paint_arc(
     context: &mut PaintContext<'_>,
     center: Point,
@@ -460,7 +461,9 @@ fn paint_arc(
     thickness: f32,
     color: drawen_core::Color,
 ) {
-    let steps = ((sweep.abs() / SWEEP_ANGLE) * ARC_SEGMENTS as f32).ceil().max(1.0) as usize;
+    let steps = ((sweep.abs() / SWEEP_ANGLE) * ARC_SEGMENTS as f32)
+        .ceil()
+        .max(1.0) as usize;
     let step_angle = sweep / steps as f32;
     let seg_len = (radius * step_angle.abs()).max(1.0) + thickness * 0.2;
     for index in 0..steps {

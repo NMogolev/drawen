@@ -376,6 +376,7 @@ impl Renderer {
     }
 }
 
+#[allow(clippy::struct_excessive_bools)]
 struct ManagedWindow {
     id: DrawenWindowId,
     application: Box<dyn WindowApplication>,
@@ -439,6 +440,7 @@ impl WindowState {
 }
 
 impl ManagedWindow {
+    #[allow(clippy::large_types_passed_by_value)]
     fn new(
         id: DrawenWindowId,
         application: Box<dyn WindowApplication>,
@@ -721,11 +723,7 @@ impl ManagedWindow {
         Ok(())
     }
 
-    fn handle_resize(
-        &mut self,
-        physical_size: PhysicalSize<u32>,
-        scale_factor: f64,
-    ) {
+    fn handle_resize(&mut self, physical_size: PhysicalSize<u32>, scale_factor: f64) {
         if self.resize_surface(physical_size, scale_factor).is_ok() {
             if let Some(size) = self.logical_size {
                 self.dispatch(WindowEvent::Resized(size));
@@ -779,11 +777,8 @@ impl ManagedWindow {
         }
     }
 
-    fn handle_input_event(
-        &mut self,
-        event: WinitWindowEvent,
-        scale_factor: f64,
-    ) -> bool {
+    #[allow(clippy::too_many_lines)]
+    fn handle_input_event(&mut self, event: WinitWindowEvent, scale_factor: f64) -> bool {
         let input = match event {
             WinitWindowEvent::CursorMoved { position, .. } => {
                 self.cursor = to_logical_point(position, scale_factor);
@@ -1824,9 +1819,14 @@ mod tests {
         let primary = pointer_button(MouseButton::Left);
         let back = pointer_button(MouseButton::Back);
         update_pointer_buttons(&mut buttons, primary, ElementState::Pressed);
-        let InputEvent::PointerDown(event) =
-            pointer_input(Point::ZERO, Some(primary), &buttons, Modifiers::NONE, true, 1)
-        else {
+        let InputEvent::PointerDown(event) = pointer_input(
+            Point::ZERO,
+            Some(primary),
+            &buttons,
+            Modifiers::NONE,
+            true,
+            1,
+        ) else {
             panic!("expected pointer down");
         };
         assert!(event.buttons.contains_button(PointerButton::Primary));
@@ -1843,9 +1843,14 @@ mod tests {
         assert!(event.buttons.contains_button(PointerButton::Other(4)));
 
         update_pointer_buttons(&mut buttons, primary, ElementState::Released);
-        let InputEvent::PointerUp(event) =
-            pointer_input(Point::ZERO, Some(primary), &buttons, Modifiers::NONE, false, 1)
-        else {
+        let InputEvent::PointerUp(event) = pointer_input(
+            Point::ZERO,
+            Some(primary),
+            &buttons,
+            Modifiers::NONE,
+            false,
+            1,
+        ) else {
             panic!("expected pointer up");
         };
         assert!(!event.buttons.contains_button(PointerButton::Primary));
@@ -1873,20 +1878,12 @@ mod tests {
             2
         );
         assert_eq!(
-            tracker.record_press(
-                t0 + Duration::from_millis(300),
-                p,
-                PointerButton::Primary
-            ),
+            tracker.record_press(t0 + Duration::from_millis(300), p, PointerButton::Primary),
             3
         );
         // Different button resets count.
         assert_eq!(
-            tracker.record_press(
-                t0 + Duration::from_millis(350),
-                p,
-                PointerButton::Secondary
-            ),
+            tracker.record_press(t0 + Duration::from_millis(350), p, PointerButton::Secondary),
             1
         );
         // Distance beyond threshold resets count.

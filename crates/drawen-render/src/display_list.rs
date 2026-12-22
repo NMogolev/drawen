@@ -872,6 +872,11 @@ impl DisplayCommand {
     /// transform; callers must not cull in that case.
     #[must_use]
     pub fn conservative_bounds(&self, transform: Affine) -> Option<Rect> {
+        let (bounds, margin) = self.local_bounds_and_margin()?;
+        transform_bounds(inflate(bounds, margin), transform)
+    }
+
+    fn local_bounds_and_margin(&self) -> Option<(Rect, f32)> {
         let (bounds, margin) = match self {
             Self::FillRect { rect, .. }
             | Self::FillRoundedRect { rect, .. }
@@ -897,9 +902,7 @@ impl DisplayCommand {
             }
             Self::FillCircle { center, radius, .. } => {
                 let r = radius.max(0.0);
-                let Ok(size) = drawen_core::Size::new(r * 2.0, r * 2.0) else {
-                    return None;
-                };
+                let size = drawen_core::Size::new(r * 2.0, r * 2.0).ok()?;
                 (
                     Rect::new(Point::new(center.x - r, center.y - r), size),
                     SHAPE_CULL_MARGIN,
@@ -918,9 +921,7 @@ impl DisplayCommand {
                 ..
             } => {
                 let r = radius.max(0.0);
-                let Ok(size) = drawen_core::Size::new(r * 2.0, r * 2.0) else {
-                    return None;
-                };
+                let size = drawen_core::Size::new(r * 2.0, r * 2.0).ok()?;
                 (
                     Rect::new(Point::new(center.x - r, center.y - r), size),
                     stroke.width * 0.5 + SHAPE_CULL_MARGIN,
@@ -933,11 +934,9 @@ impl DisplayCommand {
                 let min_y = from.y.min(to.y);
                 let max_x = from.x.max(to.x);
                 let max_y = from.y.max(to.y);
-                let Ok(size) =
+                let size =
                     drawen_core::Size::new((max_x - min_x).max(0.0), (max_y - min_y).max(0.0))
-                else {
-                    return None;
-                };
+                        .ok()?;
                 (
                     Rect::new(Point::new(min_x, min_y), size),
                     stroke.width * 0.5 + SHAPE_CULL_MARGIN,
@@ -961,38 +960,41 @@ impl DisplayCommand {
             | Self::PushLayer { .. }
             | Self::PopLayer => return None,
         };
-        let bounds = inflate(bounds, margin);
-        let points = [
-            bounds.origin,
-            Point::new(bounds.right(), bounds.origin.y),
-            Point::new(bounds.origin.x, bounds.bottom()),
-            Point::new(bounds.right(), bounds.bottom()),
-        ]
-        .map(|point| transform.transform_point(point));
-        let min_x = points
-            .iter()
-            .map(|point| point.x)
-            .fold(f32::INFINITY, f32::min);
-        let min_y = points
-            .iter()
-            .map(|point| point.y)
-            .fold(f32::INFINITY, f32::min);
-        let max_x = points
-            .iter()
-            .map(|point| point.x)
-            .fold(f32::NEG_INFINITY, f32::max);
-        let max_y = points
-            .iter()
-            .map(|point| point.y)
-            .fold(f32::NEG_INFINITY, f32::max);
-        if !min_x.is_finite() || !min_y.is_finite() || !max_x.is_finite() || !max_y.is_finite() {
-            return None;
-        }
-        Some(Rect::new(
-            Point::new(min_x, min_y),
-            drawen_core::Size::new(max_x - min_x, max_y - min_y).ok()?,
-        ))
+        Some((bounds, margin))
     }
+}
+
+fn transform_bounds(bounds: Rect, transform: Affine) -> Option<Rect> {
+    let points = [
+        bounds.origin,
+        Point::new(bounds.right(), bounds.origin.y),
+        Point::new(bounds.origin.x, bounds.bottom()),
+        Point::new(bounds.right(), bounds.bottom()),
+    ]
+    .map(|point| transform.transform_point(point));
+    let min_x = points
+        .iter()
+        .map(|point| point.x)
+        .fold(f32::INFINITY, f32::min);
+    let min_y = points
+        .iter()
+        .map(|point| point.y)
+        .fold(f32::INFINITY, f32::min);
+    let max_x = points
+        .iter()
+        .map(|point| point.x)
+        .fold(f32::NEG_INFINITY, f32::max);
+    let max_y = points
+        .iter()
+        .map(|point| point.y)
+        .fold(f32::NEG_INFINITY, f32::max);
+    if !min_x.is_finite() || !min_y.is_finite() || !max_x.is_finite() || !max_y.is_finite() {
+        return None;
+    }
+    Some(Rect::new(
+        Point::new(min_x, min_y),
+        drawen_core::Size::new(max_x - min_x, max_y - min_y).ok()?,
+    ))
 }
 
 /// Identifies a GPU texture supplied to a renderer outside the display list.

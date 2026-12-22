@@ -298,7 +298,18 @@ impl Path {
     /// Appends an open circular arc subpath centered at `center`.
     ///
     /// Angles are in radians, measured clockwise from the positive X axis.
-    pub fn arc(&mut self, center: Point, radius: f32, start_angle: f32, sweep_angle: f32) -> &mut Self {
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_precision_loss
+    )]
+    pub fn arc(
+        &mut self,
+        center: Point,
+        radius: f32,
+        start_angle: f32,
+        sweep_angle: f32,
+    ) -> &mut Self {
         if radius <= 0.0 || sweep_angle.abs() <= f32::EPSILON {
             return self;
         }
@@ -317,8 +328,14 @@ impl Path {
             let alpha = (4.0 / 3.0) * (step * 0.25).tan();
             let p0 = Point::new(center.x + radius * a0.cos(), center.y + radius * a0.sin());
             let p3 = Point::new(center.x + radius * a1.cos(), center.y + radius * a1.sin());
-            let p1 = Point::new(p0.x - alpha * (p0.y - center.y), p0.y + alpha * (p0.x - center.x));
-            let p2 = Point::new(p3.x + alpha * (p3.y - center.y), p3.y - alpha * (p3.x - center.x));
+            let p1 = Point::new(
+                p0.x - alpha * (p0.y - center.y),
+                p0.y + alpha * (p0.x - center.x),
+            );
+            let p2 = Point::new(
+                p3.x + alpha * (p3.y - center.y),
+                p3.y - alpha * (p3.x - center.x),
+            );
             self.cubic_to(p1, p2, p3);
         }
         self
@@ -378,6 +395,7 @@ impl Path {
     /// Flattens the path into polylines `(points, closed)` with approximate
     /// curve flatness bounded by `tolerance`.
     #[must_use]
+    #[allow(clippy::cast_precision_loss)]
     pub fn flatten(&self, tolerance: f32) -> Vec<(Vec<Point>, bool)> {
         let tol = tolerance.max(0.1);
         let mut subpaths: Vec<(Vec<Point>, bool)> = Vec::new();
@@ -459,6 +477,7 @@ impl Path {
     }
 }
 
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 fn quad_steps(p0: Point, p1: Point, p2: Point, tolerance: f32) -> usize {
     let dx = p0.x - 2.0 * p1.x + p2.x;
     let dy = p0.y - 2.0 * p1.y + p2.y;
@@ -466,6 +485,7 @@ fn quad_steps(p0: Point, p1: Point, p2: Point, tolerance: f32) -> usize {
     ((err / tolerance).sqrt().ceil() as usize).clamp(4, 64)
 }
 
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 fn cubic_steps(p0: Point, p1: Point, p2: Point, p3: Point, tolerance: f32) -> usize {
     let d1x = (p0.x - 2.0 * p1.x + p2.x).abs();
     let d1y = (p0.y - 2.0 * p1.y + p2.y).abs();

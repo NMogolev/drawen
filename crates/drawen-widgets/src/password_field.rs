@@ -444,13 +444,14 @@ impl Widget for PasswordField {
         let foreground = style.foreground_or(theme.foreground());
         let radius = style.corner_radius_or(theme.corner_radius());
         let field_rect = Rect::new(bounds.origin, size(bounds.size.width(), FIELD_HEIGHT));
-        let border = if self.focused {
-            accent
-        } else {
-            theme.border()
-        };
+        let border = if self.focused { accent } else { theme.border() };
         context.fill_rounded_rect(field_rect, radius, theme.control_background());
-        context.stroke_rounded_rect(field_rect, radius, if self.focused { 1.5 } else { 1.0 }, border);
+        context.stroke_rounded_rect(
+            field_rect,
+            radius,
+            if self.focused { 1.5 } else { 1.0 },
+            border,
+        );
 
         let shaper = environment.text_shaper();
         let font = environment.font_for(style);
@@ -509,7 +510,8 @@ impl Widget for PasswordField {
                     ),
                 );
                 if self.focused && self.caret_visible() {
-                    let caret_byte = char_to_byte(&display, self.caret.min(display.chars().count()));
+                    let caret_byte =
+                        char_to_byte(&display, self.caret.min(display.chars().count()));
                     let caret_x = text_x + layout.caret_x(caret_byte);
                     context.fill_rect(
                         Rect::new(
@@ -685,14 +687,20 @@ fn paint_eye_glyph(context: &mut PaintContext<'_>, bounds: Rect, color: Color, s
     let eye_w = 14.0;
     let eye_h = 8.0;
     context.stroke_rounded_rect(
-        Rect::new(Point::new(cx - eye_w / 2.0, cy - eye_h / 2.0), size(eye_w, eye_h)),
+        Rect::new(
+            Point::new(cx - eye_w / 2.0, cy - eye_h / 2.0),
+            size(eye_w, eye_h),
+        ),
         eye_h / 2.0,
         1.4,
         color,
     );
     let pupil = 4.0;
     context.fill_rounded_rect(
-        Rect::new(Point::new(cx - pupil / 2.0, cy - pupil / 2.0), size(pupil, pupil)),
+        Rect::new(
+            Point::new(cx - pupil / 2.0, cy - pupil / 2.0),
+            size(pupil, pupil),
+        ),
         pupil / 2.0,
         color,
     );
@@ -736,7 +744,10 @@ mod tests {
         assert_eq!(PasswordStrength::evaluate(""), PasswordStrength::Empty);
         assert_eq!(PasswordStrength::evaluate("abc"), PasswordStrength::Weak);
         assert_eq!(PasswordStrength::evaluate("abcdef"), PasswordStrength::Weak);
-        assert_eq!(PasswordStrength::evaluate("abcdef1"), PasswordStrength::Fair);
+        assert_eq!(
+            PasswordStrength::evaluate("abcdef1"),
+            PasswordStrength::Fair
+        );
         assert_eq!(
             PasswordStrength::evaluate("Abcdef1234"),
             PasswordStrength::Good
@@ -760,10 +771,12 @@ mod tests {
         runtime
             .paint(&mut PaintContext::new(&mut list))
             .expect("paint succeeds");
-        let shows_plain = list.commands().iter().any(|cmd| matches!(
-            cmd,
-            DisplayCommand::DrawText { layout, .. } if layout.text() == "secret"
-        ));
+        let shows_plain = list.commands().iter().any(|cmd| {
+            matches!(
+                cmd,
+                DisplayCommand::DrawText { layout, .. } if layout.text() == "secret"
+            )
+        });
         assert!(!shows_plain, "password must be masked by default");
 
         // Click the reveal toggle at the right edge of the field.
@@ -782,10 +795,12 @@ mod tests {
         runtime
             .paint(&mut PaintContext::new(&mut list))
             .expect("paint succeeds");
-        let shows_plain = list.commands().iter().any(|cmd| matches!(
-            cmd,
-            DisplayCommand::DrawText { layout, .. } if layout.text() == "secret"
-        ));
+        let shows_plain = list.commands().iter().any(|cmd| {
+            matches!(
+                cmd,
+                DisplayCommand::DrawText { layout, .. } if layout.text() == "secret"
+            )
+        });
         assert!(shows_plain, "revealed password must paint plain text");
     }
 

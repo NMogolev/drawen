@@ -59,10 +59,7 @@ impl AppMenuItem {
 
     /// Creates an enabled nested submenu.
     #[must_use]
-    pub fn submenu(
-        label: impl Into<String>,
-        items: impl IntoIterator<Item = AppMenuItem>,
-    ) -> Self {
+    pub fn submenu(label: impl Into<String>, items: impl IntoIterator<Item = AppMenuItem>) -> Self {
         Self::Submenu {
             label: label.into(),
             enabled: true,

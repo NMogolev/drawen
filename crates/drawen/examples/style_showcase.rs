@@ -29,21 +29,20 @@ use drawen::{
     AvatarStatus, Background, Badge, BadgeTone, Bar, BarChart, Binding, BottomSheet,
     Box as DrawenBox, BreadcrumbItem, Breadcrumbs, Button, CalendarHeatmap, Canvas, Card,
     CardStyle, Center, Checkbox, ChildLayout, Chip, Clipboard, CodeLanguage, CodeView, Color,
-    FileDialog, NoopFileDialog,
     ColorPicker, ColorSchemePreference, ColorSwatch, CommandPalette, Constraints, ContextMenu,
     CornerRadii, Date, DatePicker, DateRangePicker, DiffMode, DiffView, Divider, DockArea,
-    DockAxis, Drawer, DrawerEdge, DropZone, Dropdown, EmptyState, ErrorState, Expander, Flexible, Font,
-    FontWeight, Form, FormField, Gauge, GradientEditor, GradientStop, Grid, Heatmap, Histogram, Icon, IconName,
-    Image, ImageViewer, Insets, Inspector, JustifyContent, KeyChord, Keybind, KeybindInput, Knob,
-    LayoutContext, LayoutNode, LayoutResult, Legend, LegendItem, ListView, LogEntry, LogLevel,
-    LogView, MarkdownView, Menu, MenuBar,
-    MenuEntry, Modal, MultiSelect, NavigationItem, NavigationRail, NavigationSplitView,
-    NumberInput, Padding, Pagination, PaletteCommand, PanelId, PasswordField, PatternKind, PieChart, PinInput, Plot,
-    PlotSeries, PlotView, Point, Popover, PopoverTrigger, ProgressBar, Property, PropertyEntry,
-    PropertyValue, RadialProgress, RadioButton, RadioGroup, RangeSlider, Rating, Rect, Row,
-    ScrollView, SearchField, SegmentedControl, SelectionMode, ShapeCorners, Sidebar, Size,
-    SizedBox, Skeleton, Slice, Slider, Spacer, Sparkline, Spinner, SplitAxis, SplitButton,
-    Splitter, Stack, Stepper, StepperStep, Styled, Subscription, SurfaceStyle, Switch,
+    DockAxis, Drawer, DrawerEdge, DropZone, Dropdown, EmptyState, ErrorState, Expander, FileDialog,
+    Flexible, Font, FontWeight, Form, FormField, Gauge, GradientEditor, GradientStop, Grid,
+    Heatmap, Histogram, Icon, IconName, Image, ImageViewer, Insets, Inspector, JustifyContent,
+    KeyChord, Keybind, KeybindInput, Knob, LayoutContext, LayoutNode, LayoutResult, Legend,
+    LegendItem, ListView, LogEntry, LogLevel, LogView, MarkdownView, Menu, MenuBar, MenuEntry,
+    Modal, MultiSelect, NavigationItem, NavigationRail, NavigationSplitView, NoopFileDialog,
+    NumberInput, Padding, Pagination, PaletteCommand, PanelId, PasswordField, PatternKind,
+    PieChart, PinInput, Plot, PlotSeries, PlotView, Point, Popover, PopoverTrigger, ProgressBar,
+    Property, PropertyEntry, PropertyValue, RadialProgress, RadioButton, RadioGroup, RangeSlider,
+    Rating, Rect, Row, ScrollView, SearchField, SegmentedControl, SelectionMode, ShapeCorners,
+    Sidebar, Size, SizedBox, Skeleton, Slice, Slider, Spacer, Sparkline, Spinner, SplitAxis,
+    SplitButton, Splitter, Stack, Stepper, StepperStep, Styled, Subscription, SurfaceStyle, Switch,
     SystemColorScheme, SystemTheme, TabBar, TagInput, Text, TextEdit, TextField, Theme, Time,
     TimePicker, TitleBar, TitleBarStyle, Toast, ToastHandle, ToastHost, ToastTone, Toolbar,
     Tooltip, TreeNode, TreeTable, TreeTableRow, TreeView, UiEnvironment, UiRuntime,
@@ -1480,8 +1479,7 @@ impl StyleShowcase {
                 .iter()
                 .copied(),
             );
-        let Some(path) = self.file_dialog.pick_file(&options)
-        else {
+        let Some(path) = self.file_dialog.pick_file(&options) else {
             return;
         };
 
@@ -1560,6 +1558,7 @@ impl WindowApplication for StyleShowcase {
         self.task_dispatcher = Some(dispatcher);
     }
 
+    #[allow(clippy::too_many_lines)]
     fn window_event(&mut self, event: WindowEvent) -> WindowAction {
         match event {
             WindowEvent::CloseRequested => WindowAction::Exit,
@@ -1652,10 +1651,7 @@ impl WindowApplication for StyleShowcase {
                 {
                     zone.set_dragging(true);
                 }
-                let name = path
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("file");
+                let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
                 self.drop_status
                     .set(format!("Dragging over window: {name}"));
                 self.runtime.invalidate_paint();
@@ -1682,10 +1678,7 @@ impl WindowApplication for StyleShowcase {
                     Vec::new()
                 };
                 if accepted.is_empty() {
-                    let name = path
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .unwrap_or("file");
+                    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
                     self.drop_status.set(format!(
                         "Ignored {name} (accepted: .png, .jpg, .svg, .webp)"
                     ));
@@ -2832,9 +2825,10 @@ impl Widget for FormRow {
 // Page content: overview
 // ---------------------------------------------------------------------------
 
-/// Rich hero banner combining an OKLab gradient, rounded path clipping, and
+/// Rich hero banner combining an `OKLab` gradient, rounded path clipping, and
 /// procedural vector artwork (orbital arcs, smooth cubic wave ribbons, dashed
 /// reticle, and glowing accent nodes). Follows the live theme and accent hue.
+#[allow(clippy::struct_field_names)]
 struct HeroBanner {
     eyebrow_memo: MemoText,
     title_memo: MemoText,
@@ -2894,6 +2888,7 @@ impl Widget for HeroBanner {
         LayoutResult::new(valid_size(width, 206.0))
     }
 
+    #[allow(clippy::too_many_lines)]
     fn paint(&self, context: &mut PaintContext<'_>, environment: &UiEnvironment, bounds: Rect) {
         let theme = environment.theme();
         let radius = theme.corner_radius_xl();
@@ -2917,7 +2912,11 @@ impl Widget for HeroBanner {
         } else {
             surface.mix_oklab(accent, 0.16)
         };
-        let secondary = hsl((accent_hue_approx(accent) + 52.0) % 360.0, 0.68, if is_dark { 0.58 } else { 0.48 });
+        let secondary = hsl(
+            (accent_hue_approx(accent) + 52.0) % 360.0,
+            0.68,
+            if is_dark { 0.58 } else { 0.48 },
+        );
 
         let gradient = Gradient::linear(
             135.0,
@@ -2936,32 +2935,57 @@ impl Widget for HeroBanner {
             let cy = bounds.origin.y + bounds.size.height() * 0.52;
 
             // Soft radial ambient circles behind the orbital motif.
-            ctx.fill_circle(Point::new(cx, cy), 170.0, accent.with_alpha(if is_dark { 0.09 } else { 0.11 }));
+            ctx.fill_circle(
+                Point::new(cx, cy),
+                170.0,
+                accent.with_alpha(if is_dark { 0.09 } else { 0.11 }),
+            );
             ctx.fill_circle(
                 Point::new(cx + 88.0, cy - 58.0),
                 110.0,
-                secondary.with_alpha(if is_dark { 0.10 } else { 0.10 }),
+                secondary.with_alpha(0.10),
             );
 
             // Flowing cubic Bézier wave ribbons across the lower right.
             let mut wave1 = Path::new();
             wave1
-                .move_to(Point::new(bounds.origin.x + bounds.size.width() * 0.34, bounds.bottom() + 4.0))
+                .move_to(Point::new(
+                    bounds.origin.x + bounds.size.width() * 0.34,
+                    bounds.bottom() + 4.0,
+                ))
                 .cubic_to(
-                    Point::new(bounds.origin.x + bounds.size.width() * 0.52, bounds.bottom() - 62.0),
-                    Point::new(bounds.origin.x + bounds.size.width() * 0.72, bounds.bottom() + 8.0),
+                    Point::new(
+                        bounds.origin.x + bounds.size.width() * 0.52,
+                        bounds.bottom() - 62.0,
+                    ),
+                    Point::new(
+                        bounds.origin.x + bounds.size.width() * 0.72,
+                        bounds.bottom() + 8.0,
+                    ),
                     Point::new(bounds.right() + 6.0, bounds.bottom() - 88.0),
                 )
                 .line_to(Point::new(bounds.right() + 6.0, bounds.bottom() + 6.0))
                 .close();
-            ctx.fill_path(Arc::new(wave1), accent.with_alpha(if is_dark { 0.10 } else { 0.08 }));
+            ctx.fill_path(
+                Arc::new(wave1),
+                accent.with_alpha(if is_dark { 0.10 } else { 0.08 }),
+            );
 
             let mut wave2 = Path::new();
             wave2
-                .move_to(Point::new(bounds.origin.x + bounds.size.width() * 0.42, bounds.bottom() + 2.0))
+                .move_to(Point::new(
+                    bounds.origin.x + bounds.size.width() * 0.42,
+                    bounds.bottom() + 2.0,
+                ))
                 .cubic_to(
-                    Point::new(bounds.origin.x + bounds.size.width() * 0.60, bounds.bottom() - 96.0),
-                    Point::new(bounds.origin.x + bounds.size.width() * 0.78, bounds.bottom() - 18.0),
+                    Point::new(
+                        bounds.origin.x + bounds.size.width() * 0.60,
+                        bounds.bottom() - 96.0,
+                    ),
+                    Point::new(
+                        bounds.origin.x + bounds.size.width() * 0.78,
+                        bounds.bottom() - 18.0,
+                    ),
                     Point::new(bounds.right() + 6.0, bounds.bottom() - 134.0),
                 );
             ctx.stroke_path(
@@ -2976,7 +3000,9 @@ impl Widget for HeroBanner {
                 center,
                 118.0,
                 StrokeStyle::new(1.0).with_dash([5.0, 7.0], 0.0),
-                theme.foreground().with_alpha(if is_dark { 0.14 } else { 0.16 }),
+                theme
+                    .foreground()
+                    .with_alpha(if is_dark { 0.14 } else { 0.16 }),
             );
             ctx.stroke_circle(
                 center,
@@ -3006,7 +3032,9 @@ impl Widget for HeroBanner {
                 -2.6,
                 1.95,
                 StrokeStyle::new(2.0).with_cap(LineCap::Round),
-                theme.foreground().with_alpha(if is_dark { 0.45 } else { 0.38 }),
+                theme
+                    .foreground()
+                    .with_alpha(if is_dark { 0.45 } else { 0.38 }),
             );
 
             // Intersecting rotated orbital ellipses.
@@ -3035,7 +3063,12 @@ impl Widget for HeroBanner {
                 (1.20_f32, 84.0_f32, 3.5_f32, accent),
                 (0.65_f32, 60.0_f32, 4.0_f32, secondary),
                 (3.85_f32, 60.0_f32, 3.0_f32, secondary),
-                (-0.42_f32, 118.0_f32, 3.5_f32, theme.foreground().with_alpha(0.75)),
+                (
+                    -0.42_f32,
+                    118.0_f32,
+                    3.5_f32,
+                    theme.foreground().with_alpha(0.75),
+                ),
             ] {
                 let p = Point::new(cx + angle.cos() * dist, cy + angle.sin() * dist);
                 ctx.fill_circle(p, r_dot + 3.0, color.with_alpha(0.22));
@@ -6982,11 +7015,7 @@ impl Widget for SurfaceCaptionTile {
             valid_size(bounds.size.width() - 24.0, 38.0),
         );
         let pill_corners = ShapeCorners::uniform(8.0);
-        context.fill_rounded_rect(
-            pill_rect,
-            pill_corners,
-            Color::rgba8(8, 12, 20, 178),
-        );
+        context.fill_rounded_rect(pill_rect, pill_corners, Color::rgba8(8, 12, 20, 178));
         context.stroke_rounded_rect(
             pill_rect,
             pill_corners,
@@ -7777,13 +7806,13 @@ impl Widget for EasingPlot {
                 theme.overlay(0.06),
             );
         }
+        let samples: usize = 64;
         for (idx, (curve, _, rgb)) in EASING_CURVES.iter().enumerate() {
             let color = Color::rgba8(rgb[0], rgb[1], rgb[2], 255);
             let mut path = Path::new();
             let mut area = Path::new();
-            const SAMPLES: usize = 64;
-            for step in 0..=SAMPLES {
-                let t = usize_to_f32(step) / usize_to_f32(SAMPLES);
+            for step in 0..=samples {
+                let t = usize_to_f32(step) / usize_to_f32(samples);
                 let x = plot.origin.x + t * plot.size.width();
                 let y = plot.bottom() - curve.at(t) * plot.size.height();
                 if step == 0 {
@@ -8407,8 +8436,8 @@ fn pentagram_path(center: Point, radius: f32) -> Path {
     // Connect every second vertex of a regular pentagon so the center overlaps.
     for step in 0..5 {
         let vertex = (step * 2) % 5;
-        let angle = -std::f32::consts::FRAC_PI_2
-            + usize_to_f32(vertex) * std::f32::consts::TAU / 5.0;
+        let angle =
+            -std::f32::consts::FRAC_PI_2 + usize_to_f32(vertex) * std::f32::consts::TAU / 5.0;
         let p = Point::new(
             center.x + angle.cos() * radius,
             center.y + angle.sin() * radius,
@@ -8426,8 +8455,7 @@ fn pentagram_path(center: Point, radius: f32) -> Path {
 fn hexagon_path(center: Point, radius: f32) -> Path {
     let mut path = Path::new();
     for i in 0..6 {
-        let angle =
-            -std::f32::consts::FRAC_PI_6 + usize_to_f32(i) * std::f32::consts::TAU / 6.0;
+        let angle = -std::f32::consts::FRAC_PI_6 + usize_to_f32(i) * std::f32::consts::TAU / 6.0;
         let p = Point::new(
             center.x + angle.cos() * radius,
             center.y + angle.sin() * radius,
@@ -8464,6 +8492,7 @@ impl Widget for VectorSceneWidget {
         LayoutResult::new(valid_size(available_size(constraints).width(), 240.0))
     }
 
+    #[allow(clippy::too_many_lines)]
     fn paint(&self, context: &mut PaintContext<'_>, environment: &UiEnvironment, bounds: Rect) {
         let theme = environment.theme();
         let corners = ShapeCorners::uniform(theme.corner_radius_lg()).with_squircle(3.0);
@@ -8493,11 +8522,21 @@ impl Widget for VectorSceneWidget {
 
             // Starfield dots.
             for (sx, sy, r, a) in [
-                (0.07, 0.16, 1.3, 0.75), (0.14, 0.28, 1.0, 0.55), (0.21, 0.11, 1.6, 0.85),
-                (0.28, 0.22, 1.0, 0.45), (0.35, 0.14, 1.2, 0.68), (0.43, 0.25, 1.4, 0.60),
-                (0.52, 0.12, 1.1, 0.72), (0.60, 0.20, 1.7, 0.80), (0.67, 0.09, 1.0, 0.50),
-                (0.76, 0.26, 1.3, 0.65), (0.85, 0.15, 1.5, 0.78), (0.93, 0.22, 1.1, 0.60),
-                (0.11, 0.36, 0.9, 0.42), (0.48, 0.33, 1.0, 0.40), (0.71, 0.31, 1.2, 0.52),
+                (0.07, 0.16, 1.3, 0.75),
+                (0.14, 0.28, 1.0, 0.55),
+                (0.21, 0.11, 1.6, 0.85),
+                (0.28, 0.22, 1.0, 0.45),
+                (0.35, 0.14, 1.2, 0.68),
+                (0.43, 0.25, 1.4, 0.60),
+                (0.52, 0.12, 1.1, 0.72),
+                (0.60, 0.20, 1.7, 0.80),
+                (0.67, 0.09, 1.0, 0.50),
+                (0.76, 0.26, 1.3, 0.65),
+                (0.85, 0.15, 1.5, 0.78),
+                (0.93, 0.22, 1.1, 0.60),
+                (0.11, 0.36, 0.9, 0.42),
+                (0.48, 0.33, 1.0, 0.40),
+                (0.71, 0.31, 1.2, 0.52),
             ] {
                 ctx.fill_circle(
                     Point::new(ox + w * sx, oy + h * sy),
@@ -8620,7 +8659,7 @@ impl Widget for VectorSceneWidget {
 }
 
 /// Three-column specimen of the new vector drawing primitives:
-/// concentric arcs/ellipses, line caps & dashes, and NonZero vs EvenOdd fill rules.
+/// concentric arcs/ellipses, line caps & dashes, and `NonZero` vs `EvenOdd` fill rules.
 struct VectorPrimitivesWidget {
     labels: [MemoText; 3],
     sub_labels: [MemoText; 5],
@@ -8652,10 +8691,10 @@ impl Widget for VectorPrimitivesWidget {
         let env = context.environment();
         let fg = env.theme().foreground();
         let muted = env.theme().muted_foreground();
-        for (memo, text) in self
-            .labels
-            .iter_mut()
-            .zip(["Arcs & ellipses", "Caps & dashes", "Fill rules"])
+        for (memo, text) in
+            self.labels
+                .iter_mut()
+                .zip(["Arcs & ellipses", "Caps & dashes", "Fill rules"])
         {
             memo.resolve(env, text, 0.92, fg, None);
         }
@@ -8669,6 +8708,7 @@ impl Widget for VectorPrimitivesWidget {
         LayoutResult::new(valid_size(available_size(constraints).width(), 210.0))
     }
 
+    #[allow(clippy::too_many_lines)]
     fn paint(&self, context: &mut PaintContext<'_>, environment: &UiEnvironment, bounds: Rect) {
         let theme = environment.theme();
         let accent = theme.accent();
@@ -8683,7 +8723,10 @@ impl Widget for VectorPrimitivesWidget {
 
         for i in 0..3 {
             let panel = Rect::new(
-                Point::new(bounds.origin.x + usize_to_f32(i) * (panel_w + gap), bounds.origin.y),
+                Point::new(
+                    bounds.origin.x + usize_to_f32(i) * (panel_w + gap),
+                    bounds.origin.y,
+                ),
                 valid_size(panel_w, bounds.size.height()),
             );
             context.fill_rounded_rect(panel, corners, panel_bg);
@@ -8730,13 +8773,16 @@ impl Widget for VectorPrimitivesWidget {
                         (LineCap::Butt, Vec::<f32>::new(), accent, 0),
                         (LineCap::Round, Vec::<f32>::new(), secondary, 1),
                         (LineCap::Square, Vec::<f32>::new(), tertiary, 2),
-                        (LineCap::Round, vec![14.0, 9.0, 4.0, 9.0], theme.foreground().with_alpha(0.82), 99),
+                        (
+                            LineCap::Round,
+                            vec![14.0, 9.0, 4.0, 9.0],
+                            theme.foreground().with_alpha(0.82),
+                            99,
+                        ),
                     ];
                     for (row_idx, (cap, dash, color, label_idx)) in rows.into_iter().enumerate() {
                         let y = panel.origin.y + 62.0 + usize_to_f32(row_idx) * 34.0;
-                        let style = StrokeStyle::new(10.0)
-                            .with_cap(cap)
-                            .with_dash(dash, 0.0);
+                        let style = StrokeStyle::new(10.0).with_cap(cap).with_dash(dash, 0.0);
                         context.draw_line_styled(
                             Point::new(x0, y),
                             Point::new(x1, y),
@@ -8759,10 +8805,7 @@ impl Widget for VectorPrimitivesWidget {
                         if label_idx < 3
                             && let Some(sub) = &self.sub_labels[label_idx].layout
                         {
-                            context.draw_text(
-                                sub.clone(),
-                                Point::new(x0, y + 9.0),
-                            );
+                            context.draw_text(sub.clone(), Point::new(x0, y + 9.0));
                         }
                     }
                 }
@@ -8854,9 +8897,12 @@ impl Widget for VectorPathClipWidget {
         let bg = theme.background().mix(theme.surface(), 0.45);
         let corners = ShapeCorners::uniform(theme.corner_radius_md());
 
-        for idx in 0..2 {
+        for (idx, label) in self.labels.iter().enumerate() {
             let panel = Rect::new(
-                Point::new(bounds.origin.x + usize_to_f32(idx) * (half_w + gap), bounds.origin.y),
+                Point::new(
+                    bounds.origin.x + usize_to_f32(idx) * (half_w + gap),
+                    bounds.origin.y,
+                ),
                 valid_size(half_w, bounds.size.height()),
             );
             context.fill_rounded_rect(panel, corners, bg);
@@ -8883,8 +8929,8 @@ impl Widget for VectorPathClipWidget {
 
             context.with_path_clip(Arc::clone(&clip_path), FillRule::NonZero, |ctx| {
                 ctx.fill_rounded_gradient(panel, 0.0, grad);
-                for stripe in -10..12 {
-                    let x = center.x + (stripe as f32) * 14.0;
+                for stripe in -10_i16..12 {
+                    let x = center.x + f32::from(stripe) * 14.0;
                     ctx.draw_line(
                         Point::new(x - 40.0, center.y - 80.0),
                         Point::new(x + 40.0, center.y + 80.0),
@@ -8898,10 +8944,13 @@ impl Widget for VectorPathClipWidget {
                 StrokeStyle::new(2.0).with_join(LineJoin::Round),
                 theme.foreground().with_alpha(0.75),
             );
-            if let Some(layout) = &self.labels[idx].layout {
+            if let Some(layout) = &label.layout {
                 context.draw_text(
                     layout.clone(),
-                    Point::new(center.x - layout.size().width() * 0.5, panel.bottom() - 28.0),
+                    Point::new(
+                        center.x - layout.size().width() * 0.5,
+                        panel.bottom() - 28.0,
+                    ),
                 );
             }
         }
@@ -8972,7 +9021,10 @@ impl Widget for ImageFilterComparisonWidget {
 
         for (i, (source, filter)) in configs.into_iter().enumerate() {
             let panel = Rect::new(
-                Point::new(bounds.origin.x + usize_to_f32(i) * (cell_w + gap), bounds.origin.y),
+                Point::new(
+                    bounds.origin.x + usize_to_f32(i) * (cell_w + gap),
+                    bounds.origin.y,
+                ),
                 valid_size(cell_w, bounds.size.height()),
             );
             context.fill_rounded_rect(panel, corners, bg);

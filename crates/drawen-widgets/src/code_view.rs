@@ -487,9 +487,7 @@ impl CodeView {
     }
 
     fn line_len_chars(&self, index: usize) -> usize {
-        self.lines
-            .get(index)
-            .map_or(0, |line| line.chars().count())
+        self.lines.get(index).map_or(0, |line| line.chars().count())
     }
 
     fn clamp_caret_col(&mut self) {
@@ -2179,7 +2177,10 @@ mod tests {
             EventStatus::Handled
         );
         assert_eq!(handle.source(), "let x = 1; // ok");
-        assert_eq!(changes.borrow().last().map(String::as_str), Some("let x = 1; // ok"));
+        assert_eq!(
+            changes.borrow().last().map(String::as_str),
+            Some("let x = 1; // ok")
+        );
     }
 
     #[test]

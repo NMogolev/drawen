@@ -99,8 +99,14 @@ impl core::fmt::Debug for MultiWindowCommand {
                 .field("id", id)
                 .field("parent", parent)
                 .finish_non_exhaustive(),
-            Self::Close(id) => formatter.debug_tuple("MultiWindowCommand::Close").field(id).finish(),
-            Self::Focus(id) => formatter.debug_tuple("MultiWindowCommand::Focus").field(id).finish(),
+            Self::Close(id) => formatter
+                .debug_tuple("MultiWindowCommand::Close")
+                .field(id)
+                .finish(),
+            Self::Focus(id) => formatter
+                .debug_tuple("MultiWindowCommand::Focus")
+                .field(id)
+                .finish(),
             Self::SetTitle(id, title) => formatter
                 .debug_tuple("MultiWindowCommand::SetTitle")
                 .field(id)
@@ -195,6 +201,7 @@ impl WindowManager {
     }
 
     /// Queues opening a boxed [`WindowApplication`] with an optional `parent`.
+    #[must_use]
     pub fn open_boxed(
         &self,
         parent: Option<WindowId>,
@@ -947,7 +954,9 @@ mod tests {
 
         use drawen_render::DisplayList;
 
-        use super::{MultiWindowCommand, WindowAction, WindowApplication, WindowEvent, WindowManager};
+        use super::{
+            MultiWindowCommand, WindowAction, WindowApplication, WindowEvent, WindowManager,
+        };
 
         struct DummyWindow;
         impl WindowApplication for DummyWindow {
@@ -1017,10 +1026,16 @@ mod tests {
 
         let commands = manager.drain_commands();
         assert_eq!(commands.len(), 5);
-        assert!(matches!(&commands[0], MultiWindowCommand::SetTitle(w, t) if *w == id && t == "Renamed"));
-        assert!(matches!(&commands[1], MultiWindowCommand::SetMinSize(w, Some(s)) if *w == id && *s == min_size));
+        assert!(
+            matches!(&commands[0], MultiWindowCommand::SetTitle(w, t) if *w == id && t == "Renamed")
+        );
+        assert!(
+            matches!(&commands[1], MultiWindowCommand::SetMinSize(w, Some(s)) if *w == id && *s == min_size)
+        );
         assert!(matches!(&commands[2], MultiWindowCommand::SetResizable(w, false) if *w == id));
-        assert!(matches!(&commands[3], MultiWindowCommand::SetIcon(w, Some(i)) if *w == id && *i == icon));
+        assert!(
+            matches!(&commands[3], MultiWindowCommand::SetIcon(w, Some(i)) if *w == id && *i == icon)
+        );
         assert!(matches!(
             &commands[4],
             MultiWindowCommand::RequestUserAttention(w, Some(UserAttentionLevel::Critical)) if *w == id

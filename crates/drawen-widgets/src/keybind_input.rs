@@ -269,7 +269,10 @@ impl Widget for KeybindInput {
             let pill_w = layout.size().width() + 2.0 * pill_pad_h;
             let pill_h = layout.size().height() + 2.0 * pill_pad_v;
             let pill_rect = Rect::new(
-                Point::new(text_x - 2.0, bounds.origin.y + (bounds.size.height() - pill_h) / 2.0),
+                Point::new(
+                    text_x - 2.0,
+                    bounds.origin.y + (bounds.size.height() - pill_h) / 2.0,
+                ),
                 size(pill_w, pill_h),
             );
             context.fill_rounded_rect(pill_rect, theme.corner_radius_sm(), theme.surface());

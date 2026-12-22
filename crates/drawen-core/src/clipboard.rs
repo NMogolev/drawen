@@ -306,15 +306,12 @@ mod tests {
     fn boxed_clipboard_forwards_reads_and_writes() {
         let mut clipboard: Box<dyn Clipboard> = Box::new(MemoryClipboard::new());
         assert_eq!(clipboard.read_text(), None);
-        assert!(clipboard.available_formats().is_empty());
+        assert_eq!(clipboard.available_formats(), [] as [ClipboardFormat; 0]);
 
         clipboard.write_text("copied");
         assert_eq!(clipboard.read_text().as_deref(), Some("copied"));
         assert!(clipboard.has_format(&ClipboardFormat::Text));
-        assert_eq!(
-            clipboard.read_mime("text/plain"),
-            Some(b"copied".to_vec())
-        );
+        assert_eq!(clipboard.read_mime("text/plain"), Some(b"copied".to_vec()));
 
         let image = ClipboardImage::from_rgba(vec![255; 16], 2, 2).expect("valid image");
         clipboard.write_image(&image);

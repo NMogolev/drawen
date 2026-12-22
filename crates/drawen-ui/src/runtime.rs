@@ -2991,16 +2991,10 @@ impl UiRuntime {
         }
     }
 
-    /// Delivers an input event through capture, target, and bubble phases.
-    ///
-    /// Paint output is invalidated only when the event actually changes
-    /// something: a widget handles it, requests a redraw or layout, or the
-    /// runtime's own hover, press, focus, or overlay state moves. An ignored
-    /// pointer move over unchanged content reuses the retained display list.
-    pub fn dispatch_event(&mut self, event: &InputEvent) -> EventStatus {
+    fn handle_early_event(&mut self, event: &InputEvent) -> Option<EventStatus> {
         if matches!(event, InputEvent::WindowFocusChanged(false)) {
             self.cancel_interactions();
-            return EventStatus::Handled;
+            return Some(EventStatus::Handled);
         }
         if let InputEvent::PointerDown(pointer) = event
             && pointer.button == Some(PointerButton::Primary)
@@ -3012,28 +3006,41 @@ impl UiRuntime {
             && self.drag.is_some()
         {
             self.cancel_drag();
-            return EventStatus::Handled;
+            return Some(EventStatus::Handled);
         }
         if let InputEvent::KeyDown(key) = event
             && key.key == Key::Named(NamedKey::Escape)
             && self.dismiss_top_overlay()
         {
-            return EventStatus::Handled;
+            return Some(EventStatus::Handled);
         }
         if let Some(status) = self.handle_active_drag(event) {
-            return status;
+            return Some(status);
         }
         if let InputEvent::PointerLeave(pointer) = event {
             let handled = self.clear_hover(pointer);
             if handled.is_handled() {
                 self.invalidate_paint();
             }
-            return handled;
+            return Some(handled);
         }
         if let InputEvent::KeyDown(key) = event
             && self.dispatch_command(key)
         {
-            return EventStatus::Handled;
+            return Some(EventStatus::Handled);
+        }
+        None
+    }
+
+    /// Delivers an input event through capture, target, and bubble phases.
+    ///
+    /// Paint output is invalidated only when the event actually changes
+    /// something: a widget handles it, requests a redraw or layout, or the
+    /// runtime's own hover, press, focus, or overlay state moves. An ignored
+    /// pointer move over unchanged content reuses the retained display list.
+    pub fn dispatch_event(&mut self, event: &InputEvent) -> EventStatus {
+        if let Some(status) = self.handle_early_event(event) {
+            return status;
         }
         // Tab reaches the focused widget first; a handler that stops
         // propagation consumes it, otherwise sequential focus advances after

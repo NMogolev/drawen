@@ -286,7 +286,8 @@ mod tests {
         );
         assert_eq!(parse_key("esc"), Some(Key::Named(NamedKey::Escape)));
         assert_eq!(parse_key("a"), Some(Key::Character("a".to_owned())));
-        assert_eq!(parse_key("F5"), None);
+        assert_eq!(parse_key("F5"), Some(Key::Named(NamedKey::F5)));
+        assert_eq!(parse_key("UnknownKey"), None);
     }
 
     #[test]

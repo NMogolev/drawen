@@ -430,13 +430,7 @@ impl<'a> PaintContext<'a> {
     }
 
     /// Draws a styled line segment (cap, join, dash pattern) from `from` to `to`.
-    pub fn draw_line_styled(
-        &mut self,
-        from: Point,
-        to: Point,
-        stroke: StrokeStyle,
-        color: Color,
-    ) {
+    pub fn draw_line_styled(&mut self, from: Point, to: Point, stroke: StrokeStyle, color: Color) {
         self.display_list.push(DisplayCommand::DrawLine {
             from,
             to,

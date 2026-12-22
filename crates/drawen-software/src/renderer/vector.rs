@@ -1,13 +1,19 @@
 //! Vector primitives (lines, paths, arcs) and cropped/filtered image blitting
 //! for [`SoftwareRenderer`].
 
+#![allow(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss
+)]
+
 use drawen_core::{Color, Point, Rect};
 use drawen_render::{FillRule, ImageFilter, LineCap, Path, RasterImage, StrokeStyle};
 
-use crate::linear::tables;
 use crate::PixelBuffer;
+use crate::linear::tables;
 
-use super::{RenderError, RenderState, SoftwareRenderer};
+use super::{RenderState, SoftwareRenderer};
 
 impl SoftwareRenderer {
     pub(super) fn draw_image_region(
@@ -18,9 +24,12 @@ impl SoftwareRenderer {
         filter: ImageFilter,
         state: &RenderState,
         scale_factor: f32,
-    ) -> Result<(), RenderError> {
+    ) {
+        let Some(inverse) = state.transform.inverse() else {
+            return;
+        };
         if destination.is_empty() || image.width() == 0 || image.height() == 0 {
-            return Ok(());
+            return;
         }
         let img_w = image.width() as f32;
         let img_h = image.height() as f32;
@@ -29,30 +38,33 @@ impl SoftwareRenderer {
                 src.origin.x.clamp(0.0, img_w),
                 src.origin.y.clamp(0.0, img_h),
                 src.size.width().max(0.0).min(img_w - src.origin.x.max(0.0)),
-                src.size.height().max(0.0).min(img_h - src.origin.y.max(0.0)),
+                src.size
+                    .height()
+                    .max(0.0)
+                    .min(img_h - src.origin.y.max(0.0)),
             ),
             None => (0.0, 0.0, img_w, img_h),
         };
         if sw <= 0.0 || sh <= 0.0 {
-            return Ok(());
+            return;
         }
-        let inverse = state.transform.inverse();
         let opacity = state.opacity;
         let pixels = image.pixels();
         let stride = image.width() as usize;
-        let max_x = image.width() - 1;
-        let max_y = image.height() - 1;
+        let last_x = image.width() - 1;
+        let last_y = image.height() - 1;
         let tables = tables();
+        let (min_x, min_y, max_x, max_y) = clipped_pixel_bounds(
+            destination,
+            state,
+            scale_factor,
+            target.width(),
+            target.height(),
+        );
 
-        let (min_x, min_y, max_px, max_py) =
-            clipped_pixel_bounds(destination, state, scale_factor, target.width(), target.height());
-
-        for py in min_y..max_py {
-            for px in min_x..max_px {
-                let Some(inv) = inverse else {
-                    continue;
-                };
-                let logical = inv.transform_point(Point::new(
+        for py in min_y..max_y {
+            for px in min_x..max_x {
+                let logical = inverse.transform_point(Point::new(
                     (px as f32 + 0.5) / scale_factor,
                     (py as f32 + 0.5) / scale_factor,
                 ));
@@ -61,60 +73,29 @@ impl SoftwareRenderer {
                 if !(0.0..=1.0).contains(&u) || !(0.0..=1.0).contains(&v) {
                     continue;
                 }
-                let src_x = sx0 + u * sw;
-                let src_y = sy0 + v * sh;
-                let [r, g, b, a] = match filter {
-                    ImageFilter::Nearest => {
-                        let ix = (src_x.floor() as i64).clamp(0, i64::from(max_x)) as usize;
-                        let iy = (src_y.floor() as i64).clamp(0, i64::from(max_y)) as usize;
-                        let idx = (iy * stride + ix) * 4;
-                        [
-                            pixels[idx] as f32 / 255.0,
-                            pixels[idx + 1] as f32 / 255.0,
-                            pixels[idx + 2] as f32 / 255.0,
-                            pixels[idx + 3] as f32 / 255.0,
-                        ]
-                    }
-                    ImageFilter::Linear => {
-                        let fx = (src_x - 0.5).clamp(0.0, max_x as f32);
-                        let fy = (src_y - 0.5).clamp(0.0, max_y as f32);
-                        let x0 = fx.floor() as usize;
-                        let y0 = fy.floor() as usize;
-                        let x1 = (x0 + 1).min(max_x as usize);
-                        let y1 = (y0 + 1).min(max_y as usize);
-                        let tx = fx - x0 as f32;
-                        let ty = fy - y0 as f32;
-                        let sample = |x: usize, y: usize| -> [f32; 4] {
-                            let idx = (y * stride + x) * 4;
-                            [
-                                pixels[idx] as f32 / 255.0,
-                                pixels[idx + 1] as f32 / 255.0,
-                                pixels[idx + 2] as f32 / 255.0,
-                                pixels[idx + 3] as f32 / 255.0,
-                            ]
-                        };
-                        let c00 = sample(x0, y0);
-                        let c10 = sample(x1, y0);
-                        let c01 = sample(x0, y1);
-                        let c11 = sample(x1, y1);
-                        let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
-                        [
-                            lerp(lerp(c00[0], c10[0], tx), lerp(c01[0], c11[0], tx), ty),
-                            lerp(lerp(c00[1], c10[1], tx), lerp(c01[1], c11[1], tx), ty),
-                            lerp(lerp(c00[2], c10[2], tx), lerp(c01[2], c11[2], tx), ty),
-                            lerp(lerp(c00[3], c10[3], tx), lerp(c01[3], c11[3], tx), ty),
-                        ]
-                    }
-                };
-                let src_a = a * opacity;
-                if src_a <= 0.0 {
+                let rgba = sample_image(
+                    pixels,
+                    stride,
+                    last_x,
+                    last_y,
+                    sx0 + u * sw,
+                    sy0 + v * sh,
+                    filter,
+                );
+                let alpha = rgba[3] * opacity;
+                if alpha <= 0.0 {
                     continue;
                 }
-                let color = Color::rgba(r, g, b, src_a);
-                blend_pixel(target, px, py, color, 1.0, tables);
+                blend_pixel(
+                    target,
+                    px,
+                    py,
+                    Color::rgba(rgba[0], rgba[1], rgba[2], alpha),
+                    1.0,
+                    tables,
+                );
             }
         }
-        Ok(())
     }
 
     pub(super) fn draw_line(
@@ -143,12 +124,12 @@ impl SoftwareRenderer {
         let radius = half_w * scale_factor;
         let pad = radius + 1.5;
 
-        let (clip_x0, clip_y0, clip_x1, clip_y1) =
+        let (left, top, right, bottom) =
             effective_clip_bounds(state, target.width(), target.height());
-        let min_x = ((x0.min(x1) - pad).floor() as i64).clamp(i64::from(clip_x0), i64::from(clip_x1)) as u32;
-        let max_x = ((x0.max(x1) + pad).ceil() as i64).clamp(i64::from(clip_x0), i64::from(clip_x1)) as u32;
-        let min_y = ((y0.min(y1) - pad).floor() as i64).clamp(i64::from(clip_y0), i64::from(clip_y1)) as u32;
-        let max_y = ((y0.max(y1) + pad).ceil() as i64).clamp(i64::from(clip_y0), i64::from(clip_y1)) as u32;
+        let min_x = clamp_coord((x0.min(x1) - pad).floor(), left, right);
+        let max_x = clamp_coord((x0.max(x1) + pad).ceil(), left, right);
+        let min_y = clamp_coord((y0.min(y1) - pad).floor(), top, bottom);
+        let max_y = clamp_coord((y0.max(y1) + pad).ceil(), top, bottom);
 
         let dash_sum: f32 = stroke.dash.iter().copied().filter(|&v| v > 0.0).sum();
         let has_dash = dash_sum > 0.0 && stroke.dash.len() >= 2;
@@ -168,7 +149,8 @@ impl SoftwareRenderer {
                     ((cx - proj_x).hypot(cy - proj_y), t)
                 };
                 if has_dash && len > 0.0 {
-                    let along = (t_unclamped * len / scale_factor + stroke.dash_offset).rem_euclid(dash_sum);
+                    let along = (t_unclamped * len / scale_factor + stroke.dash_offset)
+                        .rem_euclid(dash_sum);
                     let mut acc = 0.0;
                     let mut on = true;
                     for &d in &stroke.dash {
@@ -268,10 +250,10 @@ impl SoftwareRenderer {
         if edges.is_empty() || !min_y.is_finite() {
             return;
         }
-        let (clip_x0, clip_y0, clip_x1, clip_y1) =
+        let (left, top, right, bottom) =
             effective_clip_bounds(state, target.width(), target.height());
-        let y_start = (min_y.floor() as i64).clamp(i64::from(clip_y0), i64::from(clip_y1)) as u32;
-        let y_end = (max_y.ceil() as i64).clamp(i64::from(clip_y0), i64::from(clip_y1)) as u32;
+        let y_start = clamp_coord(min_y.floor(), top, bottom);
+        let y_end = clamp_coord(max_y.ceil(), top, bottom);
         let tables = tables();
         let mut hits: Vec<(f32, i32)> = Vec::new();
 
@@ -279,27 +261,19 @@ impl SoftwareRenderer {
             let y = py as f32 + 0.5;
             hits.clear();
             for &(a, b) in &edges {
-                let (top, bot, dir) = if a.y < b.y {
-                    (a, b, 1)
-                } else {
-                    (b, a, -1)
-                };
-                if y >= top.y && y < bot.y {
-                    let t = (y - top.y) / (bot.y - top.y);
-                    let x = top.x + t * (bot.x - top.x);
+                let (upper, lower, dir) = if a.y < b.y { (a, b, 1) } else { (b, a, -1) };
+                if y >= upper.y && y < lower.y {
+                    let t = (y - upper.y) / (lower.y - upper.y);
+                    let x = upper.x + t * (lower.x - upper.x);
                     hits.push((x, dir));
                 }
             }
             hits.sort_by(|a, b| a.0.total_cmp(&b.0));
             match rule {
                 FillRule::EvenOdd => {
-                    for pair in hits.chunks_exact(2) {
-                        let x0 = (pair[0].0.floor() as i64)
-                            .clamp(i64::from(clip_x0), i64::from(clip_x1))
-                            as u32;
-                        let x1 = (pair[1].0.ceil() as i64)
-                            .clamp(i64::from(clip_x0), i64::from(clip_x1))
-                            as u32;
+                    for &[start, end] in hits.as_chunks::<2>().0 {
+                        let x0 = clamp_coord(start.0.floor(), left, right);
+                        let x1 = clamp_coord(end.0.ceil(), left, right);
                         for px in x0..x1 {
                             blend_pixel(target, px, py, color, state.opacity, tables);
                         }
@@ -314,12 +288,8 @@ impl SoftwareRenderer {
                         if prev == 0 && winding != 0 {
                             span_start = x;
                         } else if prev != 0 && winding == 0 {
-                            let x0 = (span_start.floor() as i64)
-                                .clamp(i64::from(clip_x0), i64::from(clip_x1))
-                                as u32;
-                            let x1 = (x.ceil() as i64)
-                                .clamp(i64::from(clip_x0), i64::from(clip_x1))
-                                as u32;
+                            let x0 = clamp_coord(span_start.floor(), left, right);
+                            let x1 = clamp_coord(x.ceil(), left, right);
                             for px in x0..x1 {
                                 blend_pixel(target, px, py, color, state.opacity, tables);
                             }
@@ -329,6 +299,58 @@ impl SoftwareRenderer {
             }
         }
     }
+}
+
+fn sample_image(
+    pixels: &[u8],
+    stride: usize,
+    last_x: u32,
+    last_y: u32,
+    src_x: f32,
+    src_y: f32,
+    filter: ImageFilter,
+) -> [f32; 4] {
+    let sample = |x: usize, y: usize| -> [f32; 4] {
+        let idx = (y * stride + x) * 4;
+        [
+            f32::from(pixels[idx]) / 255.0,
+            f32::from(pixels[idx + 1]) / 255.0,
+            f32::from(pixels[idx + 2]) / 255.0,
+            f32::from(pixels[idx + 3]) / 255.0,
+        ]
+    };
+    match filter {
+        ImageFilter::Nearest => {
+            let ix = (src_x.floor() as i64).clamp(0, i64::from(last_x)) as usize;
+            let iy = (src_y.floor() as i64).clamp(0, i64::from(last_y)) as usize;
+            sample(ix, iy)
+        }
+        ImageFilter::Linear => {
+            let fx = (src_x - 0.5).clamp(0.0, last_x as f32);
+            let fy = (src_y - 0.5).clamp(0.0, last_y as f32);
+            let x0 = fx.floor() as usize;
+            let y0 = fy.floor() as usize;
+            let x1 = (x0 + 1).min(last_x as usize);
+            let y1 = (y0 + 1).min(last_y as usize);
+            let tx = fx - x0 as f32;
+            let ty = fy - y0 as f32;
+            let c00 = sample(x0, y0);
+            let c10 = sample(x1, y0);
+            let c01 = sample(x0, y1);
+            let c11 = sample(x1, y1);
+            let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
+            [
+                lerp(lerp(c00[0], c10[0], tx), lerp(c01[0], c11[0], tx), ty),
+                lerp(lerp(c00[1], c10[1], tx), lerp(c01[1], c11[1], tx), ty),
+                lerp(lerp(c00[2], c10[2], tx), lerp(c01[2], c11[2], tx), ty),
+                lerp(lerp(c00[3], c10[3], tx), lerp(c01[3], c11[3], tx), ty),
+            ]
+        }
+    }
+}
+
+fn clamp_coord(value: f32, min: u32, max: u32) -> u32 {
+    (value as i64).clamp(i64::from(min), i64::from(max)) as u32
 }
 
 fn effective_clip_bounds(state: &RenderState, width: u32, height: u32) -> (u32, u32, u32, u32) {
@@ -372,12 +394,12 @@ fn clipped_pixel_bounds(
         max_x = max_x.max(c.x * scale_factor);
         max_y = max_y.max(c.y * scale_factor);
     }
-    let (cx0, cy0, cx1, cy1) = effective_clip_bounds(state, width, height);
+    let (left, top, right, bottom) = effective_clip_bounds(state, width, height);
     (
-        (min_x.floor() as i64).clamp(i64::from(cx0), i64::from(cx1)) as u32,
-        (min_y.floor() as i64).clamp(i64::from(cy0), i64::from(cy1)) as u32,
-        (max_x.ceil() as i64).clamp(i64::from(cx0), i64::from(cx1)) as u32,
-        (max_y.ceil() as i64).clamp(i64::from(cy0), i64::from(cy1)) as u32,
+        clamp_coord(min_x.floor(), left, right),
+        clamp_coord(min_y.floor(), top, bottom),
+        clamp_coord(max_x.ceil(), left, right),
+        clamp_coord(max_y.ceil(), top, bottom),
     )
 }
 

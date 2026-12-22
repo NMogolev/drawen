@@ -158,7 +158,9 @@ impl DragPreview {
 
     /// Creates a preview painted by a custom closure receiving the anchor position.
     #[must_use]
-    pub fn custom(painter: impl Fn(&mut PaintContext<'_>, &UiEnvironment, Point) + 'static) -> Self {
+    pub fn custom(
+        painter: impl Fn(&mut PaintContext<'_>, &UiEnvironment, Point) + 'static,
+    ) -> Self {
         Self {
             kind: DragPreviewKind::Custom(Rc::new(painter)),
             offset: Point::ZERO,
@@ -211,8 +213,8 @@ impl DragPreview {
                     );
                 });
             }
-            DragPreviewKind::Custom(painter) => {
-                painter(context, environment, anchor);
+            DragPreviewKind::Custom(render) => {
+                render(context, environment, anchor);
             }
         }
     }
@@ -270,8 +272,8 @@ mod tests {
     use std::{any::Any, cell::RefCell, rc::Rc};
 
     use drawen_core::{
-        Constraints, InputEvent, Key, KeyCode, KeyEvent, Modifiers, NamedKey, Point,
-        PointerButton, PointerButtons, PointerEvent, PointerId, Rect, Size,
+        Constraints, InputEvent, Key, KeyCode, KeyEvent, Modifiers, NamedKey, Point, PointerButton,
+        PointerButtons, PointerEvent, PointerId, Rect, Size,
     };
     use drawen_render::{DisplayList, PaintContext};
 
@@ -317,7 +319,11 @@ mod tests {
             LayoutResult::new(constraints.constrain(size(80.0, 40.0)))
         }
 
-        fn handle_event(&mut self, context: &mut EventContext<'_>, event: &InputEvent) -> EventStatus {
+        fn handle_event(
+            &mut self,
+            context: &mut EventContext<'_>,
+            event: &InputEvent,
+        ) -> EventStatus {
             if context.phase() != EventPhase::Target {
                 return EventStatus::Ignored;
             }
@@ -473,7 +479,7 @@ mod tests {
         runtime
             .paint(&mut PaintContext::new(&mut display_list))
             .expect("paint succeeds");
-        assert!(!display_list.commands().is_empty());
+        assert_ne!(display_list.commands(), []);
 
         // Move away -> leaves previous target
         assert_eq!(

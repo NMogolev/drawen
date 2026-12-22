@@ -607,10 +607,12 @@ mod tests {
         runtime
             .paint(&mut PaintContext::new(&mut list))
             .expect("paint succeeds");
-        let has_digit = list.commands().iter().any(|cmd| matches!(
-            cmd,
-            DisplayCommand::DrawText { layout, .. } if layout.text() == "1"
-        ));
+        let has_digit = list.commands().iter().any(|cmd| {
+            matches!(
+                cmd,
+                DisplayCommand::DrawText { layout, .. } if layout.text() == "1"
+            )
+        });
         assert!(!has_digit, "masked pin must not paint plain digits");
     }
 

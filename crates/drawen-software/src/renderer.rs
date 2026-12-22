@@ -483,7 +483,7 @@ impl SoftwareRenderer {
                         *filter,
                         &state,
                         scale_factor,
-                    )?;
+                    );
                 }
                 DisplayCommand::FillCircle {
                     center,
@@ -554,15 +554,7 @@ impl SoftwareRenderer {
                     stroke,
                     color,
                 } => {
-                    Self::draw_line(
-                        target,
-                        *from,
-                        *to,
-                        stroke,
-                        *color,
-                        &state,
-                        scale_factor,
-                    );
+                    Self::draw_line(target, *from, *to, stroke, *color, &state, scale_factor);
                 }
                 DisplayCommand::StrokeArc {
                     center,
@@ -1250,9 +1242,9 @@ fn coordinate_to_pixel(coordinate: f32, limit: u32) -> u32 {
 mod backdrop;
 mod layer;
 mod quad;
-mod vector;
 mod scissor;
 mod shape;
+mod vector;
 
 #[cfg(test)]
 mod tests;

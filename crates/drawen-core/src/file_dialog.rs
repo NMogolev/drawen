@@ -250,7 +250,7 @@ mod tests {
         let mut dialog = NoopFileDialog;
         let options = FileDialogOptions::new();
         assert_eq!(dialog.pick_file(&options), None);
-        assert!(dialog.pick_files(&options).is_empty());
+        assert_eq!(dialog.pick_files(&options), [] as [PathBuf; 0]);
         assert_eq!(dialog.pick_folder(&options), None);
         assert_eq!(dialog.save_file(&options), None);
     }

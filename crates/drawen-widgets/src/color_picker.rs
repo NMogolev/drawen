@@ -411,12 +411,8 @@ impl Widget for ColorPicker {
         let clamped_width = constraints.constrain(size(width, 0.0)).width();
         let inner = (clamped_width - PADDING * 2.0).max(1.0);
         let swatch_side = PALETTE_HEIGHT.min(inner);
-        let palette_cols = effective_palette_columns(
-            self.palette.len(),
-            inner,
-            swatch_side,
-            self.palette_columns,
-        );
+        let palette_cols =
+            effective_palette_columns(self.palette.len(), inner, swatch_side, self.palette_columns);
         let palette_rows = if palette_cols == 0 {
             0
         } else {

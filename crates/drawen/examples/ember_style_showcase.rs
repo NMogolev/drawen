@@ -24,17 +24,16 @@ use drawen::{
     Alert, AlertTone, Align, Alignment, AspectRatio, Autocomplete, Avatar, AvatarStatus, Badge,
     BadgeTone, Binding, Box as DrawenBox, Button, Canvas, Card, CardStyle, Center, Checkbox,
     ChildLayout, Clipboard, Color, CommandPalette, Constraints, Date, DatePicker, Divider,
-    FileDialog, NoopFileDialog,
-    DockArea, DockAxis, Dropdown, Expander, Font, Form, FormField, Grid, Image, ImageViewer,
-    Insets, LayoutContext, LayoutNode, LayoutResult, ListView, Menu, MenuBar, MenuEntry, Modal,
-    NumberInput, Padding, PaletteCommand, PanelId, Point, Popover, PopoverTrigger, ProgressBar,
-    Property, RadioButton, RadioGroup, RangeSlider, Rect, Row, ScrollView, SegmentedControl,
-    SelectionMode, Size, SizedBox, Skeleton, Slider, Spinner, SplitAxis, SplitButton, Splitter,
-    Stack, Styled, Subscription, SurfaceStyle, Switch, TabBar, Text, TextEdit, TextField, Theme,
-    TitleBar, TitleBarStyle, Toast, ToastHandle, ToastHost, ToastTone, Toolbar, Tooltip, TreeNode,
-    TreeView, UiEnvironment, UiRuntime, VirtualDataSource, VirtualList, VirtualTable,
-    VirtualTableSource, Widget, WindowChromeState, WindowControl, WindowFrame, WorkspaceLayout,
-    Wrap,
+    DockArea, DockAxis, Dropdown, Expander, FileDialog, Font, Form, FormField, Grid, Image,
+    ImageViewer, Insets, LayoutContext, LayoutNode, LayoutResult, ListView, Menu, MenuBar,
+    MenuEntry, Modal, NoopFileDialog, NumberInput, Padding, PaletteCommand, PanelId, Point,
+    Popover, PopoverTrigger, ProgressBar, Property, RadioButton, RadioGroup, RangeSlider, Rect,
+    Row, ScrollView, SegmentedControl, SelectionMode, Size, SizedBox, Skeleton, Slider, Spinner,
+    SplitAxis, SplitButton, Splitter, Stack, Styled, Subscription, SurfaceStyle, Switch, TabBar,
+    Text, TextEdit, TextField, Theme, TitleBar, TitleBarStyle, Toast, ToastHandle, ToastHost,
+    ToastTone, Toolbar, Tooltip, TreeNode, TreeView, UiEnvironment, UiRuntime, VirtualDataSource,
+    VirtualList, VirtualTable, VirtualTableSource, Widget, WindowChromeState, WindowControl,
+    WindowFrame, WorkspaceLayout, Wrap,
     platform::{
         WindowAction, WindowApplication, WindowEvent, WindowOptions, WindowPresentation,
         WindowWaker, action_for,
@@ -1237,10 +1236,11 @@ impl EmberStyleShowcase {
                 match import {
                     MediaImport::Video => &["mp4", "mkv", "webm", "mov", "avi"][..],
                     MediaImport::Audio => &["mp3", "flac", "wav", "ogg", "m4a", "aac"][..],
-                },
+                }
+                .iter()
+                .copied(),
             );
-        let Some(path) = self.file_dialog.pick_file(&options)
-        else {
+        let Some(path) = self.file_dialog.pick_file(&options) else {
             return;
         };
 
