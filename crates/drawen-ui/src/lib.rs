@@ -43,7 +43,7 @@ pub use accessibility::{
     accessibility_action_from_accesskit, widget_id_from_accesskit,
 };
 pub use column::Column;
-pub use command::{KeyChord, KeyboardCommand};
+pub use command::{KeyChord, KeyboardCommand, ParseKeyChordError};
 pub use drag::{DragEnd, DragEvent, DragPayload, DragPreview, DragSnapshot, DropEffect};
 pub use drawen_signals::{Binding, Property, PropertyDamage, Signal, Subscription};
 pub use dss::{
