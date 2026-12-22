@@ -185,6 +185,12 @@ impl Modifiers {
     pub const fn contains(self, other: Self) -> bool {
         (self.0 & other.0) == other.0
     }
+
+    /// Returns whether no modifier keys are pressed.
+    #[must_use]
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
 }
 
 impl BitOr for Modifiers {
@@ -198,6 +204,28 @@ impl BitOr for Modifiers {
 impl BitOrAssign for Modifiers {
     fn bitor_assign(&mut self, rhs: Self) {
         *self = *self | rhs;
+    }
+}
+
+impl BitAnd for Modifiers {
+    type Output = Self;
+
+    fn bitand(self, rhs: Self) -> Self::Output {
+        Self(self.0 & rhs.0)
+    }
+}
+
+impl BitAndAssign for Modifiers {
+    fn bitand_assign(&mut self, rhs: Self) {
+        *self = *self & rhs;
+    }
+}
+
+impl Not for Modifiers {
+    type Output = Self;
+
+    fn not(self) -> Self::Output {
+        Self(!self.0 & 0b1111)
     }
 }
 
@@ -550,6 +578,8 @@ pub enum InputEvent {
     FocusChanged(FocusChanged),
     /// The native window gained or lost keyboard focus.
     WindowFocusChanged(bool),
+    /// The pressed keyboard modifier set changed.
+    ModifiersChanged(Modifiers),
     /// A file dragged from the operating system is hovering over the window.
     HoveredFile(PathBuf),
     /// A file from the operating system was dropped onto the window.
@@ -569,6 +599,14 @@ mod tests {
 
         assert!(modifiers.contains(Modifiers::CONTROL));
         assert!(!modifiers.contains(Modifiers::ALT));
+        assert!(!modifiers.is_empty());
+        assert!(Modifiers::NONE.is_empty());
+        assert_eq!(modifiers & Modifiers::CONTROL, Modifiers::CONTROL);
+        assert_eq!(modifiers & Modifiers::ALT, Modifiers::NONE);
+        assert_eq!(!modifiers, Modifiers::ALT | Modifiers::META);
+        let mut masked = modifiers;
+        masked &= !Modifiers::SHIFT;
+        assert_eq!(masked, Modifiers::CONTROL);
         assert!(buttons.contains(&PointerButtons::PRIMARY));
         assert!(!buttons.contains(&PointerButtons::AUXILIARY));
     }

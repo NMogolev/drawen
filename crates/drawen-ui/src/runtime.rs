@@ -5199,6 +5199,7 @@ fn pointer_id(event: &InputEvent) -> Option<PointerId> {
         | InputEvent::TextPreedit(_)
         | InputEvent::FocusChanged(_)
         | InputEvent::WindowFocusChanged(_)
+        | InputEvent::ModifiersChanged(_)
         | InputEvent::HoveredFile(_)
         | InputEvent::DroppedFile(_)
         | InputEvent::HoveredFileCancelled => None,

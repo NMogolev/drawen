@@ -889,7 +889,7 @@ impl ManagedWindow {
             }
             WinitWindowEvent::ModifiersChanged(modifiers) => {
                 self.modifiers = modifiers_from_winit(modifiers.state());
-                return true;
+                InputEvent::ModifiersChanged(self.modifiers)
             }
             WinitWindowEvent::Focused(focused) => {
                 if !focused {
