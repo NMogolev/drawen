@@ -2,7 +2,10 @@ use std::sync::Arc;
 
 use drawen_core::{Affine, Color, Point, Rect, ShapeCorners, Size};
 
-use crate::{DisplayCommand, DisplayList, Easing, Gradient, RasterImage, TextLayout, TextureId};
+use crate::{
+    DisplayCommand, DisplayList, Easing, FillRule, Gradient, ImageFilter, Path, RasterImage,
+    StrokeStyle, TextLayout, TextureId,
+};
 
 /// A recording interface that appends paint operations to a [`DisplayList`].
 pub struct PaintContext<'a> {
@@ -343,6 +346,192 @@ impl<'a> PaintContext<'a> {
         self.with_save(|context| {
             context.transform(transform);
             paint(context);
+        });
+    }
+
+    /// Scales all following operations in the current state scope.
+    pub fn scale(&mut self, sx: f32, sy: f32) {
+        self.transform(Affine::scale(sx, sy));
+    }
+
+    /// Rotates all following operations by `radians` clockwise around the origin.
+    pub fn rotate(&mut self, radians: f32) {
+        self.transform(Affine::rotate(radians));
+    }
+
+    /// Executes `paint` translated by `offset` without leaking state afterward.
+    pub fn with_translation(&mut self, offset: Point, paint: impl FnOnce(&mut Self)) {
+        self.with_save(|context| {
+            context.translate(offset);
+            paint(context);
+        });
+    }
+
+    /// Executes `paint` scaled by `(sx, sy)` without leaking state afterward.
+    pub fn with_scale(&mut self, sx: f32, sy: f32, paint: impl FnOnce(&mut Self)) {
+        self.with_save(|context| {
+            context.scale(sx, sy);
+            paint(context);
+        });
+    }
+
+    /// Executes `paint` rotated by `radians` without leaking state afterward.
+    pub fn with_rotation(&mut self, radians: f32, paint: impl FnOnce(&mut Self)) {
+        self.with_save(|context| {
+            context.rotate(radians);
+            paint(context);
+        });
+    }
+
+    /// Intersects the current clip with a rounded rectangle without creating an
+    /// offscreen layer.
+    pub fn clip_rounded_rect(&mut self, rect: Rect, corners: impl Into<ShapeCorners>) {
+        self.display_list.push(DisplayCommand::PushRoundedClip {
+            rect,
+            corners: corners.into(),
+        });
+    }
+
+    /// Executes `paint` clipped to a rounded rectangle without an offscreen layer.
+    pub fn with_rounded_clip(
+        &mut self,
+        rect: Rect,
+        corners: impl Into<ShapeCorners>,
+        paint: impl FnOnce(&mut Self),
+    ) {
+        self.with_save(|context| {
+            context.clip_rounded_rect(rect, corners);
+            paint(context);
+        });
+    }
+
+    /// Intersects the current clip with a vector path without an offscreen layer.
+    pub fn clip_path(&mut self, path: Arc<Path>, rule: FillRule) {
+        self.display_list
+            .push(DisplayCommand::PushPathClip { path, rule });
+    }
+
+    /// Executes `paint` clipped to a vector path without an offscreen layer.
+    pub fn with_path_clip(
+        &mut self,
+        path: Arc<Path>,
+        rule: FillRule,
+        paint: impl FnOnce(&mut Self),
+    ) {
+        self.with_save(|context| {
+            context.clip_path(path, rule);
+            paint(context);
+        });
+    }
+
+    /// Draws a solid line segment from `from` to `to`.
+    pub fn draw_line(&mut self, from: Point, to: Point, width: f32, color: Color) {
+        self.draw_line_styled(from, to, StrokeStyle::new(width), color);
+    }
+
+    /// Draws a styled line segment (cap, join, dash pattern) from `from` to `to`.
+    pub fn draw_line_styled(
+        &mut self,
+        from: Point,
+        to: Point,
+        stroke: StrokeStyle,
+        color: Color,
+    ) {
+        self.display_list.push(DisplayCommand::DrawLine {
+            from,
+            to,
+            stroke,
+            color,
+        });
+    }
+
+    /// Fills a vector path using the non-zero winding rule.
+    pub fn fill_path(&mut self, path: Arc<Path>, color: Color) {
+        self.fill_path_with_rule(path, FillRule::NonZero, color);
+    }
+
+    /// Fills a vector path using an explicit [`FillRule`].
+    pub fn fill_path_with_rule(&mut self, path: Arc<Path>, rule: FillRule, color: Color) {
+        self.display_list
+            .push(DisplayCommand::FillPath { path, rule, color });
+    }
+
+    /// Strokes a vector path using `stroke`.
+    pub fn stroke_path(&mut self, path: Arc<Path>, stroke: StrokeStyle, color: Color) {
+        self.display_list.push(DisplayCommand::StrokePath {
+            path,
+            stroke,
+            color,
+        });
+    }
+
+    /// Fills a circle centered at `center` with `radius`.
+    pub fn fill_circle(&mut self, center: Point, radius: f32, color: Color) {
+        self.display_list.push(DisplayCommand::FillCircle {
+            center,
+            radius,
+            color,
+        });
+    }
+
+    /// Strokes a circle centered at `center` with `radius`.
+    pub fn stroke_circle(&mut self, center: Point, radius: f32, stroke: StrokeStyle, color: Color) {
+        self.display_list.push(DisplayCommand::StrokeCircle {
+            center,
+            radius,
+            stroke,
+            color,
+        });
+    }
+
+    /// Fills an axis-aligned ellipse inscribed in `rect`.
+    pub fn fill_ellipse(&mut self, rect: Rect, color: Color) {
+        self.display_list
+            .push(DisplayCommand::FillEllipse { rect, color });
+    }
+
+    /// Strokes an axis-aligned ellipse inscribed in `rect`.
+    pub fn stroke_ellipse(&mut self, rect: Rect, stroke: StrokeStyle, color: Color) {
+        self.display_list.push(DisplayCommand::StrokeEllipse {
+            rect,
+            stroke,
+            color,
+        });
+    }
+
+    /// Strokes a circular arc centered at `center`.
+    pub fn stroke_arc(
+        &mut self,
+        center: Point,
+        radius: f32,
+        start_angle: f32,
+        sweep_angle: f32,
+        stroke: StrokeStyle,
+        color: Color,
+    ) {
+        self.display_list.push(DisplayCommand::StrokeArc {
+            center,
+            radius,
+            start_angle,
+            sweep_angle,
+            stroke,
+            color,
+        });
+    }
+
+    /// Draws an optional sub-rectangle of `image` into `destination` with `filter`.
+    pub fn draw_image_region(
+        &mut self,
+        image: Arc<RasterImage>,
+        source: Option<Rect>,
+        destination: Rect,
+        filter: ImageFilter,
+    ) {
+        self.display_list.push(DisplayCommand::DrawImageRegion {
+            image,
+            source,
+            destination,
+            filter,
         });
     }
 

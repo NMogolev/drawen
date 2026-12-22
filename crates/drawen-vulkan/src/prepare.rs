@@ -495,6 +495,8 @@ impl PreparedFrame {
                         | DisplayCommand::Restore
                         | DisplayCommand::Transform { .. }
                         | DisplayCommand::PushClip { .. }
+                        | DisplayCommand::PushRoundedClip { .. }
+                        | DisplayCommand::PushPathClip { .. }
                         | DisplayCommand::PopClip
                         | DisplayCommand::PushOpacity { .. }
                         | DisplayCommand::PopOpacity
@@ -547,6 +549,22 @@ impl PreparedFrame {
                         transform: self.state.transform,
                     });
                 }
+                DisplayCommand::PushRoundedClip { rect, .. } => {
+                    validate_rect(*rect)?;
+                    self.state.clips.push(Clip {
+                        rect: *rect,
+                        transform: self.state.transform,
+                    });
+                }
+                DisplayCommand::PushPathClip { path, .. } => {
+                    if let Some(rect) = path.bounds() {
+                        validate_rect(rect)?;
+                        self.state.clips.push(Clip {
+                            rect,
+                            transform: self.state.transform,
+                        });
+                    }
+                }
                 DisplayCommand::FillRect { rect, color } => {
                     self.add_shape(*rect, ShapeCorners::uniform(0.0), 0.0, 0.0, *color)?;
                 }
@@ -588,6 +606,142 @@ impl PreparedFrame {
                 }
                 DisplayCommand::DrawImage { image, destination } => {
                     self.add_image(Arc::clone(image), *destination)?;
+                }
+                DisplayCommand::DrawImageRegion {
+                    image, destination, ..
+                } => {
+                    self.add_image(Arc::clone(image), *destination)?;
+                }
+                DisplayCommand::FillCircle {
+                    center,
+                    radius,
+                    color,
+                } => {
+                    let r = radius.max(0.0);
+                    if let Ok(size) = drawen_core::Size::new(r * 2.0, r * 2.0) {
+                        let rect = Rect::new(Point::new(center.x - r, center.y - r), size);
+                        self.add_shape(rect, ShapeCorners::uniform(r), 0.0, 0.0, *color)?;
+                    }
+                }
+                DisplayCommand::StrokeCircle {
+                    center,
+                    radius,
+                    stroke,
+                    color,
+                } => {
+                    let r = radius.max(0.0);
+                    if let Ok(size) = drawen_core::Size::new(r * 2.0, r * 2.0) {
+                        let rect = Rect::new(Point::new(center.x - r, center.y - r), size);
+                        self.add_shape(rect, ShapeCorners::uniform(r), stroke.width, 0.0, *color)?;
+                    }
+                }
+                DisplayCommand::FillEllipse { rect, color } => {
+                    let r = rect.size.width().min(rect.size.height()) * 0.5;
+                    self.add_shape(*rect, ShapeCorners::uniform(r), 0.0, 0.0, *color)?;
+                }
+                DisplayCommand::StrokeEllipse {
+                    rect,
+                    stroke,
+                    color,
+                } => {
+                    let r = rect.size.width().min(rect.size.height()) * 0.5;
+                    self.add_shape(*rect, ShapeCorners::uniform(r), stroke.width, 0.0, *color)?;
+                }
+                DisplayCommand::DrawLine {
+                    from,
+                    to,
+                    stroke,
+                    color,
+                } => {
+                    let dx = to.x - from.x;
+                    let dy = to.y - from.y;
+                    let len = dx.hypot(dy);
+                    let w = stroke.width.max(0.0);
+                    if len > 0.0 && w > 0.0
+                        && let Ok(size) = drawen_core::Size::new(len, w)
+                    {
+                        let angle = dy.atan2(dx);
+                        let saved = self.state.transform;
+                        self.state.transform = saved
+                            .then(Affine::translate(from.x, from.y))
+                            .then(Affine::rotate(angle));
+                        let rect = Rect::new(Point::new(0.0, -w * 0.5), size);
+                        let radius = if matches!(stroke.cap, drawen_render::LineCap::Round) {
+                            w * 0.5
+                        } else {
+                            0.0
+                        };
+                        self.add_shape(rect, ShapeCorners::uniform(radius), 0.0, 0.0, *color)?;
+                        self.state.transform = saved;
+                    }
+                }
+                DisplayCommand::StrokeArc {
+                    center,
+                    radius,
+                    start_angle,
+                    sweep_angle,
+                    stroke,
+                    color,
+                } => {
+                    let mut path = drawen_render::Path::new();
+                    path.arc(*center, *radius, *start_angle, *sweep_angle);
+                    let w = stroke.width.max(0.0);
+                    for (points, closed) in path.flatten(1.0) {
+                        let count = if closed { points.len() } else { points.len().saturating_sub(1) };
+                        for i in 0..count {
+                            let from = points[i];
+                            let to = points[(i + 1) % points.len()];
+                            let dx = to.x - from.x;
+                            let dy = to.y - from.y;
+                            let len = dx.hypot(dy);
+                            if len > 0.0 && w > 0.0
+                                && let Ok(size) = drawen_core::Size::new(len, w)
+                            {
+                                let angle = dy.atan2(dx);
+                                let saved = self.state.transform;
+                                self.state.transform = saved
+                                    .then(Affine::translate(from.x, from.y))
+                                    .then(Affine::rotate(angle));
+                                let rect = Rect::new(Point::new(0.0, -w * 0.5), size);
+                                self.add_shape(rect, ShapeCorners::uniform(w * 0.5), 0.0, 0.0, *color)?;
+                                self.state.transform = saved;
+                            }
+                        }
+                    }
+                }
+                DisplayCommand::FillPath { path, color, .. } => {
+                    if let Some(rect) = path.bounds() {
+                        self.add_shape(rect, ShapeCorners::uniform(0.0), 0.0, 0.0, *color)?;
+                    }
+                }
+                DisplayCommand::StrokePath {
+                    path,
+                    stroke,
+                    color,
+                } => {
+                    let w = stroke.width.max(0.0);
+                    for (points, closed) in path.flatten(1.0) {
+                        let count = if closed { points.len() } else { points.len().saturating_sub(1) };
+                        for i in 0..count {
+                            let from = points[i];
+                            let to = points[(i + 1) % points.len()];
+                            let dx = to.x - from.x;
+                            let dy = to.y - from.y;
+                            let len = dx.hypot(dy);
+                            if len > 0.0 && w > 0.0
+                                && let Ok(size) = drawen_core::Size::new(len, w)
+                            {
+                                let angle = dy.atan2(dx);
+                                let saved = self.state.transform;
+                                self.state.transform = saved
+                                    .then(Affine::translate(from.x, from.y))
+                                    .then(Affine::rotate(angle));
+                                let rect = Rect::new(Point::new(0.0, -w * 0.5), size);
+                                self.add_shape(rect, ShapeCorners::uniform(0.0), 0.0, 0.0, *color)?;
+                                self.state.transform = saved;
+                            }
+                        }
+                    }
                 }
                 DisplayCommand::DrawTexture {
                     texture,

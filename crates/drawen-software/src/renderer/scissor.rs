@@ -20,6 +20,11 @@ pub(super) struct Scissor {
 }
 
 impl Scissor {
+    /// Returns `(left, top, right, bottom)` in physical pixels.
+    pub(super) const fn bounds(self) -> (u32, u32, u32, u32) {
+        (self.left, self.top, self.right, self.bottom)
+    }
+
     /// An exact rectangle of physical pixels, used for the damage region.
     pub(super) const fn exact(left: u32, top: u32, right: u32, bottom: u32) -> Self {
         Self {

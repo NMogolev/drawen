@@ -232,13 +232,14 @@ pub mod tasks {
 /// `Widget::advance_animation` and `UiRuntime::next_frame_in`.
 pub mod render {
     pub use drawen_render::{
-        DisplayCommand, DisplayList, DisplayListStats, Easing, FontError, FontFace,
+        DisplayCommand, DisplayList, DisplayListStats, Easing, FillRule, FontError, FontFace,
         FontdueTextShaper, FrameDamage, GlyphBitmap, GlyphRasterCacheStats, GlyphRun, Gradient,
-        GradientKind, GradientSampler, GradientSpace, GradientStop, LineHeight, LineMetrics,
-        PaintContext, PaintTransition, PositionedGlyph, Progress, RasterImage, RasterImageError,
-        ShadowLayer, Spring, SpringMotion, SubpixelGlyphBitmap, SystemFallbackStats, TextAlign,
-        TextIcon, TextLayout, TextLayoutCacheStats, TextOverflow, TextShaper, TextSpan, TextStyle,
-        TextureId, Tracking, elevation_layers, elevation_reach, quantize_subpixel,
+        GradientKind, GradientSampler, GradientSpace, GradientStop, ImageFilter, LineCap,
+        LineHeight, LineJoin, LineMetrics, PaintContext, PaintTransition, Path, PathCommand,
+        PositionedGlyph, Progress, RasterImage, RasterImageError, ShadowLayer, Spring,
+        SpringMotion, StrokeStyle, SubpixelGlyphBitmap, SystemFallbackStats, TextAlign, TextIcon,
+        TextLayout, TextLayoutCacheStats, TextOverflow, TextShaper, TextSpan, TextStyle, TextureId,
+        Tracking, elevation_layers, elevation_reach, quantize_subpixel,
     };
 }
 

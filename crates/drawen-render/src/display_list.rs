@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use drawen_core::{Affine, Color, CornerRadii, Point, Rect, ShapeCorners};
 
-use crate::{Gradient, RasterImage, TextLayout};
+use crate::{FillRule, Gradient, ImageFilter, Path, RasterImage, StrokeStyle, TextLayout};
 
 /// The maximum number of Kawase down/up iterations a backdrop blur runs.
 ///
@@ -74,6 +74,10 @@ pub struct DisplayListStats {
     pub backdrops: usize,
     /// Number of save/restore and transform state operations.
     pub state_changes: usize,
+    /// Number of line, circle, ellipse, and arc primitives recorded.
+    pub primitives: usize,
+    /// Number of vector path fill/stroke operations recorded.
+    pub paths: usize,
 }
 
 impl DisplayListStats {
@@ -93,6 +97,8 @@ impl DisplayListStats {
         layers: 0,
         backdrops: 0,
         state_changes: 0,
+        primitives: 0,
+        paths: 0,
     };
 
     /// Returns the total number of recorded commands.
@@ -112,6 +118,8 @@ impl DisplayListStats {
             + self.layers
             + self.backdrops
             + self.state_changes
+            + self.primitives
+            + self.paths
     }
 }
 
@@ -395,13 +403,24 @@ fn count_command(stats: &mut DisplayListStats, command: &DisplayCommand) {
         DisplayCommand::Shadow { .. } => stats.shadows += 1,
         DisplayCommand::FillGradient { .. } => stats.gradients += 1,
         DisplayCommand::DrawText { .. } => stats.text_runs += 1,
-        DisplayCommand::DrawImage { .. } => stats.images += 1,
+        DisplayCommand::DrawImage { .. } | DisplayCommand::DrawImageRegion { .. } => {
+            stats.images += 1;
+        }
         DisplayCommand::DrawTexture { .. } => stats.textures += 1,
         #[cfg(feature = "cubex")]
         DisplayCommand::DrawScene { .. } => stats.scenes += 1,
-        DisplayCommand::PushClip { .. } => stats.clips += 1,
+        DisplayCommand::PushClip { .. }
+        | DisplayCommand::PushRoundedClip { .. }
+        | DisplayCommand::PushPathClip { .. } => stats.clips += 1,
         DisplayCommand::PushLayer { .. } => stats.layers += 1,
         DisplayCommand::BackdropBlur { .. } => stats.backdrops += 1,
+        DisplayCommand::DrawLine { .. }
+        | DisplayCommand::FillCircle { .. }
+        | DisplayCommand::StrokeCircle { .. }
+        | DisplayCommand::FillEllipse { .. }
+        | DisplayCommand::StrokeEllipse { .. }
+        | DisplayCommand::StrokeArc { .. } => stats.primitives += 1,
+        DisplayCommand::FillPath { .. } | DisplayCommand::StrokePath { .. } => stats.paths += 1,
         DisplayCommand::Save
         | DisplayCommand::Restore
         | DisplayCommand::Transform { .. }
@@ -428,6 +447,8 @@ fn merge_stats(a: DisplayListStats, b: DisplayListStats) -> DisplayListStats {
         layers: a.layers + b.layers,
         backdrops: a.backdrops + b.backdrops,
         state_changes: a.state_changes + b.state_changes,
+        primitives: a.primitives + b.primitives,
+        paths: a.paths + b.paths,
     }
 }
 
@@ -436,14 +457,63 @@ fn command_bounds(command: &DisplayCommand) -> Option<Rect> {
         DisplayCommand::FillRect { rect, .. }
         | DisplayCommand::FillRoundedRect { rect, .. }
         | DisplayCommand::FillGradient { rect, .. }
+        | DisplayCommand::FillEllipse { rect, .. }
         | DisplayCommand::PushClip { rect }
+        | DisplayCommand::PushRoundedClip { rect, .. }
         | DisplayCommand::BackdropBlur { bounds: rect, .. }
         | DisplayCommand::DrawImage {
+            destination: rect, ..
+        }
+        | DisplayCommand::DrawImageRegion {
             destination: rect, ..
         }
         | DisplayCommand::DrawTexture {
             destination: rect, ..
         } => Some(*rect),
+        DisplayCommand::StrokeEllipse { rect, stroke, .. } => {
+            Some(inflate(*rect, stroke.width * 0.5))
+        }
+        DisplayCommand::FillCircle { center, radius, .. } => {
+            let r = radius.max(0.0);
+            drawen_core::Size::new(r * 2.0, r * 2.0)
+                .ok()
+                .map(|size| Rect::new(Point::new(center.x - r, center.y - r), size))
+        }
+        DisplayCommand::StrokeCircle {
+            center,
+            radius,
+            stroke,
+            ..
+        }
+        | DisplayCommand::StrokeArc {
+            center,
+            radius,
+            stroke,
+            ..
+        } => {
+            let r = radius.max(0.0) + stroke.width * 0.5;
+            drawen_core::Size::new(r * 2.0, r * 2.0)
+                .ok()
+                .map(|size| Rect::new(Point::new(center.x - r, center.y - r), size))
+        }
+        DisplayCommand::DrawLine {
+            from, to, stroke, ..
+        } => {
+            let min_x = from.x.min(to.x);
+            let min_y = from.y.min(to.y);
+            let max_x = from.x.max(to.x);
+            let max_y = from.y.max(to.y);
+            let pad = stroke.width * 0.5;
+            drawen_core::Size::new((max_x - min_x + pad * 2.0).max(0.0), (max_y - min_y + pad * 2.0).max(0.0))
+                .ok()
+                .map(|size| Rect::new(Point::new(min_x - pad, min_y - pad), size))
+        }
+        DisplayCommand::FillPath { path, .. } | DisplayCommand::PushPathClip { path, .. } => {
+            path.bounds()
+        }
+        DisplayCommand::StrokePath { path, stroke, .. } => {
+            path.bounds().map(|bounds| inflate(bounds, stroke.width * 0.5))
+        }
         #[cfg(feature = "cubex")]
         DisplayCommand::DrawScene {
             destination: rect, ..
@@ -567,6 +637,22 @@ pub enum DisplayCommand {
         /// Bounds of the clip in logical pixels.
         rect: Rect,
     },
+    /// Restricts all subsequent paint operations to a rounded rectangle without
+    /// requiring an offscreen layer.
+    PushRoundedClip {
+        /// Bounds of the clip in logical pixels.
+        rect: Rect,
+        /// Corner radii and curve.
+        corners: ShapeCorners,
+    },
+    /// Restricts all subsequent paint operations to an arbitrary vector path
+    /// without requiring an offscreen layer.
+    PushPathClip {
+        /// Shared vector path geometry.
+        path: Arc<Path>,
+        /// Winding rule for the clip mask.
+        rule: FillRule,
+    },
     /// Removes the most recently pushed clip.
     PopClip,
     /// Multiplies the alpha of every subsequent draw command by `opacity`.
@@ -652,6 +738,97 @@ pub enum DisplayCommand {
         /// Destination rectangle in logical pixels.
         destination: Rect,
     },
+    /// Draws a sub-rectangle of a raster image with an explicit sampling filter.
+    DrawImageRegion {
+        /// Source pixels in 8-bit sRGBA format.
+        image: Arc<RasterImage>,
+        /// Optional crop rectangle in source image pixel coordinates.
+        source: Option<Rect>,
+        /// Destination rectangle in logical pixels.
+        destination: Rect,
+        /// Resampling filter mode.
+        filter: ImageFilter,
+    },
+    /// Draws a straight line segment.
+    DrawLine {
+        /// Start point in logical pixels.
+        from: Point,
+        /// End point in logical pixels.
+        to: Point,
+        /// Stroke width, cap, join, and dash pattern.
+        stroke: StrokeStyle,
+        /// Unpremultiplied sRGBA color.
+        color: Color,
+    },
+    /// Fills a vector path using `rule`.
+    FillPath {
+        /// Shared vector path geometry.
+        path: Arc<Path>,
+        /// Winding rule.
+        rule: FillRule,
+        /// Unpremultiplied sRGBA color.
+        color: Color,
+    },
+    /// Strokes a vector path using `stroke`.
+    StrokePath {
+        /// Shared vector path geometry.
+        path: Arc<Path>,
+        /// Stroke width, cap, join, and dash pattern.
+        stroke: StrokeStyle,
+        /// Unpremultiplied sRGBA color.
+        color: Color,
+    },
+    /// Fills a circle centered at `center` with `radius`.
+    FillCircle {
+        /// Center in logical pixels.
+        center: Point,
+        /// Radius in logical pixels.
+        radius: f32,
+        /// Unpremultiplied sRGBA color.
+        color: Color,
+    },
+    /// Strokes a circle centered at `center` with `radius`.
+    StrokeCircle {
+        /// Center in logical pixels.
+        center: Point,
+        /// Radius in logical pixels.
+        radius: f32,
+        /// Stroke width, cap, join, and dash pattern.
+        stroke: StrokeStyle,
+        /// Unpremultiplied sRGBA color.
+        color: Color,
+    },
+    /// Fills an axis-aligned ellipse inscribed in `rect`.
+    FillEllipse {
+        /// Bounding rectangle in logical pixels.
+        rect: Rect,
+        /// Unpremultiplied sRGBA color.
+        color: Color,
+    },
+    /// Strokes an axis-aligned ellipse inscribed in `rect`.
+    StrokeEllipse {
+        /// Bounding rectangle in logical pixels.
+        rect: Rect,
+        /// Stroke width, cap, join, and dash pattern.
+        stroke: StrokeStyle,
+        /// Unpremultiplied sRGBA color.
+        color: Color,
+    },
+    /// Strokes a circular arc centered at `center`.
+    StrokeArc {
+        /// Center in logical pixels.
+        center: Point,
+        /// Radius in logical pixels.
+        radius: f32,
+        /// Starting angle in radians (clockwise from +X).
+        start_angle: f32,
+        /// Angular sweep in radians (clockwise positive).
+        sweep_angle: f32,
+        /// Stroke width, cap, join, and dash pattern.
+        stroke: StrokeStyle,
+        /// Unpremultiplied sRGBA color.
+        color: Color,
+    },
     /// Draws a GPU texture registered with the backend out of band.
     ///
     /// The software renderer cannot resolve these textures; it reports an
@@ -711,8 +888,64 @@ impl DisplayCommand {
                 let margin = layout.size().height() * 0.5 + SHAPE_CULL_MARGIN;
                 (Rect::new(*origin, layout.size()), margin)
             }
-            Self::DrawImage { destination, .. } | Self::DrawTexture { destination, .. } => {
-                (*destination, SHAPE_CULL_MARGIN)
+            Self::DrawImage { destination, .. }
+            | Self::DrawImageRegion { destination, .. }
+            | Self::DrawTexture { destination, .. } => (*destination, SHAPE_CULL_MARGIN),
+            Self::FillEllipse { rect, .. } => (*rect, SHAPE_CULL_MARGIN),
+            Self::StrokeEllipse { rect, stroke, .. } => {
+                (*rect, stroke.width * 0.5 + SHAPE_CULL_MARGIN)
+            }
+            Self::FillCircle { center, radius, .. } => {
+                let r = radius.max(0.0);
+                let Ok(size) = drawen_core::Size::new(r * 2.0, r * 2.0) else {
+                    return None;
+                };
+                (
+                    Rect::new(Point::new(center.x - r, center.y - r), size),
+                    SHAPE_CULL_MARGIN,
+                )
+            }
+            Self::StrokeCircle {
+                center,
+                radius,
+                stroke,
+                ..
+            }
+            | Self::StrokeArc {
+                center,
+                radius,
+                stroke,
+                ..
+            } => {
+                let r = radius.max(0.0);
+                let Ok(size) = drawen_core::Size::new(r * 2.0, r * 2.0) else {
+                    return None;
+                };
+                (
+                    Rect::new(Point::new(center.x - r, center.y - r), size),
+                    stroke.width * 0.5 + SHAPE_CULL_MARGIN,
+                )
+            }
+            Self::DrawLine {
+                from, to, stroke, ..
+            } => {
+                let min_x = from.x.min(to.x);
+                let min_y = from.y.min(to.y);
+                let max_x = from.x.max(to.x);
+                let max_y = from.y.max(to.y);
+                let Ok(size) =
+                    drawen_core::Size::new((max_x - min_x).max(0.0), (max_y - min_y).max(0.0))
+                else {
+                    return None;
+                };
+                (
+                    Rect::new(Point::new(min_x, min_y), size),
+                    stroke.width * 0.5 + SHAPE_CULL_MARGIN,
+                )
+            }
+            Self::FillPath { path, .. } => (path.bounds()?, SHAPE_CULL_MARGIN),
+            Self::StrokePath { path, stroke, .. } => {
+                (path.bounds()?, stroke.width * 0.5 + SHAPE_CULL_MARGIN)
             }
             #[cfg(feature = "cubex")]
             Self::DrawScene { destination, .. } => (*destination, SHAPE_CULL_MARGIN),
@@ -720,6 +953,8 @@ impl DisplayCommand {
             | Self::Restore
             | Self::Transform { .. }
             | Self::PushClip { .. }
+            | Self::PushRoundedClip { .. }
+            | Self::PushPathClip { .. }
             | Self::PopClip
             | Self::PushOpacity { .. }
             | Self::PopOpacity

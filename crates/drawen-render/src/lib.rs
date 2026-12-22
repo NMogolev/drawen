@@ -18,6 +18,7 @@ mod font;
 mod gradient;
 mod image;
 mod paint;
+mod path;
 mod text;
 mod text_bitmap;
 
@@ -35,6 +36,7 @@ pub use font::{
 pub use gradient::{Gradient, GradientKind, GradientSampler, GradientSpace, GradientStop};
 pub use image::{RasterImage, RasterImageError};
 pub use paint::{PaintContext, PaintTransition};
+pub use path::{FillRule, ImageFilter, LineCap, LineJoin, Path, PathCommand, StrokeStyle};
 pub use text::{
     FontdueTextShaper, GlyphRun, LineHeight, LineMetrics, PositionedGlyph, TextAlign, TextIcon,
     TextLayout, TextLayoutCacheStats, TextOverflow, TextShaper, TextSpan, TextStyle, Tracking,

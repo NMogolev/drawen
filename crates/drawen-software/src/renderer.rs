@@ -165,6 +165,8 @@ impl SoftwareRenderer {
                         | DisplayCommand::Restore
                         | DisplayCommand::Transform { .. }
                         | DisplayCommand::PushClip { .. }
+                        | DisplayCommand::PushRoundedClip { .. }
+                        | DisplayCommand::PushPathClip { .. }
                         | DisplayCommand::PopClip
                         | DisplayCommand::PushOpacity { .. }
                         | DisplayCommand::PopOpacity
@@ -360,6 +362,28 @@ impl SoftwareRenderer {
                         target.height(),
                     ));
                 }
+                DisplayCommand::PushRoundedClip { rect, .. } => {
+                    validate_rect(*rect)?;
+                    state.clips.push(Scissor::from_rect(
+                        *rect,
+                        state.transform,
+                        scale_factor,
+                        target.width(),
+                        target.height(),
+                    ));
+                }
+                DisplayCommand::PushPathClip { path, .. } => {
+                    if let Some(rect) = path.bounds() {
+                        validate_rect(rect)?;
+                        state.clips.push(Scissor::from_rect(
+                            rect,
+                            state.transform,
+                            scale_factor,
+                            target.width(),
+                            target.height(),
+                        ));
+                    }
+                }
                 DisplayCommand::FillRect { rect, color } => {
                     Self::fill_shape(
                         target,
@@ -444,6 +468,123 @@ impl SoftwareRenderer {
                 }
                 DisplayCommand::DrawImage { image, destination } => {
                     Self::draw_image(target, image, *destination, &state, scale_factor)?;
+                }
+                DisplayCommand::DrawImageRegion {
+                    image,
+                    source,
+                    destination,
+                    filter,
+                } => {
+                    Self::draw_image_region(
+                        target,
+                        image,
+                        *source,
+                        *destination,
+                        *filter,
+                        &state,
+                        scale_factor,
+                    )?;
+                }
+                DisplayCommand::FillCircle {
+                    center,
+                    radius,
+                    color,
+                } => {
+                    let r = radius.max(0.0);
+                    if let Ok(size) = drawen_core::Size::new(r * 2.0, r * 2.0) {
+                        let rect = Rect::new(Point::new(center.x - r, center.y - r), size);
+                        Self::fill_shape(
+                            target,
+                            &state,
+                            scale_factor,
+                            *color,
+                            Shape::fill(rect, r),
+                            &mut scratch,
+                        )?;
+                    }
+                }
+                DisplayCommand::StrokeCircle {
+                    center,
+                    radius,
+                    stroke,
+                    color,
+                } => {
+                    let r = radius.max(0.0);
+                    if let Ok(size) = drawen_core::Size::new(r * 2.0, r * 2.0) {
+                        let rect = Rect::new(Point::new(center.x - r, center.y - r), size);
+                        Self::fill_shape(
+                            target,
+                            &state,
+                            scale_factor,
+                            *color,
+                            Shape::stroke(rect, r, stroke.width),
+                            &mut scratch,
+                        )?;
+                    }
+                }
+                DisplayCommand::FillEllipse { rect, color } => {
+                    let r = rect.size.width().min(rect.size.height()) * 0.5;
+                    Self::fill_shape(
+                        target,
+                        &state,
+                        scale_factor,
+                        *color,
+                        Shape::fill(*rect, r),
+                        &mut scratch,
+                    )?;
+                }
+                DisplayCommand::StrokeEllipse {
+                    rect,
+                    stroke,
+                    color,
+                } => {
+                    let r = rect.size.width().min(rect.size.height()) * 0.5;
+                    Self::fill_shape(
+                        target,
+                        &state,
+                        scale_factor,
+                        *color,
+                        Shape::stroke(*rect, r, stroke.width),
+                        &mut scratch,
+                    )?;
+                }
+                DisplayCommand::DrawLine {
+                    from,
+                    to,
+                    stroke,
+                    color,
+                } => {
+                    Self::draw_line(
+                        target,
+                        *from,
+                        *to,
+                        stroke,
+                        *color,
+                        &state,
+                        scale_factor,
+                    );
+                }
+                DisplayCommand::StrokeArc {
+                    center,
+                    radius,
+                    start_angle,
+                    sweep_angle,
+                    stroke,
+                    color,
+                } => {
+                    let mut path = drawen_render::Path::new();
+                    path.arc(*center, *radius, *start_angle, *sweep_angle);
+                    Self::stroke_path(target, &path, stroke, *color, &state, scale_factor);
+                }
+                DisplayCommand::FillPath { path, rule, color } => {
+                    Self::fill_path(target, path, *rule, *color, &state, scale_factor);
+                }
+                DisplayCommand::StrokePath {
+                    path,
+                    stroke,
+                    color,
+                } => {
+                    Self::stroke_path(target, path, stroke, *color, &state, scale_factor);
                 }
                 DisplayCommand::DrawTexture { .. } => {
                     return Err(RenderError::UnsupportedExternalTexture);
@@ -1109,6 +1250,7 @@ fn coordinate_to_pixel(coordinate: f32, limit: u32) -> u32 {
 mod backdrop;
 mod layer;
 mod quad;
+mod vector;
 mod scissor;
 mod shape;
 
