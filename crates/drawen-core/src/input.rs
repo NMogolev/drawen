@@ -397,6 +397,46 @@ pub struct TextPreedit {
     pub cursor: Option<(usize, usize)>,
 }
 
+/// Lifecycle phase of a multi-touch or trackpad gesture.
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub enum GesturePhase {
+    /// The gesture began.
+    Started,
+    /// The gesture moved or changed magnitude.
+    #[default]
+    Updated,
+    /// The gesture completed normally.
+    Ended,
+    /// The platform cancelled the gesture.
+    Cancelled,
+}
+
+/// Pinch-to-zoom gesture event data.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PinchEvent {
+    /// Pointer position relative to the window's content area.
+    pub position: Point,
+    /// Relative zoom delta (positive zooms in, negative zooms out).
+    pub delta: f32,
+    /// Current phase of the gesture.
+    pub phase: GesturePhase,
+    /// Keyboard modifiers pressed at the time of the event.
+    pub modifiers: Modifiers,
+}
+
+/// Two-finger rotation gesture event data.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RotationEvent {
+    /// Pointer position relative to the window's content area.
+    pub position: Point,
+    /// Relative angle delta in radians (counter-clockwise positive).
+    pub delta: f32,
+    /// Current phase of the gesture.
+    pub phase: GesturePhase,
+    /// Keyboard modifiers pressed at the time of the event.
+    pub modifiers: Modifiers,
+}
+
 /// Framework-defined input sent through the widget event router.
 #[derive(Clone, Debug, PartialEq)]
 pub enum InputEvent {
@@ -414,6 +454,10 @@ pub enum InputEvent {
     PointerCancel(PointerEvent),
     /// The pointing device wheel moved.
     Wheel(WheelEvent),
+    /// A pinch-to-zoom gesture updated.
+    Pinch(PinchEvent),
+    /// A two-finger rotation gesture updated.
+    Rotation(RotationEvent),
     /// A keyboard key was pressed.
     KeyDown(KeyEvent),
     /// A keyboard key was released.

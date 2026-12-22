@@ -26,9 +26,9 @@ pub use file_dialog::{
 pub use geometry::{Affine, CornerRadii, Insets, Point, Rect, ShapeCorners, Size, SizeError};
 pub use id::WidgetId;
 pub use input::{
-    CursorIcon, FocusChanged, InputEvent, Key, KeyCode, KeyEvent, Modifiers, NamedKey,
-    PointerButton, PointerButtons, PointerEvent, PointerId, PointerType, TextPreedit, WheelDelta,
-    WheelEvent,
+    CursorIcon, FocusChanged, GesturePhase, InputEvent, Key, KeyCode, KeyEvent, Modifiers,
+    NamedKey, PinchEvent, PointerButton, PointerButtons, PointerEvent, PointerId, PointerType,
+    RotationEvent, TextPreedit, WheelDelta, WheelEvent,
 };
 pub use notification::{
     MemoryNotifier, NoopNotifier, NotificationEvent, Notifier, SystemNotification,

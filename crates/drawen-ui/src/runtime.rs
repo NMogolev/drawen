@@ -4224,7 +4224,10 @@ impl UiRuntime {
                 .filter(|id| self.is_visible(*id))
                 .or(hit);
         }
-        if matches!(event, InputEvent::Wheel(_)) {
+        if matches!(
+            event,
+            InputEvent::Wheel(_) | InputEvent::Pinch(_) | InputEvent::Rotation(_)
+        ) {
             return hit;
         }
         self.focused.filter(|id| self.is_visible(*id))
@@ -5188,6 +5191,8 @@ fn pointer_id(event: &InputEvent) -> Option<PointerId> {
         | InputEvent::PointerUp(event)
         | InputEvent::PointerCancel(event) => Some(event.pointer_id),
         InputEvent::Wheel(_)
+        | InputEvent::Pinch(_)
+        | InputEvent::Rotation(_)
         | InputEvent::KeyDown(_)
         | InputEvent::KeyUp(_)
         | InputEvent::TextInput(_)

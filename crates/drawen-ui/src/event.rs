@@ -302,6 +302,8 @@ pub(crate) fn pointer_position(event: &InputEvent) -> Option<Point> {
         | InputEvent::PointerUp(event)
         | InputEvent::PointerCancel(event) => Some(event.position),
         InputEvent::Wheel(event) => Some(event.position),
+        InputEvent::Pinch(event) => Some(event.position),
+        InputEvent::Rotation(event) => Some(event.position),
         InputEvent::KeyDown(_)
         | InputEvent::KeyUp(_)
         | InputEvent::TextInput(_)
@@ -329,6 +331,14 @@ pub(crate) fn with_local_position(event: &InputEvent, origin: Point) -> InputEve
         InputEvent::Wheel(wheel) => {
             wheel.position.x -= origin.x;
             wheel.position.y -= origin.y;
+        }
+        InputEvent::Pinch(pinch) => {
+            pinch.position.x -= origin.x;
+            pinch.position.y -= origin.y;
+        }
+        InputEvent::Rotation(rotation) => {
+            rotation.position.x -= origin.x;
+            rotation.position.y -= origin.y;
         }
         InputEvent::KeyDown(_)
         | InputEvent::KeyUp(_)

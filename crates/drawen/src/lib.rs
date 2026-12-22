@@ -70,11 +70,11 @@
 pub use drawen_core::{
     Affine, AppMenu, AppMenuItem, Clipboard, ClipboardFormat, ClipboardImage, Color, ColorSchemePreference, ConstraintError,
     Constraints, CornerRadii, CursorIcon, Diagnostic, DiagnosticReporter, DiagnosticSeverity,
-    FileDialog, FileDialogOptions, FileFilter, FocusChanged, InputEvent, Insets, Key, KeyCode,
-    KeyEvent, MemoryClipboard, MemoryFileDialog, MemoryNotifier, MemoryTrayIcon, Modifiers,
-    NamedKey, NoopClipboard, NoopFileDialog, NoopNotifier, NoopTrayIcon, NotificationEvent,
-    Notifier, Oklab, PanicOnDiagnostic, Point, PointerButton, PointerButtons, PointerEvent,
-    PointerId, PointerType, Rect, ShapeCorners, Size, SizeError, SystemColorScheme, SystemNotification,
+    FileDialog, FileDialogOptions, FileFilter, FocusChanged, GesturePhase, InputEvent, Insets, Key,
+    KeyCode, KeyEvent, MemoryClipboard, MemoryFileDialog, MemoryNotifier, MemoryTrayIcon,
+    Modifiers, NamedKey, NoopClipboard, NoopFileDialog, NoopNotifier, NoopTrayIcon,
+    NotificationEvent, Notifier, Oklab, PanicOnDiagnostic, PinchEvent, Point, PointerButton,
+    PointerButtons, PointerEvent, PointerId, PointerType, Rect, RotationEvent, ShapeCorners, Size, SizeError, SystemColorScheme, SystemNotification,
     SystemPalette, TextPreedit, TrayEvent, TrayIcon, TrayIconSpec, WheelDelta, WheelEvent,
     WidgetId, linear_to_srgb, srgb_to_linear,
 };

@@ -19,9 +19,9 @@ use drawen_core::NotificationEvent;
 #[cfg(feature = "system-scheme")]
 use drawen_core::SystemColorScheme;
 use drawen_core::{
-    Clipboard, CursorIcon, InputEvent, Key, KeyCode, KeyEvent, Modifiers, NamedKey, Point,
-    PointerButton, PointerButtons, PointerEvent, PointerId, PointerType, Rect, Size, TextPreedit,
-    WheelDelta, WheelEvent,
+    Clipboard, CursorIcon, GesturePhase, InputEvent, Key, KeyCode, KeyEvent, Modifiers, NamedKey,
+    PinchEvent, Point, PointerButton, PointerButtons, PointerEvent, PointerId, PointerType, Rect,
+    RotationEvent, Size, TextPreedit, WheelDelta, WheelEvent,
 };
 use drawen_platform::{
     BACKGROUND_FRAME_INTERVAL, MultiWindowCommand, UserAttentionLevel, WindowAction,
@@ -869,6 +869,24 @@ impl ManagedWindow {
                     modifiers: self.modifiers,
                 })
             }
+            WinitWindowEvent::PinchGesture { delta, phase, .. } => {
+                #[allow(clippy::cast_possible_truncation)]
+                let delta = delta as f32;
+                InputEvent::Pinch(PinchEvent {
+                    position: self.cursor,
+                    delta,
+                    phase: gesture_phase(phase),
+                    modifiers: self.modifiers,
+                })
+            }
+            WinitWindowEvent::RotationGesture { delta, phase, .. } => {
+                InputEvent::Rotation(RotationEvent {
+                    position: self.cursor,
+                    delta,
+                    phase: gesture_phase(phase),
+                    modifiers: self.modifiers,
+                })
+            }
             WinitWindowEvent::ModifiersChanged(modifiers) => {
                 self.modifiers = modifiers_from_winit(modifiers.state());
                 return true;
@@ -1497,6 +1515,15 @@ impl ClickTracker {
 
     fn reset(&mut self) {
         *self = Self::default();
+    }
+}
+
+fn gesture_phase(phase: TouchPhase) -> GesturePhase {
+    match phase {
+        TouchPhase::Started => GesturePhase::Started,
+        TouchPhase::Moved => GesturePhase::Updated,
+        TouchPhase::Ended => GesturePhase::Ended,
+        TouchPhase::Cancelled => GesturePhase::Cancelled,
     }
 }
 
