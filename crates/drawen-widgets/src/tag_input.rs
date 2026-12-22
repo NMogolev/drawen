@@ -826,6 +826,7 @@ mod tests {
             button: Some(PointerButton::Primary),
             buttons: PointerButtons::PRIMARY,
             modifiers: Modifiers::NONE,
+            ..Default::default()
         })
     }
 

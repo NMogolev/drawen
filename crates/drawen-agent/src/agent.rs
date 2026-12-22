@@ -338,6 +338,7 @@ fn click_at(runtime: &mut UiRuntime, x: f32, y: f32) -> Result<bool, String> {
         button: None,
         buttons: PointerButtons::NONE,
         modifiers: Modifiers::NONE,
+        ..Default::default()
     };
     let mut handled = is_handled(runtime.dispatch_event(&InputEvent::PointerMove(base.clone())));
     let down = PointerEvent {

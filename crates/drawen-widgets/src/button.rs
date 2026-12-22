@@ -548,6 +548,7 @@ mod tests {
             button: Some(drawen_core::PointerButton::Primary),
             buttons: PointerButtons::PRIMARY,
             modifiers: Modifiers::NONE,
+            ..Default::default()
         });
         let _ = runtime.dispatch_event(&event);
         runtime.settle_animations();
@@ -619,6 +620,7 @@ mod tests {
             button: None,
             buttons: PointerButtons::NONE,
             modifiers: Modifiers::NONE,
+            ..Default::default()
         }));
         runtime.settle_animations();
         let mut normal_list = DisplayList::new();
@@ -999,6 +1001,7 @@ mod tests {
             button: None,
             buttons: PointerButtons::NONE,
             modifiers: Modifiers::NONE,
+            ..Default::default()
         })
     }
 
@@ -1013,6 +1016,7 @@ mod tests {
                 PointerButtons::NONE
             },
             modifiers: Modifiers::NONE,
+            ..Default::default()
         };
         if pressed {
             drawen_core::InputEvent::PointerDown(event)

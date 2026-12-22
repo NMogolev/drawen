@@ -38,6 +38,7 @@ fn pointer_move(position: Point) -> InputEvent {
         button: None,
         buttons: PointerButtons::NONE,
         modifiers: Modifiers::NONE,
+        ..Default::default()
     })
 }
 
@@ -48,6 +49,7 @@ fn pointer_down(position: Point) -> InputEvent {
         button: Some(drawen_core::PointerButton::Primary),
         buttons: PointerButtons::PRIMARY,
         modifiers: Modifiers::NONE,
+        ..Default::default()
     })
 }
 

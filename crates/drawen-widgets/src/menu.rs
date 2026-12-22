@@ -701,6 +701,7 @@ mod tests {
             button: Some(drawen_core::PointerButton::Primary),
             buttons: PointerButtons::PRIMARY,
             modifiers: Modifiers::NONE,
+            ..Default::default()
         };
         if up {
             InputEvent::PointerUp(event)
@@ -725,6 +726,7 @@ mod tests {
             button: None,
             buttons: PointerButtons::NONE,
             modifiers: Modifiers::NONE,
+            ..Default::default()
         })
     }
 

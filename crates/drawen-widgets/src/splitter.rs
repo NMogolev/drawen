@@ -389,6 +389,7 @@ mod tests {
             button: Some(PointerButton::Primary),
             buttons: PointerButtons::PRIMARY,
             modifiers: Modifiers::NONE,
+            ..Default::default()
         });
         let move_right = InputEvent::PointerMove(PointerEvent {
             pointer_id: PointerId(1),
@@ -396,6 +397,7 @@ mod tests {
             button: None,
             buttons: PointerButtons::PRIMARY,
             modifiers: Modifiers::NONE,
+            ..Default::default()
         });
         assert_eq!(runtime.dispatch_event(&down), EventStatus::Handled);
         assert_eq!(runtime.dispatch_event(&move_right), EventStatus::Handled);
@@ -486,6 +488,7 @@ mod tests {
             button: Some(PointerButton::Primary),
             buttons: PointerButtons::PRIMARY,
             modifiers: Modifiers::NONE,
+            ..Default::default()
         });
         let move_right = InputEvent::PointerMove(PointerEvent {
             pointer_id: PointerId(1),
@@ -493,6 +496,7 @@ mod tests {
             button: None,
             buttons: PointerButtons::PRIMARY,
             modifiers: Modifiers::NONE,
+            ..Default::default()
         });
         assert_eq!(runtime.dispatch_event(&down), EventStatus::Handled);
         assert_eq!(runtime.dispatch_event(&move_right), EventStatus::Handled);

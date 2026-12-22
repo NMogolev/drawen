@@ -600,6 +600,7 @@ mod tests {
                 PointerButtons::SECONDARY
             },
             modifiers: Modifiers::NONE,
+            ..Default::default()
         })
     }
 

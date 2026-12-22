@@ -470,6 +470,7 @@ mod tests {
             button: Some(PointerButton::Primary),
             buttons: PointerButtons::PRIMARY,
             modifiers: Modifiers::NONE,
+            ..Default::default()
         }));
 
         assert_eq!(*changes.borrow(), vec![2]);
@@ -557,6 +558,7 @@ mod tests {
             button: Some(PointerButton::Primary),
             buttons: PointerButtons::PRIMARY,
             modifiers: Modifiers::NONE,
+            ..Default::default()
         }));
         assert_eq!(selected.get(), Some(0));
         assert!(changes.borrow().is_empty());

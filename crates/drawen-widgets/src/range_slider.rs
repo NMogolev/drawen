@@ -644,6 +644,7 @@ mod tests {
                 InputEventKind::Up => PointerButtons::NONE,
             },
             modifiers: Modifiers::NONE,
+            ..Default::default()
         };
         match kind {
             InputEventKind::Down => InputEvent::PointerDown(event),

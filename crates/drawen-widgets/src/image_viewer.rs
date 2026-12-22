@@ -566,6 +566,7 @@ mod tests {
                 PointerButtons::NONE
             },
             modifiers: Modifiers::NONE,
+            ..Default::default()
         }
     }
 

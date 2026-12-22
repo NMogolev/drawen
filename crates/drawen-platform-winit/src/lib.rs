@@ -20,8 +20,8 @@ use drawen_core::NotificationEvent;
 use drawen_core::SystemColorScheme;
 use drawen_core::{
     Clipboard, CursorIcon, InputEvent, Key, KeyCode, KeyEvent, Modifiers, NamedKey, Point,
-    PointerButton, PointerButtons, PointerEvent, PointerId, Rect, Size, TextPreedit, WheelDelta,
-    WheelEvent,
+    PointerButton, PointerButtons, PointerEvent, PointerId, PointerType, Rect, Size, TextPreedit,
+    WheelDelta, WheelEvent,
 };
 use drawen_platform::{
     BACKGROUND_FRAME_INTERVAL, MultiWindowCommand, UserAttentionLevel, WindowAction,
@@ -37,7 +37,7 @@ use winit::{
     application::ApplicationHandler,
     dpi::{LogicalPosition, LogicalSize, PhysicalSize},
     event::{
-        ElementState, Ime, MouseButton, MouseScrollDelta, StartCause,
+        ElementState, Force, Ime, MouseButton, MouseScrollDelta, StartCause, TouchPhase,
         WindowEvent as WinitWindowEvent,
     },
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
@@ -396,6 +396,7 @@ struct ManagedWindow {
     cursor: Point,
     buttons: PointerButtons,
     modifiers: Modifiers,
+    click_tracker: ClickTracker,
     animation_deadline: Option<Instant>,
     last_tick: Instant,
     ime_cursor_area: Option<Rect>,
@@ -466,6 +467,7 @@ impl ManagedWindow {
             cursor: Point::ZERO,
             buttons: PointerButtons::NONE,
             modifiers: Modifiers::NONE,
+            click_tracker: ClickTracker::default(),
             animation_deadline: None,
             last_tick: Instant::now(),
             ime_cursor_area: None,
@@ -785,7 +787,7 @@ impl ManagedWindow {
         let input = match event {
             WinitWindowEvent::CursorMoved { position, .. } => {
                 self.cursor = to_logical_point(position, scale_factor);
-                pointer_input(self.cursor, None, &self.buttons, self.modifiers, false)
+                pointer_input(self.cursor, None, &self.buttons, self.modifiers, false, 0)
             }
             WinitWindowEvent::CursorLeft { .. } => InputEvent::PointerLeave(PointerEvent {
                 pointer_id: PointerId(0),
@@ -793,17 +795,66 @@ impl ManagedWindow {
                 button: None,
                 buttons: self.buttons.clone(),
                 modifiers: self.modifiers,
+                pointer_type: PointerType::Mouse,
+                pressure: 0.0,
+                click_count: 0,
             }),
             WinitWindowEvent::MouseInput { state, button, .. } => {
                 let button = pointer_button(button);
                 update_pointer_buttons(&mut self.buttons, button, state);
+                let pressed = state == ElementState::Pressed;
+                let click_count = if pressed {
+                    self.click_tracker
+                        .record_press(Instant::now(), self.cursor, button)
+                } else {
+                    self.click_tracker.count_for(button)
+                };
                 pointer_input(
                     self.cursor,
                     Some(button),
                     &self.buttons,
                     self.modifiers,
-                    state == ElementState::Pressed,
+                    pressed,
+                    click_count,
                 )
+            }
+            WinitWindowEvent::Touch(touch) => {
+                let position = to_logical_point(touch.location, scale_factor);
+                let pressure = touch_pressure(touch.force);
+                let pointer_id = PointerId(touch.id);
+                let buttons = if matches!(touch.phase, TouchPhase::Started | TouchPhase::Moved) {
+                    PointerButtons::PRIMARY
+                } else {
+                    PointerButtons::NONE
+                };
+                let click_count = match touch.phase {
+                    TouchPhase::Started => self.click_tracker.record_press(
+                        Instant::now(),
+                        position,
+                        PointerButton::Primary,
+                    ),
+                    TouchPhase::Ended => self.click_tracker.count_for(PointerButton::Primary),
+                    TouchPhase::Moved | TouchPhase::Cancelled => 0,
+                };
+                let event = PointerEvent {
+                    pointer_id,
+                    position,
+                    button: match touch.phase {
+                        TouchPhase::Started | TouchPhase::Ended => Some(PointerButton::Primary),
+                        TouchPhase::Moved | TouchPhase::Cancelled => None,
+                    },
+                    buttons,
+                    modifiers: self.modifiers,
+                    pointer_type: PointerType::Touch,
+                    pressure,
+                    click_count,
+                };
+                match touch.phase {
+                    TouchPhase::Started => InputEvent::PointerDown(event),
+                    TouchPhase::Moved => InputEvent::PointerMove(event),
+                    TouchPhase::Ended => InputEvent::PointerUp(event),
+                    TouchPhase::Cancelled => InputEvent::PointerCancel(event),
+                }
             }
             WinitWindowEvent::MouseWheel { delta, .. } => {
                 let delta = match delta {
@@ -826,6 +877,7 @@ impl ManagedWindow {
                 if !focused {
                     self.buttons = PointerButtons::NONE;
                     self.modifiers = Modifiers::NONE;
+                    self.click_tracker.reset();
                 }
                 InputEvent::WindowFocusChanged(focused)
             }
@@ -1406,12 +1458,70 @@ fn to_scale_factor(value: f64) -> Result<f32, RunError> {
     }
 }
 
+const DOUBLE_CLICK_INTERVAL: Duration = Duration::from_millis(500);
+const DOUBLE_CLICK_DISTANCE: f32 = 4.0;
+
+#[derive(Clone, Debug, Default)]
+struct ClickTracker {
+    last_time: Option<Instant>,
+    last_position: Point,
+    last_button: Option<PointerButton>,
+    count: u8,
+}
+
+impl ClickTracker {
+    fn record_press(&mut self, now: Instant, position: Point, button: PointerButton) -> u8 {
+        let within_time = self
+            .last_time
+            .is_some_and(|prev| now.saturating_duration_since(prev) <= DOUBLE_CLICK_INTERVAL);
+        let within_distance = (position.x - self.last_position.x).abs() <= DOUBLE_CLICK_DISTANCE
+            && (position.y - self.last_position.y).abs() <= DOUBLE_CLICK_DISTANCE;
+        if within_time && within_distance && self.last_button == Some(button) {
+            self.count = self.count.saturating_add(1);
+        } else {
+            self.count = 1;
+        }
+        self.last_time = Some(now);
+        self.last_position = position;
+        self.last_button = Some(button);
+        self.count
+    }
+
+    fn count_for(&self, button: PointerButton) -> u8 {
+        if self.last_button == Some(button) {
+            self.count
+        } else {
+            1
+        }
+    }
+
+    fn reset(&mut self) {
+        *self = Self::default();
+    }
+}
+
+fn touch_pressure(force: Option<Force>) -> f32 {
+    let raw = match force {
+        Some(Force::Normalized(value)) => value,
+        Some(Force::Calibrated {
+            force,
+            max_possible_force,
+            ..
+        }) if max_possible_force > 0.0 => force / max_possible_force,
+        Some(Force::Calibrated { .. }) | None => 0.0,
+    };
+    #[allow(clippy::cast_possible_truncation)]
+    let value = raw.clamp(0.0, 1.0) as f32;
+    value
+}
+
 fn pointer_input(
     position: Point,
     button: Option<PointerButton>,
     buttons: &PointerButtons,
     modifiers: Modifiers,
     pressed: bool,
+    click_count: u8,
 ) -> InputEvent {
     let event = PointerEvent {
         pointer_id: PointerId(0),
@@ -1419,6 +1529,9 @@ fn pointer_input(
         button,
         buttons: buttons.clone(),
         modifiers,
+        pointer_type: PointerType::Mouse,
+        pressure: if pressed { 1.0 } else { 0.0 },
+        click_count,
     };
     if pressed {
         InputEvent::PointerDown(event)
@@ -1645,16 +1758,17 @@ mod tests {
         let back = pointer_button(MouseButton::Back);
         update_pointer_buttons(&mut buttons, primary, ElementState::Pressed);
         let InputEvent::PointerDown(event) =
-            pointer_input(Point::ZERO, Some(primary), &buttons, Modifiers::NONE, true)
+            pointer_input(Point::ZERO, Some(primary), &buttons, Modifiers::NONE, true, 1)
         else {
             panic!("expected pointer down");
         };
         assert!(event.buttons.contains_button(PointerButton::Primary));
+        assert_eq!(event.click_count, 1);
 
         update_pointer_buttons(&mut buttons, back, ElementState::Pressed);
 
         let InputEvent::PointerMove(event) =
-            pointer_input(Point::ZERO, None, &buttons, Modifiers::NONE, false)
+            pointer_input(Point::ZERO, None, &buttons, Modifiers::NONE, false, 0)
         else {
             panic!("expected pointer move");
         };
@@ -1663,12 +1777,81 @@ mod tests {
 
         update_pointer_buttons(&mut buttons, primary, ElementState::Released);
         let InputEvent::PointerUp(event) =
-            pointer_input(Point::ZERO, Some(primary), &buttons, Modifiers::NONE, false)
+            pointer_input(Point::ZERO, Some(primary), &buttons, Modifiers::NONE, false, 1)
         else {
             panic!("expected pointer up");
         };
         assert!(!event.buttons.contains_button(PointerButton::Primary));
         assert!(event.buttons.contains_button(PointerButton::Other(4)));
+    }
+
+    #[test]
+    fn click_tracker_counts_multi_clicks_and_resets() {
+        use std::time::Instant;
+
+        use super::{ClickTracker, DOUBLE_CLICK_INTERVAL, touch_pressure};
+        use winit::event::Force;
+
+        let mut tracker = ClickTracker::default();
+        let t0 = Instant::now();
+        let p = Point::new(10.0, 20.0);
+
+        assert_eq!(tracker.record_press(t0, p, PointerButton::Primary), 1);
+        assert_eq!(
+            tracker.record_press(
+                t0 + Duration::from_millis(150),
+                Point::new(12.0, 21.0),
+                PointerButton::Primary
+            ),
+            2
+        );
+        assert_eq!(
+            tracker.record_press(
+                t0 + Duration::from_millis(300),
+                p,
+                PointerButton::Primary
+            ),
+            3
+        );
+        // Different button resets count.
+        assert_eq!(
+            tracker.record_press(
+                t0 + Duration::from_millis(350),
+                p,
+                PointerButton::Secondary
+            ),
+            1
+        );
+        // Distance beyond threshold resets count.
+        assert_eq!(
+            tracker.record_press(
+                t0 + Duration::from_millis(400),
+                Point::new(50.0, 50.0),
+                PointerButton::Secondary
+            ),
+            1
+        );
+        // Timeout resets count.
+        assert_eq!(
+            tracker.record_press(
+                t0 + Duration::from_millis(400) + DOUBLE_CLICK_INTERVAL + Duration::from_millis(1),
+                Point::new(50.0, 50.0),
+                PointerButton::Secondary
+            ),
+            1
+        );
+
+        assert_eq!(touch_pressure(None), 0.0);
+        assert_eq!(touch_pressure(Some(Force::Normalized(0.75))), 0.75);
+        assert_eq!(touch_pressure(Some(Force::Normalized(2.0))), 1.0);
+        assert_eq!(
+            touch_pressure(Some(Force::Calibrated {
+                force: 1.0,
+                max_possible_force: 4.0,
+                altitude_angle: None,
+            })),
+            0.25
+        );
     }
 
     #[test]

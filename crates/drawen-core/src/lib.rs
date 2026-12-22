@@ -27,7 +27,8 @@ pub use geometry::{Affine, CornerRadii, Insets, Point, Rect, ShapeCorners, Size,
 pub use id::WidgetId;
 pub use input::{
     CursorIcon, FocusChanged, InputEvent, Key, KeyCode, KeyEvent, Modifiers, NamedKey,
-    PointerButton, PointerButtons, PointerEvent, PointerId, TextPreedit, WheelDelta, WheelEvent,
+    PointerButton, PointerButtons, PointerEvent, PointerId, PointerType, TextPreedit, WheelDelta,
+    WheelEvent,
 };
 pub use notification::{
     MemoryNotifier, NoopNotifier, NotificationEvent, Notifier, SystemNotification,

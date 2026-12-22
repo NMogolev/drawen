@@ -1103,6 +1103,7 @@ mod tests {
                 PointerButtons::PRIMARY
             },
             modifiers: Modifiers::NONE,
+            ..Default::default()
         };
         if up {
             InputEvent::PointerUp(event)
@@ -1119,6 +1120,7 @@ mod tests {
             button: None,
             buttons: PointerButtons::PRIMARY,
             modifiers: Modifiers::NONE,
+            ..Default::default()
         }));
         let _ = runtime.dispatch_event(&pointer(to, true));
         runtime.layout(viewport()).expect("relayout after drag");

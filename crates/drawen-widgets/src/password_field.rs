@@ -773,6 +773,7 @@ mod tests {
             button: Some(PointerButton::Primary),
             buttons: drawen_core::PointerButtons::PRIMARY,
             modifiers: Modifiers::NONE,
+            ..Default::default()
         });
         assert_eq!(runtime.dispatch_event(&click), EventStatus::Handled);
         assert!(revealed.get());

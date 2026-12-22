@@ -1161,6 +1161,7 @@ mod tests {
                 PointerButtons::PRIMARY
             },
             modifiers: Modifiers::NONE,
+            ..Default::default()
         };
         if up {
             InputEvent::PointerUp(event)
@@ -1440,6 +1441,7 @@ mod tests {
             button: Some(PointerButton::Secondary),
             buttons: PointerButtons::SECONDARY,
             modifiers: Modifiers::NONE,
+            ..Default::default()
         });
         assert!(runtime.dispatch_event(&secondary).is_handled());
         assert_eq!(selected.get().as_deref(), Some("src"));
@@ -1722,6 +1724,7 @@ mod tests {
             button: None,
             buttons: PointerButtons::PRIMARY,
             modifiers: Modifiers::NONE,
+            ..Default::default()
         })
     }
 

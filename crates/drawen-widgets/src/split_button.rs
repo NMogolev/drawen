@@ -471,6 +471,7 @@ mod tests {
                 PointerButtons::PRIMARY
             },
             modifiers: Modifiers::NONE,
+            ..Default::default()
         };
         if up {
             InputEvent::PointerUp(event)

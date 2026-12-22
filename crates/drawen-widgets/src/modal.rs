@@ -700,6 +700,7 @@ mod tests {
                 button: Some(drawen_core::PointerButton::Primary),
                 buttons: drawen_core::PointerButtons::PRIMARY,
                 modifiers: drawen_core::Modifiers::NONE,
+                ..Default::default()
             },
         ));
         runtime

@@ -3128,6 +3128,7 @@ impl UiRuntime {
                 button: None,
                 buttons: drawen_core::PointerButtons::NONE,
                 modifiers: Modifiers::NONE,
+                ..Default::default()
             });
             let _ = self.dispatch_synthetic_pointer(target, &event);
         }
@@ -3149,6 +3150,7 @@ impl UiRuntime {
                 button: None,
                 buttons: drawen_core::PointerButtons::NONE,
                 modifiers: Modifiers::NONE,
+                ..Default::default()
             });
             let _ = self.dispatch_synthetic_pointer(target, &event);
         }
@@ -6442,6 +6444,7 @@ mod tests {
                 PointerButtons::NONE
             },
             modifiers: Modifiers::NONE,
+            ..Default::default()
         };
         if down {
             InputEvent::PointerDown(event)
@@ -6457,6 +6460,7 @@ mod tests {
             button: None,
             buttons: PointerButtons::NONE,
             modifiers: Modifiers::NONE,
+            ..Default::default()
         })
     }
 
@@ -6942,6 +6946,7 @@ mod tests {
             button: None,
             buttons: PointerButtons::PRIMARY,
             modifiers: Modifiers::NONE,
+            ..Default::default()
         }));
         assert_eq!(runtime.pointer_capture(PointerId(1)), Some(runtime.root()));
         assert_eq!(runtime.focused_widget(), Some(runtime.root()));
@@ -8613,6 +8618,7 @@ mod tests {
                 button: None,
                 buttons: PointerButtons::NONE,
                 modifiers: Modifiers::NONE,
+                ..Default::default()
             })
         };
 

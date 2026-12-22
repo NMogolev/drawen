@@ -2508,6 +2508,7 @@ mod tests {
             button: Some(PointerButton::Primary),
             buttons: PointerButtons::PRIMARY,
             modifiers: Modifiers::NONE,
+            ..Default::default()
         })
     }
 
@@ -2994,6 +2995,7 @@ mod tests {
             button: Some(PointerButton::Secondary),
             buttons: PointerButtons::SECONDARY,
             modifiers: Modifiers::NONE,
+            ..Default::default()
         });
         assert!(runtime.dispatch_event(&right_click).is_handled());
         // Menu opens at (45, 0); the Float entry occupies y 4..28.

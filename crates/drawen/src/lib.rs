@@ -74,7 +74,7 @@ pub use drawen_core::{
     KeyEvent, MemoryClipboard, MemoryFileDialog, MemoryNotifier, MemoryTrayIcon, Modifiers,
     NamedKey, NoopClipboard, NoopFileDialog, NoopNotifier, NoopTrayIcon, NotificationEvent,
     Notifier, Oklab, PanicOnDiagnostic, Point, PointerButton, PointerButtons, PointerEvent,
-    PointerId, Rect, ShapeCorners, Size, SizeError, SystemColorScheme, SystemNotification,
+    PointerId, PointerType, Rect, ShapeCorners, Size, SizeError, SystemColorScheme, SystemNotification,
     SystemPalette, TextPreedit, TrayEvent, TrayIcon, TrayIconSpec, WheelDelta, WheelEvent,
     WidgetId, linear_to_srgb, srgb_to_linear,
 };

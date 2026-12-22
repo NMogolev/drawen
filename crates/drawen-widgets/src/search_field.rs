@@ -1120,6 +1120,7 @@ mod tests {
             button: Some(PointerButton::Primary),
             buttons: PointerButtons::PRIMARY,
             modifiers: Modifiers::NONE,
+            ..Default::default()
         });
         let up = InputEvent::PointerUp(PointerEvent {
             pointer_id: PointerId(1),
@@ -1127,6 +1128,7 @@ mod tests {
             button: Some(PointerButton::Primary),
             buttons: PointerButtons::NONE,
             modifiers: Modifiers::NONE,
+            ..Default::default()
         });
         let _ = runtime.dispatch_event(&down);
         let _ = runtime.dispatch_event(&up);

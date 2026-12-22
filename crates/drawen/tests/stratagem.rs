@@ -74,6 +74,7 @@ fn click(runtime: &mut UiRuntime, position: Point) {
                 PointerButtons::NONE
             },
             modifiers: Modifiers::NONE,
+            ..Default::default()
         };
         if pressed {
             InputEvent::PointerDown(pointer)

@@ -470,6 +470,7 @@ mod tests {
             button: Some(PointerButton::Primary),
             buttons: PointerButtons::PRIMARY,
             modifiers: Modifiers::NONE,
+            ..Default::default()
         });
         assert_eq!(runtime.dispatch_event(&down), EventStatus::Handled);
     }

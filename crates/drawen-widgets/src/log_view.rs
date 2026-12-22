@@ -1181,6 +1181,7 @@ mod tests {
             button: Some(PointerButton::Secondary),
             buttons: drawen_core::PointerButtons::SECONDARY,
             modifiers: Modifiers::NONE,
+            ..Default::default()
         });
         assert_eq!(runtime.dispatch_event(&event), EventStatus::Handled);
         assert_eq!(selection.get(), Some(1));

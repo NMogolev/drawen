@@ -201,6 +201,18 @@ impl BitOrAssign for Modifiers {
     }
 }
 
+/// The kind of pointing device that produced a [`PointerEvent`].
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub enum PointerType {
+    /// A mouse or trackpad cursor.
+    #[default]
+    Mouse,
+    /// A direct touch contact.
+    Touch,
+    /// A stylus or pen contact.
+    Stylus,
+}
+
 /// Pointer data shared by pointer-button events.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PointerEvent {
@@ -214,6 +226,27 @@ pub struct PointerEvent {
     pub buttons: PointerButtons,
     /// Keyboard modifiers pressed at the time of the event.
     pub modifiers: Modifiers,
+    /// Kind of pointing device that produced this event.
+    pub pointer_type: PointerType,
+    /// Normalized contact pressure in `0.0..=1.0`, or `0.0` when unavailable.
+    pub pressure: f32,
+    /// Sequential click count (`1` single, `2` double, `3` triple, `0` non-click).
+    pub click_count: u8,
+}
+
+impl Default for PointerEvent {
+    fn default() -> Self {
+        Self {
+            pointer_id: PointerId(0),
+            position: Point::ZERO,
+            button: None,
+            buttons: PointerButtons::NONE,
+            modifiers: Modifiers::NONE,
+            pointer_type: PointerType::Mouse,
+            pressure: 0.0,
+            click_count: 0,
+        }
+    }
 }
 
 /// The amount and unit of a pointer-wheel movement.

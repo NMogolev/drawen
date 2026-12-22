@@ -1412,6 +1412,7 @@ mod tests {
             button: Some(PointerButton::Primary),
             buttons: PointerButtons::PRIMARY,
             modifiers: Modifiers::NONE,
+            ..Default::default()
         })
     }
 
@@ -1589,6 +1590,7 @@ mod tests {
             button: Some(PointerButton::Primary),
             buttons: PointerButtons::PRIMARY,
             modifiers: Modifiers::NONE,
+            ..Default::default()
         });
         assert_eq!(runtime.dispatch_event(&down), EventStatus::Handled);
         assert_eq!(*observed.borrow(), vec!["https://example.com".to_string()]);

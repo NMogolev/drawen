@@ -79,5 +79,6 @@ fn pointer_event(position: Point, buttons: PointerButtons) -> PointerEvent {
         button: Some(PointerButton::Primary),
         buttons,
         modifiers: Modifiers::NONE,
+        ..Default::default()
     }
 }

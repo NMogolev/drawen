@@ -628,6 +628,7 @@ mod tests {
                 PointerButtons::NONE
             },
             modifiers: Modifiers::NONE,
+            ..Default::default()
         };
         if down {
             InputEvent::PointerDown(event)
