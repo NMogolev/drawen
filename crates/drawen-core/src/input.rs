@@ -357,6 +357,86 @@ pub enum NamedKey {
     PageDown,
     /// Delete.
     Delete,
+    /// Insert.
+    Insert,
+    /// Caps Lock toggle.
+    CapsLock,
+    /// Num Lock toggle.
+    NumLock,
+    /// Scroll Lock toggle.
+    ScrollLock,
+    /// Context menu key.
+    ContextMenu,
+    /// Print Screen key.
+    PrintScreen,
+    /// Pause/Break key.
+    Pause,
+    /// Function key F1.
+    F1,
+    /// Function key F2.
+    F2,
+    /// Function key F3.
+    F3,
+    /// Function key F4.
+    F4,
+    /// Function key F5.
+    F5,
+    /// Function key F6.
+    F6,
+    /// Function key F7.
+    F7,
+    /// Function key F8.
+    F8,
+    /// Function key F9.
+    F9,
+    /// Function key F10.
+    F10,
+    /// Function key F11.
+    F11,
+    /// Function key F12.
+    F12,
+    /// Function key F13.
+    F13,
+    /// Function key F14.
+    F14,
+    /// Function key F15.
+    F15,
+    /// Function key F16.
+    F16,
+    /// Function key F17.
+    F17,
+    /// Function key F18.
+    F18,
+    /// Function key F19.
+    F19,
+    /// Function key F20.
+    F20,
+    /// Function key F21.
+    F21,
+    /// Function key F22.
+    F22,
+    /// Function key F23.
+    F23,
+    /// Function key F24.
+    F24,
+    /// Media play/pause toggle.
+    MediaPlayPause,
+    /// Media play.
+    MediaPlay,
+    /// Media pause.
+    MediaPause,
+    /// Media stop.
+    MediaStop,
+    /// Media next track.
+    MediaTrackNext,
+    /// Media previous track.
+    MediaTrackPrevious,
+    /// Audio volume up.
+    AudioVolumeUp,
+    /// Audio volume down.
+    AudioVolumeDown,
+    /// Audio mute toggle.
+    AudioVolumeMute,
 }
 
 /// Physical key position, independent of the active keyboard layout.
