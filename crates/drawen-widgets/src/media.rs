@@ -637,6 +637,17 @@ pub trait MediaSession {
     /// Returns whether the session is decoding, buffering, or holding a frame
     /// that still needs to be presented.
     fn is_active(&self) -> bool;
+
+    /// Returns whether frames returned by [`Self::update`] are already selected
+    /// for immediate display.
+    ///
+    /// When `true`, the view displays each returned frame directly instead of
+    /// filtering it through `MediaFrameScheduler::push`, so covering seek
+    /// previews and frames slightly behind an audio master clock are never
+    /// dropped.
+    fn presents_current_frame(&self) -> bool {
+        false
+    }
 }
 
 #[cfg(test)]

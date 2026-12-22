@@ -123,6 +123,10 @@ impl MediaSession for AudioPaleoSession {
     fn is_active(&self) -> bool {
         self.0.is_active()
     }
+
+    fn presents_current_frame(&self) -> bool {
+        self.0.presents_current_frame()
+    }
 }
 
 #[cfg(test)]

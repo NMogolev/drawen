@@ -17,7 +17,9 @@ use std::time::Duration;
 use drawen_render::RasterImage;
 use paleo_player::{Player, PlayerOptions, PlayerState};
 
-use crate::media::{MediaClock, MediaError, MediaFrame, MediaMetadata, MediaSession, MediaUpdate};
+use crate::media::{
+    MediaClock, MediaError, MediaFrame, MediaMetadata, MediaSession, MediaState, MediaUpdate,
+};
 
 /// Frame rate assumed when the container does not report one.
 const DEFAULT_FRAME_RATE: f64 = 30.0;
@@ -161,7 +163,13 @@ impl PaleoSession {
     fn synchronize_clock(&mut self, position: Duration, state: PlayerState) -> bool {
         let mut changed = self.clock.synchronize(position);
         changed |= match state {
-            PlayerState::Playing => self.clock.play(),
+            PlayerState::Playing => {
+                // MediaClock refuses to transition out of Ended/Failed without a
+                // seek, so rewind the clock state first when restarting playback.
+                let rewound = matches!(self.clock.state(), MediaState::Ended | MediaState::Failed)
+                    && self.clock.seek(position);
+                rewound | self.clock.play()
+            }
             PlayerState::Paused => self.clock.pause(),
             PlayerState::Ended => self.clock.finish(),
         };
@@ -186,8 +194,7 @@ impl MediaSession for PaleoSession {
         self.player
             .play()
             .map_err(|error| MediaError::new(format!("could not play: {error}")))?;
-        self.clock.synchronize(self.player.position());
-        self.clock.play();
+        self.synchronize_clock(self.player.position(), self.player.state());
         Ok(())
     }
 
@@ -296,6 +303,10 @@ impl MediaSession for PaleoSession {
 
     fn is_active(&self) -> bool {
         self.player.state() == PlayerState::Playing
+    }
+
+    fn presents_current_frame(&self) -> bool {
+        true
     }
 }
 

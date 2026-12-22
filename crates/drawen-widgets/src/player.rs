@@ -907,9 +907,15 @@ impl PlayerCore {
     pub(crate) fn tick(&mut self, delta: Duration) -> bool {
         let mut changed = false;
         if let Some(session) = self.session.as_mut() {
+            let presents_current = session.presents_current_frame();
             let update = session.update(delta);
             if let Some(frame) = update.frame {
-                changed |= self.scheduler.push(frame);
+                if presents_current {
+                    self.scheduler.replace(frame);
+                    changed = true;
+                } else {
+                    changed |= self.scheduler.push(frame);
+                }
             }
             if let Some(error) = update.error {
                 self.error = Some(error.message().to_owned());
