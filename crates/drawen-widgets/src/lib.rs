@@ -33,6 +33,7 @@
 //! additionally enables `AudioPaleoSession` and links the `cpal` output backend.
 //! The `cubex` feature enables [`CubeXView`], a software 3D scene surface.
 
+mod accordion;
 mod alert;
 mod align;
 #[cfg(feature = "media")]
@@ -92,6 +93,7 @@ mod legend;
 mod list_view;
 mod log_view;
 mod markdown_view;
+mod masonry;
 #[cfg(feature = "media")]
 mod media;
 mod menu;
@@ -117,6 +119,7 @@ mod radial_progress;
 mod radio_button;
 mod range_slider;
 mod rating;
+mod reorderable_list;
 mod row_focus;
 mod scroll_view;
 mod search_field;
@@ -156,6 +159,7 @@ mod virtual_list;
 mod window_frame;
 mod wrap;
 
+pub use accordion::Accordion;
 pub use alert::{Alert, AlertTone};
 pub use align::{Align, Alignment};
 #[cfg(feature = "media")]
@@ -215,6 +219,7 @@ pub use legend::{Legend, LegendHandle, LegendItem};
 pub use list_view::ListView;
 pub use log_view::{ConsoleView, LogEntry, LogLevel, LogView, LogViewHandle};
 pub use markdown_view::{MarkdownCacheStats, MarkdownView, MarkdownViewHandle};
+pub use masonry::Masonry;
 #[cfg(feature = "media")]
 pub use media::{
     MediaClock, MediaError, MediaFrame, MediaFrameScheduler, MediaMetadata, MediaSession,
@@ -248,6 +253,7 @@ pub use radial_progress::{RadialProgress, RadialProgressCacheStats};
 pub use radio_button::{RadioButton, RadioGroup};
 pub use range_slider::RangeSlider;
 pub use rating::{Rating, RatingCacheStats};
+pub use reorderable_list::ReorderableList;
 pub use scroll_view::{ScrollAxis, ScrollView};
 pub use search_field::SearchField;
 pub use segmented_control::SegmentedControl;
