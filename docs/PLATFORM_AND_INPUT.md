@@ -1,8 +1,9 @@
 # Platform capabilities, input, drag-and-drop, vector drawing, and reactivity
 
-This page documents the platform, input, rendering, and reactivity APIs added
-to Drawen on top of the core retained-mode runtime. Every public type is
-re-exported through the `drawen` facade (`drawen::*`, `drawen::platform::*`,
+This layer extends Drawen's core retained-mode runtime with OS-level
+capabilities, richer input and drag-and-drop contracts, backend-neutral vector
+drawing, and ergonomic reactivity helpers. Every public type is re-exported
+through the `drawen` facade (`drawen::*`, `drawen::platform::*`,
 `drawen::render::*`).
 
 ## 1. Platform capabilities
@@ -12,13 +13,13 @@ before the first event. Applications keep the default no-op implementations in
 headless tests and swap in real backends when running under
 `drawen-platform-winit`.
 
-| Capability | Trait | Headless / test impl | `WindowApplication` hook | Events back |
+| Capability | Trait / Handle | Headless / test impl | `WindowApplication` hook | Events back |
 | --- | --- | --- | --- | --- |
 | Clipboard | `Clipboard` | `MemoryClipboard`, `NoopClipboard` | `attach_clipboard` | — |
 | Notifications | `Notifier` | `MemoryNotifier`, `NoopNotifier` | `attach_notifier` | `WindowEvent::Notification` |
 | File dialogs | `FileDialog` | `MemoryFileDialog`, `NoopFileDialog` | `attach_file_dialog` | — (synchronous return) |
 | System tray | `TrayIcon` | `MemoryTrayIcon`, `NoopTrayIcon` | `attach_tray_icon` | `WindowEvent::Tray` |
-| Multi-window | `WindowManager` | `WindowManager::noop()` | `attach_window_id`, `attach_window_manager` | `WindowEvent::CloseRequested`, etc. |
+| Multi-window | `WindowManager` | `WindowManager::noop()` (no separate `Noop*` type) | `attach_window_id`, `attach_window_manager` | `WindowEvent::CloseRequested`, etc. |
 
 ### Native file dialogs (`FileDialog`)
 
@@ -27,11 +28,13 @@ code. Enable it in `drawen-platform-winit` with the default `file-dialog`
 feature.
 
 ```rust
-use drawen::{FileDialog, FileDialogOptions, NoopFileDialog};
+use drawen::{FileDialog, FileDialogOptions};
 
 let options = FileDialogOptions::new()
     .with_title("Open image")
-    .with_filter("Images", [".png", "jpg"]); // leading dot stripped, lowercased
+    // Extensions accept values with or without a leading dot; they are
+    // normalized by stripping leading '.' and lowercasing.
+    .with_filter("Images", [".png", "jpg"]);
 
 if let Some(path) = self.file_dialog.pick_file(&options) {
     // handle selected path
@@ -54,8 +57,15 @@ options via `requests()`.
 - `available_formats() -> Vec<ClipboardFormat>` and `has_format(&ClipboardFormat)`
 
 `ClipboardFormat` variants: `Text`, `Image`, `Files`, `Mime(String)`.
-`ArboardClipboard` implements text and image reads/writes natively.
-`MemoryClipboard` implements every format in memory for headless tests.
+
+Backend support:
+
+- `ArboardClipboard` (Linux/macOS/Windows) implements `read_text`/`write_text`
+  and `read_image`/`write_image` natively. `read_files` and `write_files` use
+  the trait defaults (`read_files` returns `None`, `write_files` is a no-op).
+  `read_mime("text/plain")` and `write_mime("text/plain", bytes)` delegate to
+  UTF-8 text; other MIME types return `None` / are ignored.
+- `MemoryClipboard` implements every format in memory for headless tests.
 
 ### System tray and native menus (`TrayIcon`, `AppMenu`)
 
@@ -73,11 +83,17 @@ Updates go through `TrayIcon::update`, `set_tooltip`, `set_menu`, and
 
 ## 2. Multi-window API and post-creation controls
 
-`drawen-platform-winit` supports multiple windows in a single native event loop
-via `run_multi(applications)` and `run_multi_with(applications, backend)`.
-`run` and `run_with` delegate to `run_multi_with`.
+`drawen-platform-winit` supports multiple windows in a single native event loop:
 
-Each window receives:
+```rust
+pub fn run_multi(applications: Vec<Box<dyn WindowApplication>>) -> Result<(), RunError>;
+pub fn run_multi_with(
+    applications: Vec<Box<dyn WindowApplication>>,
+    backend: GpuBackend,
+) -> Result<(), RunError>;
+```
+
+`run` and `run_with` delegate to `run_multi_with`. Each window receives:
 
 - its assigned `WindowId` through `attach_window_id`,
 - a cloneable `WindowManager` through `attach_window_manager`,
@@ -87,15 +103,29 @@ Closing a window (`WindowAction::Exit`) removes only that window; the event
 loop exits when the last window closes.
 
 ```rust
-let child_id = manager.open_child(self.window_id, InspectorWindow::new());
-manager.set_title(child_id, "Inspector");
-manager.set_min_size(child_id, Some(min_size));
-manager.set_resizable(child_id, true);
-manager.set_icon(child_id, WindowIcon::from_rgba(rgba, 32, 32));
-manager.request_user_attention(child_id, Some(UserAttentionLevel::Informational));
-manager.focus(child_id);
-manager.close(child_id);
+use drawen::platform::{UserAttentionLevel, WindowApplication, WindowIcon, WindowId, WindowManager};
+
+fn open_inspector(
+    manager: &WindowManager,
+    parent: WindowId,
+    inspector: impl WindowApplication + 'static,
+    min_size: drawen::Size,
+    icon_rgba: Vec<u8>,
+) -> WindowId {
+    let child_id = manager.open_child(parent, inspector);
+    manager.set_title(child_id, "Inspector");
+    manager.set_min_size(child_id, Some(min_size));
+    manager.set_resizable(child_id, true);
+    manager.set_icon(child_id, WindowIcon::from_rgba(icon_rgba, 32, 32));
+    manager.request_user_attention(child_id, Some(UserAttentionLevel::Informational));
+    manager.focus(child_id);
+    child_id
+}
 ```
+
+Passing `None` to `request_user_attention(id, None)` (or
+`WindowAction::RequestUserAttention(None)`) clears any active attention request
+on that window.
 
 ### Additional window events and actions
 
@@ -106,7 +136,7 @@ manager.close(child_id);
 - `WindowAction::Focus` — restore and focus this window.
 - `WindowAction::SetResizable(bool)` — toggle user resizing.
 - `WindowAction::RequestUserAttention(Option<UserAttentionLevel>)` —
-  `Critical` or `Informational`.
+  `Critical`, `Informational`, or `None` to clear.
 
 ## 3. Input events, pointers, gestures, and shortcuts
 
@@ -140,6 +170,10 @@ manager.close(child_id);
   - `on_drop(&mut self, event: &DragEvent) -> bool` (returning `true`
     invalidates layout)
   - `on_drag_end(&mut self, result: DragEnd)` (called on the source)
+- **`DropEffect` semantics**: `UiRuntime` does not move or copy data itself;
+  the target and source own the actual operation. Any value other than
+  `DropEffect::None` accepts the drop, highlights `DragPreview::label` with the
+  theme accent color, and is forwarded back to the source in `DragEnd::effect`.
 - **Cancellation**: `Escape`, `PointerCancel`, `WindowFocusChanged(false)`, or
   `runtime.cancel_drag()`. Inspect the active session via
   `runtime.active_drag() -> Option<DragSnapshot>`.
@@ -163,42 +197,77 @@ loss) and forwards `winit` touch events with normalized force pressure.
 - `InputEvent::Rotation(RotationEvent { position, delta, phase, modifiers })`
 
 Both route through hit-testing (like `Wheel`) and translate `position` into
-local widget coordinates.
+local widget coordinates:
+
+```rust
+fn handle_event(&mut self, context: &mut EventContext<'_>, event: &InputEvent) -> EventStatus {
+    match event {
+        InputEvent::Pinch(pinch) => {
+            if matches!(pinch.phase, GesturePhase::Started | GesturePhase::Updated) {
+                self.zoom = (self.zoom * (1.0 + pinch.delta)).clamp(0.25, 8.0);
+                context.request_redraw();
+            }
+            EventStatus::Handled
+        }
+        InputEvent::Rotation(rotation) => {
+            self.angle += rotation.delta;
+            context.request_redraw();
+            EventStatus::Handled
+        }
+        _ => EventStatus::Ignored,
+    }
+}
+```
 
 ### Keyboard, modifiers, and `KeyChord`
 
-- `Modifiers` adds `is_empty()`, `BitAnd`, `BitAndAssign`, and `Not` (masked to
-  the four modifier bits).
+- `Modifiers` adds `is_empty()`, `BitAnd`, `BitAndAssign`, and `Not`
+  (implemented for `Modifiers` by value, since it is `Copy`; `Not` masks to the
+  four modifier bits `0b1111`).
 - `InputEvent::ModifiersChanged(Modifiers)` is forwarded by
   `drawen-platform-winit`.
 - `NamedKey` adds `Insert`, `CapsLock`, `NumLock`, `ScrollLock`, `ContextMenu`,
-  `PrintScreen`, `Pause`, `F1..=F24`, `MediaPlayPause`, `MediaPlay`,
-  `MediaPause`, `MediaStop`, `MediaTrackNext`, `MediaTrackPrevious`,
-  `AudioVolumeUp`, `AudioVolumeDown`, and `AudioVolumeMute`.
-- `KeyChord` supports parsing and formatting:
+  `PrintScreen`, `Pause`, `F1..=F24`, `MediaPlayPause` (combined toggle key),
+  `MediaPlay` / `MediaPause` (dedicated play and pause keys matching `winit`),
+  `MediaStop`, `MediaTrackNext`, `MediaTrackPrevious`, `AudioVolumeUp`,
+  `AudioVolumeDown`, and `AudioVolumeMute`.
+- `KeyChord` supports case-insensitive parsing and canonical formatting using
+  `+` as the separator (with literal `"+"` and `"Ctrl++"` supported):
   - `KeyChord::parse("shift+ctrl+k")` / `"Alt+F4".parse::<KeyChord>()`
   - `KeyChord::format()` / `Display` → `"Ctrl+Shift+K"`
   - `KeyChord::key()` and `KeyChord::modifiers()`
   - Recognizes `ctrl`/`control`, `alt`/`option`, `shift`,
     `meta`/`cmd`/`command`/`super`/`win`, all `NamedKey` variants, single
-    characters, and literal `+` (`"+"`, `"Ctrl++"`).
+    characters, and literal `+`.
 
 ## 4. Vector drawing, clips, transforms, and image regions
 
-`drawen::render` adds backend-neutral vector primitives without requiring
-offscreen layers or widget-owned rasters:
+`drawen::render` adds backend-neutral vector primitives so shapes, charts, and
+clipped content can be drawn without allocating offscreen layers or
+widget-owned rasters — keeping memory overhead low and working identically in
+the headless software renderer.
 
 - **Styles & enums**: `LineCap` (`Butt`, `Round`, `Square`), `LineJoin`
   (`Miter`, `Round`, `Bevel`), `FillRule` (`NonZero`, `EvenOdd`),
-  `ImageFilter` (`Linear`, `Nearest`), `StrokeStyle` (`width`, `cap`, `join`,
-  `miter_limit`, `dash`, `dash_offset`).
-- **Paths**: `Path` with `move_to`, `line_to`, `quad_to`, `cubic_to`, `close`,
-  `rect`, `rounded_rect`, `circle`, `ellipse`, `arc`, `commands`, `bounds`, and
-  `flatten(tolerance)`.
+  `ImageFilter` (`Linear`, `Nearest`), and `StrokeStyle` (`width`, `cap`,
+  `join`, `miter_limit`, `dash`, `dash_offset`):
+
+  ```rust
+  let stroke = StrokeStyle::new(2.0)
+      .with_cap(LineCap::Round)
+      .with_join(LineJoin::Round)
+      .with_dash(vec![6.0, 3.0], 0.0);
+  ```
+
+- **Paths**: `Path` provides `move_to`, `line_to`, `quad_to`, `cubic_to`,
+  `close`, `rect`, `rounded_rect`, `circle`, `ellipse`, `arc`, `commands`,
+  `bounds() -> Option<Rect>` (`None` for an empty path), and
+  `flatten(tolerance: f32) -> Vec<(Vec<Point>, bool)>` (where `tolerance` is in
+  logical pixels and clamped to at least `0.1`).
 - **`DisplayCommand` variants**: `DrawLine`, `FillPath`, `StrokePath`,
   `FillCircle`, `StrokeCircle`, `FillEllipse`, `StrokeEllipse`, `StrokeArc`,
-  `DrawImageRegion` (`source: Option<Rect>`, `filter: ImageFilter`),
-  `PushRoundedClip`, `PushPathClip`.
+  `DrawImageRegion` (`source: Option<Rect>` where `None` draws the whole image,
+  `filter: ImageFilter`), `PushRoundedClip`, `PushPathClip`.
 - **`PaintContext` helpers**:
   - Primitives: `draw_line`, `draw_line_styled`, `fill_path`,
     `fill_path_with_rule`, `stroke_path`, `fill_circle`, `stroke_circle`,
@@ -208,6 +277,25 @@ offscreen layers or widget-owned rasters:
     `clip_path` / `with_path_clip`.
   - Transforms: `scale`, `rotate`, `with_translation`, `with_scale`,
     `with_rotation`.
+
+```rust
+use std::sync::Arc;
+use drawen::render::{LineCap, Path, StrokeStyle};
+
+let mut shape = Path::new();
+shape.circle(Point::new(0.0, 0.0), 18.0);
+let shape = Arc::new(shape);
+let stroke = StrokeStyle::new(2.5).with_cap(LineCap::Round);
+
+paint.with_rounded_clip(bounds, 12.0, |paint| {
+    paint.with_translation(bounds.center(), |paint| {
+        paint.with_rotation(angle, |paint| {
+            paint.fill_path(Arc::clone(&shape), accent);
+            paint.stroke_path(Arc::clone(&shape), stroke, border);
+        });
+    });
+});
+```
 
 `drawen-software` rasterizes lines (with caps and dash patterns), scanline
 filled paths (`NonZero`/`EvenOdd`), arcs, circles, ellipses, and
@@ -227,7 +315,24 @@ and clip pipelines.
 - `Property::unwatch(&damage)` removes an installed damage watcher.
 - `batch(|| { ... })` coalesces property notifications and watcher marks so
   each modified property notifies once with its final value when the outermost
-  batch exits.
+  batch exits:
+
+  ```rust
+  use drawen::{Property, batch};
+
+  let count = Property::new(0_i32);
+  let enabled = Property::new(false);
+  let (can_submit, _sub) = count.combine(&enabled, |n, on| *on && *n > 0);
+
+  // Without batch: listeners see count=1, count=5, and enabled=true separately.
+  // With batch: listeners and runtime watchers fire once after the closure exits.
+  batch(|| {
+      count.update(|n| *n += 1);
+      count.update(|n| *n += 4);
+      enabled.set(true);
+  });
+  assert!(can_submit.get());
+  ```
 
 ### Commands, geometry, and scrolling (`drawen-ui`)
 
@@ -236,11 +341,12 @@ and clip pipelines.
 - `UiRuntime`:
   - `unregister_command(&command)` and `clear_commands()`.
   - `unwatch(&property)`.
-  - `local_to_window(node, point)` and `window_to_local(node, point)`.
-  - `is_visible(id)`.
-  - `ensure_visible(id)` walks ancestors bottom-up and calls
-    `Widget::scroll_into_view(child_bounds, container_bounds)` (implemented by
-    `ScrollView` for both vertical and horizontal axes).
+  - `local_to_window(&self, node: WidgetId, point: Point) -> Option<Point>`.
+  - `window_to_local(&self, node: WidgetId, point: Point) -> Option<Point>`.
+  - `is_visible(&self, id: WidgetId) -> bool`.
+  - `ensure_visible(&mut self, id: WidgetId) -> bool` walks ancestors bottom-up
+    and calls `Widget::scroll_into_view(child_bounds, container_bounds)`
+    (implemented by `ScrollView` for both vertical and horizontal axes).
 
 ## 6. Input & creator widgets
 
