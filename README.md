@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="pic/Drawenico.png" width="160" alt="The Drawen logo: a red angular arrow emblem on a dark rounded square">
+</p>
+
 # Drawen
 
 [![CI](https://github.com/NMogolev/drawen/actions/workflows/ci.yml/badge.svg)](https://github.com/NMogolev/drawen/actions/workflows/ci.yml)
@@ -15,10 +19,10 @@ system. The same tree can run headlessly in tests, render deterministically to a
 pixel buffer, or be presented through `wgpu` in a native `winit` window.
 
 <p align="center">
-  <img src="Screenshots/text.png" width="1000" alt="The Drawen Style Lab window: menus, tabs, text fields, a multiline editor, selectable labels, and theme controls">
+  <img src="pic/style_lab.png" width="1000" alt="The Drawen Style Lab overview: feature summary, badges, and a live theme palette">
 </p>
 
-*The bundled Style Lab example: menus, tabs, text editing, selectable labels, choice controls, and themes in one native window.*
+*The bundled Style Lab example: a single native window exercising the widget gallery, vector graphics, theming, docking, and the optional media surfaces.*
 
 ## Contents
 
@@ -212,9 +216,27 @@ All screenshots are real frames from the bundled **Style Lab** example
 (`style_showcase`), a single native window that exercises the component
 gallery, theming, and the optional media and agent surfaces.
 
+### Text editing and inputs
+
+![The Style Lab text and choice pages: a single-line field, multiline editor, selectable label, checkbox, and switch](pic/text.png)
+
+`TextField` and `TextEdit` share grapheme-aware navigation, selection, undo,
+and clipboard behavior, with fallback shaping for missing scripts. Selectable
+`Text` copies through the retained tree to the native OS clipboard, and every
+choice control reads the same semantic theme.
+
+### Vector graphics
+
+![Vector paths and primitives: a cubic Bézier aurora scene, arcs, caps and dashes, and NonZero versus EvenOdd fill rules](pic/vector.png)
+
+`Path` and the vector display commands cover cubic Béziers, arcs, ellipses,
+styled lines with caps and dashes, fill rules, rounded and path clips, and
+image filters. The same commands render sharply across the software, `wgpu`,
+and Vulkan backends with no raster assets.
+
 ### Analytics and trends
 
-![Sparkline, BarChart, and Histogram widgets over plain data](Screenshots/charts.png)
+![Sparkline, BarChart, and Histogram widgets over plain data](pic/charts.png)
 
 `Plot`, `Sparkline`, `BarChart`, and `Histogram` turn plain data into compact
 dashboards. Bars and buckets expose a typed `selected()` property and emit
@@ -223,7 +245,7 @@ buckets without rebuilding the widget tree.
 
 ### Overlays, toasts, and the command palette
 
-![Queued toast notifications, a modal command palette, and a split button](Screenshots/command_palette.png)
+![Queued toast notifications, a modal command palette, and a split button](pic/command_palette.png)
 
 `ToastHost` stacks transient notifications in any window corner. `Modal` and
 `CommandPalette` share the runtime overlay layer, trap sequential focus, and
@@ -232,7 +254,7 @@ the main segment and opens a floating `Menu` from the arrow.
 
 ### Media players
 
-![Video playback with native transport controls](Screenshots/player.png)
+![Video playback with native transport controls](pic/player.png)
 
 `Video` and `AudioPlayer` ship configurable native controls: transport,
 scrubbable timeline, volume, and playback rate; `Video` also emits a fullscreen
@@ -242,16 +264,21 @@ media file.
 
 ### Trees and tooling surfaces
 
-![TreeView with expandable branches and a selected node](Screenshots/treeview.png)
+![TreeView with expandable branches and a selected node](pic/treeview.png)
 
 `TreeView` renders expandable branches over plain data. Selection addresses
 stable node ids, so it survives expanding, collapsing, and replacing the roots.
 `TreeTable`, `PropertyGrid`/`Inspector`, `LogView`, `DiffView`, and `MarkdownView`
 follow the same pattern: retained widgets over application-owned data.
 
+![MarkdownView rendering headings, lists, inline emphasis, a quote, and a fenced code block](pic/mdtool.png)
+
+`MarkdownView` shapes a bounded block cache and emits `link_activated(url)` as
+user intent — the application owns the document and the navigation.
+
 ### Agent and inspection views
 
-![Compact semantic tree report from the drawen-agent bridge](Screenshots/uinspector.png)
+![Compact semantic tree report from the drawen-agent bridge](pic/uinspector.png)
 
 The `drawen-agent` bridge prints the laid-out semantic tree as compact text:
 ids, roles, focus, states, and bounds. An LLM can capture the tree, address a
@@ -603,7 +630,7 @@ through the same contracts but receives less day-to-day testing.
 
 ## Requirements
 
-- Rust 1.88 or newer (edition 2024).
+- Rust 1.89 or newer (edition 2024).
 - A C toolchain is not required for the core workspace. Platform audio and GPU
   backends follow their system libraries' requirements.
 
