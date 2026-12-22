@@ -32,12 +32,13 @@ use drawen::{
     FileDialog, NoopFileDialog,
     ColorPicker, ColorSchemePreference, ColorSwatch, CommandPalette, Constraints, ContextMenu,
     CornerRadii, Date, DatePicker, DateRangePicker, DiffMode, DiffView, Divider, DockArea,
-    DockAxis, Drawer, DrawerEdge, Dropdown, EmptyState, ErrorState, Expander, Flexible, Font,
-    FontWeight, Form, FormField, Gauge, GradientStop, Grid, Heatmap, Histogram, Icon, IconName,
-    Image, ImageViewer, Insets, Inspector, JustifyContent, LayoutContext, LayoutNode, LayoutResult,
-    Legend, LegendItem, ListView, LogEntry, LogLevel, LogView, MarkdownView, Menu, MenuBar,
+    DockAxis, Drawer, DrawerEdge, DropZone, Dropdown, EmptyState, ErrorState, Expander, Flexible, Font,
+    FontWeight, Form, FormField, Gauge, GradientEditor, GradientStop, Grid, Heatmap, Histogram, Icon, IconName,
+    Image, ImageViewer, Insets, Inspector, JustifyContent, KeyChord, Keybind, KeybindInput, Knob,
+    LayoutContext, LayoutNode, LayoutResult, Legend, LegendItem, ListView, LogEntry, LogLevel,
+    LogView, MarkdownView, Menu, MenuBar,
     MenuEntry, Modal, MultiSelect, NavigationItem, NavigationRail, NavigationSplitView,
-    NumberInput, Padding, Pagination, PaletteCommand, PanelId, PatternKind, PieChart, Plot,
+    NumberInput, Padding, Pagination, PaletteCommand, PanelId, PasswordField, PatternKind, PieChart, PinInput, Plot,
     PlotSeries, PlotView, Point, Popover, PopoverTrigger, ProgressBar, Property, PropertyEntry,
     PropertyValue, RadialProgress, RadioButton, RadioGroup, RangeSlider, Rating, Rect, Row,
     ScrollView, SearchField, SegmentedControl, SelectionMode, ShapeCorners, Sidebar, Size,
@@ -53,8 +54,9 @@ use drawen::{
         WindowWaker, action_for,
     },
     render::{
-        DisplayList, Easing, FrameDamage, PaintContext, RasterImage, Spring, SpringMotion,
-        TextIcon, TextLayout, TextOverflow, TextSpan, TextStyle, Tracking,
+        DisplayList, Easing, FillRule, FrameDamage, Gradient, GradientSpace, ImageFilter, LineCap,
+        LineJoin, PaintContext, Path, RasterImage, Spring, SpringMotion, StrokeStyle, TextIcon,
+        TextLayout, TextOverflow, TextSpan, TextStyle, Tracking,
     },
     tasks::{TaskHandle, TaskPool, UiDispatcher, UiSender},
     tint_surface,
@@ -86,7 +88,7 @@ const TITLE_BAR_HEIGHT: f32 = 42.0;
 const PAGE_PADDING: f32 = 24.0;
 const BASE_FONT_SIZE: f32 = 14.0;
 const BASE_SPACING: f32 = 8.0;
-const PAGE_COUNT: usize = 20;
+const PAGE_COUNT: usize = 21;
 
 /// Pages that must stay mounted while inactive. Inactive pages are unmounted by
 /// default so only the tab the user is on costs widgets, shaping, and memory.
@@ -105,7 +107,7 @@ const SHOWCASE_DSS: &str = r"
         --sample-accent: hsl(168 76% 52%);
     }
 
-    tab-bar.lab-tabs { font-size: 12px; }
+    tab-bar.lab-tabs { font-size: 11px; }
 
     box.dss-sample {
         background: rgb(12 24 44 / 0.92);
@@ -414,6 +416,7 @@ fn write_snapshots() {
         "inputs",
         "surfaces",
         "visuals",
+        "vector",
     ]
     .iter()
     .enumerate()
@@ -446,6 +449,14 @@ fn write_snapshots() {
     let mut visuals = StyleShowcase::new(19);
     visuals.layout(valid_size(WINDOW_WIDTH, 2_420.0));
     render_snapshot_sized(&mut visuals, "visuals-tall", WINDOW_WIDTH_PX, 2_420);
+
+    let mut vector = StyleShowcase::new(20);
+    vector.layout(valid_size(WINDOW_WIDTH, 1_520.0));
+    render_snapshot_sized(&mut vector, "vector-tall", WINDOW_WIDTH_PX, 1_520);
+
+    let mut inputs = StyleShowcase::new(17);
+    inputs.layout(valid_size(WINDOW_WIDTH, 2_200.0));
+    render_snapshot_sized(&mut inputs, "inputs-tall", WINDOW_WIDTH_PX, 2_200);
 }
 
 fn render_snapshot(app: &mut StyleShowcase, name: &str) {
@@ -965,6 +976,8 @@ struct StyleShowcase {
     task_dispatcher: Option<UiDispatcher<TaskMessage>>,
     file_dialog: Box<dyn FileDialog>,
     diagnostics: Property<String>,
+    drop_zone: Option<drawen::WidgetId>,
+    drop_status: Property<String>,
     // One lightweight empty host per tab; heavy content mounts on first
     // activation, so hidden pages cost no widgets, shaping, or image memory.
     page_hosts: Vec<drawen::WidgetId>,
@@ -1018,6 +1031,9 @@ impl StyleShowcase {
         let task_demo = Rc::new(TaskDemo::new());
         let diagnostics = Property::new(
             "Interact with the lab — counters sample on every input event.".to_owned(),
+        );
+        let drop_status = Property::new(
+            "No files dropped yet — drag a file over the window or click the zone.".to_owned(),
         );
         #[cfg(feature = "media")]
         let media_import_requested = Rc::new(Cell::new(None));
@@ -1089,7 +1105,7 @@ impl StyleShowcase {
         let mut tabs = TabBar::new([
             "Home", "Widgets", "Entry", "Data", "Layout", "Dock", "Media", "3D", "Theme", "DSS",
             "Layers", "Runtime", "Agents", "Servo", "Charts", "Tools", "Nav", "Inputs", "Extras",
-            "Visuals",
+            "Visuals", "Vector",
         ]);
         tabs.set_selected(Some(selected_tab.min(PAGE_COUNT - 1)));
         let page_request = Rc::new(Cell::new(None));
@@ -1133,6 +1149,8 @@ impl StyleShowcase {
             task_dispatcher: None,
             file_dialog: Box::new(NoopFileDialog),
             diagnostics,
+            drop_zone: None,
+            drop_status,
             page_hosts,
             pages: (0..PAGE_COUNT).map(|_| None).collect(),
             page_request,
@@ -1269,9 +1287,18 @@ impl StyleShowcase {
             16 => {
                 append_navigation_page(&mut self.runtime, &mut subscriptions, &mut bindings, host);
             }
-            17 => append_inputs_page(&mut self.runtime, &mut subscriptions, &mut bindings, host),
+            17 => {
+                self.drop_zone = Some(append_inputs_page(
+                    &mut self.runtime,
+                    &mut subscriptions,
+                    &mut bindings,
+                    &self.drop_status,
+                    host,
+                ));
+            }
             18 => append_surfaces_page(&mut self.runtime, &mut subscriptions, &self.dirty, host),
             19 => append_visuals_page(&mut self.runtime, host),
+            20 => append_vector_page(&mut self.runtime, host),
             _ => unreachable!("page index is bounded by PAGE_COUNT"),
         }
         self.pages[index] = Some(MountedPage {
@@ -1325,6 +1352,7 @@ impl StyleShowcase {
                 self.cubex_view = None;
             }
             10 => self.toast_handle = None,
+            17 => self.drop_zone = None,
             _ => {}
         }
     }
@@ -1446,9 +1474,11 @@ impl StyleShowcase {
                     MediaImport::Audio => "Audio",
                 },
                 match import {
-                    MediaImport::Video => &["mp4", "mkv", "webm", "mov", "avi"][..],
-                    MediaImport::Audio => &["mp3", "flac", "wav", "ogg", "m4a", "aac"][..],
-                },
+                    MediaImport::Video => ["mp4", "mkv", "webm", "mov", "avi"].as_slice(),
+                    MediaImport::Audio => ["mp3", "flac", "wav", "ogg", "m4a", "aac"].as_slice(),
+                }
+                .iter()
+                .copied(),
             );
         let Some(path) = self.file_dialog.pick_file(&options)
         else {
@@ -1615,10 +1645,61 @@ impl WindowApplication for StyleShowcase {
             WindowEvent::Notification(_)
             | WindowEvent::Tray(_)
             | WindowEvent::ScaleFactorChanged(_)
-            | WindowEvent::Moved(_)
-            | WindowEvent::HoveredFile(_)
-            | WindowEvent::DroppedFile(_)
-            | WindowEvent::HoveredFileCancelled => WindowAction::None,
+            | WindowEvent::Moved(_) => WindowAction::None,
+            WindowEvent::HoveredFile(path) => {
+                if let Some(id) = self.drop_zone
+                    && let Some(zone) = self.runtime.widget_mut_as::<DropZone>(id)
+                {
+                    zone.set_dragging(true);
+                }
+                let name = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("file");
+                self.drop_status
+                    .set(format!("Dragging over window: {name}"));
+                self.runtime.invalidate_paint();
+                WindowAction::RequestRedraw
+            }
+            WindowEvent::HoveredFileCancelled => {
+                if let Some(id) = self.drop_zone
+                    && let Some(zone) = self.runtime.widget_mut_as::<DropZone>(id)
+                {
+                    zone.set_dragging(false);
+                }
+                self.drop_status.set(
+                    "Drag cancelled — drop a file over the window or click the zone.".to_owned(),
+                );
+                self.runtime.invalidate_paint();
+                WindowAction::RequestRedraw
+            }
+            WindowEvent::DroppedFile(path) => {
+                let accepted = if let Some(id) = self.drop_zone
+                    && let Some(zone) = self.runtime.widget_mut_as::<DropZone>(id)
+                {
+                    zone.drop_files(vec![path.clone()])
+                } else {
+                    Vec::new()
+                };
+                if accepted.is_empty() {
+                    let name = path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("file");
+                    self.drop_status.set(format!(
+                        "Ignored {name} (accepted: .png, .jpg, .svg, .webp)"
+                    ));
+                } else {
+                    let names: Vec<_> = accepted
+                        .iter()
+                        .map(|p| p.file_name().and_then(|n| n.to_str()).unwrap_or("file"))
+                        .collect();
+                    self.drop_status
+                        .set(format!("Dropped: {}", names.join(", ")));
+                }
+                self.runtime.invalidate_paint();
+                WindowAction::RequestRedraw
+            }
             WindowEvent::RedrawRequested => {
                 self.drain_tasks();
                 if self.runtime.take_redraw_request() {
@@ -2751,33 +2832,308 @@ impl Widget for FormRow {
 // Page content: overview
 // ---------------------------------------------------------------------------
 
+/// Rich hero banner combining an OKLab gradient, rounded path clipping, and
+/// procedural vector artwork (orbital arcs, smooth cubic wave ribbons, dashed
+/// reticle, and glowing accent nodes). Follows the live theme and accent hue.
+struct HeroBanner {
+    eyebrow_memo: MemoText,
+    title_memo: MemoText,
+    subtitle_memo: MemoText,
+}
+
+impl HeroBanner {
+    fn new() -> Self {
+        Self {
+            eyebrow_memo: MemoText::default(),
+            title_memo: MemoText::default(),
+            subtitle_memo: MemoText::default(),
+        }
+    }
+}
+
+impl Widget for HeroBanner {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+
+    fn layout(
+        &mut self,
+        context: &mut LayoutContext<'_>,
+        constraints: Constraints,
+    ) -> LayoutResult {
+        let environment = context.environment();
+        let theme = environment.theme();
+        let width = available_size(constraints).width();
+        let text_width = (width * 0.62 - 56.0).max(220.0);
+        let accent = theme.accent();
+        self.eyebrow_memo.resolve(
+            environment,
+            "DRAWEN UI  ·  0.7+  ·  RETAINED GRAPHICS",
+            0.78,
+            accent,
+            Some(text_width),
+        );
+        self.title_memo.resolve(
+            environment,
+            "Drawen Style Lab",
+            2.45,
+            theme.foreground(),
+            Some(text_width),
+        );
+        self.subtitle_memo.resolve(
+            environment,
+            "A complete component & graphics laboratory: live semantic themes, antialiased vector paths, OKLab gradients, 3D software rendering, docking, media, and modern input controls — all in one frugal retained tree.",
+            0.98,
+            theme.muted_foreground(),
+            Some(text_width),
+        );
+        LayoutResult::new(valid_size(width, 206.0))
+    }
+
+    fn paint(&self, context: &mut PaintContext<'_>, environment: &UiEnvironment, bounds: Rect) {
+        let theme = environment.theme();
+        let radius = theme.corner_radius_xl();
+        let corners = ShapeCorners::uniform(radius).with_squircle(3.2);
+        let accent = theme.accent();
+        let surface = theme.surface();
+        let bg = theme.background();
+        let is_dark = theme.foreground().red > 0.5;
+
+        // Subtle analytic elevation shadow beneath the banner.
+        context.draw_elevation(bounds, corners, 8.0, theme.shadow_color());
+
+        // Rich diagonal OKLab gradient base.
+        let deep = if is_dark {
+            bg.mix_oklab(surface, 0.55)
+        } else {
+            surface.mix_oklab(accent, 0.06)
+        };
+        let glow = if is_dark {
+            surface.mix_oklab(accent, 0.22)
+        } else {
+            surface.mix_oklab(accent, 0.16)
+        };
+        let secondary = hsl((accent_hue_approx(accent) + 52.0) % 360.0, 0.68, if is_dark { 0.58 } else { 0.48 });
+
+        let gradient = Gradient::linear(
+            135.0,
+            vec![
+                GradientStop::new(0.0, deep),
+                GradientStop::new(0.58, deep.mix_oklab(glow, 0.52)),
+                GradientStop::new(1.0, glow.mix_oklab(secondary, 0.22)),
+            ],
+        )
+        .with_space(GradientSpace::Oklab);
+        context.fill_rounded_gradient(bounds, corners, gradient);
+
+        // Vector artwork clipped cleanly inside the rounded banner.
+        context.with_rounded_clip(bounds, corners, |ctx| {
+            let cx = bounds.right() - 185.0;
+            let cy = bounds.origin.y + bounds.size.height() * 0.52;
+
+            // Soft radial ambient circles behind the orbital motif.
+            ctx.fill_circle(Point::new(cx, cy), 170.0, accent.with_alpha(if is_dark { 0.09 } else { 0.11 }));
+            ctx.fill_circle(
+                Point::new(cx + 88.0, cy - 58.0),
+                110.0,
+                secondary.with_alpha(if is_dark { 0.10 } else { 0.10 }),
+            );
+
+            // Flowing cubic Bézier wave ribbons across the lower right.
+            let mut wave1 = Path::new();
+            wave1
+                .move_to(Point::new(bounds.origin.x + bounds.size.width() * 0.34, bounds.bottom() + 4.0))
+                .cubic_to(
+                    Point::new(bounds.origin.x + bounds.size.width() * 0.52, bounds.bottom() - 62.0),
+                    Point::new(bounds.origin.x + bounds.size.width() * 0.72, bounds.bottom() + 8.0),
+                    Point::new(bounds.right() + 6.0, bounds.bottom() - 88.0),
+                )
+                .line_to(Point::new(bounds.right() + 6.0, bounds.bottom() + 6.0))
+                .close();
+            ctx.fill_path(Arc::new(wave1), accent.with_alpha(if is_dark { 0.10 } else { 0.08 }));
+
+            let mut wave2 = Path::new();
+            wave2
+                .move_to(Point::new(bounds.origin.x + bounds.size.width() * 0.42, bounds.bottom() + 2.0))
+                .cubic_to(
+                    Point::new(bounds.origin.x + bounds.size.width() * 0.60, bounds.bottom() - 96.0),
+                    Point::new(bounds.origin.x + bounds.size.width() * 0.78, bounds.bottom() - 18.0),
+                    Point::new(bounds.right() + 6.0, bounds.bottom() - 134.0),
+                );
+            ctx.stroke_path(
+                Arc::new(wave2),
+                StrokeStyle::new(1.75).with_cap(LineCap::Round),
+                accent.with_alpha(if is_dark { 0.42 } else { 0.35 }),
+            );
+
+            // Concentric orbital rings & gauge arcs.
+            let center = Point::new(cx, cy);
+            ctx.stroke_circle(
+                center,
+                118.0,
+                StrokeStyle::new(1.0).with_dash([5.0, 7.0], 0.0),
+                theme.foreground().with_alpha(if is_dark { 0.14 } else { 0.16 }),
+            );
+            ctx.stroke_circle(
+                center,
+                84.0,
+                StrokeStyle::new(1.25),
+                accent.with_alpha(if is_dark { 0.25 } else { 0.24 }),
+            );
+            ctx.stroke_arc(
+                center,
+                84.0,
+                -1.15,
+                2.35,
+                StrokeStyle::new(3.5).with_cap(LineCap::Round),
+                accent.with_alpha(0.90),
+            );
+            ctx.stroke_arc(
+                center,
+                60.0,
+                0.65,
+                3.20,
+                StrokeStyle::new(2.5).with_cap(LineCap::Round),
+                secondary.with_alpha(0.85),
+            );
+            ctx.stroke_arc(
+                center,
+                38.0,
+                -2.6,
+                1.95,
+                StrokeStyle::new(2.0).with_cap(LineCap::Round),
+                theme.foreground().with_alpha(if is_dark { 0.45 } else { 0.38 }),
+            );
+
+            // Intersecting rotated orbital ellipses.
+            ctx.with_translation(center, |c| {
+                c.with_rotation(-0.48, |r| {
+                    let size = valid_size(144.0, 48.0);
+                    r.stroke_ellipse(
+                        Rect::new(Point::new(-72.0, -24.0), size),
+                        StrokeStyle::new(1.25),
+                        accent.with_alpha(0.32),
+                    );
+                });
+                c.with_rotation(0.62, |r| {
+                    let size = valid_size(136.0, 44.0);
+                    r.stroke_ellipse(
+                        Rect::new(Point::new(-68.0, -22.0), size),
+                        StrokeStyle::new(1.25),
+                        secondary.with_alpha(0.30),
+                    );
+                });
+            });
+
+            // Orbiting vector nodes.
+            for (angle, dist, r_dot, color) in [
+                (-1.15_f32, 84.0_f32, 4.5_f32, accent),
+                (1.20_f32, 84.0_f32, 3.5_f32, accent),
+                (0.65_f32, 60.0_f32, 4.0_f32, secondary),
+                (3.85_f32, 60.0_f32, 3.0_f32, secondary),
+                (-0.42_f32, 118.0_f32, 3.5_f32, theme.foreground().with_alpha(0.75)),
+            ] {
+                let p = Point::new(cx + angle.cos() * dist, cy + angle.sin() * dist);
+                ctx.fill_circle(p, r_dot + 3.0, color.with_alpha(0.22));
+                ctx.fill_circle(p, r_dot, color);
+            }
+
+            // Crisp diamond core mark at center.
+            let mut diamond = Path::new();
+            diamond
+                .move_to(Point::new(cx, cy - 16.0))
+                .line_to(Point::new(cx + 16.0, cy))
+                .line_to(Point::new(cx, cy + 16.0))
+                .line_to(Point::new(cx - 16.0, cy))
+                .close();
+            let diamond_arc = Arc::new(diamond);
+            ctx.fill_path(Arc::clone(&diamond_arc), accent.with_alpha(0.28));
+            ctx.stroke_path(
+                diamond_arc,
+                StrokeStyle::new(2.0).with_join(LineJoin::Round),
+                accent,
+            );
+            ctx.fill_circle(center, 3.5, theme.foreground());
+        });
+
+        // Subtle crisp border framing the banner.
+        context.stroke_rounded_rect(
+            bounds,
+            corners,
+            1.0,
+            theme.border().mix_oklab(accent, 0.28).with_alpha(0.65),
+        );
+
+        // Typography inside left column.
+        let x = bounds.origin.x + 28.0;
+        let mut y = bounds.origin.y + 30.0;
+        if let Some(layout) = &self.eyebrow_memo.layout {
+            context.draw_text(layout.clone(), Point::new(x, y));
+            y += layout.size().height() + 10.0;
+        }
+        if let Some(layout) = &self.title_memo.layout {
+            context.draw_text(layout.clone(), Point::new(x, y));
+            y += layout.size().height() + 10.0;
+        }
+        if let Some(layout) = &self.subtitle_memo.layout {
+            context.draw_text(layout.clone(), Point::new(x, y));
+        }
+    }
+
+    fn participates_in_hit_test(&self) -> bool {
+        false
+    }
+}
+
+/// Rough HSL hue extraction from an RGB color so procedural accents harmonize
+/// with whatever live palette or desktop color scheme is active.
+fn accent_hue_approx(c: Color) -> f32 {
+    let max = c.red.max(c.green).max(c.blue);
+    let min = c.red.min(c.green).min(c.blue);
+    let delta = max - min;
+    if delta < 1e-4 {
+        return 190.0;
+    }
+    let hue = if (max - c.red).abs() < 1e-4 {
+        ((c.green - c.blue) / delta).rem_euclid(6.0)
+    } else if (max - c.green).abs() < 1e-4 {
+        (c.blue - c.red) / delta + 2.0
+    } else {
+        (c.red - c.green) / delta + 4.0
+    };
+    hue * 60.0
+}
+
 fn append_overview_page(runtime: &mut UiRuntime, tabs: drawen::WidgetId) {
     let stack = append_scroll_page(runtime, tabs);
 
-    let hero = runtime
-        .append_child(stack, SurfaceCard::new(12.0))
+    runtime
+        .append_child(stack, HeroBanner::new())
         .expect("overview stack exists");
-    let hero_column = runtime
-        .append_child(hero, VStack::new(12.0))
-        .expect("hero card exists");
-    append_label(
-        runtime,
-        hero_column,
-        "Drawen UI · Style Lab",
-        2.2,
-        TextTone::Primary,
-    );
-    append_label(
-        runtime,
-        hero_column,
-        "The complete laboratory: every standard widget, the live semantic theme, DSS styling, virtualized data, docking, media, software 3D, overlays, background tasks, and frame diagnostics — all in one retained tree.",
-        1.02,
-        TextTone::Muted,
-    );
+
+    let stats_row = runtime
+        .append_child(stack, HStack::new(14.0).with_equal(true))
+        .expect("overview stack exists");
+    for (value, caption) in [
+        ("21", "showcase pages"),
+        ("70+", "widgets & primitives"),
+        ("3+", "live & system palettes"),
+    ] {
+        runtime
+            .append_child(stats_row, StatCard::new(value, caption))
+            .expect("stats row exists");
+    }
+
     runtime
         .append_child(
-            hero_column,
+            stack,
             Chips::new(&[
+                "Vector paths",
+                "OKLab gradients",
                 "Live palette",
                 "Retained tree",
                 "Frame damage",
@@ -2785,27 +3141,13 @@ fn append_overview_page(runtime: &mut UiRuntime, tabs: drawen::WidgetId) {
                 "Headless snapshots",
             ]),
         )
-        .expect("hero column exists");
-    append_divider(runtime, hero_column);
-
-    let stats = runtime
-        .append_child(hero_column, HStack::new(14.0).with_equal(true))
-        .expect("hero column exists");
-    for (value, caption) in [
-        ("20", "showcase pages"),
-        ("60+", "widgets & primitives"),
-        ("3", "live palettes"),
-    ] {
-        runtime
-            .append_child(stats, StatCard::new(value, caption))
-            .expect("stats row exists");
-    }
+        .expect("overview stack exists");
 
     let palette_card = append_card(
         runtime,
         stack,
         "Palette",
-        "Every color below is read from the current theme. Open the \"Appearance\" page to change them.",
+        "Every color below is read from the current theme. Open the \"Theme\" page to change them or follow the desktop.",
     );
     runtime
         .append_child(palette_card, PalettePreview)
@@ -2818,20 +3160,20 @@ fn append_overview_page(runtime: &mut UiRuntime, tabs: drawen::WidgetId) {
         "Each page demonstrates one area of the library. Everything below is live — click, type, drag, and scroll.",
     );
     for line in [
-        "Components — text editing, selectable labels, choice controls, buttons, status widgets, alerts, expanders.",
+        "Widgets — text editing, selectable labels, choice controls, buttons, status widgets, alerts, expanders.",
         "Entry — NumberInput, RangeSlider, Autocomplete, DatePicker, and one-way Property bindings.",
         "Data — TreeView, VirtualList (10,000 rows), VirtualTable, ListView, and the zoomable ImageViewer.",
         "Layout — Splitter, Row / Column / Stack / Align / Padding / SizedBox, and horizontal scrolling.",
-        "Workspace — DockArea with a serializable panel model, tabs, and draggable splits.",
+        "Dock — DockArea with a serializable panel model, tabs, and draggable splits.",
         "Media — Video and AudioPlayer with configurable controls, plus frame-based AnimatedImage.",
         "3D — CubeXView: a deterministic software rasterizer presenting a rotating lit scene.",
-        "Appearance — the live semantic theme: palette, accent hue, typography, density, radius, motion.",
+        "Theme — live semantic theme, desktop color-scheme sync, palette, typography, density, radius, motion.",
         "DSS — scoped stylesheet: custom properties, calc(), combinators, pseudo-classes, !important.",
-        "Overlays — Tooltip, Popover, Menu, Modal, CommandPalette, SplitButton, and queued toasts.",
+        "Layers — Tooltip, Popover, Menu, Modal, CommandPalette, SplitButton, and refined ToastHost cards.",
         "Runtime — TaskPool background work with a UiDispatcher, plus live frame-damage diagnostics.",
-        "Agents — the semantic-tree inspector for LLM-driven UI observation and control.",
-        "Servo — the shared-texture browser interop contract.",
-        "Visuals — token scales, the elevation ladder, squircles, icons, easing and spring curves, typography, and frosted materials.",
+        "Charts & Tools — Plot, gauges, heatmaps, TreeTable, PropertyGrid, LogView, DiffView, editable CodeView.",
+        "Inputs — SearchField, MultiSelect, TagInput, PinInput, PasswordField, KeybindInput, Knob, GradientEditor, DropZone.",
+        "Visuals & Vector — design tokens, elevation, squircles, smooth vector curves, Path clips, arcs, and ImageFilter.",
     ] {
         append_label(runtime, map_card, line, 0.9, TextTone::Muted);
     }
@@ -6026,8 +6368,9 @@ fn append_inputs_page(
     runtime: &mut UiRuntime,
     subscriptions: &mut Vec<Subscription>,
     bindings: &mut Vec<Binding>,
+    drop_status: &Property<String>,
     tabs: drawen::WidgetId,
-) {
+) -> drawen::WidgetId {
     let stack = append_scroll_page(runtime, tabs);
 
     let search_card = append_card(
@@ -6289,11 +6632,385 @@ fn append_inputs_page(
         0.86,
         TextTone::Muted,
     );
+
+    // --- New widgets: Security & shortcuts ---
+    let security_card = append_card(
+        runtime,
+        stack,
+        "PinInput, PasswordField, and KeybindInput",
+        "Focused modern input controls: segmented OTP/PIN entry with auto-advance and masking, a password box with reveal toggle and strength meter, and a shortcut recorder paired with KeyChord parsing.",
+    );
+    let security_row = runtime
+        .append_child(security_card, HStack::new(22.0).with_equal(true))
+        .expect("security card exists");
+
+    let pin_col = runtime
+        .append_child(security_row, VStack::new(10.0))
+        .expect("security row exists");
+    append_label(
+        runtime,
+        pin_col,
+        "PinInput · 6-digit OTP",
+        0.96,
+        TextTone::Primary,
+    );
+    let otp = PinInput::new().with_value("482");
+    subscriptions.push(otp.changed().subscribe(|code| {
+        println!("PinInput (OTP): {code}");
+    }));
+    subscriptions.push(otp.completed().subscribe(|code| {
+        println!("PinInput (OTP) completed: {code}");
+    }));
+    runtime
+        .append_child(pin_col, otp)
+        .expect("pin column exists");
+    append_label(
+        runtime,
+        pin_col,
+        "PinInput · masked 4-digit PIN",
+        0.96,
+        TextTone::Primary,
+    );
+    let masked_pin = PinInput::with_cell_count(4)
+        .with_masked(true)
+        .with_value("19");
+    subscriptions.push(masked_pin.changed().subscribe(|code| {
+        println!("PinInput (PIN): {code}");
+    }));
+    runtime
+        .append_child(pin_col, masked_pin)
+        .expect("pin column exists");
+
+    let pw_col = runtime
+        .append_child(security_row, VStack::new(10.0))
+        .expect("security row exists");
+    append_label(
+        runtime,
+        pw_col,
+        "PasswordField · strength & reveal",
+        0.96,
+        TextTone::Primary,
+    );
+    let password = PasswordField::new()
+        .with_placeholder("Create a passphrase\u{2026}")
+        .with_value("Drawen!2026");
+    subscriptions.push(password.changed().subscribe(|_| {
+        println!("PasswordField: updated");
+    }));
+    runtime
+        .append_child(pw_col, password)
+        .expect("password column exists");
+
+    append_label(
+        runtime,
+        pw_col,
+        "KeybindInput · KeyChord formatter",
+        0.96,
+        TextTone::Primary,
+    );
+    let initial_bind = KeyChord::parse("Ctrl+Shift+K")
+        .map(|chord| Keybind::new(chord.modifiers(), chord.key().clone()));
+    let keybind = KeybindInput::new().with_value(initial_bind);
+    let parsed_preview = KeyChord::parse("Ctrl+Shift+P")
+        .map(|c| format!("KeyChord::parse(\"Ctrl+Shift+P\") \u{2192} {c}"))
+        .unwrap_or_default();
+    subscriptions.push(keybind.changed().subscribe(|bind| {
+        println!("KeybindInput: {bind:?}");
+    }));
+    runtime
+        .append_child(pw_col, keybind)
+        .expect("password column exists");
+    append_label(runtime, pw_col, &parsed_preview, 0.80, TextTone::Muted);
+
+    // --- New widgets: Knob & GradientEditor ---
+    let studio_card = append_card(
+        runtime,
+        stack,
+        "Knob and GradientEditor",
+        "Precision rotary dials for audio and parameter inspectors, plus an interactive multi-stop gradient editor bound live to a full-resolution FillGradient preview surface.",
+    );
+    let studio_row = runtime
+        .append_child(studio_card, HStack::new(24.0).with_equal(true))
+        .expect("studio card exists");
+
+    let knobs_col = runtime
+        .append_child(studio_row, VStack::new(10.0))
+        .expect("studio row exists");
+    append_label(
+        runtime,
+        knobs_col,
+        "Rotary Knobs (drag vertically or scroll)",
+        0.96,
+        TextTone::Primary,
+    );
+    let knob_row = runtime
+        .append_child(knobs_col, HStack::new(18.0))
+        .expect("knobs column exists");
+    for (label, min, max, value, unit, step) in [
+        ("Gain", -24.0, 12.0, -3.5, " dB", 0.5),
+        ("Drive", 0.0, 100.0, 62.0, "%", 1.0),
+        ("Cutoff", 20.0, 2000.0, 840.0, " Hz", 10.0),
+        ("Mix", 0.0, 100.0, 45.0, "%", 1.0),
+    ] {
+        let knob = Knob::new(min, max, value)
+            .with_label(label)
+            .with_unit(unit)
+            .with_step(step)
+            .with_default_value(value)
+            .with_diameter(62.0);
+        subscriptions.push(knob.changed().subscribe(move |v| {
+            println!("Knob {label}: {v:.1}{unit}");
+        }));
+        runtime
+            .append_child(knob_row, knob)
+            .expect("knob row exists");
+    }
+    append_label(
+        runtime,
+        knobs_col,
+        "Hold Shift for fine adjustments; double-click or press R to reset to default.",
+        0.82,
+        TextTone::Muted,
+    );
+
+    let grad_col = runtime
+        .append_child(studio_row, VStack::new(10.0))
+        .expect("studio row exists");
+    append_label(
+        runtime,
+        grad_col,
+        "GradientEditor (live OKLab preview)",
+        0.96,
+        TextTone::Primary,
+    );
+    let initial_stops = vec![
+        GradientStop::new(0.0, Color::rgba8(56, 189, 248, 255)),
+        GradientStop::new(0.5, Color::rgba8(139, 92, 246, 255)),
+        GradientStop::new(1.0, Color::rgba8(244, 114, 182, 255)),
+    ];
+    let editor = GradientEditor::new(initial_stops.clone());
+    let editor_stops = editor.stops();
+    subscriptions.push(editor.changed().subscribe(|stops| {
+        println!("GradientEditor: {} stops", stops.len());
+    }));
+    runtime
+        .append_child(grad_col, editor)
+        .expect("gradient column exists");
+    runtime
+        .append_child(grad_col, LiveGradientPreview::new(editor_stops))
+        .expect("gradient column exists");
+    append_label(
+        runtime,
+        grad_col,
+        "Click the bar to add a stop, drag handles to reposition, Delete to remove.",
+        0.82,
+        TextTone::Muted,
+    );
+
+    // --- New widget: DropZone ---
+    let drop_card = append_card(
+        runtime,
+        stack,
+        "DropZone",
+        "A dedicated drag-and-drop file target decoupled from platform dialogs. Pair it with WindowEvent::FilesDropped and set_dragging for live hover feedback.",
+    );
+    let drop = DropZone::new()
+        .with_title("Drop images or vectors here")
+        .with_subtitle("Accepts .png, .jpg, .svg, .webp — or click to browse")
+        .with_accept(["png", "jpg", "svg", "webp"]);
+    let drop_dragging = drop.dragging();
+    subscriptions.push(drop.browse_requested().subscribe(|()| {
+        println!("DropZone: browse requested");
+    }));
+    subscriptions.push(drop.files_dropped().subscribe(|files| {
+        println!("DropZone: dropped {files:?}");
+    }));
+    let drop_id = runtime
+        .append_child(drop_card, drop)
+        .expect("drop card exists");
+    let preview_row = runtime
+        .append_child(drop_card, HStack::new(12.0))
+        .expect("drop card exists");
+    let drag_toggle = Switch::new();
+    bindings.push(runtime.bind(&drop_dragging, &drag_toggle.checked()));
+    runtime
+        .append_child(preview_row, drag_toggle)
+        .expect("preview row exists");
+    append_label(
+        runtime,
+        preview_row,
+        "Preview active drag-hover highlight",
+        0.88,
+        TextTone::Muted,
+    );
+    let status_label = Text::styled(
+        drop_status.get(),
+        TextStyle::new(
+            runtime.environment().theme().font_size_sm(),
+            runtime.environment().theme().muted_foreground(),
+        ),
+    );
+    bindings.push(runtime.bind_layout(
+        &status_label.text().expect("styled text exposes property"),
+        drop_status,
+    ));
+    runtime
+        .append_child(drop_card, status_label)
+        .expect("drop card exists");
+    drop_id
+}
+
+/// Live gradient preview bound to a `GradientEditor`'s stop property.
+struct LiveGradientPreview {
+    stops: Property<Vec<GradientStop>>,
+}
+
+impl LiveGradientPreview {
+    fn new(stops: Property<Vec<GradientStop>>) -> Self {
+        Self { stops }
+    }
+}
+
+impl Widget for LiveGradientPreview {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+
+    fn register_properties(&self, properties: &drawen::PropertyRegistration<'_>) {
+        properties.paint(&self.stops);
+    }
+
+    fn layout(
+        &mut self,
+        _context: &mut LayoutContext<'_>,
+        constraints: Constraints,
+    ) -> LayoutResult {
+        LayoutResult::new(valid_size(available_size(constraints).width(), 54.0))
+    }
+
+    fn paint(&self, context: &mut PaintContext<'_>, environment: &UiEnvironment, bounds: Rect) {
+        let theme = environment.theme();
+        let corners = ShapeCorners::uniform(theme.corner_radius_md());
+        let gradient = Gradient::linear(90.0, self.stops.get()).with_space(GradientSpace::Oklab);
+        context.fill_rounded_gradient(bounds, corners, gradient);
+        context.stroke_rounded_rect(bounds, corners, 1.0, theme.border().with_alpha(0.55));
+    }
+
+    fn participates_in_hit_test(&self) -> bool {
+        false
+    }
 }
 
 // ---------------------------------------------------------------------------
 // Page content: decorative surfaces and rich text
 // ---------------------------------------------------------------------------
+
+/// Rounded specimen tile that clips a `Background` child and renders a crisp
+/// high-contrast caption pill over the bottom-left corner.
+struct SurfaceCaptionTile {
+    title: &'static str,
+    subtitle: &'static str,
+    title_memo: MemoText,
+    subtitle_memo: MemoText,
+}
+
+impl SurfaceCaptionTile {
+    fn new(title: &'static str, subtitle: &'static str) -> Self {
+        Self {
+            title,
+            subtitle,
+            title_memo: MemoText::default(),
+            subtitle_memo: MemoText::default(),
+        }
+    }
+}
+
+impl Widget for SurfaceCaptionTile {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+
+    fn layout(
+        &mut self,
+        context: &mut LayoutContext<'_>,
+        constraints: Constraints,
+    ) -> LayoutResult {
+        let size = valid_size(292.0, 132.0);
+        let child_constraints = Constraints::tight(size).unwrap_or(constraints);
+        let mut children = Vec::new();
+        for index in 0..context.child_count() {
+            if let Ok((id, _)) = context.layout_child(index, child_constraints) {
+                children.push(ChildLayout::new(id, Point::ZERO));
+            }
+        }
+        let environment = context.environment();
+        self.title_memo
+            .resolve(environment, self.title, 0.96, Color::WHITE, None);
+        self.subtitle_memo.resolve(
+            environment,
+            self.subtitle,
+            0.76,
+            Color::rgba8(220, 228, 242, 235),
+            None,
+        );
+        LayoutResult::with_children(size, children)
+    }
+
+    fn paint(&self, context: &mut PaintContext<'_>, environment: &UiEnvironment, bounds: Rect) {
+        let theme = environment.theme();
+        let corners = ShapeCorners::uniform(theme.corner_radius_lg());
+        context.draw_elevation(bounds, corners, 4.0, theme.shadow_color());
+        context.stroke_rounded_rect(bounds, corners, 1.0, theme.border().with_alpha(0.6));
+    }
+
+    fn paint_above_children(
+        &self,
+        context: &mut PaintContext<'_>,
+        _environment: &UiEnvironment,
+        bounds: Rect,
+    ) {
+        let pill_rect = Rect::new(
+            Point::new(bounds.origin.x + 12.0, bounds.bottom() - 50.0),
+            valid_size(bounds.size.width() - 24.0, 38.0),
+        );
+        let pill_corners = ShapeCorners::uniform(8.0);
+        context.fill_rounded_rect(
+            pill_rect,
+            pill_corners,
+            Color::rgba8(8, 12, 20, 178),
+        );
+        context.stroke_rounded_rect(
+            pill_rect,
+            pill_corners,
+            1.0,
+            Color::rgba8(255, 255, 255, 36),
+        );
+        if let Some(layout) = &self.title_memo.layout {
+            context.draw_text(
+                layout.clone(),
+                Point::new(pill_rect.origin.x + 10.0, pill_rect.origin.y + 4.0),
+            );
+        }
+        if let Some(layout) = &self.subtitle_memo.layout {
+            context.draw_text(
+                layout.clone(),
+                Point::new(pill_rect.origin.x + 10.0, pill_rect.origin.y + 20.0),
+            );
+        }
+    }
+
+    fn participates_in_hit_test(&self) -> bool {
+        false
+    }
+}
 
 #[allow(clippy::too_many_lines)]
 fn append_surfaces_page(
@@ -6316,54 +7033,59 @@ fn append_surfaces_page(
             Wrap::new().with_spacing(14.0).with_run_spacing(14.0),
         )
         .expect("background card exists");
-    let gradients: [(&str, Background); 4] = [
+    let gradients: [(&str, &str, Background); 4] = [
         (
             "Linear 135\u{00B0}",
-            Background::new().with_linear_gradient(
-                135.0,
-                GradientStop::even(&[
-                    Color::rgba(0.10, 0.24, 0.42, 1.0),
-                    Color::rgba(0.38, 0.12, 0.42, 1.0),
-                ]),
-            ),
+            "OKLab interpolation",
+            Background::new()
+                .with_linear_gradient(
+                    135.0,
+                    GradientStop::even(&[
+                        Color::rgba(0.08, 0.28, 0.56, 1.0),
+                        Color::rgba(0.46, 0.16, 0.58, 1.0),
+                    ]),
+                )
+                .with_space(GradientSpace::Oklab),
         ),
         (
             "Radial glow",
+            "Off-center focal light",
             Background::new()
                 .with_radial_gradient(GradientStop::even(&[
-                    Color::rgba(0.36, 0.92, 0.84, 0.9),
-                    Color::rgba(0.10, 0.13, 0.24, 1.0),
+                    Color::rgba(0.32, 0.90, 0.80, 1.0),
+                    Color::rgba(0.08, 0.14, 0.28, 1.0),
                 ]))
-                .with_center(0.35, 0.3)
-                .with_radius(0.9),
+                .with_center(0.30, 0.28)
+                .with_radius(0.92),
         ),
         (
             "Dots",
+            "Cached procedural tile",
             Background::new().with_pattern(
                 PatternKind::Dots,
-                Color::rgba(1.0, 1.0, 1.0, 0.16),
-                Color::rgba(0.09, 0.12, 0.2, 1.0),
-                12.0,
+                Color::rgba(0.82, 0.88, 1.0, 0.26),
+                Color::rgba(0.08, 0.11, 0.18, 1.0),
+                14.0,
             ),
         ),
         (
             "Grid",
+            "Blueprint coordinate field",
             Background::new().with_pattern(
                 PatternKind::Grid,
-                Color::rgba(0.37, 0.92, 0.82, 0.24),
-                Color::rgba(0.09, 0.12, 0.2, 1.0),
-                16.0,
+                Color::rgba(0.32, 0.90, 0.80, 0.30),
+                Color::rgba(0.07, 0.11, 0.18, 1.0),
+                18.0,
             ),
         ),
     ];
-    for (label, background) in gradients {
-        let background = runtime
-            .append_child(background_row, background.with_size(280.0, 120.0))
+    for (title, subtitle, background) in gradients {
+        let tile = runtime
+            .append_child(background_row, SurfaceCaptionTile::new(title, subtitle))
             .expect("background row exists");
-        let padding = runtime
-            .append_child(background, Padding::new(Insets::new(16.0, 16.0, 0.0, 0.0)))
-            .expect("background exists");
-        append_label(runtime, padding, label, 1.0, TextTone::OnAccent);
+        runtime
+            .append_child(tile, background.with_size(292.0, 132.0))
+            .expect("surface tile exists");
     }
 
     let states_card = append_card(
@@ -7029,33 +7751,65 @@ impl Widget for EasingPlot {
         let theme = environment.theme();
         let background = theme.background().mix(theme.surface(), 0.4);
         context.fill_rounded_rect(bounds, theme.corner_radius_sm(), background);
-        let plot = bounds.inset(Insets::new(12.0, 12.0, 46.0, 12.0));
+        let plot = bounds.inset(Insets::new(14.0, 14.0, 48.0, 14.0));
         context.fill_rounded_rect(
             plot,
             theme.corner_radius_sm(),
             theme.surface().mix(background, 0.35),
         );
-        for step in 0..=3 {
-            let y = plot.origin.y + plot.size.height() * usize_to_f32(step) / 3.0;
-            context.fill_rect(
-                Rect::new(
-                    Point::new(plot.origin.x, y),
-                    valid_size(plot.size.width(), 1.0),
-                ),
-                theme.overlay(0.10),
+        // Subtle dashed horizontal gridlines.
+        for step in 0..=4 {
+            let y = plot.origin.y + plot.size.height() * usize_to_f32(step) / 4.0;
+            context.draw_line_styled(
+                Point::new(plot.origin.x, y),
+                Point::new(plot.right(), y),
+                StrokeStyle::new(1.0).with_dash([4.0, 5.0], 0.0),
+                theme.overlay(if step == 0 || step == 4 { 0.16 } else { 0.08 }),
             );
         }
-        for (curve, _, rgb) in EASING_CURVES {
+        // Subtle vertical quarter ticks.
+        for step in 1..4 {
+            let x = plot.origin.x + plot.size.width() * usize_to_f32(step) / 4.0;
+            context.draw_line_styled(
+                Point::new(x, plot.origin.y),
+                Point::new(x, plot.bottom()),
+                StrokeStyle::new(1.0).with_dash([3.0, 6.0], 0.0),
+                theme.overlay(0.06),
+            );
+        }
+        for (idx, (curve, _, rgb)) in EASING_CURVES.iter().enumerate() {
             let color = Color::rgba8(rgb[0], rgb[1], rgb[2], 255);
-            for step in 0..=48 {
-                let t = usize_to_f32(step) / 48.0;
+            let mut path = Path::new();
+            let mut area = Path::new();
+            const SAMPLES: usize = 64;
+            for step in 0..=SAMPLES {
+                let t = usize_to_f32(step) / usize_to_f32(SAMPLES);
                 let x = plot.origin.x + t * plot.size.width();
                 let y = plot.bottom() - curve.at(t) * plot.size.height();
-                context.fill_rect(
-                    Rect::new(Point::new(x - 1.0, y - 1.0), valid_size(2.5, 2.5)),
-                    color,
-                );
+                if step == 0 {
+                    path.move_to(Point::new(x, y));
+                    area.move_to(Point::new(x, plot.bottom()));
+                    area.line_to(Point::new(x, y));
+                } else {
+                    path.line_to(Point::new(x, y));
+                    area.line_to(Point::new(x, y));
+                }
             }
+            if idx == 1 {
+                area.line_to(Point::new(plot.right(), plot.bottom()));
+                area.close();
+                context.fill_path(Arc::new(area), color.with_alpha(0.11));
+            }
+            context.stroke_path(
+                Arc::new(path),
+                StrokeStyle::new(2.25)
+                    .with_cap(LineCap::Round)
+                    .with_join(LineJoin::Round),
+                color,
+            );
+            // Crisp endpoint anchor dot.
+            let end_y = plot.bottom() - curve.at(1.0) * plot.size.height();
+            context.fill_circle(Point::new(plot.right(), end_y), 3.0, color);
         }
         let legend_y = bounds.bottom() - 34.0;
         for (index, (memo, (_, _, rgb))) in self.memos.iter().zip(EASING_CURVES).enumerate() {
@@ -7064,12 +7818,12 @@ impl Widget for EasingPlot {
             let x = bounds.origin.x + 14.0 + column * (bounds.size.width() * 0.5);
             let y = legend_y + row * 17.0;
             context.fill_rounded_rect(
-                Rect::new(Point::new(x, y + 3.0), valid_size(9.0, 9.0)),
+                Rect::new(Point::new(x, y + 3.0), valid_size(12.0, 4.0)),
                 2.0,
                 Color::rgba8(rgb[0], rgb[1], rgb[2], 255),
             );
             if let Some(layout) = &memo.layout {
-                context.draw_text(layout.clone(), Point::new(x + 15.0, y));
+                context.draw_text(layout.clone(), Point::new(x + 18.0, y));
             }
         }
     }
@@ -7139,44 +7893,68 @@ impl Widget for SpringPlot {
         let theme = environment.theme();
         let background = theme.background().mix(theme.surface(), 0.4);
         context.fill_rounded_rect(bounds, theme.corner_radius_sm(), background);
-        let plot = bounds.inset(Insets::new(12.0, 12.0, 46.0, 12.0));
+        let plot = bounds.inset(Insets::new(14.0, 14.0, 48.0, 14.0));
         context.fill_rounded_rect(
             plot,
             theme.corner_radius_sm(),
             theme.surface().mix(background, 0.35),
         );
         let baseline = plot.bottom() - (1.0 / 1.55) * plot.size.height();
-        context.fill_rect(
-            Rect::new(
-                Point::new(plot.origin.x, baseline),
-                valid_size(plot.size.width(), 1.0),
-            ),
-            theme.overlay(0.18),
+        let zero_line = plot.bottom() - (0.2 / 1.55) * plot.size.height();
+        context.draw_line_styled(
+            Point::new(plot.origin.x, zero_line),
+            Point::new(plot.right(), zero_line),
+            StrokeStyle::new(1.0).with_dash([3.0, 5.0], 0.0),
+            theme.overlay(0.08),
         );
-        for (values, (_, _, rgb)) in self.series.iter().zip(SPRING_CURVES) {
+        context.draw_line_styled(
+            Point::new(plot.origin.x, baseline),
+            Point::new(plot.right(), baseline),
+            StrokeStyle::new(1.25).with_dash([5.0, 4.0], 0.0),
+            theme.overlay(0.24),
+        );
+        for (idx, (values, (_, _, rgb))) in self.series.iter().zip(SPRING_CURVES).enumerate() {
             let color = Color::rgba8(rgb[0], rgb[1], rgb[2], 255);
             let last = usize_to_f32(values.len().saturating_sub(1)).max(1.0);
+            let mut path = Path::new();
+            let mut area = Path::new();
             for (index, value) in values.iter().enumerate() {
                 let t = usize_to_f32(index) / last;
                 let normalized = (value + 0.2) / 1.55;
                 let x = plot.origin.x + t * plot.size.width();
                 let y = plot.bottom() - normalized * plot.size.height();
-                context.fill_rect(
-                    Rect::new(Point::new(x - 1.0, y - 1.0), valid_size(2.5, 2.5)),
-                    color,
-                );
+                if index == 0 {
+                    path.move_to(Point::new(x, y));
+                    area.move_to(Point::new(x, zero_line));
+                    area.line_to(Point::new(x, y));
+                } else {
+                    path.line_to(Point::new(x, y));
+                    area.line_to(Point::new(x, y));
+                }
             }
+            if idx == 1 {
+                area.line_to(Point::new(plot.right(), zero_line));
+                area.close();
+                context.fill_path(Arc::new(area), color.with_alpha(0.10));
+            }
+            context.stroke_path(
+                Arc::new(path),
+                StrokeStyle::new(2.25)
+                    .with_cap(LineCap::Round)
+                    .with_join(LineJoin::Round),
+                color,
+            );
         }
         let legend_y = bounds.bottom() - 30.0;
         for (index, (memo, (_, _, rgb))) in self.memos.iter().zip(SPRING_CURVES).enumerate() {
             let x = bounds.origin.x + 14.0 + usize_to_f32(index) * (bounds.size.width() / 3.0);
             context.fill_rounded_rect(
-                Rect::new(Point::new(x, legend_y + 3.0), valid_size(9.0, 9.0)),
+                Rect::new(Point::new(x, legend_y + 5.0), valid_size(12.0, 4.0)),
                 2.0,
                 Color::rgba8(rgb[0], rgb[1], rgb[2], 255),
             );
             if let Some(layout) = &memo.layout {
-                context.draw_text(layout.clone(), Point::new(x + 15.0, legend_y));
+                context.draw_text(layout.clone(), Point::new(x + 18.0, legend_y));
             }
         }
     }
@@ -7600,6 +8378,674 @@ fn append_visuals_page(runtime: &mut UiRuntime, tabs: drawen::WidgetId) {
     runtime
         .append_child(materials, FrostedPanel::new())
         .expect("materials card exists");
+}
+
+// ---------------------------------------------------------------------------
+// Page content: vector graphics & image filters
+// ---------------------------------------------------------------------------
+
+fn star_path(center: Point, outer: f32, inner: f32, points: usize) -> Path {
+    let mut path = Path::new();
+    let total = points * 2;
+    for i in 0..total {
+        let angle = -std::f32::consts::FRAC_PI_2
+            + usize_to_f32(i) * std::f32::consts::TAU / usize_to_f32(total);
+        let r = if i % 2 == 0 { outer } else { inner };
+        let p = Point::new(center.x + angle.cos() * r, center.y + angle.sin() * r);
+        if i == 0 {
+            path.move_to(p);
+        } else {
+            path.line_to(p);
+        }
+    }
+    path.close();
+    path
+}
+
+fn pentagram_path(center: Point, radius: f32) -> Path {
+    let mut path = Path::new();
+    // Connect every second vertex of a regular pentagon so the center overlaps.
+    for step in 0..5 {
+        let vertex = (step * 2) % 5;
+        let angle = -std::f32::consts::FRAC_PI_2
+            + usize_to_f32(vertex) * std::f32::consts::TAU / 5.0;
+        let p = Point::new(
+            center.x + angle.cos() * radius,
+            center.y + angle.sin() * radius,
+        );
+        if step == 0 {
+            path.move_to(p);
+        } else {
+            path.line_to(p);
+        }
+    }
+    path.close();
+    path
+}
+
+fn hexagon_path(center: Point, radius: f32) -> Path {
+    let mut path = Path::new();
+    for i in 0..6 {
+        let angle =
+            -std::f32::consts::FRAC_PI_6 + usize_to_f32(i) * std::f32::consts::TAU / 6.0;
+        let p = Point::new(
+            center.x + angle.cos() * radius,
+            center.y + angle.sin() * radius,
+        );
+        if i == 0 {
+            path.move_to(p);
+        } else {
+            path.line_to(p);
+        }
+    }
+    path.close();
+    path
+}
+
+/// Layered vector aurora & mountain ridge scene rendered purely from
+/// `Path::cubic_to`, `fill_path`, `stroke_path`, `fill_circle`, and
+/// `with_rounded_clip`.
+struct VectorSceneWidget;
+
+impl Widget for VectorSceneWidget {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+
+    fn layout(
+        &mut self,
+        _context: &mut LayoutContext<'_>,
+        constraints: Constraints,
+    ) -> LayoutResult {
+        LayoutResult::new(valid_size(available_size(constraints).width(), 240.0))
+    }
+
+    fn paint(&self, context: &mut PaintContext<'_>, environment: &UiEnvironment, bounds: Rect) {
+        let theme = environment.theme();
+        let corners = ShapeCorners::uniform(theme.corner_radius_lg()).with_squircle(3.0);
+        let accent = theme.accent();
+        let hue = accent_hue_approx(accent);
+        let aurora_a = hsl((hue + 14.0) % 360.0, 0.78, 0.62);
+        let aurora_b = hsl((hue + 78.0) % 360.0, 0.72, 0.64);
+        let aurora_c = hsl((hue + 135.0) % 360.0, 0.75, 0.68);
+
+        context.with_rounded_clip(bounds, corners, |ctx| {
+            // Twilight sky gradient.
+            let sky = Gradient::linear(
+                180.0,
+                vec![
+                    GradientStop::new(0.0, Color::rgba8(9, 13, 28, 255)),
+                    GradientStop::new(0.55, Color::rgba8(18, 26, 52, 255)),
+                    GradientStop::new(1.0, Color::rgba8(28, 42, 68, 255)),
+                ],
+            )
+            .with_space(GradientSpace::Oklab);
+            ctx.fill_rounded_gradient(bounds, 0.0, sky);
+
+            let w = bounds.size.width();
+            let h = bounds.size.height();
+            let ox = bounds.origin.x;
+            let oy = bounds.origin.y;
+
+            // Starfield dots.
+            for (sx, sy, r, a) in [
+                (0.07, 0.16, 1.3, 0.75), (0.14, 0.28, 1.0, 0.55), (0.21, 0.11, 1.6, 0.85),
+                (0.28, 0.22, 1.0, 0.45), (0.35, 0.14, 1.2, 0.68), (0.43, 0.25, 1.4, 0.60),
+                (0.52, 0.12, 1.1, 0.72), (0.60, 0.20, 1.7, 0.80), (0.67, 0.09, 1.0, 0.50),
+                (0.76, 0.26, 1.3, 0.65), (0.85, 0.15, 1.5, 0.78), (0.93, 0.22, 1.1, 0.60),
+                (0.11, 0.36, 0.9, 0.42), (0.48, 0.33, 1.0, 0.40), (0.71, 0.31, 1.2, 0.52),
+            ] {
+                ctx.fill_circle(
+                    Point::new(ox + w * sx, oy + h * sy),
+                    r,
+                    Color::rgba(0.95, 0.98, 1.0, a),
+                );
+            }
+
+            // Glowing moon.
+            let moon = Point::new(ox + w * 0.78, oy + h * 0.28);
+            ctx.fill_circle(moon, 56.0, aurora_b.with_alpha(0.08));
+            ctx.fill_circle(moon, 34.0, Color::rgba(0.96, 0.98, 1.0, 0.12));
+            ctx.fill_circle(moon, 21.0, Color::rgba8(244, 248, 255, 245));
+            // Subtle crescent cutout matching the upper twilight sky.
+            ctx.fill_circle(
+                Point::new(moon.x - 8.5, moon.y - 3.5),
+                18.5,
+                Color::rgba8(14, 20, 41, 255),
+            );
+
+            // Flowing aurora ribbons as filled closed cubic Bézier bands (zero stroke-join seams).
+            for (y_base, amp, half_band, color, alpha) in [
+                (0.41, 0.16, 15.0, aurora_a, 0.24),
+                (0.36, -0.13, 11.0, aurora_b, 0.22),
+                (0.45, 0.10, 7.0, aurora_c, 0.18),
+            ] {
+                let mut ribbon = Path::new();
+                let y0 = oy + h * (y_base + 0.08);
+                let cy1 = oy + h * (y_base - amp);
+                let cy2 = oy + h * (y_base + amp * 1.1);
+                let y1 = oy + h * (y_base - 0.10);
+                ribbon
+                    .move_to(Point::new(ox - 10.0, y0 - half_band))
+                    .cubic_to(
+                        Point::new(ox + w * 0.28, cy1 - half_band * 1.15),
+                        Point::new(ox + w * 0.62, cy2 - half_band * 0.85),
+                        Point::new(ox + w + 10.0, y1 - half_band * 0.7),
+                    )
+                    .line_to(Point::new(ox + w + 10.0, y1 + half_band * 0.7))
+                    .cubic_to(
+                        Point::new(ox + w * 0.62, cy2 + half_band * 0.85),
+                        Point::new(ox + w * 0.28, cy1 + half_band * 1.15),
+                        Point::new(ox - 10.0, y0 + half_band),
+                    )
+                    .close();
+                ctx.fill_path(Arc::new(ribbon), color.with_alpha(alpha));
+            }
+
+            // Distant misty ridge.
+            let mut ridge1 = Path::new();
+            ridge1
+                .move_to(Point::new(ox, oy + h * 0.72))
+                .cubic_to(
+                    Point::new(ox + w * 0.16, oy + h * 0.44),
+                    Point::new(ox + w * 0.30, oy + h * 0.64),
+                    Point::new(ox + w * 0.46, oy + h * 0.50),
+                )
+                .cubic_to(
+                    Point::new(ox + w * 0.60, oy + h * 0.38),
+                    Point::new(ox + w * 0.78, oy + h * 0.66),
+                    Point::new(ox + w, oy + h * 0.52),
+                )
+                .line_to(Point::new(ox + w, oy + h + 2.0))
+                .line_to(Point::new(ox, oy + h + 2.0))
+                .close();
+            ctx.fill_path(Arc::new(ridge1), Color::rgba8(24, 34, 56, 255));
+
+            // Mid ridge with rim highlight stroke.
+            let mut ridge2 = Path::new();
+            ridge2
+                .move_to(Point::new(ox, oy + h * 0.80))
+                .cubic_to(
+                    Point::new(ox + w * 0.22, oy + h * 0.58),
+                    Point::new(ox + w * 0.38, oy + h * 0.76),
+                    Point::new(ox + w * 0.56, oy + h * 0.62),
+                )
+                .cubic_to(
+                    Point::new(ox + w * 0.72, oy + h * 0.50),
+                    Point::new(ox + w * 0.86, oy + h * 0.74),
+                    Point::new(ox + w, oy + h * 0.64),
+                );
+            let mut ridge2_fill = ridge2.clone();
+            ridge2_fill
+                .line_to(Point::new(ox + w, oy + h + 2.0))
+                .line_to(Point::new(ox, oy + h + 2.0))
+                .close();
+            ctx.fill_path(Arc::new(ridge2_fill), Color::rgba8(15, 22, 38, 255));
+            ctx.stroke_path(
+                Arc::new(ridge2),
+                StrokeStyle::new(1.5).with_cap(LineCap::Round),
+                aurora_a.with_alpha(0.38),
+            );
+
+            // Foreground silhouette ridge.
+            let mut ridge3 = Path::new();
+            ridge3
+                .move_to(Point::new(ox, oy + h * 0.88))
+                .cubic_to(
+                    Point::new(ox + w * 0.18, oy + h * 0.76),
+                    Point::new(ox + w * 0.44, oy + h * 0.94),
+                    Point::new(ox + w * 0.68, oy + h * 0.80),
+                )
+                .cubic_to(
+                    Point::new(ox + w * 0.84, oy + h * 0.72),
+                    Point::new(ox + w * 0.92, oy + h * 0.84),
+                    Point::new(ox + w, oy + h * 0.78),
+                )
+                .line_to(Point::new(ox + w, oy + h + 2.0))
+                .line_to(Point::new(ox, oy + h + 2.0))
+                .close();
+            ctx.fill_path(Arc::new(ridge3), Color::rgba8(9, 13, 24, 255));
+        });
+
+        context.stroke_rounded_rect(bounds, corners, 1.0, theme.border().with_alpha(0.65));
+    }
+
+    fn participates_in_hit_test(&self) -> bool {
+        false
+    }
+}
+
+/// Three-column specimen of the new vector drawing primitives:
+/// concentric arcs/ellipses, line caps & dashes, and NonZero vs EvenOdd fill rules.
+struct VectorPrimitivesWidget {
+    labels: [MemoText; 3],
+    sub_labels: [MemoText; 5],
+}
+
+impl VectorPrimitivesWidget {
+    fn new() -> Self {
+        Self {
+            labels: std::array::from_fn(|_| MemoText::default()),
+            sub_labels: std::array::from_fn(|_| MemoText::default()),
+        }
+    }
+}
+
+impl Widget for VectorPrimitivesWidget {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+
+    fn layout(
+        &mut self,
+        context: &mut LayoutContext<'_>,
+        constraints: Constraints,
+    ) -> LayoutResult {
+        let env = context.environment();
+        let fg = env.theme().foreground();
+        let muted = env.theme().muted_foreground();
+        for (memo, text) in self
+            .labels
+            .iter_mut()
+            .zip(["Arcs & ellipses", "Caps & dashes", "Fill rules"])
+        {
+            memo.resolve(env, text, 0.92, fg, None);
+        }
+        for (memo, text) in self
+            .sub_labels
+            .iter_mut()
+            .zip(["Butt", "Round", "Square", "NonZero", "EvenOdd"])
+        {
+            memo.resolve(env, text, 0.74, muted, None);
+        }
+        LayoutResult::new(valid_size(available_size(constraints).width(), 210.0))
+    }
+
+    fn paint(&self, context: &mut PaintContext<'_>, environment: &UiEnvironment, bounds: Rect) {
+        let theme = environment.theme();
+        let accent = theme.accent();
+        let hue = accent_hue_approx(accent);
+        let secondary = hsl((hue + 65.0) % 360.0, 0.70, 0.62);
+        let tertiary = hsl((hue + 145.0) % 360.0, 0.72, 0.66);
+
+        let gap = 16.0;
+        let panel_w = ((bounds.size.width() - gap * 2.0) / 3.0).max(120.0);
+        let panel_bg = theme.background().mix(theme.surface(), 0.45);
+        let corners = ShapeCorners::uniform(theme.corner_radius_md());
+
+        for i in 0..3 {
+            let panel = Rect::new(
+                Point::new(bounds.origin.x + usize_to_f32(i) * (panel_w + gap), bounds.origin.y),
+                valid_size(panel_w, bounds.size.height()),
+            );
+            context.fill_rounded_rect(panel, corners, panel_bg);
+            context.stroke_rounded_rect(panel, corners, 1.0, theme.border().with_alpha(0.5));
+            if let Some(layout) = &self.labels[i].layout {
+                context.draw_text(
+                    layout.clone(),
+                    Point::new(panel.origin.x + 14.0, panel.origin.y + 12.0),
+                );
+            }
+
+            let cx = panel.origin.x + panel.size.width() * 0.5;
+            let cy = panel.origin.y + panel.size.height() * 0.56;
+
+            match i {
+                0 => {
+                    let center = Point::new(cx, cy);
+                    for (r, track, sweep, color, width) in [
+                        (60.0_f32, -2.2_f32, 4.1_f32, accent, 8.0_f32),
+                        (44.0_f32, -1.6_f32, 3.2_f32, secondary, 7.0_f32),
+                        (28.0_f32, -0.9_f32, 2.5_f32, tertiary, 6.0_f32),
+                    ] {
+                        context.stroke_circle(
+                            center,
+                            r,
+                            StrokeStyle::new(width),
+                            theme.overlay(0.08),
+                        );
+                        context.stroke_arc(
+                            center,
+                            r,
+                            track,
+                            sweep,
+                            StrokeStyle::new(width).with_cap(LineCap::Round),
+                            color,
+                        );
+                    }
+                    context.fill_circle(center, 6.0, theme.foreground().with_alpha(0.85));
+                }
+                1 => {
+                    let x0 = panel.origin.x + 28.0;
+                    let x1 = panel.right() - 28.0;
+                    let rows = [
+                        (LineCap::Butt, Vec::<f32>::new(), accent, 0),
+                        (LineCap::Round, Vec::<f32>::new(), secondary, 1),
+                        (LineCap::Square, Vec::<f32>::new(), tertiary, 2),
+                        (LineCap::Round, vec![14.0, 9.0, 4.0, 9.0], theme.foreground().with_alpha(0.82), 99),
+                    ];
+                    for (row_idx, (cap, dash, color, label_idx)) in rows.into_iter().enumerate() {
+                        let y = panel.origin.y + 62.0 + usize_to_f32(row_idx) * 34.0;
+                        let style = StrokeStyle::new(10.0)
+                            .with_cap(cap)
+                            .with_dash(dash, 0.0);
+                        context.draw_line_styled(
+                            Point::new(x0, y),
+                            Point::new(x1, y),
+                            style,
+                            color,
+                        );
+                        // Thin endpoint guides so Butt / Round / Square difference is unmistakable.
+                        context.draw_line(
+                            Point::new(x0, y - 10.0),
+                            Point::new(x0, y + 10.0),
+                            1.0,
+                            theme.foreground().with_alpha(0.28),
+                        );
+                        context.draw_line(
+                            Point::new(x1, y - 10.0),
+                            Point::new(x1, y + 10.0),
+                            1.0,
+                            theme.foreground().with_alpha(0.28),
+                        );
+                        if label_idx < 3
+                            && let Some(sub) = &self.sub_labels[label_idx].layout
+                        {
+                            context.draw_text(
+                                sub.clone(),
+                                Point::new(x0, y + 9.0),
+                            );
+                        }
+                    }
+                }
+                _ => {
+                    let offset = panel.size.width() * 0.22;
+                    let left = Point::new(cx - offset, cy - 4.0);
+                    let right = Point::new(cx + offset, cy - 4.0);
+                    let nz = Arc::new(pentagram_path(left, 50.0));
+                    let eo = Arc::new(pentagram_path(right, 50.0));
+                    context.fill_path_with_rule(Arc::clone(&nz), FillRule::NonZero, accent);
+                    context.stroke_path(
+                        nz,
+                        StrokeStyle::new(1.5).with_join(LineJoin::Round),
+                        theme.foreground().with_alpha(0.5),
+                    );
+                    context.fill_path_with_rule(Arc::clone(&eo), FillRule::EvenOdd, secondary);
+                    context.stroke_path(
+                        eo,
+                        StrokeStyle::new(1.5).with_join(LineJoin::Round),
+                        theme.foreground().with_alpha(0.5),
+                    );
+                    if let Some(sub) = &self.sub_labels[3].layout {
+                        context.draw_text(
+                            sub.clone(),
+                            Point::new(left.x - sub.size().width() * 0.5, panel.bottom() - 28.0),
+                        );
+                    }
+                    if let Some(sub) = &self.sub_labels[4].layout {
+                        context.draw_text(
+                            sub.clone(),
+                            Point::new(right.x - sub.size().width() * 0.5, panel.bottom() - 28.0),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    fn participates_in_hit_test(&self) -> bool {
+        false
+    }
+}
+
+/// Demonstrates `with_path_clip` clipping gradients and geometric stripes
+/// directly through hexagon and star vector paths (no offscreen layer).
+struct VectorPathClipWidget {
+    labels: [MemoText; 2],
+}
+
+impl VectorPathClipWidget {
+    fn new() -> Self {
+        Self {
+            labels: [MemoText::default(), MemoText::default()],
+        }
+    }
+}
+
+impl Widget for VectorPathClipWidget {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+
+    fn layout(
+        &mut self,
+        context: &mut LayoutContext<'_>,
+        constraints: Constraints,
+    ) -> LayoutResult {
+        let env = context.environment();
+        let muted = env.theme().muted_foreground();
+        self.labels[0].resolve(env, "with_path_clip · Hexagon", 0.80, muted, None);
+        self.labels[1].resolve(env, "with_path_clip · 8-point star", 0.80, muted, None);
+        LayoutResult::new(valid_size(available_size(constraints).width(), 200.0))
+    }
+
+    fn paint(&self, context: &mut PaintContext<'_>, environment: &UiEnvironment, bounds: Rect) {
+        let theme = environment.theme();
+        let accent = theme.accent();
+        let hue = accent_hue_approx(accent);
+        let c1 = hsl((hue + 0.0) % 360.0, 0.78, 0.60);
+        let c2 = hsl((hue + 85.0) % 360.0, 0.76, 0.62);
+        let c3 = hsl((hue + 170.0) % 360.0, 0.74, 0.58);
+
+        let gap = 16.0;
+        let half_w = ((bounds.size.width() - gap) * 0.5).max(160.0);
+        let bg = theme.background().mix(theme.surface(), 0.45);
+        let corners = ShapeCorners::uniform(theme.corner_radius_md());
+
+        for idx in 0..2 {
+            let panel = Rect::new(
+                Point::new(bounds.origin.x + usize_to_f32(idx) * (half_w + gap), bounds.origin.y),
+                valid_size(half_w, bounds.size.height()),
+            );
+            context.fill_rounded_rect(panel, corners, bg);
+            context.stroke_rounded_rect(panel, corners, 1.0, theme.border().with_alpha(0.5));
+
+            let center = Point::new(
+                panel.origin.x + panel.size.width() * 0.5,
+                panel.origin.y + panel.size.height() * 0.45,
+            );
+            let clip_path = if idx == 0 {
+                Arc::new(hexagon_path(center, 66.0))
+            } else {
+                Arc::new(star_path(center, 68.0, 38.0, 8))
+            };
+            let grad = Gradient::linear(
+                if idx == 0 { 125.0 } else { 45.0 },
+                vec![
+                    GradientStop::new(0.0, c1),
+                    GradientStop::new(0.5, c2),
+                    GradientStop::new(1.0, c3),
+                ],
+            )
+            .with_space(GradientSpace::Oklab);
+
+            context.with_path_clip(Arc::clone(&clip_path), FillRule::NonZero, |ctx| {
+                ctx.fill_rounded_gradient(panel, 0.0, grad);
+                for stripe in -10..12 {
+                    let x = center.x + (stripe as f32) * 14.0;
+                    ctx.draw_line(
+                        Point::new(x - 40.0, center.y - 80.0),
+                        Point::new(x + 40.0, center.y + 80.0),
+                        4.0,
+                        Color::rgba(1.0, 1.0, 1.0, 0.16),
+                    );
+                }
+            });
+            context.stroke_path(
+                clip_path,
+                StrokeStyle::new(2.0).with_join(LineJoin::Round),
+                theme.foreground().with_alpha(0.75),
+            );
+            if let Some(layout) = &self.labels[idx].layout {
+                context.draw_text(
+                    layout.clone(),
+                    Point::new(center.x - layout.size().width() * 0.5, panel.bottom() - 28.0),
+                );
+            }
+        }
+    }
+
+    fn participates_in_hit_test(&self) -> bool {
+        false
+    }
+}
+
+/// Side-by-side comparison of `ImageFilter::Linear`, `ImageFilter::Nearest`,
+/// and a cropped source sub-rectangle using `draw_image_region`.
+struct ImageFilterComparisonWidget {
+    image: Arc<RasterImage>,
+    labels: [MemoText; 3],
+}
+
+impl ImageFilterComparisonWidget {
+    fn new() -> Self {
+        Self {
+            image: Arc::new(drawen_logo()),
+            labels: std::array::from_fn(|_| MemoText::default()),
+        }
+    }
+}
+
+impl Widget for ImageFilterComparisonWidget {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+
+    fn layout(
+        &mut self,
+        context: &mut LayoutContext<'_>,
+        constraints: Constraints,
+    ) -> LayoutResult {
+        let env = context.environment();
+        let muted = env.theme().muted_foreground();
+        for (memo, text) in self.labels.iter_mut().zip([
+            "ImageFilter::Linear",
+            "ImageFilter::Nearest",
+            "Cropped 10×10 · Nearest",
+        ]) {
+            memo.resolve(env, text, 0.80, muted, None);
+        }
+        LayoutResult::new(valid_size(available_size(constraints).width(), 164.0))
+    }
+
+    fn paint(&self, context: &mut PaintContext<'_>, environment: &UiEnvironment, bounds: Rect) {
+        let theme = environment.theme();
+        let bg = theme.background().mix(theme.surface(), 0.45);
+        let corners = ShapeCorners::uniform(theme.corner_radius_md());
+        let gap = 16.0;
+        let cell_w = ((bounds.size.width() - gap * 2.0) / 3.0).max(120.0);
+
+        let configs: [(Option<Rect>, ImageFilter); 3] = [
+            (None, ImageFilter::Linear),
+            (None, ImageFilter::Nearest),
+            (
+                Some(Rect::new(Point::new(0.0, 0.0), valid_size(10.0, 10.0))),
+                ImageFilter::Nearest,
+            ),
+        ];
+
+        for (i, (source, filter)) in configs.into_iter().enumerate() {
+            let panel = Rect::new(
+                Point::new(bounds.origin.x + usize_to_f32(i) * (cell_w + gap), bounds.origin.y),
+                valid_size(cell_w, bounds.size.height()),
+            );
+            context.fill_rounded_rect(panel, corners, bg);
+            context.stroke_rounded_rect(panel, corners, 1.0, theme.border().with_alpha(0.5));
+            let side = 96.0;
+            let dst = Rect::new(
+                Point::new(
+                    panel.origin.x + (panel.size.width() - side) * 0.5,
+                    panel.origin.y + 20.0,
+                ),
+                valid_size(side, side),
+            );
+            context.draw_image_region(Arc::clone(&self.image), source, dst, filter);
+            context.stroke_rounded_rect(dst, 6.0, 1.0, theme.border().with_alpha(0.45));
+            if let Some(layout) = &self.labels[i].layout {
+                context.draw_text(
+                    layout.clone(),
+                    Point::new(
+                        panel.origin.x + (panel.size.width() - layout.size().width()) * 0.5,
+                        panel.bottom() - 28.0,
+                    ),
+                );
+            }
+        }
+    }
+
+    fn participates_in_hit_test(&self) -> bool {
+        false
+    }
+}
+
+fn append_vector_page(runtime: &mut UiRuntime, tabs: drawen::WidgetId) {
+    let stack = append_scroll_page(runtime, tabs);
+
+    let scene_card = append_card(
+        runtime,
+        stack,
+        "Vector paths · cubic Bézier aurora scene",
+        "Composed purely from Path::cubic_to, fill_path, stroke_path, fill_circle, and with_rounded_clip — zero raster assets, sharp at every DPI across software, wgpu, and Vulkan.",
+    );
+    runtime
+        .append_child(scene_card, VectorSceneWidget)
+        .expect("scene card exists");
+
+    let prim_card = append_card(
+        runtime,
+        stack,
+        "Primitives, strokes, and fill rules",
+        "stroke_arc with rounded caps, draw_line_styled (Butt, Round, Square, and custom dash patterns), and NonZero vs EvenOdd winding on an overlapping pentagram.",
+    );
+    runtime
+        .append_child(prim_card, VectorPrimitivesWidget::new())
+        .expect("primitives card exists");
+
+    let clip_card = append_card(
+        runtime,
+        stack,
+        "Vector path clipping",
+        "with_path_clip intersects the active clip with any arbitrary Path without allocating an offscreen layer. Here an OKLab gradient and diagonal stripes are clipped to a hexagon and an 8-point star.",
+    );
+    runtime
+        .append_child(clip_card, VectorPathClipWidget::new())
+        .expect("clip card exists");
+
+    let img_card = append_card(
+        runtime,
+        stack,
+        "Image crop and sampling filter",
+        "draw_image_region draws an optional source sub-rectangle with explicit ImageFilter::Linear (smooth bilinear) or ImageFilter::Nearest (crisp pixel art).",
+    );
+    runtime
+        .append_child(img_card, ImageFilterComparisonWidget::new())
+        .expect("image card exists");
 }
 
 /// A theme-tinted information panel used by the splitter and dock areas.
