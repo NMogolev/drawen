@@ -1,17 +1,68 @@
 //! A pure-Rust procedural QR code widget with no fonts or external dependencies.
 //!
 //! Encodes UTF-8 payloads in byte mode at Error Correction Level L across
-//! Versions 1–6 (up to 134 bytes). Modules render directly as crisp rectangles.
+//! Versions 1–6 (up to 134 bytes). Modules render directly as crisp vector
+//! shapes with optional gradients, rounded/circular finder eyes, card framing,
+//! and a centered procedural icon badge.
 
-use drawen_core::{Color, Constraints, Point, Rect, Size};
+use std::f32::consts::FRAC_PI_4;
+
+use drawen_core::{Affine, Color, Constraints, CornerRadii, Point, Rect, Size};
 use drawen_render::PaintContext;
 use drawen_ui::{
     Accessibility, AccessibilityRole, DssStyle, LayoutContext, LayoutResult, Property,
     PropertyRegistration, StyleTarget, UiEnvironment, Widget,
 };
 
+use crate::icon::{IconName, paint_glyph};
+
 const DEFAULT_MODULE_SIZE: f32 = 6.0;
 const DEFAULT_QUIET_ZONE: usize = 4;
+
+/// Geometric shape used for data modules in a [`QrCode`].
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum QrModuleShape {
+    /// Classic crisp squares (adjacent dark modules merge into single fills).
+    #[default]
+    Square,
+    /// Rounded squares with corner radius expressed as a fraction in `0.0..=0.5`.
+    Rounded(f32),
+    /// Circular dots centered in each dark module cell.
+    Dot,
+    /// Rotated diamonds centered in each dark module cell.
+    Diamond,
+    /// Connected organic blobs: corners round smoothly only where neighbors are light.
+    Fluid,
+}
+
+/// Visual style of the three 7×7 finder eyes in a [`QrCode`].
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum QrFinderStyle {
+    /// Classic square outer ring and inner square.
+    #[default]
+    Square,
+    /// Smooth rounded outer frame and rounded inner core.
+    Rounded,
+    /// Circular outer ring and circular center dot.
+    Circle,
+}
+
+/// Optional diagonal linear gradient applied across dark modules.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct QrGradient {
+    start: Color,
+    end: Color,
+    angle_rad: f32,
+}
+
+impl QrGradient {
+    fn sample(self, u: f32, v: f32) -> Color {
+        let dx = self.angle_rad.cos();
+        let dy = self.angle_rad.sin();
+        let t = ((u - 0.5) * dx + (v - 0.5) * dy + 0.5).clamp(0.0, 1.0);
+        self.start.mix_linear(self.end, t)
+    }
+}
 
 /// A square matrix of dark/light QR modules.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -38,20 +89,28 @@ impl QrMatrix {
     }
 }
 
-/// A procedural QR code widget rendered from vector rectangles.
+/// A procedural QR code widget rendered from vector shapes.
 pub struct QrCode {
     data: Property<String>,
     cached_text: String,
     matrix: Option<QrMatrix>,
     module_size: f32,
     quiet_zone: usize,
+    module_shape: QrModuleShape,
+    finder_style: QrFinderStyle,
+    module_gap: f32,
     foreground: Option<Color>,
+    gradient: Option<QrGradient>,
     background: Option<Color>,
+    corner_radius: Option<f32>,
+    border: Option<(f32, Color)>,
+    elevation: f32,
+    center_icon: Option<(IconName, Color)>,
     label: Option<String>,
 }
 
 impl QrCode {
-    /// Creates a QR code displaying `data`.
+    /// Creates a classic square QR code displaying `data`.
     #[must_use]
     pub fn new(data: impl Into<String>) -> Self {
         let text = data.into();
@@ -62,10 +121,29 @@ impl QrCode {
             matrix,
             module_size: DEFAULT_MODULE_SIZE,
             quiet_zone: DEFAULT_QUIET_ZONE,
+            module_shape: QrModuleShape::Square,
+            finder_style: QrFinderStyle::Square,
+            module_gap: 0.0,
             foreground: None,
+            gradient: None,
             background: None,
+            corner_radius: None,
+            border: None,
+            elevation: 0.0,
+            center_icon: None,
             label: None,
         }
+    }
+
+    /// Creates a modern styled QR code preset with fluid blobs, rounded finder
+    /// eyes, subtle card rounding, and soft elevation.
+    #[must_use]
+    pub fn styled(data: impl Into<String>) -> Self {
+        Self::new(data)
+            .with_module_shape(QrModuleShape::Fluid)
+            .with_finder_style(QrFinderStyle::Rounded)
+            .with_corner_radius(14.0)
+            .with_shadow(6.0)
     }
 
     /// Sets the logical pixel size of each module (at least `1.0`).
@@ -84,10 +162,57 @@ impl QrCode {
         self
     }
 
+    /// Sets the shape used for data modules.
+    #[must_use]
+    pub const fn with_module_shape(mut self, shape: QrModuleShape) -> Self {
+        self.module_shape = shape;
+        self
+    }
+
+    /// Sets the style used for the three finder eyes.
+    #[must_use]
+    pub const fn with_finder_style(mut self, style: QrFinderStyle) -> Self {
+        self.finder_style = style;
+        self
+    }
+
+    /// Sets the spacing ratio between individual modules (clamped to `0.0..=0.35`).
+    ///
+    /// Has no effect for [`QrModuleShape::Fluid`], which stays seamlessly connected.
+    #[must_use]
+    pub fn with_module_gap(mut self, ratio: f32) -> Self {
+        self.module_gap = if ratio.is_finite() {
+            ratio.clamp(0.0, 0.35)
+        } else {
+            0.0
+        };
+        self
+    }
+
     /// Overrides the dark module color (defaults to black for scannability).
     #[must_use]
     pub const fn with_foreground(mut self, color: Color) -> Self {
         self.foreground = Some(color);
+        self.gradient = None;
+        self
+    }
+
+    /// Paints dark modules with a linear gradient from `start` to `end` at `angle_degrees`.
+    ///
+    /// Uses linear-light interpolation (`mix_linear`) so the ramp works identically
+    /// across all shapes and rendering backends.
+    #[must_use]
+    pub fn with_gradient(mut self, start: Color, end: Color, angle_degrees: f32) -> Self {
+        let angle_rad = if angle_degrees.is_finite() {
+            angle_degrees.to_radians()
+        } else {
+            0.0
+        };
+        self.gradient = Some(QrGradient {
+            start,
+            end,
+            angle_rad,
+        });
         self
     }
 
@@ -95,6 +220,40 @@ impl QrCode {
     #[must_use]
     pub const fn with_background(mut self, color: Color) -> Self {
         self.background = Some(color);
+        self
+    }
+
+    /// Sets the corner radius of the QR card background.
+    #[must_use]
+    pub fn with_corner_radius(mut self, radius: f32) -> Self {
+        self.corner_radius = (radius.is_finite() && radius >= 0.0).then_some(radius);
+        self
+    }
+
+    /// Adds a subtle frame border around the QR card.
+    #[must_use]
+    pub fn with_border(mut self, width: f32, color: Color) -> Self {
+        self.border = (width.is_finite() && width > 0.0).then_some((width, color));
+        self
+    }
+
+    /// Adds soft analytic elevation shadow behind the QR card.
+    #[must_use]
+    pub fn with_shadow(mut self, elevation: f32) -> Self {
+        self.elevation = if elevation.is_finite() {
+            elevation.max(0.0)
+        } else {
+            0.0
+        };
+        self
+    }
+
+    /// Places a crisp procedural icon badge at the center of the QR code.
+    ///
+    /// Keep payloads modest when enabling a center badge at Error Correction Level L.
+    #[must_use]
+    pub const fn with_center_icon(mut self, icon: IconName, color: Color) -> Self {
+        self.center_icon = Some((icon, color));
         self
     }
 
@@ -176,11 +335,11 @@ impl Widget for QrCode {
         self.paint_styled(context, environment, bounds, &DssStyle::default());
     }
 
-    #[allow(clippy::cast_precision_loss)]
+    #[allow(clippy::cast_precision_loss, clippy::too_many_lines)]
     fn paint_styled(
         &self,
         context: &mut PaintContext<'_>,
-        _environment: &UiEnvironment,
+        environment: &UiEnvironment,
         bounds: Rect,
         style: &DssStyle,
     ) {
@@ -189,36 +348,118 @@ impl Widget for QrCode {
         };
         let fg = self.foreground.unwrap_or(Color::BLACK);
         let bg = self.background.unwrap_or(Color::WHITE);
-        let radius = style.corner_radius_or(0.0);
+        let radius = self
+            .corner_radius
+            .map_or_else(|| style.corner_radius_or(0.0), CornerRadii::all);
+        if self.elevation > 0.0 {
+            let shadow = environment.theme().shadow();
+            context.draw_elevation(bounds, radius, self.elevation, shadow);
+        }
         context.fill_rounded_rect(bounds, radius, bg);
+        if let Some((border_w, border_color)) = self.border {
+            context.stroke_rounded_rect(bounds, radius, border_w, border_color);
+        }
 
         let total_modules = (matrix.size + 2 * self.quiet_zone) as f32;
         let cell = (bounds.size.width().min(bounds.size.height()) / total_modules).max(0.0);
         if cell <= 0.0 {
             return;
         }
-        let origin_x = bounds.origin.x + self.quiet_zone as f32 * cell;
-        let origin_y = bounds.origin.y + self.quiet_zone as f32 * cell;
+        let origin = Point::new(
+            bounds.origin.x + self.quiet_zone as f32 * cell,
+            bounds.origin.y + self.quiet_zone as f32 * cell,
+        );
+        let color_at = |x: f32, y: f32| -> Color {
+            if let Some(grad) = self.gradient {
+                let denom = (matrix.size as f32 - 1.0).max(1.0);
+                grad.sample(x / denom, y / denom)
+            } else {
+                fg
+            }
+        };
 
-        // Merge horizontally adjacent dark modules into single fill_rect calls.
-        for y in 0..matrix.size {
-            let mut x = 0;
-            while x < matrix.size {
-                if !matrix.get(x, y) {
-                    x += 1;
+        let custom_finders = self.finder_style != QrFinderStyle::Square;
+        let badge_half = self.center_icon.map(|_| (matrix.size / 10).clamp(2, 3));
+        let center_idx = matrix.size / 2;
+        let in_badge = |x: usize, y: usize| -> bool {
+            badge_half.is_some_and(|half| {
+                x >= center_idx.saturating_sub(half)
+                    && x <= center_idx + half
+                    && y >= center_idx.saturating_sub(half)
+                    && y <= center_idx + half
+            })
+        };
+
+        // Fast path: classic solid square runs.
+        if self.module_shape == QrModuleShape::Square
+            && self.gradient.is_none()
+            && self.module_gap <= f32::EPSILON
+            && !custom_finders
+            && self.center_icon.is_none()
+        {
+            paint_square_runs(context, matrix, origin, cell, fg);
+            return;
+        }
+
+        // Data modules (skipping finder regions when styled finders are active).
+        let dim = matrix.size;
+        let inset = cell * self.module_gap * 0.5;
+        let draw_size = (cell - 2.0 * inset).max(0.5);
+        for y in 0..dim {
+            for x in 0..dim {
+                if !matrix.get(x, y) || in_badge(x, y) {
                     continue;
                 }
-                let start = x;
-                while x < matrix.size && matrix.get(x, y) {
-                    x += 1;
+                if custom_finders && is_in_finder(x, y, dim) {
+                    continue;
                 }
-                let run_len = (x - start) as f32;
+                let color = color_at(x as f32, y as f32);
                 let rect = Rect::new(
-                    Point::new(origin_x + start as f32 * cell, origin_y + y as f32 * cell),
-                    size(run_len * cell, cell),
+                    Point::new(origin.x + x as f32 * cell + inset, origin.y + y as f32 * cell + inset),
+                    size(draw_size, draw_size),
                 );
-                context.fill_rect(rect, fg);
+                paint_module(context, matrix, x, y, origin, cell, rect, color, self.module_shape);
             }
+        }
+
+        // Styled finder eyes.
+        if custom_finders {
+            for &(fx, fy) in &[(0, 0), (dim - 7, 0), (0, dim - 7)] {
+                let color = color_at(fx as f32 + 3.0, fy as f32 + 3.0);
+                let frect = Rect::new(
+                    Point::new(origin.x + fx as f32 * cell, origin.y + fy as f32 * cell),
+                    size(7.0 * cell, 7.0 * cell),
+                );
+                paint_finder(context, frect, cell, color, bg, self.finder_style);
+            }
+        }
+
+        // Optional centered procedural icon badge.
+        if let Some((icon, icon_color)) = self.center_icon
+            && let Some(half) = badge_half
+        {
+            let side = (half * 2 + 1) as f32 * cell;
+            let badge_rect = Rect::new(
+                Point::new(
+                    origin.x + (center_idx - half) as f32 * cell,
+                    origin.y + (center_idx - half) as f32 * cell,
+                ),
+                size(side, side),
+            );
+            let badge_r = side * 0.30;
+            context.fill_rounded_rect(badge_rect, badge_r, bg);
+            let icon_pad = side * 0.22;
+            let icon_side = (side - 2.0 * icon_pad).max(4.0);
+            paint_glyph(
+                context,
+                icon,
+                Rect::new(
+                    Point::new(badge_rect.origin.x + icon_pad, badge_rect.origin.y + icon_pad),
+                    size(icon_side, icon_side),
+                ),
+                (icon_side * 0.12).max(1.4),
+                icon_color,
+            );
         }
     }
 
@@ -238,6 +479,121 @@ impl Widget for QrCode {
 fn size(width: f32, height: f32) -> Size {
     Size::new(width.max(0.0), height.max(0.0))
         .expect("qr code sizes are non-negative and finite")
+}
+
+#[allow(clippy::cast_precision_loss)]
+fn paint_square_runs(
+    context: &mut PaintContext<'_>,
+    matrix: &QrMatrix,
+    origin: Point,
+    cell: f32,
+    fg: Color,
+) {
+    for y in 0..matrix.size {
+        let mut x = 0;
+        while x < matrix.size {
+            if !matrix.get(x, y) {
+                x += 1;
+                continue;
+            }
+            let start = x;
+            while x < matrix.size && matrix.get(x, y) {
+                x += 1;
+            }
+            let run_len = (x - start) as f32;
+            let rect = Rect::new(
+                Point::new(origin.x + start as f32 * cell, origin.y + y as f32 * cell),
+                size(run_len * cell, cell),
+            );
+            context.fill_rect(rect, fg);
+        }
+    }
+}
+
+const fn is_in_finder(x: usize, y: usize, dim: usize) -> bool {
+    let left_or_right = x < 7 || x >= dim - 7;
+    (left_or_right && y < 7) || (x < 7 && y >= dim - 7)
+}
+
+#[allow(clippy::too_many_arguments, clippy::cast_precision_loss)]
+fn paint_module(
+    context: &mut PaintContext<'_>,
+    matrix: &QrMatrix,
+    x: usize,
+    y: usize,
+    origin: Point,
+    cell: f32,
+    rect: Rect,
+    color: Color,
+    shape: QrModuleShape,
+) {
+    match shape {
+        QrModuleShape::Square => {
+            context.fill_rect(rect, color);
+        }
+        QrModuleShape::Rounded(ratio) => {
+            let r = rect.size.width() * ratio.clamp(0.0, 0.5);
+            context.fill_rounded_rect(rect, r, color);
+        }
+        QrModuleShape::Dot => {
+            let r = rect.size.width() / 2.0;
+            context.fill_rounded_rect(rect, r, color);
+        }
+        QrModuleShape::Diamond => {
+            let side = rect.size.width() * 0.72;
+            let cx = rect.origin.x + rect.size.width() / 2.0;
+            let cy = rect.origin.y + rect.size.height() / 2.0;
+            let local = Rect::new(Point::new(-side / 2.0, -side / 2.0), size(side, side));
+            let transform = Affine::rotate(FRAC_PI_4).then(Affine::translate(cx, cy));
+            context.with_transform(transform, |context| {
+                context.fill_rounded_rect(local, side * 0.14, color);
+            });
+        }
+        QrModuleShape::Fluid => {
+            let full = Rect::new(
+                Point::new(origin.x + x as f32 * cell, origin.y + y as f32 * cell),
+                size(cell + 0.35, cell + 0.35),
+            );
+            let up = y > 0 && matrix.get(x, y - 1);
+            let down = matrix.get(x, y + 1);
+            let left = x > 0 && matrix.get(x - 1, y);
+            let right = matrix.get(x + 1, y);
+            let r = cell * 0.45;
+            let corners = CornerRadii::new(
+                if !up && !left { r } else { 0.0 },
+                if !up && !right { r } else { 0.0 },
+                if !down && !right { r } else { 0.0 },
+                if !down && !left { r } else { 0.0 },
+            );
+            context.fill_rounded_rect(full, corners, color);
+        }
+    }
+}
+
+fn paint_finder(
+    context: &mut PaintContext<'_>,
+    rect: Rect,
+    cell: f32,
+    color: Color,
+    bg: Color,
+    style: QrFinderStyle,
+) {
+    let (outer_r, inner_r, core_r) = match style {
+        QrFinderStyle::Square => (0.0, 0.0, 0.0),
+        QrFinderStyle::Rounded => (cell * 2.0, cell * 1.25, cell * 0.9),
+        QrFinderStyle::Circle => (rect.size.width() / 2.0, cell * 2.5, cell * 1.5),
+    };
+    let inner = Rect::new(
+        Point::new(rect.origin.x + cell, rect.origin.y + cell),
+        size(5.0 * cell, 5.0 * cell),
+    );
+    let core = Rect::new(
+        Point::new(rect.origin.x + 2.0 * cell, rect.origin.y + 2.0 * cell),
+        size(3.0 * cell, 3.0 * cell),
+    );
+    context.fill_rounded_rect(rect, outer_r, color);
+    context.fill_rounded_rect(inner, inner_r, bg);
+    context.fill_rounded_rect(core, core_r, color);
 }
 
 // ---------------------------------------------------------------------------
@@ -636,5 +992,42 @@ mod tests {
             .paint(&mut PaintContext::new(&mut list))
             .expect("paint succeeds");
         assert!(list.commands().len() > 10);
+    }
+
+    #[test]
+    fn styled_qr_supports_shapes_finders_gradient_and_center_icon() {
+        let qr = QrCode::styled("https://example.com")
+            .with_module_size(5.0)
+            .with_gradient(
+                Color::rgba8(59, 130, 246, 255),
+                Color::rgba8(168, 85, 247, 255),
+                45.0,
+            )
+            .with_finder_style(QrFinderStyle::Circle)
+            .with_center_icon(IconName::Check, Color::rgba8(59, 130, 246, 255));
+        let mut runtime = UiRuntime::new(qr);
+        runtime
+            .layout(Constraints::loose(size(300.0, 300.0)))
+            .expect("layout succeeds");
+        let mut list = DisplayList::new();
+        runtime
+            .paint(&mut PaintContext::new(&mut list))
+            .expect("paint succeeds");
+        assert!(list.commands().len() > 30);
+
+        for shape in [
+            QrModuleShape::Rounded(0.3),
+            QrModuleShape::Dot,
+            QrModuleShape::Diamond,
+            QrModuleShape::Fluid,
+        ] {
+            let mut rt = UiRuntime::new(QrCode::new("TEST").with_module_shape(shape));
+            rt.layout(Constraints::loose(size(200.0, 200.0)))
+                .expect("layout succeeds");
+            let mut dl = DisplayList::new();
+            rt.paint(&mut PaintContext::new(&mut dl))
+                .expect("paint succeeds");
+            assert!(dl.commands().len() > 1);
+        }
     }
 }

@@ -259,7 +259,7 @@ pub use progress_bar::ProgressBar;
 pub use property_grid::{
     Inspector, PropertyEntry, PropertyGrid, PropertyGridHandle, PropertyValue,
 };
-pub use qr_code::{QrCode, QrMatrix};
+pub use qr_code::{QrCode, QrFinderStyle, QrMatrix, QrModuleShape};
 pub use radial_progress::{RadialProgress, RadialProgressCacheStats};
 pub use radio_button::{RadioButton, RadioGroup};
 pub use range_slider::RangeSlider;
