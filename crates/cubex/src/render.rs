@@ -415,6 +415,27 @@ impl Renderer {
             }
         }
 
+        if !scene.lines().is_empty() {
+            for segment in scene.lines() {
+                let start_view = view.transform_point(segment.start).truncate();
+                let end_view = view.transform_point(segment.end).truncate();
+                if let Some((clipped_start, clipped_end)) =
+                    clip_line(start_view, end_view, camera.near(), camera.far())
+                {
+                    rasterize_line(
+                        &projection,
+                        clipped_start,
+                        clipped_end,
+                        segment.color,
+                        width_f,
+                        height_f,
+                        pixels,
+                        &mut self.depth,
+                    );
+                }
+            }
+        }
+
         if !transparent.is_empty() {
             // Smaller view-space Z is farther from the camera (-Z forward).
             transparent.sort_by(|a, b| a.1.total_cmp(&b.1));
@@ -866,6 +887,120 @@ fn project(vertex: ViewVertex, projection: &Mat4, width: f32, height: f32) -> Sc
         uv: vertex.uv,
         position: vertex.position,
         shadow: vertex.shadow,
+    }
+}
+
+fn clip_line(start: Vec3, end: Vec3, near: f32, far: f32) -> Option<(Vec3, Vec3)> {
+    let mut a = start;
+    let mut b = end;
+    for (plane_z, keep_below) in [(-near, true), (-far, false)] {
+        let a_in = inside(a.z, plane_z, keep_below);
+        let b_in = inside(b.z, plane_z, keep_below);
+        if !a_in && !b_in {
+            return None;
+        }
+        if a_in != b_in {
+            let delta = b.z - a.z;
+            let t = if delta.abs() > EPSILON {
+                (plane_z - a.z) / delta
+            } else {
+                0.0
+            };
+            let clipped = a.lerp(b, t);
+            if a_in {
+                b = clipped;
+            } else {
+                a = clipped;
+            }
+        }
+    }
+    Some((a, b))
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss
+)]
+fn rasterize_line(
+    projection: &Mat4,
+    start: Vec3,
+    end: Vec3,
+    color: Color,
+    width: f32,
+    height: f32,
+    pixels: &mut [u8],
+    depth_buffer: &mut [f32],
+) {
+    let clip0 = projection.transform_point(start);
+    let clip1 = projection.transform_point(end);
+    if clip0.w.abs() <= EPSILON || clip1.w.abs() <= EPSILON {
+        return;
+    }
+    let inv_w0 = 1.0 / clip0.w;
+    let inv_w1 = 1.0 / clip1.w;
+    let x0 = (clip0.x * inv_w0 * 0.5 + 0.5) * width;
+    let y0 = (0.5 - clip0.y * inv_w0 * 0.5) * height;
+    let z0 = clip0.z * inv_w0;
+    let x1 = (clip1.x * inv_w1 * 0.5 + 0.5) * width;
+    let y1 = (0.5 - clip1.y * inv_w1 * 0.5) * height;
+    let z1 = clip1.z * inv_w1;
+
+    let dx = x1 - x0;
+    let dy = y1 - y0;
+    let steps = dx.abs().max(dy.abs()).ceil().max(1.0) as usize;
+    // Cap absurdly long offscreen segments.
+    let max_steps = (width as usize + height as usize) * 2;
+    let steps = steps.min(max_steps.max(1));
+    let frame_width = width as usize;
+    let frame_height = height as usize;
+    let alpha = color.alpha.clamp(0.0, 1.0);
+    if alpha <= 0.0 {
+        return;
+    }
+    let opaque_out = Color::linear_rgba(color.red, color.green, color.blue, 1.0).to_srgb8();
+
+    for step in 0..=steps {
+        let t = step as f32 / steps as f32;
+        let px = x0 + dx * t;
+        let py = y0 + dy * t;
+        if px < 0.0 || py < 0.0 || px >= width || py >= height {
+            continue;
+        }
+        let ix = px as usize;
+        let iy = py as usize;
+        if ix >= frame_width || iy >= frame_height {
+            continue;
+        }
+        let depth = z0 + (z1 - z0) * t;
+        if !(0.0..=1.0).contains(&depth) {
+            continue;
+        }
+        let index = iy * frame_width + ix;
+        let Some(stored_depth) = depth_buffer.get_mut(index) else {
+            continue;
+        };
+        if depth > *stored_depth {
+            continue;
+        }
+        let Some(pixel) = pixels.get_mut(index * 4..index * 4 + 4) else {
+            continue;
+        };
+        if alpha < 1.0 {
+            let dst = Color::from_srgb8(pixel[0], pixel[1], pixel[2], pixel[3]);
+            let inv = 1.0 - alpha;
+            let blended = Color::linear_rgba(
+                color.red * alpha + dst.red * inv,
+                color.green * alpha + dst.green * inv,
+                color.blue * alpha + dst.blue * inv,
+                alpha + dst.alpha * inv,
+            );
+            pixel.copy_from_slice(&blended.to_srgb8());
+        } else {
+            pixel.copy_from_slice(&opaque_out);
+            *stored_depth = depth;
+        }
     }
 }
 
@@ -1843,6 +1978,46 @@ mod tests {
         assert!(
             right[1] > 200 && right[0] < 20,
             "opaque texel should render green: {right:?}"
+        );
+    }
+
+    #[test]
+    fn line_segments_render_and_respect_depth() {
+        use crate::scene::LineList;
+
+        let camera = Camera::new(Vec3::new(0.0, 0.0, 5.0), Vec3::ZERO);
+        let red = Color::from_srgb8(240, 40, 40, 255);
+        let mut scene = Scene::new()
+            .with_background(background())
+            .with_line(Vec3::new(-1.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0), red);
+        let renderer = render(&scene, &camera, 64);
+        let center = renderer.frame().pixel(32, 32).expect("center pixel");
+        assert_eq!(center, red.to_srgb8(), "line should draw through center");
+
+        // An opaque cube in front of the line should occlude it.
+        let blue = Color::from_srgb8(40, 80, 230, 255);
+        scene.add(
+            primitives::cube(1.0),
+            Transform::from_translation(Vec3::new(0.0, 0.0, 1.5)),
+            Material::new(blue).with_unlit(true),
+        );
+        let occluded = render(&scene, &camera, 64);
+        assert_eq!(occluded.frame().pixel(32, 32), Some(blue.to_srgb8()));
+
+        // Helper builders generate expected segment counts.
+        assert_eq!(LineList::axes(1.0).segments().len(), 3);
+        assert_eq!(LineList::grid(4.0, 4, Color::WHITE).segments().len(), 10);
+        assert_eq!(
+            LineList::bounds(primitives::cube(1.0).bounds(), Transform::IDENTITY, Color::WHITE)
+                .segments()
+                .len(),
+            12
+        );
+        assert_eq!(
+            LineList::wireframe(&primitives::plane(1.0), Transform::IDENTITY, Color::WHITE)
+                .segments()
+                .len(),
+            6
         );
     }
 }

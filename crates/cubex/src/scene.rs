@@ -884,6 +884,218 @@ impl Instance {
     }
 }
 
+/// One 3D line segment rendered unlit with depth testing.
+///
+/// Useful for coordinate axes, floor grids, bounding boxes, wireframe overlays,
+/// and editor selection outlines.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LineSegment {
+    /// Start point in world space.
+    pub start: Vec3,
+    /// End point in world space.
+    pub end: Vec3,
+    /// Linear color of the segment.
+    pub color: Color,
+}
+
+impl LineSegment {
+    /// Creates a line segment from `start` to `end` in `color`.
+    #[must_use]
+    pub const fn new(start: Vec3, end: Vec3, color: Color) -> Self {
+        Self { start, end, color }
+    }
+}
+
+/// A collection of 3D [`LineSegment`]s with convenience constructors for axes,
+/// coordinate grids, bounding boxes, and mesh wireframes.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LineList {
+    segments: Vec<LineSegment>,
+}
+
+impl LineList {
+    /// Creates an empty line list.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            segments: Vec::new(),
+        }
+    }
+
+    /// Creates a line list from existing segments.
+    #[must_use]
+    pub const fn from_segments(segments: Vec<LineSegment>) -> Self {
+        Self { segments }
+    }
+
+    /// Appends one segment.
+    pub fn push(&mut self, start: Vec3, end: Vec3, color: Color) {
+        self.segments.push(LineSegment::new(start, end, color));
+    }
+
+    /// Returns the segments.
+    #[must_use]
+    pub fn segments(&self) -> &[LineSegment] {
+        &self.segments
+    }
+
+    /// Returns whether the list has no segments.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.segments.is_empty()
+    }
+
+    /// Iterates over the segments.
+    pub fn iter(&self) -> core::iter::Copied<core::slice::Iter<'_, LineSegment>> {
+        self.segments.iter().copied()
+    }
+
+    /// Consumes the list and returns its underlying segments.
+    #[must_use]
+    pub fn into_segments(self) -> Vec<LineSegment> {
+        self.segments
+    }
+}
+
+impl IntoIterator for LineList {
+    type Item = LineSegment;
+    type IntoIter = std::vec::IntoIter<LineSegment>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.segments.into_iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a LineList {
+    type Item = LineSegment;
+    type IntoIter = core::iter::Copied<core::slice::Iter<'a, LineSegment>>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.segments.iter().copied()
+    }
+}
+
+impl LineList {
+
+    /// Builds RGB world-axis segments (`+X` red, `+Y` green, `+Z` blue) of
+    /// length `length` starting at the origin.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `length` is not finite and positive.
+    #[must_use]
+    pub fn axes(length: f32) -> Self {
+        assert!(
+            length.is_finite() && length > 0.0,
+            "axis length must be finite and positive"
+        );
+        Self::from_segments(vec![
+            LineSegment::new(
+                Vec3::ZERO,
+                Vec3::new(length, 0.0, 0.0),
+                Color::from_srgb8(230, 70, 70, 255),
+            ),
+            LineSegment::new(
+                Vec3::ZERO,
+                Vec3::new(0.0, length, 0.0),
+                Color::from_srgb8(70, 210, 90, 255),
+            ),
+            LineSegment::new(
+                Vec3::ZERO,
+                Vec3::new(0.0, 0.0, length),
+                Color::from_srgb8(70, 140, 240, 255),
+            ),
+        ])
+    }
+
+    /// Builds a wireframe XZ coordinate grid spanning `-size / 2..=size / 2`
+    /// with `divisions` cells along each axis.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `size` is not finite and positive or when `divisions` is
+    /// zero.
+    #[must_use]
+    pub fn grid(size: f32, divisions: u32, color: Color) -> Self {
+        assert!(
+            size.is_finite() && size > 0.0,
+            "grid size must be finite and positive"
+        );
+        assert!(divisions >= 1, "grid divisions must be at least 1");
+        let half = size * 0.5;
+        let mut list = Self::new();
+        for index in 0..=divisions {
+            #[allow(clippy::cast_precision_loss)]
+            let t = index as f32 / divisions as f32;
+            let offset = -half + t * size;
+            list.push(
+                Vec3::new(offset, 0.0, -half),
+                Vec3::new(offset, 0.0, half),
+                color,
+            );
+            list.push(
+                Vec3::new(-half, 0.0, offset),
+                Vec3::new(half, 0.0, offset),
+                color,
+            );
+        }
+        list
+    }
+
+    /// Builds the 12 edges of an axis-aligned [`crate::Bounds`] transformed by
+    /// `transform`.
+    #[must_use]
+    pub fn bounds(bounds: crate::mesh::Bounds, transform: Transform, color: Color) -> Self {
+        const EDGES: [(usize, usize); 12] = [
+            (0, 1),
+            (1, 2),
+            (2, 3),
+            (3, 0),
+            (4, 5),
+            (5, 6),
+            (6, 7),
+            (7, 4),
+            (0, 4),
+            (1, 5),
+            (2, 6),
+            (3, 7),
+        ];
+        let min = bounds.min;
+        let max = bounds.max;
+        let corners = [
+            transform.transform_point(Vec3::new(min.x, min.y, min.z)),
+            transform.transform_point(Vec3::new(max.x, min.y, min.z)),
+            transform.transform_point(Vec3::new(max.x, max.y, min.z)),
+            transform.transform_point(Vec3::new(min.x, max.y, min.z)),
+            transform.transform_point(Vec3::new(min.x, min.y, max.z)),
+            transform.transform_point(Vec3::new(max.x, min.y, max.z)),
+            transform.transform_point(Vec3::new(max.x, max.y, max.z)),
+            transform.transform_point(Vec3::new(min.x, max.y, max.z)),
+        ];
+        let mut list = Self::new();
+        for (a, b) in EDGES {
+            list.push(corners[a], corners[b], color);
+        }
+        list
+    }
+
+    /// Builds wireframe edges for every triangle in `mesh` transformed by
+    /// `transform`.
+    #[must_use]
+    pub fn wireframe(mesh: &Mesh, transform: Transform, color: Color) -> Self {
+        let mut list = Self::new();
+        for triangle in mesh.triangles() {
+            let p0 = transform.transform_point(triangle[0].position);
+            let p1 = transform.transform_point(triangle[1].position);
+            let p2 = transform.transform_point(triangle[2].position);
+            list.push(p0, p1, color);
+            list.push(p1, p2, color);
+            list.push(p2, p0, color);
+        }
+        list
+    }
+}
+
 /// A background, ambient light, lights, and mesh instances.
 ///
 /// The scene is a flat list for now. Hierarchical nodes, multiple material
@@ -901,6 +1113,7 @@ pub struct Scene {
     spot_lights: Vec<SpotLight>,
     shadows: bool,
     instances: Vec<Instance>,
+    lines: Vec<LineSegment>,
 }
 
 impl Scene {
@@ -918,6 +1131,7 @@ impl Scene {
             spot_lights: Vec::new(),
             shadows: false,
             instances: Vec::new(),
+            lines: Vec::new(),
         }
     }
 
@@ -1207,10 +1421,45 @@ impl Scene {
         &self.instances
     }
 
-    /// Returns whether the scene contains no instances.
+    /// Returns this scene with one more line segment.
+    #[must_use]
+    pub fn with_line(mut self, start: Vec3, end: Vec3, color: Color) -> Self {
+        self.lines.push(LineSegment::new(start, end, color));
+        self
+    }
+
+    /// Returns this scene with all segments from `lines` appended.
+    #[must_use]
+    pub fn with_lines(mut self, lines: impl IntoIterator<Item = LineSegment>) -> Self {
+        self.lines.extend(lines);
+        self
+    }
+
+    /// Appends one 3D line segment.
+    pub fn add_line(&mut self, start: Vec3, end: Vec3, color: Color) {
+        self.lines.push(LineSegment::new(start, end, color));
+    }
+
+    /// Appends all segments from `lines`.
+    pub fn add_lines(&mut self, lines: impl IntoIterator<Item = LineSegment>) {
+        self.lines.extend(lines);
+    }
+
+    /// Removes every line segment.
+    pub fn clear_lines(&mut self) {
+        self.lines.clear();
+    }
+
+    /// Returns the 3D line segments.
+    #[must_use]
+    pub fn lines(&self) -> &[LineSegment] {
+        &self.lines
+    }
+
+    /// Returns whether the scene contains no instances and no lines.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.instances.is_empty()
+        self.instances.is_empty() && self.lines.is_empty()
     }
 
     /// Casts a world-space [`crate::Ray`] against every instance in the scene

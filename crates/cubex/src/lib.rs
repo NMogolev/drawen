@@ -78,7 +78,7 @@ pub use mesh::{Bounds, Mesh, MeshError, Triangles, Vertex};
 pub use ray::{Ray, RayHit};
 pub use render::{Frame, RenderError, Renderer};
 pub use scene::{
-    AlphaMode, Color, DirectionalLight, Fog, FogMode, Instance, InstanceId, Material, PointLight,
-    SHADOW_DEPTH_BIAS, SHADOW_MAP_SIZE, Scene, SpotLight,
+    AlphaMode, Color, DirectionalLight, Fog, FogMode, Instance, InstanceId, LineList, LineSegment,
+    Material, PointLight, SHADOW_DEPTH_BIAS, SHADOW_MAP_SIZE, Scene, SpotLight,
 };
 pub use texture::{FilterMode, Sampler, Texture, TextureError, TextureFormat, WrapMode};

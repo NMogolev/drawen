@@ -1065,6 +1065,40 @@ fn fragment(input: VertexOutput) -> @location(0) vec4<f32> {
 }
 ";
 
+// Unlit depth-tested 3D line list shader for axes, grids, bounds, and
+// wireframes. Shares the scene globals prefix (`view_projection`).
+#[cfg(feature = "cubex")]
+const SCENE_LINE_SHADER: &str = r"
+struct LineGlobals {
+    view_projection: mat4x4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> globals: LineGlobals;
+
+struct VertexInput {
+    @location(0) position: vec3<f32>,
+    @location(1) color: vec4<f32>,
+};
+
+struct VertexOutput {
+    @builtin(position) position: vec4<f32>,
+    @location(0) color: vec4<f32>,
+};
+
+@vertex
+fn vertex(input: VertexInput) -> VertexOutput {
+    var output: VertexOutput;
+    output.position = globals.view_projection * vec4(input.position, 1.0);
+    output.color = input.color;
+    return output;
+}
+
+@fragment
+fn fragment(input: VertexOutput) -> @location(0) vec4<f32> {
+    return input.color;
+}
+";
+
 // Depth-only pass that renders every instance into the directional shadow map.
 // The globals prefix and the full instance struct must match SCENE_SHADER's
 // layout; the instance stride in particular has to stay complete.
@@ -1343,6 +1377,10 @@ pub struct GpuRenderer {
     scene_pipeline: wgpu::RenderPipeline,
     #[cfg(feature = "cubex")]
     scene_transparent_pipeline: wgpu::RenderPipeline,
+    #[cfg(feature = "cubex")]
+    scene_line_pipeline: wgpu::RenderPipeline,
+    #[cfg(feature = "cubex")]
+    scene_line_buffer: Option<VertexUpload>,
     #[cfg(feature = "cubex")]
     scene_composite_pipeline: wgpu::RenderPipeline,
     #[cfg(feature = "cubex")]
@@ -1633,6 +1671,19 @@ impl GpuRenderer {
             source: wgpu::ShaderSource::Wgsl(SCENE_BACKGROUND_SHADER.into()),
         });
         #[cfg(feature = "cubex")]
+        let scene_line_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("Drawen CubeX scene line shader"),
+            source: wgpu::ShaderSource::Wgsl(SCENE_LINE_SHADER.into()),
+        });
+        #[cfg(feature = "cubex")]
+        let scene_line_pipeline = create_scene_line_pipeline(
+            &device,
+            &scene_line_shader,
+            &scene_bind_group_layout,
+            SCENE_TARGET_FORMAT,
+            scene_sample_count,
+        );
+        #[cfg(feature = "cubex")]
         let scene_background_pipeline = create_scene_background_pipeline(
             &device,
             &scene_background_shader,
@@ -1703,6 +1754,10 @@ impl GpuRenderer {
             scene_pipeline,
             #[cfg(feature = "cubex")]
             scene_transparent_pipeline,
+            #[cfg(feature = "cubex")]
+            scene_line_pipeline,
+            #[cfg(feature = "cubex")]
+            scene_line_buffer: None,
             #[cfg(feature = "cubex")]
             scene_composite_pipeline,
             #[cfg(feature = "cubex")]
@@ -2516,6 +2571,7 @@ impl GpuRenderer {
         let globals_size = core::mem::size_of::<SceneGlobals>();
         let mut globals: Vec<u8> = Vec::new();
         let mut instances: Vec<SceneInstance> = Vec::new();
+        let mut line_vertices: Vec<SceneLineVertex> = Vec::new();
 
         for scene in &mut prepared.scenes {
             let (width, height) = scene.target_size;
@@ -2641,6 +2697,38 @@ impl GpuRenderer {
                 });
             }
             scene.transparent_count = prepared.scene_draws.len() - scene.transparent_start;
+            scene.line_start =
+                u32::try_from(line_vertices.len()).map_err(|_| GpuRendererError::SceneTooLarge)?;
+            for segment in scene.scene.lines() {
+                let color = [
+                    segment.color.red,
+                    segment.color.green,
+                    segment.color.blue,
+                    segment.color.alpha,
+                ];
+                line_vertices.push(SceneLineVertex {
+                    position: [segment.start.x, segment.start.y, segment.start.z],
+                    color,
+                });
+                line_vertices.push(SceneLineVertex {
+                    position: [segment.end.x, segment.end.y, segment.end.z],
+                    color,
+                });
+            }
+            scene.line_count = u32::try_from(line_vertices.len())
+                .map_err(|_| GpuRendererError::SceneTooLarge)?
+                - scene.line_start;
+        }
+
+        if !line_vertices.is_empty() {
+            upload_bytes(
+                &self.device,
+                &self.queue,
+                &mut self.scene_line_buffer,
+                "Drawen CubeX scene lines",
+                wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                bytemuck::cast_slice(&line_vertices),
+            );
         }
 
         let globals_grew = upload_bytes(
@@ -2764,6 +2852,13 @@ impl GpuRenderer {
                     0,
                     draw.instance_index..draw.instance_index + 1,
                 );
+            }
+            if scene.line_count > 0
+                && let Some(line_buffer) = &self.scene_line_buffer
+            {
+                pass.set_pipeline(&self.scene_line_pipeline);
+                pass.set_vertex_buffer(0, line_buffer.buffer.slice(..));
+                pass.draw(scene.line_start..scene.line_start + scene.line_count, 0..1);
             }
             if scene.transparent_count > 0 {
                 pass.set_pipeline(&self.scene_transparent_pipeline);
@@ -4196,7 +4291,17 @@ struct PreparedScene {
     draw_count: usize,
     transparent_start: usize,
     transparent_count: usize,
+    line_start: u32,
+    line_count: u32,
     shadow_view_projection: Option<cubex::Mat4>,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+#[cfg(feature = "cubex")]
+struct SceneLineVertex {
+    position: [f32; 3],
+    color: [f32; 4],
 }
 
 /// One mesh draw inside a scene, with GPU buffers cloned from the mesh cache.
@@ -6223,6 +6328,8 @@ impl PreparedFrame {
             draw_count: 0,
             transparent_start: 0,
             transparent_count: 0,
+            line_start: 0,
+            line_count: 0,
             shadow_view_projection: None,
         });
         self.operations.push(PreparedOperation::Scene(index));
@@ -6760,6 +6867,64 @@ fn create_scene_pipeline(
             targets: &[Some(wgpu::ColorTargetState {
                 format,
                 blend: transparent.then_some(wgpu::BlendState::ALPHA_BLENDING),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+/// Unlit depth-tested 3D line-list pipeline for axes, grids, bounds, and
+/// wireframes.
+#[cfg(feature = "cubex")]
+fn create_scene_line_pipeline(
+    device: &wgpu::Device,
+    shader: &wgpu::ShaderModule,
+    bind_group_layout: &wgpu::BindGroupLayout,
+    format: wgpu::TextureFormat,
+    sample_count: u32,
+) -> wgpu::RenderPipeline {
+    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("Drawen CubeX scene line pipeline layout"),
+        bind_group_layouts: &[Some(bind_group_layout)],
+        immediate_size: 0,
+    });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("Drawen CubeX scene line pipeline"),
+        layout: Some(&pipeline_layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vertex"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            buffers: &[Some(wgpu::VertexBufferLayout {
+                array_stride: std::mem::size_of::<SceneLineVertex>() as u64,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x4],
+            })],
+        },
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::LineList,
+            ..Default::default()
+        },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: SCENE_DEPTH_FORMAT,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::LessEqual),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        }),
+        multisample: wgpu::MultisampleState {
+            count: sample_count,
+            ..Default::default()
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some("fragment"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: Some(wgpu::BlendState::ALPHA_BLENDING),
                 write_mask: wgpu::ColorWrites::ALL,
             })],
         }),
