@@ -684,9 +684,32 @@ impl Fog {
     }
 }
 
+/// A stable application-assigned identifier for an [`Instance`] or [`crate::Node`].
+///
+/// Picking and UI signals (`CubeXView::hovered`, `CubeXView::clicked`) report
+/// this identifier so callers can identify scene objects across rebuilds
+/// without relying on vector indices.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct InstanceId(u64);
+
+impl InstanceId {
+    /// Creates an identifier from a raw `u64`.
+    #[must_use]
+    pub const fn new(raw: u64) -> Self {
+        Self(raw)
+    }
+
+    /// Returns the underlying `u64`.
+    #[must_use]
+    pub const fn raw(self) -> u64 {
+        self.0
+    }
+}
+
 /// One mesh placed in a scene.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Instance {
+    id: Option<InstanceId>,
     mesh: Arc<Mesh>,
     transform: Transform,
     material: Material,
@@ -697,6 +720,7 @@ impl Instance {
     #[must_use]
     pub fn new(mesh: Mesh, material: Material) -> Self {
         Self {
+            id: None,
             mesh: Arc::new(mesh),
             transform: Transform::IDENTITY,
             material,
@@ -707,10 +731,18 @@ impl Instance {
     #[must_use]
     pub fn from_shared(mesh: Arc<Mesh>, material: Material) -> Self {
         Self {
+            id: None,
             mesh,
             transform: Transform::IDENTITY,
             material,
         }
+    }
+
+    /// Returns this instance with a stable [`InstanceId`].
+    #[must_use]
+    pub const fn with_id(mut self, id: InstanceId) -> Self {
+        self.id = Some(id);
+        self
     }
 
     /// Returns this instance with a different transform.
@@ -725,6 +757,17 @@ impl Instance {
     pub fn with_material(mut self, material: Material) -> Self {
         self.material = material;
         self
+    }
+
+    /// Returns the stable identifier, if one was assigned.
+    #[must_use]
+    pub const fn id(&self) -> Option<InstanceId> {
+        self.id
+    }
+
+    /// Sets or clears the stable identifier.
+    pub const fn set_id(&mut self, id: Option<InstanceId>) {
+        self.id = id;
     }
 
     /// Returns the mesh.
@@ -866,6 +909,14 @@ impl Scene {
     #[must_use]
     pub fn with_instance(mut self, instance: Instance) -> Self {
         self.instances.push(instance);
+        self
+    }
+
+    /// Returns this scene with a hierarchical [`crate::Node`] flattened into
+    /// its instance list.
+    #[must_use]
+    pub fn with_node(mut self, node: &crate::graph::Node) -> Self {
+        node.flatten_into(&mut self.instances);
         self
     }
 
@@ -1043,6 +1094,27 @@ impl Scene {
     /// Appends an existing instance.
     pub fn add_instance(&mut self, instance: Instance) {
         self.instances.push(instance);
+    }
+
+    /// Flattens a hierarchical [`crate::Node`] into this scene's instance list.
+    pub fn add_node(&mut self, node: &crate::graph::Node) {
+        node.flatten_into(&mut self.instances);
+    }
+
+    /// Finds the first instance with `id`.
+    #[must_use]
+    pub fn find_instance(&self, id: InstanceId) -> Option<&Instance> {
+        self.instances
+            .iter()
+            .find(|instance| instance.id() == Some(id))
+    }
+
+    /// Finds the first instance with `id` for mutation.
+    #[must_use]
+    pub fn find_instance_mut(&mut self, id: InstanceId) -> Option<&mut Instance> {
+        self.instances
+            .iter_mut()
+            .find(|instance| instance.id() == Some(id))
     }
 
     /// Removes every instance.

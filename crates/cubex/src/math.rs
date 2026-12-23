@@ -1133,6 +1133,17 @@ impl Transform {
         self.rotation.rotate_vector(vector * self.scale)
     }
 
+    /// Composes `self` (parent) with `child` (local) so `child` is applied first
+    /// and `self` second.
+    #[must_use]
+    pub fn mul_transform(self, child: Self) -> Self {
+        Self {
+            translation: self.transform_point(child.translation),
+            rotation: (self.rotation * child.rotation).normalize_or_identity(),
+            scale: self.scale * child.scale,
+        }
+    }
+
     /// Returns whether every component is finite.
     #[must_use]
     pub fn is_finite(self) -> bool {
