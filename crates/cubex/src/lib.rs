@@ -67,5 +67,5 @@ pub use camera::Camera;
 pub use math::{Mat3, Mat4, Quat, Transform, Vec2, Vec3, Vec4};
 pub use mesh::{Bounds, Mesh, MeshError, Triangles, Vertex};
 pub use render::{Frame, RenderError, Renderer};
-pub use scene::{Color, DirectionalLight, Instance, Material, Scene};
+pub use scene::{Color, DirectionalLight, Instance, Material, PointLight, Scene, SpotLight};
 pub use texture::{FilterMode, Sampler, Texture, TextureError, TextureFormat, WrapMode};

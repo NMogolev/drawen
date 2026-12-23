@@ -2,10 +2,12 @@
 //!
 //! The renderer is intentionally small: it transforms indexed triangles into
 //! view space, clips them against the near and far planes, culls back faces,
-//! rasterizes with a depth buffer, and applies one Lambert term per directional
-//! light plus ambient light. There is no GPU, no window, and no hidden state
-//! beyond the color and depth buffers, so the same scene always produces the
-//! same frame on the same platform.
+//! rasterizes with a depth buffer, and shades each pixel with ambient light
+//! plus directional, point, and spot lights. Materials on the default Lambert
+//! path keep the cheap diffuse loop; metallic, rough, or emissive materials
+//! switch to a Cook-Torrance specular path. There is no GPU, no window, and no
+//! hidden state beyond the color and depth buffers, so the same scene always
+//! produces the same frame on the same platform.
 
 use core::fmt;
 
@@ -15,6 +17,10 @@ use crate::scene::{Color, Material, Scene};
 
 const INFINITY: f32 = f32::INFINITY;
 const EPSILON: f32 = 1.0e-6;
+/// Roughness floor shared with the GPU shader so highlights stay stable.
+const MIN_ROUGHNESS: f32 = 0.05;
+/// Dielectric base reflectance at normal incidence.
+const DIELECTRIC_F0: f32 = 0.04;
 
 /// Why a renderer could not be created or resized.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -103,9 +109,11 @@ impl Frame {
 pub struct Renderer {
     frame: Frame,
     depth: Vec<f32>,
-    // Normalized directional lights, rebuilt once per frame instead of once per
-    // pixel. Reusing the vector keeps the allocation flat across frames.
+    // Lights prepared in view space once per frame instead of once per pixel.
+    // Reusing the vectors keeps the allocation flat across frames.
     lights: Vec<ShadingLight>,
+    point_lights: Vec<PreparedPointLight>,
+    spot_lights: Vec<PreparedSpotLight>,
 }
 
 impl Renderer {
@@ -122,6 +130,8 @@ impl Renderer {
             frame,
             depth,
             lights: Vec::new(),
+            point_lights: Vec::new(),
+            spot_lights: Vec::new(),
         })
     }
 
@@ -177,6 +187,25 @@ impl Renderer {
                 color: Vec3::new(light.color().red, light.color().green, light.color().blue),
                 intensity: light.intensity(),
             }));
+        self.point_lights.clear();
+        self.point_lights
+            .extend(scene.point_lights().iter().map(|light| PreparedPointLight {
+                position: view.transform_point(light.position()).truncate(),
+                color: Vec3::new(light.color().red, light.color().green, light.color().blue),
+                intensity: light.intensity(),
+                range: light.range(),
+            }));
+        self.spot_lights.clear();
+        self.spot_lights
+            .extend(scene.spot_lights().iter().map(|light| PreparedSpotLight {
+                position: view.transform_point(light.position()).truncate(),
+                direction: view.transform_vector(light.direction()).normalize_or_zero(),
+                color: Vec3::new(light.color().red, light.color().green, light.color().blue),
+                intensity: light.intensity(),
+                range: light.range(),
+                cos_inner: light.inner_angle().cos(),
+                cos_outer: light.outer_angle().cos(),
+            }));
 
         for instance in scene.instances() {
             let model = instance.transform().matrix();
@@ -215,6 +244,8 @@ impl Renderer {
                         material,
                         ambient,
                         &self.lights,
+                        &self.point_lights,
+                        &self.spot_lights,
                         &mut self.frame.pixels,
                         &mut self.depth,
                     );
@@ -249,6 +280,27 @@ struct ShadingLight {
     direction: Vec3,
     color: Vec3,
     intensity: f32,
+}
+
+/// A point light prepared in view space once per frame.
+#[derive(Clone, Copy, Debug)]
+struct PreparedPointLight {
+    position: Vec3,
+    color: Vec3,
+    intensity: f32,
+    range: f32,
+}
+
+/// A spot light prepared in view space once per frame.
+#[derive(Clone, Copy, Debug)]
+struct PreparedSpotLight {
+    position: Vec3,
+    direction: Vec3,
+    color: Vec3,
+    intensity: f32,
+    range: f32,
+    cos_inner: f32,
+    cos_outer: f32,
 }
 
 #[derive(Clone, Copy)]
@@ -332,6 +384,7 @@ struct ScreenVertex {
     inverse_w: f32,
     normal: Vec3,
     uv: Vec2,
+    position: Vec3,
 }
 
 #[allow(
@@ -351,6 +404,8 @@ fn rasterize(
     material: &Material,
     ambient: Color,
     lights: &[ShadingLight],
+    point_lights: &[PreparedPointLight],
+    spot_lights: &[PreparedSpotLight],
     pixels: &mut [u8],
     depth_buffer: &mut [f32],
 ) {
@@ -389,6 +444,11 @@ fn rasterize(
     let base = material.base_color();
     let texture = material.base_color_texture().map(std::sync::Arc::as_ref);
     let unlit = material.is_unlit();
+    let pbr = !unlit && !material.is_lambert();
+    // The specular view vector and positional attenuation need the interpolated
+    // view position; the plain Lambert path with only directional lights does
+    // not pay for it.
+    let needs_position = pbr || !point_lights.is_empty() || !spot_lights.is_empty();
     let inverse_area = 1.0 / area;
 
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -452,7 +512,35 @@ fn rasterize(
                     if flip_normal {
                         normal = -normal;
                     }
-                    shade(surface, normal, ambient, lights)
+                    let position = if needs_position {
+                        a.position * perspective0
+                            + b.position * perspective1
+                            + c.position * perspective2
+                    } else {
+                        Vec3::ZERO
+                    };
+                    if pbr {
+                        shade_pbr(
+                            surface,
+                            normal,
+                            position,
+                            material,
+                            ambient,
+                            lights,
+                            point_lights,
+                            spot_lights,
+                        )
+                    } else {
+                        shade(
+                            surface,
+                            normal,
+                            position,
+                            ambient,
+                            lights,
+                            point_lights,
+                            spot_lights,
+                        )
+                    }
                 }
             };
             let color = color.to_srgb8();
@@ -478,6 +566,7 @@ fn project(vertex: ViewVertex, projection: &Mat4, width: f32, height: f32) -> Sc
         inverse_w,
         normal: vertex.normal,
         uv: vertex.uv,
+        position: vertex.position,
     }
 }
 
@@ -485,11 +574,100 @@ fn edge(ax: f32, ay: f32, bx: f32, by: f32, px: f32, py: f32) -> f32 {
     (bx - ax) * (py - ay) - (by - ay) * (px - ax)
 }
 
-fn shade(base: Color, normal: Vec3, ambient: Color, lights: &[ShadingLight]) -> Color {
+/// Windowed inverse-square attenuation, mirrored by the GPU shader.
+fn point_attenuation(distance: f32, range: f32) -> f32 {
+    if distance >= range {
+        return 0.0;
+    }
+    let ratio = distance / range;
+    let squared = ratio * ratio;
+    let window = (1.0 - squared * squared).max(0.0);
+    window * window / (distance * distance + 1.0)
+}
+
+/// Smooth cone falloff between the outer and inner cosines, mirrored by the
+/// GPU shader. A zero-width cone becomes a hard edge.
+fn cone_factor(cos_angle: f32, cos_inner: f32, cos_outer: f32) -> f32 {
+    let span = cos_inner - cos_outer;
+    let t = if span > EPSILON {
+        ((cos_angle - cos_outer) / span).clamp(0.0, 1.0)
+    } else if cos_angle >= cos_inner {
+        1.0
+    } else {
+        0.0
+    };
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// The radiance of a positional light toward a surface point, or `None` when
+/// the point is outside the range or cone. `direction` receives the unit
+/// vector from the surface toward the light.
+fn positional_radiance(
+    position: Vec3,
+    light_position: Vec3,
+    color: Vec3,
+    intensity: f32,
+    range: f32,
+    cone: Option<(Vec3, f32, f32)>,
+) -> Option<(Vec3, Vec3)> {
+    let delta = light_position - position;
+    let distance = delta.length();
+    let attenuation = point_attenuation(distance, range);
+    if attenuation <= 0.0 {
+        return None;
+    }
+    let direction = delta / distance.max(EPSILON);
+    let mut factor = 1.0;
+    if let Some((aim, cos_inner, cos_outer)) = cone {
+        factor = cone_factor((-direction).dot(aim), cos_inner, cos_outer);
+        if factor <= 0.0 {
+            return None;
+        }
+    }
+    Some((direction, color * (intensity * attenuation * factor)))
+}
+
+fn shade(
+    base: Color,
+    normal: Vec3,
+    position: Vec3,
+    ambient: Color,
+    lights: &[ShadingLight],
+    point_lights: &[PreparedPointLight],
+    spot_lights: &[PreparedSpotLight],
+) -> Color {
     let mut illumination = Vec3::new(ambient.red, ambient.green, ambient.blue);
     for light in lights {
         let lambert = normal.dot(light.direction).max(0.0);
         illumination += light.color * (light.intensity * lambert);
+    }
+    for light in point_lights {
+        let Some((direction, radiance)) = positional_radiance(
+            position,
+            light.position,
+            light.color,
+            light.intensity,
+            light.range,
+            None,
+        ) else {
+            continue;
+        };
+        let lambert = normal.dot(direction).max(0.0);
+        illumination += radiance * lambert;
+    }
+    for light in spot_lights {
+        let Some((direction, radiance)) = positional_radiance(
+            position,
+            light.position,
+            light.color,
+            light.intensity,
+            light.range,
+            Some((light.direction, light.cos_inner, light.cos_outer)),
+        ) else {
+            continue;
+        };
+        let lambert = normal.dot(direction).max(0.0);
+        illumination += radiance * lambert;
     }
     Color::linear_rgba(
         base.red * illumination.x,
@@ -497,6 +675,118 @@ fn shade(base: Color, normal: Vec3, ambient: Color, lights: &[ShadingLight]) -> 
         base.blue * illumination.z,
         base.alpha,
     )
+}
+
+/// Cook-Torrance GGX specular with Smith visibility and Schlick fresnel,
+/// mirrored term-for-term by the GPU shader.
+#[allow(clippy::too_many_arguments)]
+fn pbr_brdf(
+    base: Vec3,
+    f0: Vec3,
+    normal: Vec3,
+    view: Vec3,
+    to_light: Vec3,
+    light_cosine: f32,
+    roughness: f32,
+    metallic: f32,
+) -> Vec3 {
+    let half = (to_light + view).normalize_or_zero();
+    let view_cosine = normal.dot(view).max(1.0e-4);
+    let half_cosine = normal.dot(half).max(0.0);
+    let view_half_cosine = view.dot(half).max(0.0);
+    let alpha = roughness * roughness;
+    let denominator = half_cosine * half_cosine * (alpha - 1.0) + 1.0;
+    let distribution = alpha / (core::f32::consts::PI * denominator * denominator);
+    let k = (roughness + 1.0) * (roughness + 1.0) / 8.0;
+    let visibility_view = view_cosine / (view_cosine * (1.0 - k) + k);
+    let visibility_light = light_cosine / (light_cosine * (1.0 - k) + k);
+    let fresnel_power = (1.0 - view_half_cosine).powi(5);
+    let fresnel = f0 + (Vec3::splat(1.0) - f0) * fresnel_power;
+    let specular = fresnel * (distribution * visibility_view * visibility_light)
+        / (4.0 * view_cosine * light_cosine + 1.0e-4);
+    let diffuse = (Vec3::splat(1.0) - fresnel) * (1.0 - metallic);
+    diffuse * base * (1.0 / core::f32::consts::PI) + specular
+}
+
+#[allow(clippy::too_many_arguments)]
+fn shade_pbr(
+    base: Color,
+    normal: Vec3,
+    position: Vec3,
+    material: &Material,
+    ambient: Color,
+    lights: &[ShadingLight],
+    point_lights: &[PreparedPointLight],
+    spot_lights: &[PreparedSpotLight],
+) -> Color {
+    let base_rgb = Vec3::new(base.red, base.green, base.blue);
+    let metallic = material.metallic();
+    let roughness = material.roughness().max(MIN_ROUGHNESS);
+    let view = (-position).normalize_or_zero();
+    let f0 = Vec3::splat(DIELECTRIC_F0).lerp(base_rgb, metallic);
+    let emissive = material.emissive();
+    let mut color =
+        base_rgb * Vec3::new(ambient.red, ambient.green, ambient.blue) * (1.0 - metallic)
+            + Vec3::new(emissive.red, emissive.green, emissive.blue);
+    for light in lights {
+        let ndotl = normal.dot(light.direction).max(0.0);
+        if ndotl <= 0.0 {
+            continue;
+        }
+        let brdf = pbr_brdf(
+            base_rgb,
+            f0,
+            normal,
+            view,
+            light.direction,
+            ndotl,
+            roughness,
+            metallic,
+        );
+        let radiance = light.color * light.intensity;
+        color += brdf * radiance * ndotl;
+    }
+    for light in point_lights {
+        let Some((direction, radiance)) = positional_radiance(
+            position,
+            light.position,
+            light.color,
+            light.intensity,
+            light.range,
+            None,
+        ) else {
+            continue;
+        };
+        let ndotl = normal.dot(direction).max(0.0);
+        if ndotl <= 0.0 {
+            continue;
+        }
+        let brdf = pbr_brdf(
+            base_rgb, f0, normal, view, direction, ndotl, roughness, metallic,
+        );
+        color += brdf * radiance * ndotl;
+    }
+    for light in spot_lights {
+        let Some((direction, radiance)) = positional_radiance(
+            position,
+            light.position,
+            light.color,
+            light.intensity,
+            light.range,
+            Some((light.direction, light.cos_inner, light.cos_outer)),
+        ) else {
+            continue;
+        };
+        let ndotl = normal.dot(direction).max(0.0);
+        if ndotl <= 0.0 {
+            continue;
+        }
+        let brdf = pbr_brdf(
+            base_rgb, f0, normal, view, direction, ndotl, roughness, metallic,
+        );
+        color += brdf * radiance * ndotl;
+    }
+    Color::linear_rgba(color.x, color.y, color.z, base.alpha)
 }
 
 #[cfg(test)]
@@ -656,6 +946,139 @@ mod tests {
         assert_eq!(frame.pixel(0, 0), Some([0, 0, 0, 0]));
         assert_eq!(frame.pixel(2, 0), None);
         assert_eq!(frame.pixel(0, 1), None);
+    }
+
+    #[test]
+    fn emissive_material_glows_without_lights() {
+        let camera = Camera::new(Vec3::new(0.0, 0.0, 3.0), Vec3::ZERO);
+        let mut scene = Scene::new()
+            .with_background(background())
+            .with_ambient(Color::linear_rgb(0.0, 0.0, 0.0));
+        scene.clear_lights();
+        scene.add(
+            primitives::cube(1.0),
+            Transform::IDENTITY,
+            Material::new(Color::BLACK).with_emissive(Color::from_srgb8(200, 40, 20, 255)),
+        );
+        let renderer = render(&scene, &camera, 32);
+        assert_eq!(renderer.frame().pixel(16, 16), Some([200, 40, 20, 255]));
+    }
+
+    #[test]
+    fn smooth_metal_adds_a_specular_highlight_over_lambert() {
+        let camera = Camera::new(Vec3::new(0.0, 0.0, 5.0), Vec3::ZERO);
+        let mut scene = Scene::new()
+            .with_background(background())
+            .with_ambient(Color::linear_rgb(0.05, 0.05, 0.05));
+        scene.clear_lights();
+        scene.add_light(
+            crate::scene::DirectionalLight::new(Vec3::new(0.0, 0.0, 1.0), Color::WHITE)
+                .with_intensity(0.5),
+        );
+        scene.add(
+            primitives::sphere(1.0, 32, 16),
+            Transform::IDENTITY,
+            Material::new(Color::WHITE),
+        );
+        let lambert = render(&scene, &camera, 48);
+
+        let mut metallic = scene.clone();
+        metallic.clear_instances();
+        metallic.add(
+            primitives::sphere(1.0, 32, 16),
+            Transform::IDENTITY,
+            Material::new(Color::WHITE)
+                .with_metallic(1.0)
+                .with_roughness(0.1),
+        );
+        let specular = render(&metallic, &camera, 48);
+        // At the sphere center the normal, view, and light align, so the GGX
+        // highlight must outshine the diffuse term.
+        let center_lambert = lambert.frame().pixel(24, 24).expect("center pixel");
+        let center_specular = specular.frame().pixel(24, 24).expect("center pixel");
+        assert!(
+            center_specular[0] > center_lambert[0],
+            "specular {center_specular:?} should beat lambert {center_lambert:?}"
+        );
+    }
+
+    #[test]
+    fn point_light_falls_off_with_distance_and_stops_at_range() {
+        use crate::scene::PointLight;
+        let camera = Camera::new(Vec3::new(0.0, 0.0, 5.0), Vec3::ZERO);
+        let mut scene = Scene::new()
+            .with_background(background())
+            .with_ambient(Color::linear_rgb(0.0, 0.0, 0.0));
+        scene.clear_lights();
+        scene.add(
+            primitives::cube(1.0),
+            Transform::IDENTITY,
+            Material::new(Color::WHITE),
+        );
+        let brightness = |scene: &Scene| {
+            render(scene, &camera, 32)
+                .frame()
+                .pixel(16, 16)
+                .expect("center pixel")[0]
+        };
+
+        let mut near = scene.clone();
+        near.add_point_light(
+            PointLight::new(Vec3::new(0.0, 0.0, 2.0), Color::WHITE).with_intensity(4.0),
+        );
+        let mut far = scene.clone();
+        far.add_point_light(
+            PointLight::new(Vec3::new(0.0, 0.0, 8.0), Color::WHITE).with_intensity(4.0),
+        );
+        let mut out_of_range = scene.clone();
+        out_of_range.add_point_light(
+            PointLight::new(Vec3::new(0.0, 0.0, 8.0), Color::WHITE)
+                .with_intensity(4.0)
+                .with_range(2.0),
+        );
+        assert!(brightness(&near) > brightness(&far));
+        assert_eq!(brightness(&out_of_range), 0);
+    }
+
+    #[test]
+    fn spot_light_only_lights_inside_its_cone() {
+        use crate::scene::SpotLight;
+        let camera = Camera::new(Vec3::new(0.0, 0.0, 5.0), Vec3::ZERO);
+        let mut scene = Scene::new()
+            .with_background(background())
+            .with_ambient(Color::linear_rgb(0.0, 0.0, 0.0));
+        scene.clear_lights();
+        scene.add(
+            primitives::cube(1.0),
+            Transform::IDENTITY,
+            Material::new(Color::WHITE),
+        );
+        let mut aimed = scene.clone();
+        aimed.add_spot_light(
+            SpotLight::new(Vec3::new(0.0, 0.0, 3.0), Vec3::NEG_Z, Color::WHITE)
+                .with_intensity(6.0)
+                .with_cone(0.2, 0.4),
+        );
+        let lit = render(&aimed, &camera, 32)
+            .frame()
+            .pixel(16, 16)
+            .expect("center pixel");
+        assert!(
+            lit[0] > 100,
+            "the aimed cone should light the face: {lit:?}"
+        );
+
+        let mut away = scene.clone();
+        away.add_spot_light(
+            SpotLight::new(Vec3::new(0.0, 0.0, 3.0), Vec3::Z, Color::WHITE)
+                .with_intensity(6.0)
+                .with_cone(0.2, 0.4),
+        );
+        let dark = render(&away, &camera, 32)
+            .frame()
+            .pixel(16, 16)
+            .expect("center pixel");
+        assert_eq!(dark, [0, 0, 0, 255]);
     }
 
     #[test]

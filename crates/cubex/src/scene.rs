@@ -162,24 +162,76 @@ fn linear_to_unorm8(value: f32) -> u8 {
 }
 
 /// How a surface responds to light.
+///
+/// The defaults keep the classic Lambert path: with zero metallic, full
+/// roughness, and no emissive the material shades exactly like a plain
+/// diffuse surface. Setting [`Self::with_metallic`], [`Self::with_roughness`],
+/// or [`Self::with_emissive`] opts into the Cook-Torrance specular path.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Material {
     base_color: Color,
     base_color_texture: Option<Arc<Texture>>,
+    metallic: f32,
+    roughness: f32,
+    emissive: Color,
     unlit: bool,
     double_sided: bool,
 }
 
 impl Material {
-    /// Creates a lit, single-sided material with `base_color`.
+    /// Creates a lit, single-sided Lambert material with `base_color`.
     #[must_use]
     pub const fn new(base_color: Color) -> Self {
         Self {
             base_color,
             base_color_texture: None,
+            metallic: 0.0,
+            roughness: 1.0,
+            emissive: Color::BLACK,
             unlit: false,
             double_sided: false,
         }
+    }
+
+    /// Returns this material with a metallic factor in `0.0..=1.0`.
+    ///
+    /// Non-finite values panic; finite values are clamped. Metals tint their
+    /// specular highlight with the base color and lose diffuse response.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `metallic` is not finite.
+    #[must_use]
+    pub fn with_metallic(mut self, metallic: f32) -> Self {
+        assert!(metallic.is_finite(), "metallic must be finite");
+        self.metallic = metallic.clamp(0.0, 1.0);
+        self
+    }
+
+    /// Returns this material with a roughness factor in `0.0..=1.0`.
+    ///
+    /// Non-finite values panic; finite values are clamped. The renderer floors
+    /// roughness at `0.05` while shading so highlights stay stable.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `roughness` is not finite.
+    #[must_use]
+    pub fn with_roughness(mut self, roughness: f32) -> Self {
+        assert!(roughness.is_finite(), "roughness must be finite");
+        self.roughness = roughness.clamp(0.0, 1.0);
+        self
+    }
+
+    /// Returns this material with an emissive color added after lighting.
+    ///
+    /// Emissive light is not clamped by the renderer, so values above `1.0`
+    /// saturate when the frame is encoded. Setting a non-black emissive opts
+    /// the material into the specular shading path.
+    #[must_use]
+    pub const fn with_emissive(mut self, emissive: Color) -> Self {
+        self.emissive = emissive;
+        self
     }
 
     /// Returns this material with an optional base-color texture multiplied with
@@ -220,6 +272,33 @@ impl Material {
     #[must_use]
     pub const fn base_color_texture(&self) -> Option<&Arc<Texture>> {
         self.base_color_texture.as_ref()
+    }
+
+    /// Returns the metallic factor.
+    #[must_use]
+    pub const fn metallic(&self) -> f32 {
+        self.metallic
+    }
+
+    /// Returns the roughness factor.
+    #[must_use]
+    pub const fn roughness(&self) -> f32 {
+        self.roughness
+    }
+
+    /// Returns the emissive color.
+    #[must_use]
+    pub const fn emissive(&self) -> Color {
+        self.emissive
+    }
+
+    /// Returns whether this material shades on the cheap Lambert path.
+    ///
+    /// True when metallic is zero, roughness is one, and emissive is black:
+    /// the defaults, so existing scenes keep their exact diffuse look.
+    #[must_use]
+    pub fn is_lambert(&self) -> bool {
+        self.metallic == 0.0 && self.roughness >= 1.0 && self.emissive == Color::BLACK
     }
 
     /// Returns whether lighting is disabled.
@@ -303,6 +382,215 @@ impl Default for DirectionalLight {
     }
 }
 
+/// An omnidirectional point light with a finite range.
+///
+/// Attenuation is inverse-square, softened near the light and windowed
+/// smoothly to zero at [`Self::range`]: a light never contributes past its
+/// range, and its intensity stays bounded at the source.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PointLight {
+    position: Vec3,
+    color: Color,
+    intensity: f32,
+    range: f32,
+}
+
+impl PointLight {
+    /// Creates a white point light with intensity `1.0` and range `10.0`.
+    #[must_use]
+    pub const fn new(position: Vec3, color: Color) -> Self {
+        Self {
+            position,
+            color,
+            intensity: 1.0,
+            range: 10.0,
+        }
+    }
+
+    /// Returns this light with a new intensity.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `intensity` is not finite and non-negative.
+    #[must_use]
+    pub fn with_intensity(mut self, intensity: f32) -> Self {
+        assert!(
+            intensity.is_finite() && intensity >= 0.0,
+            "light intensity must be finite and non-negative"
+        );
+        self.intensity = intensity;
+        self
+    }
+
+    /// Returns this light with a new attenuation range in world units.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `range` is not finite and positive.
+    #[must_use]
+    pub fn with_range(mut self, range: f32) -> Self {
+        assert!(
+            range.is_finite() && range > 0.0,
+            "light range must be finite and positive"
+        );
+        self.range = range;
+        self
+    }
+
+    /// Returns the light position in world space.
+    #[must_use]
+    pub const fn position(self) -> Vec3 {
+        self.position
+    }
+
+    /// Returns the light color.
+    #[must_use]
+    pub const fn color(self) -> Color {
+        self.color
+    }
+
+    /// Returns the light intensity.
+    #[must_use]
+    pub const fn intensity(self) -> f32 {
+        self.intensity
+    }
+
+    /// Returns the attenuation range.
+    #[must_use]
+    pub const fn range(self) -> f32 {
+        self.range
+    }
+}
+
+/// A cone-shaped spot light with a finite range.
+///
+/// `direction` is the aim of the beam: light travels from [`Self::position`]
+/// along it. The cone is fully bright inside `inner_angle` and fades smoothly
+/// to zero at `outer_angle`; both are half-angles in radians measured from the
+/// aim axis. Range attenuation matches [`PointLight`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SpotLight {
+    position: Vec3,
+    direction: Vec3,
+    color: Color,
+    intensity: f32,
+    range: f32,
+    inner_angle: f32,
+    outer_angle: f32,
+}
+
+impl SpotLight {
+    /// Creates a white spot light with intensity `1.0`, range `10.0`, and a
+    /// cone from `0.3` to `0.5` radians.
+    ///
+    /// `direction` is normalized when the renderer uses it.
+    #[must_use]
+    pub const fn new(position: Vec3, direction: Vec3, color: Color) -> Self {
+        Self {
+            position,
+            direction,
+            color,
+            intensity: 1.0,
+            range: 10.0,
+            inner_angle: 0.3,
+            outer_angle: 0.5,
+        }
+    }
+
+    /// Returns this light with a new intensity.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `intensity` is not finite and non-negative.
+    #[must_use]
+    pub fn with_intensity(mut self, intensity: f32) -> Self {
+        assert!(
+            intensity.is_finite() && intensity >= 0.0,
+            "light intensity must be finite and non-negative"
+        );
+        self.intensity = intensity;
+        self
+    }
+
+    /// Returns this light with a new attenuation range in world units.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `range` is not finite and positive.
+    #[must_use]
+    pub fn with_range(mut self, range: f32) -> Self {
+        assert!(
+            range.is_finite() && range > 0.0,
+            "light range must be finite and positive"
+        );
+        self.range = range;
+        self
+    }
+
+    /// Returns this light with new cone half-angles in radians.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the angles are not finite or do not satisfy
+    /// `0 < inner <= outer <= pi / 2`.
+    #[must_use]
+    pub fn with_cone(mut self, inner: f32, outer: f32) -> Self {
+        assert!(
+            inner.is_finite()
+                && outer.is_finite()
+                && inner > 0.0
+                && inner <= outer
+                && outer <= core::f32::consts::FRAC_PI_2,
+            "spot cone angles must satisfy 0 < inner <= outer <= pi / 2"
+        );
+        self.inner_angle = inner;
+        self.outer_angle = outer;
+        self
+    }
+
+    /// Returns the light position in world space.
+    #[must_use]
+    pub const fn position(self) -> Vec3 {
+        self.position
+    }
+
+    /// Returns the beam aim direction.
+    #[must_use]
+    pub const fn direction(self) -> Vec3 {
+        self.direction
+    }
+
+    /// Returns the light color.
+    #[must_use]
+    pub const fn color(self) -> Color {
+        self.color
+    }
+
+    /// Returns the light intensity.
+    #[must_use]
+    pub const fn intensity(self) -> f32 {
+        self.intensity
+    }
+
+    /// Returns the attenuation range.
+    #[must_use]
+    pub const fn range(self) -> f32 {
+        self.range
+    }
+
+    /// Returns the fully-bright inner cone half-angle in radians.
+    #[must_use]
+    pub const fn inner_angle(self) -> f32 {
+        self.inner_angle
+    }
+
+    /// Returns the outer cone half-angle in radians.
+    #[must_use]
+    pub const fn outer_angle(self) -> f32 {
+        self.outer_angle
+    }
+}
+
 /// One mesh placed in a scene.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Instance {
@@ -381,7 +669,7 @@ impl Instance {
     }
 }
 
-/// A background, ambient light, directional lights, and mesh instances.
+/// A background, ambient light, lights, and mesh instances.
 ///
 /// The scene is a flat list for now. Hierarchical nodes, multiple material
 /// passes, and skeletal animation can be layered on top without changing the
@@ -392,6 +680,8 @@ pub struct Scene {
     background: Color,
     ambient: Color,
     lights: Vec<DirectionalLight>,
+    point_lights: Vec<PointLight>,
+    spot_lights: Vec<SpotLight>,
     instances: Vec<Instance>,
 }
 
@@ -404,6 +694,8 @@ impl Scene {
             background: Color::from_srgb8(18, 20, 26, 255),
             ambient: Color::linear_rgb(0.12, 0.13, 0.16),
             lights: vec![DirectionalLight::default()],
+            point_lights: Vec::new(),
+            spot_lights: Vec::new(),
             instances: Vec::new(),
         }
     }
@@ -426,6 +718,20 @@ impl Scene {
     #[must_use]
     pub fn with_light(mut self, light: DirectionalLight) -> Self {
         self.lights.push(light);
+        self
+    }
+
+    /// Returns this scene with one more point light.
+    #[must_use]
+    pub fn with_point_light(mut self, light: PointLight) -> Self {
+        self.point_lights.push(light);
+        self
+    }
+
+    /// Returns this scene with one more spot light.
+    #[must_use]
+    pub fn with_spot_light(mut self, light: SpotLight) -> Self {
+        self.spot_lights.push(light);
         self
     }
 
@@ -472,6 +778,38 @@ impl Scene {
     #[must_use]
     pub fn lights(&self) -> &[DirectionalLight] {
         &self.lights
+    }
+
+    /// Appends a point light.
+    pub fn add_point_light(&mut self, light: PointLight) {
+        self.point_lights.push(light);
+    }
+
+    /// Removes every point light.
+    pub fn clear_point_lights(&mut self) {
+        self.point_lights.clear();
+    }
+
+    /// Returns the point lights.
+    #[must_use]
+    pub fn point_lights(&self) -> &[PointLight] {
+        &self.point_lights
+    }
+
+    /// Appends a spot light.
+    pub fn add_spot_light(&mut self, light: SpotLight) {
+        self.spot_lights.push(light);
+    }
+
+    /// Removes every spot light.
+    pub fn clear_spot_lights(&mut self) {
+        self.spot_lights.clear();
+    }
+
+    /// Returns the spot lights.
+    #[must_use]
+    pub fn spot_lights(&self) -> &[SpotLight] {
+        &self.spot_lights
     }
 
     /// Adds a mesh with a transform and material.
@@ -584,5 +922,59 @@ mod tests {
     fn lights_reject_negative_intensity() {
         let result = std::panic::catch_unwind(|| DirectionalLight::default().with_intensity(-1.0));
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn default_material_stays_on_the_lambert_path() {
+        let material = Material::new(Color::WHITE);
+        assert!(material.is_lambert());
+        assert_eq!(material.metallic(), 0.0);
+        assert_eq!(material.roughness(), 1.0);
+        assert_eq!(material.emissive(), Color::BLACK);
+        assert!(!material.clone().with_metallic(0.5).is_lambert());
+        assert!(!material.clone().with_roughness(0.4).is_lambert());
+        assert!(
+            !material
+                .with_emissive(Color::linear_rgb(0.1, 0.0, 0.0))
+                .is_lambert()
+        );
+    }
+
+    #[test]
+    fn material_factors_clamp_to_the_unit_interval() {
+        let material = Material::new(Color::WHITE)
+            .with_metallic(2.0)
+            .with_roughness(-1.0);
+        assert_eq!(material.metallic(), 1.0);
+        assert_eq!(material.roughness(), 0.0);
+        assert!(std::panic::catch_unwind(|| Material::default().with_metallic(f32::NAN)).is_err());
+    }
+
+    #[test]
+    fn point_and_spot_lights_validate_their_parameters() {
+        use super::{PointLight, SpotLight};
+        let point = PointLight::new(Vec3::ZERO, Color::WHITE).with_range(4.0);
+        assert_eq!(point.range(), 4.0);
+        assert!(std::panic::catch_unwind(|| point.with_range(0.0)).is_err());
+        let spot = SpotLight::new(Vec3::ZERO, Vec3::NEG_Z, Color::WHITE).with_cone(0.2, 0.4);
+        assert_eq!(spot.inner_angle(), 0.2);
+        assert_eq!(spot.outer_angle(), 0.4);
+        assert!(std::panic::catch_unwind(|| spot.with_cone(0.5, 0.2)).is_err());
+        assert!(std::panic::catch_unwind(|| spot.with_cone(0.1, core::f32::consts::PI)).is_err());
+    }
+
+    #[test]
+    fn scene_collects_point_and_spot_lights() {
+        use super::{PointLight, SpotLight};
+        let scene = Scene::new()
+            .with_point_light(PointLight::new(Vec3::ZERO, Color::WHITE))
+            .with_spot_light(SpotLight::new(Vec3::ZERO, Vec3::NEG_Z, Color::WHITE));
+        assert_eq!(scene.point_lights().len(), 1);
+        assert_eq!(scene.spot_lights().len(), 1);
+        let mut scene = scene;
+        scene.clear_point_lights();
+        scene.clear_spot_lights();
+        assert_eq!(scene.point_lights().len(), 0);
+        assert_eq!(scene.spot_lights().len(), 0);
     }
 }

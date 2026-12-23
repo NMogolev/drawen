@@ -69,6 +69,10 @@ const LAYER_TARGET_BUDGET_BYTES: usize = 32 * 1024 * 1024;
 #[cfg(feature = "cubex")]
 const SCENE_MAX_LIGHTS: usize = 8;
 #[cfg(feature = "cubex")]
+const SCENE_MAX_POINT_LIGHTS: usize = 8;
+#[cfg(feature = "cubex")]
+const SCENE_MAX_SPOT_LIGHTS: usize = 4;
+#[cfg(feature = "cubex")]
 const SCENE_TARGET_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 #[cfg(feature = "cubex")]
 const SCENE_DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -628,20 +632,27 @@ fn fragment(input: VertexOutput) -> @location(0) vec4<f32> {
 // Rasterizes a CubeX scene into an offscreen sRGB target. The camera matrix is
 // shared by every instance; per-instance model and normal matrices and the
 // material arrive through a read-only storage buffer indexed by instance.
+// Shading mirrors cubex::Renderer: ambient plus directional, point, and spot
+// lights, a cheap Lambert path for default materials, and Cook-Torrance GGX
+// specular for metallic, rough, or emissive ones.
 #[cfg(feature = "cubex")]
 const SCENE_SHADER: &str = r"
-const MAX_LIGHTS: u32 = 8u;
-
-struct Light {
-    direction: vec4<f32>,
-    color: vec4<f32>,
-};
+const MAX_DIRECTIONAL: u32 = 8u;
+const MAX_POINT: u32 = 8u;
+const MAX_SPOT: u32 = 4u;
+const PI: f32 = 3.141592653589793;
+const MIN_ROUGHNESS: f32 = 0.05;
+const DIELECTRIC_F0: f32 = 0.04;
+const LIGHT_EPSILON: f32 = 0.000001;
 
 struct Globals {
     view_projection: mat4x4<f32>,
+    camera_position: vec4<f32>,
     ambient: vec4<f32>,
     counts: vec4<f32>,
-    lights: array<Light, 8>,
+    directional: array<vec4<f32>, 16>,
+    point: array<vec4<f32>, 16>,
+    spot: array<vec4<f32>, 16>,
 };
 
 struct Instance {
@@ -650,6 +661,8 @@ struct Instance {
     normal_y: vec4<f32>,
     normal_z: vec4<f32>,
     base_color: vec4<f32>,
+    emissive: vec4<f32>,
+    params: vec4<f32>,
     flags: vec4<f32>,
 };
 
@@ -668,8 +681,11 @@ struct VertexOutput {
     @builtin(position) position: vec4<f32>,
     @location(0) normal: vec3<f32>,
     @location(1) color: vec4<f32>,
-    @location(2) flags: vec2<f32>,
+    @location(2) flags: vec4<f32>,
     @location(3) uv: vec2<f32>,
+    @location(4) world_position: vec3<f32>,
+    @location(5) emissive: vec3<f32>,
+    @location(6) metallic_roughness: vec2<f32>,
 };
 
 @vertex
@@ -685,9 +701,224 @@ fn vertex(input: VertexInput, @builtin(instance_index) instance_index: u32) -> V
     output.position = globals.view_projection * world;
     output.normal = normal_matrix * input.normal;
     output.color = instance.base_color;
-    output.flags = instance.flags.xy;
+    output.flags = instance.flags;
     output.uv = input.uv;
+    output.world_position = world.xyz;
+    output.emissive = instance.emissive.xyz;
+    output.metallic_roughness = instance.params.xy;
     return output;
+}
+
+fn normalize_or_zero(vector: vec3<f32>) -> vec3<f32> {
+    let length_squared = dot(vector, vector);
+    if (length_squared > 0.0) {
+        return vector * inverseSqrt(length_squared);
+    }
+    return vec3(0.0);
+}
+
+// Windowed inverse-square attenuation, mirrored by cubex::Renderer.
+fn point_attenuation(distance: f32, range: f32) -> f32 {
+    if (distance >= range) {
+        return 0.0;
+    }
+    let ratio = distance / range;
+    let squared = ratio * ratio;
+    let window = max(1.0 - squared * squared, 0.0);
+    return window * window / (distance * distance + 1.0);
+}
+
+// Smooth cone falloff between the outer and inner cosines. A zero-width cone
+// becomes a hard edge.
+fn cone_factor(cos_angle: f32, cos_inner: f32, cos_outer: f32) -> f32 {
+    let span = cos_inner - cos_outer;
+    var t = 0.0;
+    if (span > LIGHT_EPSILON) {
+        t = clamp((cos_angle - cos_outer) / span, 0.0, 1.0);
+    } else if (cos_angle >= cos_inner) {
+        t = 1.0;
+    }
+    return t * t * (3.0 - 2.0 * t);
+}
+
+struct PositionalLight {
+    direction: vec3<f32>,
+    radiance: vec3<f32>,
+    is_active: bool,
+};
+
+fn positional_radiance(
+    position: vec3<f32>,
+    light_position: vec3<f32>,
+    color: vec3<f32>,
+    intensity: f32,
+    range: f32,
+    has_cone: bool,
+    aim: vec3<f32>,
+    cos_inner: f32,
+    cos_outer: f32,
+) -> PositionalLight {
+    var result: PositionalLight;
+    result.direction = vec3(0.0);
+    result.radiance = vec3(0.0);
+    result.is_active = false;
+    let delta = light_position - position;
+    let distance = length(delta);
+    let attenuation = point_attenuation(distance, range);
+    if (attenuation <= 0.0) {
+        return result;
+    }
+    let direction = delta / max(distance, LIGHT_EPSILON);
+    var factor = 1.0;
+    if (has_cone) {
+        factor = cone_factor(dot(-direction, aim), cos_inner, cos_outer);
+        if (factor <= 0.0) {
+            return result;
+        }
+    }
+    result.direction = direction;
+    result.radiance = color * (intensity * attenuation * factor);
+    result.is_active = true;
+    return result;
+}
+
+fn shade_lambert(base: vec3<f32>, normal: vec3<f32>, position: vec3<f32>) -> vec3<f32> {
+    var illumination = globals.ambient.rgb;
+    let directional_count = min(u32(globals.counts.x), MAX_DIRECTIONAL);
+    for (var index = 0u; index < directional_count; index = index + 1u) {
+        let direction = normalize(globals.directional[index * 2u].xyz);
+        let lambert = max(dot(normal, direction), 0.0);
+        illumination = illumination
+            + globals.directional[index * 2u + 1u].rgb * (globals.directional[index * 2u].w * lambert);
+    }
+    let point_count = min(u32(globals.counts.y), MAX_POINT);
+    for (var index = 0u; index < point_count; index = index + 1u) {
+        let position_range = globals.point[index * 2u];
+        let color_intensity = globals.point[index * 2u + 1u];
+        let light = positional_radiance(
+            position, position_range.xyz, color_intensity.rgb, color_intensity.w,
+            position_range.w, false, vec3(0.0), 0.0, 0.0,
+        );
+        if (!light.is_active) {
+            continue;
+        }
+        let lambert = max(dot(normal, light.direction), 0.0);
+        illumination = illumination + light.radiance * lambert;
+    }
+    let spot_count = min(u32(globals.counts.z), MAX_SPOT);
+    for (var index = 0u; index < spot_count; index = index + 1u) {
+        let position_range = globals.spot[index * 4u];
+        let direction_cos_inner = globals.spot[index * 4u + 1u];
+        let color_intensity = globals.spot[index * 4u + 2u];
+        let cos_outer = globals.spot[index * 4u + 3u].x;
+        let light = positional_radiance(
+            position, position_range.xyz, color_intensity.rgb, color_intensity.w,
+            position_range.w, true, normalize(direction_cos_inner.xyz),
+            direction_cos_inner.w, cos_outer,
+        );
+        if (!light.is_active) {
+            continue;
+        }
+        let lambert = max(dot(normal, light.direction), 0.0);
+        illumination = illumination + light.radiance * lambert;
+    }
+    return base * illumination;
+}
+
+// Cook-Torrance GGX specular with Smith visibility and Schlick fresnel,
+// mirrored term-for-term by cubex::Renderer.
+fn pbr_brdf(
+    base: vec3<f32>,
+    f0: vec3<f32>,
+    normal: vec3<f32>,
+    view: vec3<f32>,
+    to_light: vec3<f32>,
+    light_cosine: f32,
+    roughness: f32,
+    metallic: f32,
+) -> vec3<f32> {
+    let half_vector = normalize_or_zero(to_light + view);
+    let view_cosine = max(dot(normal, view), 0.0001);
+    let half_cosine = max(dot(normal, half_vector), 0.0);
+    let view_half_cosine = max(dot(view, half_vector), 0.0);
+    let alpha = roughness * roughness;
+    let denominator = half_cosine * half_cosine * (alpha - 1.0) + 1.0;
+    let distribution = alpha / (PI * denominator * denominator);
+    let k = (roughness + 1.0) * (roughness + 1.0) / 8.0;
+    let visibility_view = view_cosine / (view_cosine * (1.0 - k) + k);
+    let visibility_light = light_cosine / (light_cosine * (1.0 - k) + k);
+    let f = 1.0 - view_half_cosine;
+    let fresnel_power = f * f * f * f * f;
+    let fresnel = f0 + (vec3(1.0) - f0) * fresnel_power;
+    let specular = fresnel * (distribution * visibility_view * visibility_light)
+        / (4.0 * view_cosine * light_cosine + 0.0001);
+    let diffuse = (vec3(1.0) - fresnel) * (1.0 - metallic);
+    return diffuse * base * (1.0 / PI) + specular;
+}
+
+fn shade_pbr(
+    base: vec3<f32>,
+    normal: vec3<f32>,
+    position: vec3<f32>,
+    emissive: vec3<f32>,
+    metallic_roughness: vec2<f32>,
+) -> vec3<f32> {
+    let metallic = metallic_roughness.x;
+    let roughness = max(metallic_roughness.y, MIN_ROUGHNESS);
+    let view = normalize_or_zero(globals.camera_position.xyz - position);
+    let f0 = vec3(DIELECTRIC_F0) + (base - vec3(DIELECTRIC_F0)) * metallic;
+    var color = base * globals.ambient.rgb * (1.0 - metallic) + emissive;
+    let directional_count = min(u32(globals.counts.x), MAX_DIRECTIONAL);
+    for (var index = 0u; index < directional_count; index = index + 1u) {
+        let direction = normalize(globals.directional[index * 2u].xyz);
+        let ndotl = max(dot(normal, direction), 0.0);
+        if (ndotl <= 0.0) {
+            continue;
+        }
+        let brdf = pbr_brdf(base, f0, normal, view, direction, ndotl, roughness, metallic);
+        let radiance = globals.directional[index * 2u + 1u].rgb * globals.directional[index * 2u].w;
+        color = color + brdf * radiance * ndotl;
+    }
+    let point_count = min(u32(globals.counts.y), MAX_POINT);
+    for (var index = 0u; index < point_count; index = index + 1u) {
+        let position_range = globals.point[index * 2u];
+        let color_intensity = globals.point[index * 2u + 1u];
+        let light = positional_radiance(
+            position, position_range.xyz, color_intensity.rgb, color_intensity.w,
+            position_range.w, false, vec3(0.0), 0.0, 0.0,
+        );
+        if (!light.is_active) {
+            continue;
+        }
+        let ndotl = max(dot(normal, light.direction), 0.0);
+        if (ndotl <= 0.0) {
+            continue;
+        }
+        let brdf = pbr_brdf(base, f0, normal, view, light.direction, ndotl, roughness, metallic);
+        color = color + brdf * light.radiance * ndotl;
+    }
+    let spot_count = min(u32(globals.counts.z), MAX_SPOT);
+    for (var index = 0u; index < spot_count; index = index + 1u) {
+        let position_range = globals.spot[index * 4u];
+        let direction_cos_inner = globals.spot[index * 4u + 1u];
+        let color_intensity = globals.spot[index * 4u + 2u];
+        let cos_outer = globals.spot[index * 4u + 3u].x;
+        let light = positional_radiance(
+            position, position_range.xyz, color_intensity.rgb, color_intensity.w,
+            position_range.w, true, normalize(direction_cos_inner.xyz),
+            direction_cos_inner.w, cos_outer,
+        );
+        if (!light.is_active) {
+            continue;
+        }
+        let ndotl = max(dot(normal, light.direction), 0.0);
+        if (ndotl <= 0.0) {
+            continue;
+        }
+        let brdf = pbr_brdf(base, f0, normal, view, light.direction, ndotl, roughness, metallic);
+        color = color + brdf * light.radiance * ndotl;
+    }
+    return color;
 }
 
 @fragment
@@ -715,15 +946,13 @@ fn fragment(input: VertexOutput, @builtin(front_facing) front_facing: bool) -> @
     if (input.flags.x > 0.5) {
         return base;
     }
-    var illumination = globals.ambient.rgb;
-    let light_count = min(u32(globals.counts.x), MAX_LIGHTS);
-    for (var index = 0u; index < light_count; index = index + 1u) {
-        let light = globals.lights[index];
-        let direction = normalize(light.direction.xyz);
-        let lambert = max(dot(normal, direction), 0.0);
-        illumination = illumination + light.color.rgb * (light.direction.w * lambert);
+    var rgb: vec3<f32>;
+    if (input.flags.z > 0.5) {
+        rgb = shade_pbr(base.rgb, normal, input.world_position, input.emissive, input.metallic_roughness);
+    } else {
+        rgb = shade_lambert(base.rgb, normal, input.world_position);
     }
-    return vec4(base.rgb * illumination, base.a);
+    return vec4(rgb, base.a);
 }
 ";
 
@@ -2086,16 +2315,19 @@ impl GpuRenderer {
                 } else {
                     self.scene_default_texture_bind_group.clone()
                 };
+                let emissive = material.emissive();
                 instances.push(SceneInstance {
                     model: mat4_columns(model),
                     normal_x: vec3_column(normal.col(0)),
                     normal_y: vec3_column(normal.col(1)),
                     normal_z: vec3_column(normal.col(2)),
                     base_color: [base.red, base.green, base.blue, base.alpha],
+                    emissive: [emissive.red, emissive.green, emissive.blue, 0.0],
+                    params: [material.metallic(), material.roughness(), 0.0, 0.0],
                     flags: [
                         if material.is_unlit() { 1.0 } else { 0.0 },
                         if material.is_double_sided() { 1.0 } else { 0.0 },
-                        0.0,
+                        if material.is_lambert() { 0.0 } else { 1.0 },
                         0.0,
                     ],
                 });
@@ -3618,9 +3850,12 @@ struct SceneVertex {
 #[cfg(feature = "cubex")]
 struct SceneGlobals {
     view_projection: [[f32; 4]; 4],
+    camera_position: [f32; 4],
     ambient: [f32; 4],
     counts: [f32; 4],
-    lights: [[f32; 4]; SCENE_MAX_LIGHTS * 2],
+    directional: [[f32; 4]; SCENE_MAX_LIGHTS * 2],
+    point: [[f32; 4]; SCENE_MAX_POINT_LIGHTS * 2],
+    spot: [[f32; 4]; SCENE_MAX_SPOT_LIGHTS * 4],
 }
 
 #[repr(C)]
@@ -3632,6 +3867,8 @@ struct SceneInstance {
     normal_y: [f32; 4],
     normal_z: [f32; 4],
     base_color: [f32; 4],
+    emissive: [f32; 4],
+    params: [f32; 4],
     flags: [f32; 4],
 }
 
@@ -6386,20 +6623,56 @@ fn scene_globals(
     let aspect = u32_to_f32(width) / u32_to_f32(height);
     let view_projection = camera.view_projection(aspect);
     let ambient = scene.ambient();
-    let mut lights = [[0.0; 4]; SCENE_MAX_LIGHTS * 2];
-    let mut count = 0;
+    let position = camera.position();
+    let mut directional = [[0.0; 4]; SCENE_MAX_LIGHTS * 2];
+    let mut directional_count = 0;
     for light in scene.lights().iter().take(SCENE_MAX_LIGHTS) {
         let direction = light.direction();
         let color = light.color();
-        lights[count * 2] = [direction.x, direction.y, direction.z, light.intensity()];
-        lights[count * 2 + 1] = [color.red, color.green, color.blue, 0.0];
-        count += 1;
+        directional[directional_count * 2] =
+            [direction.x, direction.y, direction.z, light.intensity()];
+        directional[directional_count * 2 + 1] = [color.red, color.green, color.blue, 0.0];
+        directional_count += 1;
+    }
+    let mut point = [[0.0; 4]; SCENE_MAX_POINT_LIGHTS * 2];
+    let mut point_count = 0;
+    for light in scene.point_lights().iter().take(SCENE_MAX_POINT_LIGHTS) {
+        let position = light.position();
+        let color = light.color();
+        point[point_count * 2] = [position.x, position.y, position.z, light.range()];
+        point[point_count * 2 + 1] = [color.red, color.green, color.blue, light.intensity()];
+        point_count += 1;
+    }
+    let mut spot = [[0.0; 4]; SCENE_MAX_SPOT_LIGHTS * 4];
+    let mut spot_count = 0;
+    for light in scene.spot_lights().iter().take(SCENE_MAX_SPOT_LIGHTS) {
+        let position = light.position();
+        let direction = light.direction();
+        let color = light.color();
+        spot[spot_count * 4] = [position.x, position.y, position.z, light.range()];
+        spot[spot_count * 4 + 1] = [
+            direction.x,
+            direction.y,
+            direction.z,
+            light.inner_angle().cos(),
+        ];
+        spot[spot_count * 4 + 2] = [color.red, color.green, color.blue, light.intensity()];
+        spot[spot_count * 4 + 3] = [light.outer_angle().cos(), 0.0, 0.0, 0.0];
+        spot_count += 1;
     }
     SceneGlobals {
         view_projection: mat4_columns(view_projection),
+        camera_position: [position.x, position.y, position.z, 0.0],
         ambient: [ambient.red, ambient.green, ambient.blue, ambient.alpha],
-        counts: [u32_to_f32(u32::try_from(count).unwrap_or(0)), 0.0, 0.0, 0.0],
-        lights,
+        counts: [
+            u32_to_f32(u32::try_from(directional_count).unwrap_or(0)),
+            u32_to_f32(u32::try_from(point_count).unwrap_or(0)),
+            u32_to_f32(u32::try_from(spot_count).unwrap_or(0)),
+            0.0,
+        ],
+        directional,
+        point,
+        spot,
     }
 }
 
@@ -8106,6 +8379,8 @@ mod tests {
             normal_y: super::vec3_column(normal.col(1)),
             normal_z: super::vec3_column(normal.col(2)),
             base_color: [base.red, base.green, base.blue, base.alpha],
+            emissive: [0.0; 4],
+            params: [0.0, 1.0, 0.0, 0.0],
             flags: [0.0, 0.0, 0.0, 0.0],
         };
         let instance_buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -8263,6 +8538,317 @@ mod tests {
         assert_eq!(cache.entries.len(), 1);
         assert_eq!(cache.bytes, 16);
         assert!(cache.entries.contains_key(&(Arc::as_ptr(&second) as usize)));
+    }
+
+    /// Renders a whole scene through the real scene pipeline and reads sRGBA
+    /// pixels back. Returns `None` when no adapter is available so headless CI
+    /// without a GPU skips the assertions.
+    #[cfg(feature = "cubex")]
+    #[allow(
+        clippy::too_many_lines,
+        clippy::cast_possible_truncation,
+        clippy::used_underscore_binding
+    )]
+    fn headless_scene_pixels(scene: &Scene, camera: Camera, size: u32) -> Option<Vec<u8>> {
+        use std::collections::HashMap;
+
+        struct Draw {
+            vertex_buffer: wgpu::Buffer,
+            index_buffer: wgpu::Buffer,
+            index_count: u32,
+            instance_index: u32,
+            texture_bind_group: wgpu::BindGroup,
+        }
+
+        let instance = wgpu::Instance::default();
+        let adapter =
+            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+                .ok()?;
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).ok()?;
+        let error_scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("test CubeX scene shader"),
+            source: wgpu::ShaderSource::Wgsl(super::SCENE_SHADER.into()),
+        });
+        let layout = super::create_scene_bind_group_layout(&device);
+        let texture_layout = super::create_texture_bind_group_layout(&device);
+        let pipeline = super::create_scene_pipeline(
+            &device,
+            &shader,
+            &layout,
+            &texture_layout,
+            super::SCENE_TARGET_FORMAT,
+        );
+        let default_texture = super::create_default_scene_texture(&device, &queue, &texture_layout);
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor::default());
+        let target = super::create_scene_target(&device, &sampler, &texture_layout, size, size);
+
+        let globals = super::scene_globals(scene, camera, size, size);
+        let globals_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("test scene globals"),
+            size: core::mem::size_of::<super::SceneGlobals>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        queue.write_buffer(&globals_buffer, 0, bytemuck::bytes_of(&globals));
+
+        let mut meshes: HashMap<usize, (wgpu::Buffer, wgpu::Buffer, u32)> = HashMap::new();
+        let mut textures = super::SceneTextureCache::new(16 * 1024 * 1024);
+        let mut instances: Vec<super::SceneInstance> = Vec::new();
+        let mut draws: Vec<Draw> = Vec::new();
+        for placed in scene.instances() {
+            let key = Arc::as_ptr(placed.shared_mesh()) as usize;
+            let (vertex_buffer, index_buffer, index_count) = meshes
+                .entry(key)
+                .or_insert_with(|| {
+                    let mesh = placed.mesh();
+                    let vertices: Vec<super::SceneVertex> = mesh
+                        .vertices()
+                        .iter()
+                        .map(|vertex| super::SceneVertex {
+                            position: [vertex.position.x, vertex.position.y, vertex.position.z],
+                            normal: [vertex.normal.x, vertex.normal.y, vertex.normal.z],
+                            uv: [vertex.uv.x, vertex.uv.y],
+                        })
+                        .collect();
+                    let vertex_bytes = bytemuck::cast_slice(&vertices);
+                    let vertex_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                        label: Some("test scene vertices"),
+                        size: vertex_bytes.len().max(4) as u64,
+                        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                        mapped_at_creation: false,
+                    });
+                    if !vertex_bytes.is_empty() {
+                        queue.write_buffer(&vertex_buffer, 0, vertex_bytes);
+                    }
+                    let index_bytes = bytemuck::cast_slice(mesh.indices());
+                    let index_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                        label: Some("test scene indices"),
+                        size: index_bytes.len().max(4) as u64,
+                        usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+                        mapped_at_creation: false,
+                    });
+                    if !index_bytes.is_empty() {
+                        queue.write_buffer(&index_buffer, 0, index_bytes);
+                    }
+                    (vertex_buffer, index_buffer, mesh.indices().len() as u32)
+                })
+                .clone();
+            let model = placed.transform().matrix();
+            let normal = model.normal_matrix();
+            let material = placed.material();
+            let base = material.base_color();
+            let emissive = material.emissive();
+            let texture_bind_group = if let Some(texture) = material.base_color_texture() {
+                textures.get_or_insert(texture, &device, &queue, &texture_layout)
+            } else {
+                default_texture.clone()
+            };
+            let instance_index = instances.len() as u32;
+            instances.push(super::SceneInstance {
+                model: super::mat4_columns(model),
+                normal_x: super::vec3_column(normal.col(0)),
+                normal_y: super::vec3_column(normal.col(1)),
+                normal_z: super::vec3_column(normal.col(2)),
+                base_color: [base.red, base.green, base.blue, base.alpha],
+                emissive: [emissive.red, emissive.green, emissive.blue, 0.0],
+                params: [material.metallic(), material.roughness(), 0.0, 0.0],
+                flags: [
+                    if material.is_unlit() { 1.0 } else { 0.0 },
+                    if material.is_double_sided() { 1.0 } else { 0.0 },
+                    if material.is_lambert() { 0.0 } else { 1.0 },
+                    0.0,
+                ],
+            });
+            draws.push(Draw {
+                vertex_buffer,
+                index_buffer,
+                index_count,
+                instance_index,
+                texture_bind_group,
+            });
+        }
+        let instance_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("test scene instances"),
+            size: (instances.len() * core::mem::size_of::<super::SceneInstance>()).max(4) as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        if !instances.is_empty() {
+            queue.write_buffer(&instance_buffer, 0, bytemuck::cast_slice(&instances));
+        }
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("test scene bind group"),
+            layout: &layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer: &globals_buffer,
+                        offset: 0,
+                        size: wgpu::BufferSize::new(
+                            core::mem::size_of::<super::SceneGlobals>() as u64
+                        ),
+                    }),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: instance_buffer.as_entire_binding(),
+                },
+            ],
+        });
+
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("test scene encoder"),
+        });
+        let background = scene.background();
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("test scene pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &target.view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: f64::from(background.red),
+                            g: f64::from(background.green),
+                            b: f64::from(background.blue),
+                            a: f64::from(background.alpha),
+                        }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &target.depth_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &bind_group, &[0]);
+            for draw in &draws {
+                pass.set_bind_group(1, &draw.texture_bind_group, &[]);
+                pass.set_vertex_buffer(0, draw.vertex_buffer.slice(..));
+                pass.set_index_buffer(draw.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(
+                    0..draw.index_count,
+                    0,
+                    draw.instance_index..draw.instance_index + 1,
+                );
+            }
+        }
+        let readback = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("test scene readback"),
+            size: u64::from(size) * u64::from(size) * 4,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &target._texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &readback,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(size * 4),
+                    rows_per_image: Some(size),
+                },
+            },
+            wgpu::Extent3d {
+                width: size,
+                height: size,
+                depth_or_array_layers: 1,
+            },
+        );
+        queue.submit([encoder.finish()]);
+        readback.slice(..).map_async(wgpu::MapMode::Read, |result| {
+            result.expect("scene readback maps");
+        });
+        device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .expect("device poll");
+        let data = readback
+            .slice(..)
+            .get_mapped_range()
+            .expect("scene readback is mapped");
+        let pixels = data.to_vec();
+        drop(data);
+        readback.unmap();
+        let error = pollster::block_on(error_scope.pop());
+        assert!(
+            error.is_none(),
+            "scene pipeline validation failed: {error:?}"
+        );
+        Some(pixels)
+    }
+
+    #[test]
+    #[cfg(feature = "cubex")]
+    fn headless_scene_emissive_material_reads_back() {
+        let mut scene = Scene::new()
+            .with_background(CubeColor::from_srgb8(10, 20, 30, 255))
+            .with_ambient(CubeColor::linear_rgb(0.0, 0.0, 0.0));
+        scene.clear_lights();
+        scene.add(
+            primitives::cube(1.0),
+            Transform::IDENTITY,
+            Material::new(CubeColor::BLACK).with_emissive(CubeColor::from_srgb8(200, 40, 20, 255)),
+        );
+        let camera = Camera::new(Vec3::new(0.0, 0.0, 4.0), Vec3::ZERO);
+        let Some(pixels) = headless_scene_pixels(&scene, camera, 64) else {
+            return;
+        };
+        let center = &pixels[(32 * 64 + 32) * 4..][..4];
+        assert!(
+            (i32::from(center[0]) - 200).abs() <= 1
+                && (i32::from(center[1]) - 40).abs() <= 1
+                && (i32::from(center[2]) - 20).abs() <= 1,
+            "the emissive cube should read back its glow: {center:?}"
+        );
+    }
+
+    #[test]
+    #[cfg(feature = "cubex")]
+    fn headless_scene_point_light_falls_off_with_distance() {
+        let mut scene = Scene::new()
+            .with_background(CubeColor::from_srgb8(10, 20, 30, 255))
+            .with_ambient(CubeColor::linear_rgb(0.0, 0.0, 0.0));
+        scene.clear_lights();
+        scene.add(
+            primitives::cube(1.0),
+            Transform::IDENTITY,
+            Material::new(CubeColor::WHITE),
+        );
+        let camera = Camera::new(Vec3::new(0.0, 0.0, 5.0), Vec3::ZERO);
+        let mut near = scene.clone();
+        near.add_point_light(
+            cubex::PointLight::new(Vec3::new(0.0, 0.0, 2.0), CubeColor::WHITE).with_intensity(4.0),
+        );
+        let mut far = scene.clone();
+        far.add_point_light(
+            cubex::PointLight::new(Vec3::new(0.0, 0.0, 8.0), CubeColor::WHITE).with_intensity(4.0),
+        );
+        let Some(near_pixels) = headless_scene_pixels(&near, camera, 64) else {
+            return;
+        };
+        let far_pixels = headless_scene_pixels(&far, camera, 64).expect("adapter available");
+        let near_center = near_pixels[(32 * 64 + 32) * 4];
+        let far_center = far_pixels[(32 * 64 + 32) * 4];
+        assert!(
+            near_center > far_center,
+            "the near point light should beat the far one: {near_center} vs {far_center}"
+        );
     }
 
     #[test]
