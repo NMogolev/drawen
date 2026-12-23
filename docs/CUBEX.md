@@ -12,15 +12,18 @@ a GPU backend rasterize the same scenes:
 ```text
 math       Vec2 / Vec3 / Vec4 / Mat3 / Mat4 / Quat / Transform
    |
-mesh       Vertex, Mesh, Bounds, cube / plane / sphere primitives
+mesh       Vertex, Mesh, Bounds, cube / plane / sphere / cylinder /
+           cone / torus / capsule / grid primitives
    |
 texture    Texture (RGBA8 sRGB/linear), Sampler (wrap + filter)
    |
-scene      Color, Material, DirectionalLight / PointLight / SpotLight,
-           Fog, Instance, Scene, Camera
+scene      Color, Material (Lambert / PBR / AlphaMode), lights, Fog,
+           Instance, InstanceId, Node, LineList / LineSegment, Scene,
+           Camera (perspective / orthographic), Ray / RayHit
    |
 render     cubex::Renderer -> Frame (sRGBA, clipped, depth-tested, lit,
-           shadowed, fogged, optionally supersampled)
+           shadowed, fogged, alpha-cutout, sorted transparent, lines,
+           optionally supersampled)
    |
 widget     CubeXView -> DrawScene { Arc<Scene>, Camera, destination }
    |
@@ -160,13 +163,27 @@ no GPU types, and the display list keeps no backend types.
 A `Scene` is a flat list of `Instance`s plus a background, ambient color,
 directional, point, and spot lights, optional fog, and a shadow flag.
 
-- `Instance` owns an `Arc<Mesh>`, a `Transform`, and a `Material`. Use
-  `Scene::add` for a mesh value or `Scene::add_shared` to place one mesh many
-  times without copying vertices.
+- `Instance` owns an `Arc<Mesh>`, a `Transform`, a `Material`, and an optional
+  stable `InstanceId` (`with_id`). Use `Scene::add` for a mesh value,
+  `Scene::add_shared` to place one mesh many times without copying vertices, or
+  `Scene::add_instance` for an instance with an explicit id.
+- `Node` provides a lightweight hierarchical scene graph (`Node::group`,
+  `Node::mesh`, `Node::shared_mesh`, `with_transform`, `with_visible`,
+  `with_child`). `Scene::add_node` / `Scene::with_node` flatten visible subtrees
+  into world-space `Instance`s, so backends keep consuming the same flat list.
 - `Material` has a base color, an optional `Arc<Texture>` multiplied with it
-  (`with_base_color_texture`), and two flags: `with_unlit(true)` writes the
+  (`with_base_color_texture`), an `AlphaMode` (`Opaque`, `Mask { cutoff }` via
+  `with_alpha_cutoff`, or `Blend` — automatically selected when
+  `base_color.alpha < 1.0`), and two flags: `with_unlit(true)` writes the
   base color directly, and `with_double_sided(true)` keeps back faces and flips
-  their interpolated normal.
+  their interpolated normal. Transparent instances render in a separate
+  back-to-front sorted pass after opaque and alpha-cutout geometry, with depth
+  testing on and depth writes off.
+- `LineSegment` and `LineList` (`LineList::axes`, `LineList::grid`,
+  `LineList::bounds`, `LineList::wireframe`) add unlit, depth-tested 3D line
+  segments to a scene (`Scene::add_line`, `Scene::add_lines`, `Scene::with_lines`)
+  for coordinate grids, axes, bounding boxes, and selection overlays on both CPU
+  and GPU.
 - `Material` also carries `metallic` (default `0.0`), `roughness` (default
   `1.0`), and `emissive` (default black). The defaults keep the cheap Lambert
   path byte-identical to the classic diffuse look; any non-default value opts
@@ -191,9 +208,14 @@ directional, point, and spot lights, optional fog, and a shadow flag.
   light. `Scene::shadow_view_projection()` returns the orthographic light
   matrix framing every instance bounds, or `None` when no pass is needed; both
   backends derive their shadow pass from it. Shadows are off by default.
-- `Camera` is built from a position and target, or with `Camera::orbiting`
-  around a target. It exposes the vertical field of view, near and far planes,
-  and the view/projection matrices.
+- `Camera` is built from a position and target (`Camera::new`), with
+  `Camera::orbiting` around a target, or with `Camera::orthographic` /
+  `with_orthographic(vertical_size)` for orthographic CAD/isometric views. It
+  exposes the active `Projection`, vertical field of view, near and far planes,
+  view/projection matrices, and `ray_from_viewport(uv, aspect)` for picking.
+- `Ray` (`intersect_bounds`, `intersect_triangle`), `Scene::raycast`, and
+  `Scene::pick` perform bounds-culled, triangle-accurate picking returning a
+  `RayHit` with distance, world point, normal, triangle index, and `InstanceId`.
 
 Meshes are validated on construction: indices must be in bounds and the index
 count must be a multiple of three. `Mesh::compute_normals` derives smooth
@@ -251,8 +273,14 @@ changes.
   remains the last CPU frame and is not updated while GPU mode is on.
 - `update(|scene, camera| ...)` mutates both values and refreshes the CPU cache
   in one step. Use it after the widget is in a runtime.
-- Pointer drags orbit the camera around its target, and the wheel zooms between
-  0.5 and 50 world units. Auto-rotation pauses while dragging.
+- Pointer drags orbit the camera around its target, and the wheel zooms
+  (moving the camera distance in perspective mode or scaling `vertical_size` in
+  orthographic mode) between 0.5 and 50 world units. Auto-rotation pauses while
+  dragging.
+- `CubeXView::pick(position)` runs triangle-accurate picking under widget-local
+  coordinates, and the user-only signals `hovered() -> Signal<Option<InstanceId>>`
+  and `clicked() -> Signal<InstanceId>` report hover transitions and non-drag
+  clicks on instances with stable ids.
 - `advance_animation` drives auto-rotation through the normal runtime animation
   path, so hidden windows and reduced-motion handling behave like every other
   visual animation.
@@ -262,11 +290,13 @@ UI-thread-only, like every other retained widget.
 
 ## Scope and limits
 
-CubeX renders opaque triangles with textures, Lambert and Cook-Torrance PBR
-shading, directional/point/spot lights, one directional shadow map, distance
-fog, gradient backgrounds, and antialiasing (4x MSAA on the GPU, opt-in
-supersampling on the CPU). It still has no transparency, skeletal animation,
-instancing fast path, environment maps, or hierarchical scene graph. The
+CubeX renders opaque, alpha-cutout, and back-to-front sorted transparent
+triangles plus unlit depth-tested 3D lines with textures, Lambert and
+Cook-Torrance PBR shading, directional/point/spot lights, one directional shadow
+map, distance fog, gradient backgrounds, perspective and orthographic cameras,
+triangle-accurate raycasting/picking, a flattening `Node` hierarchy, and
+antialiasing (4x MSAA on the GPU, opt-in supersampling on the CPU). It still has
+no skeletal animation, GPU instancing fast path, or environment maps. The
 software rasterizer is tuned for correctness and small interactive scenes, not
 for large scenes or high frame rates.
 
