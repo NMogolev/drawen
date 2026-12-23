@@ -6,22 +6,26 @@ rendering core that Drawen widgets can present, that tests can render headlessly
 and that a later GPU or scene-graph backend can replace without changing
 application code.
 
-The first implementation renders indexed triangle meshes on the CPU, and the
-display list lets a GPU backend rasterize the same scenes:
+The core renders indexed triangle meshes on the CPU, and the display list lets
+a GPU backend rasterize the same scenes:
 
 ```text
 math       Vec2 / Vec3 / Vec4 / Mat3 / Mat4 / Quat / Transform
    |
 mesh       Vertex, Mesh, Bounds, cube / plane / sphere primitives
    |
-scene      Color, Material, DirectionalLight, Instance, Scene, Camera
+texture    Texture (RGBA8 sRGB/linear), Sampler (wrap + filter)
    |
-render     cubex::Renderer -> Frame (sRGBA, clipped, depth-tested, lit)
+scene      Color, Material, DirectionalLight / PointLight / SpotLight,
+           Fog, Instance, Scene, Camera
+   |
+render     cubex::Renderer -> Frame (sRGBA, clipped, depth-tested, lit,
+           shadowed, fogged, optionally supersampled)
    |
 widget     CubeXView -> DrawScene { Arc<Scene>, Camera, destination }
    |
 backend    software: cubex::Renderer (CPU fallback)
-           wgpu:     depth-tested 3D pipeline + pooled render target
+           wgpu:     depth-tested 3D pipeline + pooled MSAA render target
 ```
 
 CubeX lives in `crates/cubex` and has no dependencies. The facade re-exports it
@@ -111,16 +115,23 @@ The `wgpu` backend:
 
 - renders each scene into a pooled `Rgba8UnormSrgb` color target with a
   `Depth32Float` depth buffer, sized to the destination and clamped to the
-  device texture limit;
+  device texture limit; when the adapter supports it, geometry renders at 4x
+  MSAA and resolves into the single-sample composite texture;
 - shares one camera/light uniform buffer and one instance storage buffer across
   every scene in a frame, using dynamic uniform offsets;
-- caches mesh vertex and index buffers by `Arc<cubex::Mesh>` identity with an LRU
+- caches mesh vertex and index buffers by `Arc<cubex::Mesh>` identity and
+  material textures by `Arc<cubex::Texture>` identity, each with its own LRU
   byte budget;
+- renders one shared 1024×1024 shadow map per scene from the first directional
+  light before the main pass samples it with 2×2 PCF;
 - composites the finished target into the retained frame with premultiplied
   linear blending, so scenes obey the same clip, damage, and transform rules as
   every other draw command;
-- mirrors CPU shading: ambient plus up to eight directional Lambert lights, an
-  unlit fast path, and double-sided normal flipping with back-face discard.
+- mirrors CPU shading term-for-term: ambient plus up to eight directional,
+  eight point, and four spot lights, a cheap Lambert path for default
+  materials, Cook-Torrance GGX specular for metallic/rough/emissive ones, an
+  unlit fast path, distance fog, and double-sided normal flipping with
+  back-face discard.
 
 CPU rendering remains the default and the deterministic reference. `cubex` keeps
 no GPU types, and the display list keeps no backend types.
@@ -135,29 +146,59 @@ no GPU types, and the display list keeps no backend types.
   culled unless a material is double-sided.
 - `Color` stores linear RGB. `Color::from_srgb8` and `Color::to_srgb8` are the
   boundary for 8-bit sRGB values; shading happens in linear space.
+- `Texture` pixels are row-major RGBA8 with the origin at the top-left
+  (`uv = (0, 0)`). `Rgba8Srgb` texels convert to linear light before filtering;
+  `Rgba8Linear` texels are already linear.
 - `Frame` pixels are unpremultiplied sRGBA, row-major, top-left origin.
 - Matrices are column-major and multiply vectors on the right (`matrix * vector`).
+- The shadow map is `SHADOW_MAP_SIZE` (1024) texels square with clip depth in
+  `0.0..=1.0`; receivers subtract `SHADOW_DEPTH_BIAS` (0.0025) before a 2×2
+  percentage-closer comparison. Both constants are shared by every backend.
 
 ## Scene model
 
-A `Scene` is a flat list of `Instance`s plus a background, ambient color, and any
-number of `DirectionalLight`s.
+A `Scene` is a flat list of `Instance`s plus a background, ambient color,
+directional, point, and spot lights, optional fog, and a shadow flag.
 
 - `Instance` owns an `Arc<Mesh>`, a `Transform`, and a `Material`. Use
   `Scene::add` for a mesh value or `Scene::add_shared` to place one mesh many
   times without copying vertices.
-- `Material` has a base color and two flags: `with_unlit(true)` writes the base
-  color directly, and `with_double_sided(true)` keeps back faces and flips their
-  interpolated normal.
+- `Material` has a base color, an optional `Arc<Texture>` multiplied with it
+  (`with_base_color_texture`), and two flags: `with_unlit(true)` writes the
+  base color directly, and `with_double_sided(true)` keeps back faces and flips
+  their interpolated normal.
+- `Material` also carries `metallic` (default `0.0`), `roughness` (default
+  `1.0`), and `emissive` (default black). The defaults keep the cheap Lambert
+  path byte-identical to the classic diffuse look; any non-default value opts
+  into Cook-Torrance GGX specular with Smith visibility and Schlick fresnel.
+  Factors clamp to `0.0..=1.0`, and shading floors roughness at `0.05`. A
+  roughness-attenuated ambient specular (`F0 * ambient * (1 - roughness)`)
+  stands in for an environment map so metals keep a base-tinted sheen.
 - `DirectionalLight::new(direction, color)` points from the surface toward the
   light. Intensity defaults to `1.0`.
+- `PointLight::new(position, color)` radiates in every direction with a
+  windowed inverse-square falloff that reaches zero at `range` (default `10`).
+- `SpotLight::new(position, direction, color)` aims a cone along `direction`;
+  `with_cone(inner, outer)` sets the half-angles in radians (default `0.3` to
+  `0.5`), fully bright inside `inner` and smooth to zero at `outer`.
+- `Fog::linear(color, start, end)` and `Fog::exponential(color, density)` blend
+  every shaded surface toward the fog color in linear space, unlit materials
+  included. `Scene::with_fog` attaches one.
+- `Scene::with_background_gradient(sky, horizon)` replaces the solid background
+  with a vertical linear-space gradient, `sky` at the top and `horizon` at the
+  bottom.
+- `Scene::with_shadows(true)` enables one shadow map from the first directional
+  light. `Scene::shadow_view_projection()` returns the orthographic light
+  matrix framing every instance bounds, or `None` when no pass is needed; both
+  backends derive their shadow pass from it. Shadows are off by default.
 - `Camera` is built from a position and target, or with `Camera::orbiting`
   around a target. It exposes the vertical field of view, near and far planes,
   and the view/projection matrices.
 
 Meshes are validated on construction: indices must be in bounds and the index
 count must be a multiple of three. `Mesh::compute_normals` derives smooth
-per-vertex normals for procedurally generated geometry.
+per-vertex normals for procedurally generated geometry. Textures are validated
+the same way: non-zero dimensions and exactly `width * height * 4` bytes.
 
 ## Renderer
 
@@ -171,8 +212,22 @@ For each triangle the renderer:
 2. clips against the near and far planes, generating a polygon when needed;
 3. culls back faces unless the material is double-sided;
 4. projects and rasterizes with a depth test;
-5. interpolates normals with perspective correction;
-6. applies ambient light plus one Lambert term per directional light.
+5. interpolates normals, UVs, and (when needed) view positions and shadow
+   coordinates with perspective correction;
+6. samples the base-color texture, then applies ambient light plus directional,
+   point, and spot contributions — Lambert for default materials, Cook-Torrance
+   for PBR ones — attenuated by the shadow map for the key light;
+7. blends the result toward the fog color by distance.
+
+When shadows are enabled, a depth-only pass first rasterizes every instance
+into the 1024×1024 shadow map from the light's orthographic frustum; lit pixels
+then compare against it with 2×2 PCF. The shadow buffer is allocated on the
+first shadowed frame and reused afterwards.
+
+`Renderer::with_supersampling(factor)` rasterizes at `factor` times the
+resolution on each axis and box-downsamples in linear light, antialiasing
+silhouette edges. The default `1` keeps the direct path; the logical frame size
+never changes.
 
 The renderer is deterministic: the same `Scene` and `Camera` produce the same
 frame on the same platform. There is no threading, sampling jitter, or hidden
@@ -187,7 +242,10 @@ changes.
 
 - `CubeXView::new(scene, camera)` renders at 640 by 360 by default.
 - `with_resolution`, `with_fit`, `with_background`, `with_label`,
-  `with_auto_rotate`, and `with_gpu` are chainable builders.
+  `with_auto_rotate`, `with_supersampling`, and `with_gpu` are chainable
+  builders. `with_supersampling(2)` antialiases the cached CPU frame at four
+  times the render cost; GPU mode ignores it because the backend applies its
+  own MSAA.
 - `with_gpu(true)` records a `DrawScene` at the widget's own bounds, so a 3D
   backend renders at the live size and camera aspect. The cached `image()`
   remains the last CPU frame and is not updated while GPU mode is on.
@@ -204,34 +262,44 @@ UI-thread-only, like every other retained widget.
 
 ## Scope and limits
 
-CubeX currently renders opaque triangles only. It has no textures, transparency,
-shadows, skeletal animation, instancing fast path, or hierarchical scene graph.
-The software rasterizer is tuned for correctness and small interactive scenes,
-not for large scenes or high frame rates.
+CubeX renders opaque triangles with textures, Lambert and Cook-Torrance PBR
+shading, directional/point/spot lights, one directional shadow map, distance
+fog, gradient backgrounds, and antialiasing (4x MSAA on the GPU, opt-in
+supersampling on the CPU). It still has no transparency, skeletal animation,
+instancing fast path, environment maps, or hierarchical scene graph. The
+software rasterizer is tuned for correctness and small interactive scenes, not
+for large scenes or high frame rates.
 
-The quality bar is still low: the 3D layer is an early experiment. Flat
-Lambert shading without antialiasing, no textures or shadows, and no visual
-polish of the 2D stack put it far behind the rest of Drawen in looks. The GPU
-backend removes CPU rasterization from the frame path for `with_gpu(true)`
-views, but shading and scene features are still minimal. Use it for small
-deterministic previews and tests, not production rendering.
+The GPU backend removes CPU rasterization from the frame path for
+`with_gpu(true)` views and mirrors the CPU shading term-for-term, so the same
+scene reads the same on either backend. Metals rely on a roughness-attenuated
+ambient specular instead of a real environment map; shadow mapping covers one
+directional light with a constant bias, so grazing angles can still show acne
+or peter-panning. Use it for small deterministic previews, tools, and tests,
+not production rendering.
 
 Those are layer boundaries, not game-engine decisions. A game can be built on
 top of CubeX, but the crate deliberately does not provide a game loop, an entity
-system, input mapping, physics, or asset loading. Later layers can add textures,
-transparency, and a scene graph without changing the application-facing
+system, input mapping, physics, or asset loading. Later layers can add
+transparency and a scene graph without changing the application-facing
 contract: a scene yields instances with a mesh, a transform, and a material.
 
 ## Testing
 
-- `cargo test -p cubex` covers math, meshes, primitives, cameras, and the
-  rasterizer, including depth ordering, culling, clipping, lighting, and
-  determinism.
+- `cargo test -p cubex` covers math, meshes, primitives, cameras, textures, and
+  the rasterizer, including depth ordering, culling, clipping, lighting, PBR
+  specular, point/spot falloff, shadow casting, fog, gradient backgrounds,
+  supersampling, and determinism.
 - `cargo test -p drawen-widgets --features cubex` covers `CubeXView` layout,
-  painting, resolution changes, animation, and GPU-mode recording.
+  painting, resolution changes, supersampling, animation, and GPU-mode
+  recording.
 - `cargo test -p drawen-software` covers the CPU `DrawScene` fallback.
-- `cargo test -p drawen-wgpu` includes a headless scene-pipeline test that reads
-  back a lit cube; it skips itself when no adapter is available.
+- `cargo test -p drawen-wgpu` includes headless scene-pipeline tests that read
+  back lit, emissive, point-lit, shadowed, fogged, gradient, and MSAA-resolved
+  frames, plus texture-cache eviction; they skip themselves when no adapter is
+  available.
 - `cargo run -p cubex --example spinning_cube` writes a PPM sequence to
   `target/cubex-cube/` without extra dependencies.
-- `cargo run -p drawen --example cubex_showcase` opens the native window.
+- `cargo run -p drawen --example cubex_showcase` opens the native window with
+  the full shading stack: PBR metal and plastic, a textured cube, an emissive
+  orb, point and spot lights, shadows, fog, and a gradient sky.

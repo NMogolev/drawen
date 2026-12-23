@@ -115,16 +115,24 @@ can pass it to the backend.
 pooled `Rgba8UnormSrgb` target with a depth buffer in a pre-pass, then
 composites the finished target into the retained frame, so a 3D view costs one
 scene pass plus one 2D draw rather than CPU pixel work. Scene targets are reused
-by exact pixel size, meshes are cached by `Arc<cubex::Mesh>` identity with a
-64 MiB LRU, and camera/light globals share one dynamic uniform buffer.
-`cache_stats` reports mesh entries, mesh bytes, and render-target bytes.
+by exact pixel size and resolve 4x MSAA when the adapter supports it (the byte
+accounting covers the multisampled color and depth plus the resolve texture),
+meshes are cached by `Arc<cubex::Mesh>` identity and material textures by
+`Arc<cubex::Texture>` identity, each with a 64 MiB LRU, and camera/light globals
+share one dynamic uniform buffer. Shadowed scenes render one shared 1024×1024
+depth map per scene before its main pass; the map is created lazily and stays
+resident. `cache_stats` reports mesh, texture, shadow, and render-target bytes.
 
 The software backend renders `DrawScene` with `cubex::Renderer` at the
 destination's physical size. That CPU path encodes shaded colors through a
 4096-entry sRGB table (built once with the exact transfer function) instead of
 three `powf` calls per pixel, and normalizes scene lights once per frame
 instead of once per pixel. Both changes preserve the previous frame output for
-8-bit colors while roughly halving CPU frame time.
+8-bit colors while roughly halving CPU frame time. Default materials stay on
+the cheap Lambert loop; PBR, positional lights, fog, and shadow interpolation
+are opt-in per scene and per material, and the shadow depth buffer is allocated
+only on the first shadowed frame. `Renderer::with_supersampling` trades pixel
+cost for antialiased edges and downsamples through a 256-entry decode table.
 
 Command culling is conservative: bounds include stroke width, shadow falloff,
 antialiasing slack, glyph overhang proportional to line height, and the active

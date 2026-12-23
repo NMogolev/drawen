@@ -5,23 +5,27 @@
 //! can run headlessly, and that later GPU or scene-graph backends can replace
 //! without changing application code.
 //!
-//! The first slice has four layers:
+//! The layers are:
 //!
 //! ```text
 //! math       Vec2 / Vec3 / Vec4 / Mat3 / Mat4 / Quat / Transform
 //!    |
 //! mesh       Vertex, Mesh, Bounds, and cube / plane / sphere primitives
 //!    |
-//! scene      Color, Material, DirectionalLight, Instance, Scene, Camera
+//! texture    Texture (RGBA8 sRGB/linear) and Sampler (wrap + filter)
 //!    |
-//! render     Renderer -> Frame (sRGBA, depth-tested, clipped, lit)
+//! scene      Color, Material, lights, Fog, Instance, Scene, Camera
+//!    |
+//! render     Renderer -> Frame (sRGBA, depth-tested, clipped, lit,
+//!            shadowed, fogged, optionally supersampled)
 //! ```
 //!
 //! Rendering is CPU-only and deterministic: no window, GPU, or driver is
 //! required. The same `Scene` and `Camera` can be rendered in a test, shown by
-//! the `CubeXView` widget, or inspected by an agent. The renderer keeps only a
-//! color buffer and a depth buffer, and [`Renderer::render`] clears both, so a
-//! frame never depends on earlier frames.
+//! the `CubeXView` widget, or inspected by an agent. The renderer keeps
+//! reusable color, depth, and (when shadows are enabled) shadow buffers, and
+//! [`Renderer::render`] clears them, so a frame never depends on earlier
+//! frames.
 //!
 //! # Quick start
 //!
