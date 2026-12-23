@@ -45,11 +45,13 @@
 //!
 //! # Scope
 //!
-//! `CubeX` currently renders opaque triangles with a depth buffer, near/far
-//! clipping, back-face culling, ambient light, and any number of directional
-//! lights. Textures, transparency, shadows, animation, and a hierarchical scene
-//! graph are deliberately left for later layers. A game can be built on top,
-//! but the crate does not impose a game loop, an entity system, or a window.
+//! `CubeX` renders opaque triangles with a depth buffer, near/far clipping,
+//! back-face culling, ambient light, directional, point, and spot lights,
+//! base-color textures, Lambert and Cook-Torrance PBR materials, and one
+//! directional shadow map. Transparency, skeletal animation, and a
+//! hierarchical scene graph are deliberately left for later layers. A game can
+//! be built on top, but the crate does not impose a game loop, an entity
+//! system, or a window.
 //!
 //! [Paleo]: https://docs.rs/paleo
 
@@ -67,5 +69,8 @@ pub use camera::Camera;
 pub use math::{Mat3, Mat4, Quat, Transform, Vec2, Vec3, Vec4};
 pub use mesh::{Bounds, Mesh, MeshError, Triangles, Vertex};
 pub use render::{Frame, RenderError, Renderer};
-pub use scene::{Color, DirectionalLight, Instance, Material, PointLight, Scene, SpotLight};
+pub use scene::{
+    Color, DirectionalLight, Instance, Material, PointLight, SHADOW_DEPTH_BIAS, SHADOW_MAP_SIZE,
+    Scene, SpotLight,
+};
 pub use texture::{FilterMode, Sampler, Texture, TextureError, TextureFormat, WrapMode};

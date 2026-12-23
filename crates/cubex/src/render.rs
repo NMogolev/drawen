@@ -13,7 +13,7 @@ use core::fmt;
 
 use crate::camera::Camera;
 use crate::math::{Mat4, Vec2, Vec3};
-use crate::scene::{Color, Material, Scene};
+use crate::scene::{Color, Material, SHADOW_DEPTH_BIAS, SHADOW_MAP_SIZE, Scene};
 
 const INFINITY: f32 = f32::INFINITY;
 const EPSILON: f32 = 1.0e-6;
@@ -114,6 +114,9 @@ pub struct Renderer {
     lights: Vec<ShadingLight>,
     point_lights: Vec<PreparedPointLight>,
     spot_lights: Vec<PreparedSpotLight>,
+    // Allocated on the first shadowed frame and reused afterwards; scenes
+    // without shadows never pay for it.
+    shadow_depth: Vec<f32>,
 }
 
 impl Renderer {
@@ -132,6 +135,7 @@ impl Renderer {
             lights: Vec::new(),
             point_lights: Vec::new(),
             spot_lights: Vec::new(),
+            shadow_depth: Vec::new(),
         })
     }
 
@@ -161,6 +165,7 @@ impl Renderer {
     ///
     /// The camera's vertical field of view maps to the frame height and the
     /// projection uses the frame aspect ratio.
+    #[allow(clippy::too_many_lines)]
     pub fn render(&mut self, scene: &Scene, camera: &Camera) {
         let width = self.frame.width;
         let height = self.frame.height;
@@ -207,11 +212,49 @@ impl Renderer {
                 cos_outer: light.outer_angle().cos(),
             }));
 
+        // One depth-only pass from the key directional light frames the whole
+        // scene; the main pass then compares each lit pixel against it.
+        let shadow_vp = scene.shadow_view_projection();
+        let shadow_map = if let Some(light_vp) = shadow_vp {
+            let pixels = SHADOW_MAP_SIZE as usize * SHADOW_MAP_SIZE as usize;
+            if self.shadow_depth.len() != pixels {
+                self.shadow_depth.resize(pixels, 1.0);
+            }
+            self.shadow_depth.fill(1.0);
+            for instance in scene.instances() {
+                let light_matrix = light_vp * instance.transform().matrix();
+                for triangle in instance.mesh().triangles() {
+                    rasterize_shadow(
+                        light_matrix
+                            .transform_point(triangle[0].position)
+                            .truncate(),
+                        light_matrix
+                            .transform_point(triangle[1].position)
+                            .truncate(),
+                        light_matrix
+                            .transform_point(triangle[2].position)
+                            .truncate(),
+                        &mut self.shadow_depth,
+                    );
+                }
+            }
+            Some(self.shadow_depth.as_slice())
+        } else {
+            None
+        };
+
         for instance in scene.instances() {
             let model = instance.transform().matrix();
             let model_view = view * model;
             let normal_matrix = model.normal_matrix();
             let material = instance.material();
+            let shadow_matrix = shadow_vp.map(|light_vp| light_vp * model);
+            let shadow_of = |position: Vec3| -> Vec3 {
+                match shadow_matrix {
+                    Some(matrix) => matrix.transform_point(position).truncate(),
+                    None => Vec3::ZERO,
+                }
+            };
 
             for triangle in instance.mesh().triangles() {
                 let view_vertices = [
@@ -219,16 +262,19 @@ impl Renderer {
                         position: model_view.transform_point(triangle[0].position).truncate(),
                         normal: normal_matrix.transform_vector(triangle[0].normal),
                         uv: triangle[0].uv,
+                        shadow: shadow_of(triangle[0].position),
                     },
                     ViewVertex {
                         position: model_view.transform_point(triangle[1].position).truncate(),
                         normal: normal_matrix.transform_vector(triangle[1].normal),
                         uv: triangle[1].uv,
+                        shadow: shadow_of(triangle[1].position),
                     },
                     ViewVertex {
                         position: model_view.transform_point(triangle[2].position).truncate(),
                         normal: normal_matrix.transform_vector(triangle[2].normal),
                         uv: triangle[2].uv,
+                        shadow: shadow_of(triangle[2].position),
                     },
                 ];
 
@@ -246,6 +292,7 @@ impl Renderer {
                         &self.lights,
                         &self.point_lights,
                         &self.spot_lights,
+                        shadow_map,
                         &mut self.frame.pixels,
                         &mut self.depth,
                     );
@@ -272,6 +319,7 @@ struct ViewVertex {
     position: Vec3,
     normal: Vec3,
     uv: Vec2,
+    shadow: Vec3,
 }
 
 /// A directional light prepared once per frame for per-pixel shading.
@@ -362,6 +410,7 @@ fn clip_plane(input: &Polygon, plane_z: f32, keep_below: bool) -> Polygon {
                 position: current.position.lerp(next.position, t),
                 normal: current.normal.lerp(next.normal, t),
                 uv: current.uv.lerp(next.uv, t),
+                shadow: current.shadow.lerp(next.shadow, t),
             });
         }
     }
@@ -385,6 +434,7 @@ struct ScreenVertex {
     normal: Vec3,
     uv: Vec2,
     position: Vec3,
+    shadow: Vec3,
 }
 
 #[allow(
@@ -406,6 +456,7 @@ fn rasterize(
     lights: &[ShadingLight],
     point_lights: &[PreparedPointLight],
     spot_lights: &[PreparedSpotLight],
+    shadow_map: Option<&[f32]>,
     pixels: &mut [u8],
     depth_buffer: &mut [f32],
 ) {
@@ -449,6 +500,7 @@ fn rasterize(
     // view position; the plain Lambert path with only directional lights does
     // not pay for it.
     let needs_position = pbr || !point_lights.is_empty() || !spot_lights.is_empty();
+    let needs_shadow = shadow_map.is_some() && !unlit;
     let inverse_area = 1.0 / area;
 
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -519,6 +571,14 @@ fn rasterize(
                     } else {
                         Vec3::ZERO
                     };
+                    let shadow = if needs_shadow {
+                        let coord = a.shadow * perspective0
+                            + b.shadow * perspective1
+                            + c.shadow * perspective2;
+                        shadow_map.map_or(1.0, |map| shadow_factor(coord, map))
+                    } else {
+                        1.0
+                    };
                     if pbr {
                         shade_pbr(
                             surface,
@@ -529,6 +589,7 @@ fn rasterize(
                             lights,
                             point_lights,
                             spot_lights,
+                            shadow,
                         )
                     } else {
                         shade(
@@ -539,6 +600,7 @@ fn rasterize(
                             lights,
                             point_lights,
                             spot_lights,
+                            shadow,
                         )
                     }
                 }
@@ -567,11 +629,116 @@ fn project(vertex: ViewVertex, projection: &Mat4, width: f32, height: f32) -> Sc
         normal: vertex.normal,
         uv: vertex.uv,
         position: vertex.position,
+        shadow: vertex.shadow,
     }
 }
 
 fn edge(ax: f32, ay: f32, bx: f32, by: f32, px: f32, py: f32) -> f32 {
     (bx - ax) * (py - ay) - (by - ay) * (px - ax)
+}
+
+/// Rasterizes one triangle into the shadow map in light clip space.
+///
+/// The light projection is orthographic, so depth interpolates linearly in
+/// screen space and no perspective correction or near/far clipping is needed:
+/// the frustum returned by [`Scene::shadow_view_projection`] already contains
+/// every instance. Both faces write depth, matching the GPU shadow pass.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss
+)]
+fn rasterize_shadow(vertex0: Vec3, vertex1: Vec3, vertex2: Vec3, depth_buffer: &mut [f32]) {
+    let size = SHADOW_MAP_SIZE as f32;
+    let to_screen = |clip: Vec3| -> (f32, f32, f32) {
+        (
+            (clip.x * 0.5 + 0.5) * size,
+            (0.5 - clip.y * 0.5) * size,
+            clip.z,
+        )
+    };
+    let a = to_screen(vertex0);
+    let mut b = to_screen(vertex1);
+    let mut c = to_screen(vertex2);
+    let mut area = edge(a.0, a.1, b.0, b.1, c.0, c.1);
+    if area.abs() <= EPSILON {
+        return;
+    }
+    if area < 0.0 {
+        core::mem::swap(&mut b, &mut c);
+        area = -area;
+    }
+    let min_x = a.0.min(b.0).min(c.0).floor().max(0.0);
+    let max_x = a.0.max(b.0).max(c.0).ceil().min(size - 1.0);
+    let min_y = a.1.min(b.1).min(c.1).floor().max(0.0);
+    let max_y = a.1.max(b.1).max(c.1).ceil().min(size - 1.0);
+    if max_x < min_x || max_y < min_y {
+        return;
+    }
+    let inverse_area = 1.0 / area;
+    let frame_width = SHADOW_MAP_SIZE as usize;
+    for y in min_y as usize..=max_y as usize {
+        let sample_y = y as f32 + 0.5;
+        for x in min_x as usize..=max_x as usize {
+            let sample_x = x as f32 + 0.5;
+            let weight0 = edge(b.0, b.1, c.0, c.1, sample_x, sample_y);
+            let weight1 = edge(c.0, c.1, a.0, a.1, sample_x, sample_y);
+            let weight2 = edge(a.0, a.1, b.0, b.1, sample_x, sample_y);
+            if weight0 < 0.0 || weight1 < 0.0 || weight2 < 0.0 {
+                continue;
+            }
+            let depth = (weight0 * a.2 + weight1 * b.2 + weight2 * c.2) * inverse_area;
+            let index = y * frame_width + x;
+            let Some(stored) = depth_buffer.get_mut(index) else {
+                continue;
+            };
+            if depth < *stored {
+                *stored = depth;
+            }
+        }
+    }
+}
+
+/// Percentage-closer filtering over a 2x2 texel neighborhood, mirrored by the
+/// GPU shader. Returns `1.0` when fully lit and `0.0` when fully shadowed.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss
+)]
+fn shadow_factor(coord: Vec3, depth_map: &[f32]) -> f32 {
+    if !coord.is_finite() {
+        return 1.0;
+    }
+    let u = coord.x * 0.5 + 0.5;
+    let v = 0.5 - coord.y * 0.5;
+    let depth = coord.z - SHADOW_DEPTH_BIAS;
+    if !(0.0..=1.0).contains(&u) || !(0.0..=1.0).contains(&v) || !(0.0..=1.0).contains(&depth) {
+        return 1.0;
+    }
+    let size = SHADOW_MAP_SIZE as f32;
+    let px = u * size - 0.5;
+    let py = v * size - 0.5;
+    let x0 = px.floor();
+    let y0 = py.floor();
+    let fx = px - x0;
+    let fy = py - y0;
+    let tap = |x: f32, y: f32| -> f32 {
+        let xi = x.clamp(0.0, size - 1.0) as usize;
+        let yi = y.clamp(0.0, size - 1.0) as usize;
+        let stored = depth_map
+            .get(yi * SHADOW_MAP_SIZE as usize + xi)
+            .copied()
+            .unwrap_or(1.0);
+        if depth <= stored { 1.0 } else { 0.0 }
+    };
+    let s00 = tap(x0, y0);
+    let s10 = tap(x0 + 1.0, y0);
+    let s01 = tap(x0, y0 + 1.0);
+    let s11 = tap(x0 + 1.0, y0 + 1.0);
+    let top = s00 + (s10 - s00) * fx;
+    let bottom = s01 + (s11 - s01) * fx;
+    top + (bottom - top) * fy
 }
 
 /// Windowed inverse-square attenuation, mirrored by the GPU shader.
@@ -627,6 +794,7 @@ fn positional_radiance(
     Some((direction, color * (intensity * attenuation * factor)))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn shade(
     base: Color,
     normal: Vec3,
@@ -635,11 +803,15 @@ fn shade(
     lights: &[ShadingLight],
     point_lights: &[PreparedPointLight],
     spot_lights: &[PreparedSpotLight],
+    shadow: f32,
 ) -> Color {
     let mut illumination = Vec3::new(ambient.red, ambient.green, ambient.blue);
-    for light in lights {
+    for (index, light) in lights.iter().enumerate() {
         let lambert = normal.dot(light.direction).max(0.0);
-        illumination += light.color * (light.intensity * lambert);
+        // Only the key directional light casts the shadow map; multiplying by
+        // 1.0 keeps unshadowed frames byte-identical.
+        let factor = if index == 0 { shadow } else { 1.0 };
+        illumination += light.color * (light.intensity * lambert * factor);
     }
     for light in point_lights {
         let Some((direction, radiance)) = positional_radiance(
@@ -718,6 +890,7 @@ fn shade_pbr(
     lights: &[ShadingLight],
     point_lights: &[PreparedPointLight],
     spot_lights: &[PreparedSpotLight],
+    shadow: f32,
 ) -> Color {
     let base_rgb = Vec3::new(base.red, base.green, base.blue);
     let metallic = material.metallic();
@@ -728,7 +901,7 @@ fn shade_pbr(
     let mut color =
         base_rgb * Vec3::new(ambient.red, ambient.green, ambient.blue) * (1.0 - metallic)
             + Vec3::new(emissive.red, emissive.green, emissive.blue);
-    for light in lights {
+    for (index, light) in lights.iter().enumerate() {
         let ndotl = normal.dot(light.direction).max(0.0);
         if ndotl <= 0.0 {
             continue;
@@ -743,7 +916,8 @@ fn shade_pbr(
             roughness,
             metallic,
         );
-        let radiance = light.color * light.intensity;
+        let factor = if index == 0 { shadow } else { 1.0 };
+        let radiance = light.color * (light.intensity * factor);
         color += brdf * radiance * ndotl;
     }
     for light in point_lights {
@@ -1079,6 +1253,72 @@ mod tests {
             .pixel(16, 16)
             .expect("center pixel");
         assert_eq!(dark, [0, 0, 0, 255]);
+    }
+
+    #[test]
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    fn shadow_map_darkens_the_ground_under_an_occluder() {
+        let camera = Camera::new(Vec3::new(0.0, 7.0, 3.0), Vec3::new(0.5, 0.0, 0.0));
+        let mut scene = Scene::new()
+            .with_background(background())
+            .with_ambient(Color::linear_rgb(0.1, 0.1, 0.1));
+        scene.clear_lights();
+        scene.add_light(crate::scene::DirectionalLight::new(
+            Vec3::new(1.0, 1.0, 0.0),
+            Color::WHITE,
+        ));
+        scene.add(
+            primitives::plane(8.0),
+            Transform::IDENTITY,
+            Material::new(Color::WHITE),
+        );
+        scene.add(
+            primitives::cube(1.0),
+            Transform::from_translation(Vec3::new(1.5, 0.5, 0.0)),
+            Material::new(Color::WHITE),
+        );
+        let lit = render(&scene, &camera, 64);
+        let shadowed = render(&scene.clone().with_shadows(true), &camera, 64);
+
+        // The cube top face projects along the light direction onto the ground
+        // around x = 0.5, well inside the cast shadow.
+        let project = |point: Vec3| -> (u32, u32) {
+            let clip = camera.view_projection(1.0).transform_point(point);
+            (
+                ((clip.x / clip.w * 0.5 + 0.5) * 64.0) as u32,
+                ((0.5 - clip.y / clip.w * 0.5) * 64.0) as u32,
+            )
+        };
+        let (sx, sy) = project(Vec3::new(0.5, 0.0, 0.0));
+        let lit_pixel = lit.frame().pixel(sx, sy).expect("shadow pixel");
+        let shadow_pixel = shadowed.frame().pixel(sx, sy).expect("shadow pixel");
+        assert!(
+            shadow_pixel[0] < lit_pixel[0],
+            "the cast shadow should darken the ground: {shadow_pixel:?} vs {lit_pixel:?}"
+        );
+
+        let (fx, fy) = project(Vec3::new(-2.5, 0.0, 0.0));
+        assert_eq!(
+            lit.frame().pixel(fx, fy),
+            shadowed.frame().pixel(fx, fy),
+            "ground far from the occluder stays unchanged"
+        );
+    }
+
+    #[test]
+    fn shadows_stay_off_without_instances_or_lights() {
+        let scene = Scene::new().with_shadows(true);
+        assert!(scene.shadow_view_projection().is_none());
+        let mut scene = Scene::new().with_shadows(true);
+        scene.clear_lights();
+        scene.add(
+            primitives::cube(1.0),
+            Transform::IDENTITY,
+            Material::new(Color::WHITE),
+        );
+        assert!(scene.shadow_view_projection().is_none());
+        let renderer = render(&scene, &Camera::default(), 16);
+        assert_eq!(renderer.frame().width(), 16);
     }
 
     #[test]

@@ -644,9 +644,14 @@ const PI: f32 = 3.141592653589793;
 const MIN_ROUGHNESS: f32 = 0.05;
 const DIELECTRIC_F0: f32 = 0.04;
 const LIGHT_EPSILON: f32 = 0.000001;
+// Must match cubex::SHADOW_MAP_SIZE and cubex::SHADOW_DEPTH_BIAS; a unit test
+// guards the pair.
+const SHADOW_SIZE: f32 = 1024.0;
+const SHADOW_BIAS: f32 = 0.0025;
 
 struct Globals {
     view_projection: mat4x4<f32>,
+    light_view_projection: mat4x4<f32>,
     camera_position: vec4<f32>,
     ambient: vec4<f32>,
     counts: vec4<f32>,
@@ -670,6 +675,8 @@ struct Instance {
 @group(0) @binding(1) var<storage, read> instances: array<Instance>;
 @group(1) @binding(0) var base_color_texture: texture_2d<f32>;
 @group(1) @binding(1) var base_color_sampler: sampler;
+@group(2) @binding(0) var shadow_map: texture_depth_2d;
+@group(2) @binding(1) var shadow_sampler: sampler_comparison;
 
 struct VertexInput {
     @location(0) position: vec3<f32>,
@@ -686,6 +693,7 @@ struct VertexOutput {
     @location(4) world_position: vec3<f32>,
     @location(5) emissive: vec3<f32>,
     @location(6) metallic_roughness: vec2<f32>,
+    @location(7) shadow_position: vec3<f32>,
 };
 
 @vertex
@@ -706,7 +714,37 @@ fn vertex(input: VertexInput, @builtin(instance_index) instance_index: u32) -> V
     output.world_position = world.xyz;
     output.emissive = instance.emissive.xyz;
     output.metallic_roughness = instance.params.xy;
+    // The light projection is orthographic, so w is 1 and xyz are the final
+    // shadow coordinates.
+    output.shadow_position = (globals.light_view_projection * world).xyz;
     return output;
+}
+
+fn shadow_tap(texel: vec2<f32>, depth: f32) -> f32 {
+    let clamped = clamp(texel, vec2(0.0), vec2(SHADOW_SIZE - 1.0));
+    let uv = (clamped + vec2(0.5)) / SHADOW_SIZE;
+    return textureSampleCompare(shadow_map, shadow_sampler, uv, depth);
+}
+
+// Percentage-closer filtering over a 2x2 texel neighborhood, mirrored by
+// cubex::Renderer. Returns 1.0 when fully lit and 0.0 when fully shadowed.
+fn shadow_factor(coord: vec3<f32>) -> f32 {
+    let u = coord.x * 0.5 + 0.5;
+    let v = 0.5 - coord.y * 0.5;
+    let depth = coord.z - SHADOW_BIAS;
+    if (u < 0.0 || u > 1.0 || v < 0.0 || v > 1.0 || depth < 0.0 || depth > 1.0) {
+        return 1.0;
+    }
+    let texel = vec2(u, v) * SHADOW_SIZE - vec2(0.5);
+    let base = floor(texel);
+    let f = texel - base;
+    let s00 = shadow_tap(base, depth);
+    let s10 = shadow_tap(base + vec2(1.0, 0.0), depth);
+    let s01 = shadow_tap(base + vec2(0.0, 1.0), depth);
+    let s11 = shadow_tap(base + vec2(1.0, 1.0), depth);
+    let top = s00 + (s10 - s00) * f.x;
+    let bottom = s01 + (s11 - s01) * f.x;
+    return top + (bottom - top) * f.y;
 }
 
 fn normalize_or_zero(vector: vec3<f32>) -> vec3<f32> {
@@ -782,14 +820,16 @@ fn positional_radiance(
     return result;
 }
 
-fn shade_lambert(base: vec3<f32>, normal: vec3<f32>, position: vec3<f32>) -> vec3<f32> {
+fn shade_lambert(base: vec3<f32>, normal: vec3<f32>, position: vec3<f32>, shadow: f32) -> vec3<f32> {
     var illumination = globals.ambient.rgb;
     let directional_count = min(u32(globals.counts.x), MAX_DIRECTIONAL);
     for (var index = 0u; index < directional_count; index = index + 1u) {
         let direction = normalize(globals.directional[index * 2u].xyz);
         let lambert = max(dot(normal, direction), 0.0);
+        // Only the key directional light casts the shadow map.
+        let factor = select(1.0, shadow, index == 0u);
         illumination = illumination
-            + globals.directional[index * 2u + 1u].rgb * (globals.directional[index * 2u].w * lambert);
+            + globals.directional[index * 2u + 1u].rgb * (globals.directional[index * 2u].w * lambert * factor);
     }
     let point_count = min(u32(globals.counts.y), MAX_POINT);
     for (var index = 0u; index < point_count; index = index + 1u) {
@@ -862,6 +902,7 @@ fn shade_pbr(
     position: vec3<f32>,
     emissive: vec3<f32>,
     metallic_roughness: vec2<f32>,
+    shadow: f32,
 ) -> vec3<f32> {
     let metallic = metallic_roughness.x;
     let roughness = max(metallic_roughness.y, MIN_ROUGHNESS);
@@ -876,7 +917,8 @@ fn shade_pbr(
             continue;
         }
         let brdf = pbr_brdf(base, f0, normal, view, direction, ndotl, roughness, metallic);
-        let radiance = globals.directional[index * 2u + 1u].rgb * globals.directional[index * 2u].w;
+        let factor = select(1.0, shadow, index == 0u);
+        let radiance = globals.directional[index * 2u + 1u].rgb * (globals.directional[index * 2u].w * factor);
         color = color + brdf * radiance * ndotl;
     }
     let point_count = min(u32(globals.counts.y), MAX_POINT);
@@ -925,6 +967,12 @@ fn shade_pbr(
 fn fragment(input: VertexOutput, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
     // Sample before any non-uniform branch so WGSL derivative uniformity holds.
     let sampled = textureSample(base_color_texture, base_color_sampler, input.uv);
+    // The shadow gate is scene-uniform, so the comparison taps stay in uniform
+    // control flow even though the back-face discard below does not.
+    var shadow = 1.0;
+    if (globals.counts.w > 0.5) {
+        shadow = shadow_factor(input.shadow_position);
+    }
     // Back faces are discarded unless the material is double sided. Rendering
     // with culling disabled keeps a single pipeline for both cases and lets the
     // fragment shader flip the normal for the visible back side.
@@ -948,11 +996,46 @@ fn fragment(input: VertexOutput, @builtin(front_facing) front_facing: bool) -> @
     }
     var rgb: vec3<f32>;
     if (input.flags.z > 0.5) {
-        rgb = shade_pbr(base.rgb, normal, input.world_position, input.emissive, input.metallic_roughness);
+        rgb = shade_pbr(base.rgb, normal, input.world_position, input.emissive, input.metallic_roughness, shadow);
     } else {
-        rgb = shade_lambert(base.rgb, normal, input.world_position);
+        rgb = shade_lambert(base.rgb, normal, input.world_position, shadow);
     }
     return vec4(rgb, base.a);
+}
+";
+
+// Depth-only pass that renders every instance into the directional shadow map.
+// The globals prefix and the full instance struct must match SCENE_SHADER's
+// layout; the instance stride in particular has to stay complete.
+#[cfg(feature = "cubex")]
+const SCENE_SHADOW_SHADER: &str = r"
+struct ShadowGlobals {
+    view_projection: mat4x4<f32>,
+    light_view_projection: mat4x4<f32>,
+};
+
+struct Instance {
+    model: mat4x4<f32>,
+    normal_x: vec4<f32>,
+    normal_y: vec4<f32>,
+    normal_z: vec4<f32>,
+    base_color: vec4<f32>,
+    emissive: vec4<f32>,
+    params: vec4<f32>,
+    flags: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> globals: ShadowGlobals;
+@group(0) @binding(1) var<storage, read> instances: array<Instance>;
+
+struct VertexInput {
+    @location(0) position: vec3<f32>,
+};
+
+@vertex
+fn vertex(input: VertexInput, @builtin(instance_index) instance_index: u32) -> @builtin(position) vec4<f32> {
+    let instance = instances[instance_index];
+    return globals.light_view_projection * instance.model * vec4(input.position, 1.0);
 }
 ";
 
@@ -1170,6 +1253,9 @@ pub struct GpuCacheStats {
     /// GPU bytes retained by the `CubeX` texture cache.
     #[cfg(feature = "cubex")]
     pub scene_texture_bytes: usize,
+    /// GPU bytes held by the shared `CubeX` shadow map, if one was created.
+    #[cfg(feature = "cubex")]
+    pub scene_shadow_bytes: usize,
     /// GPU bytes held by the `CubeX` render target pool.
     #[cfg(feature = "cubex")]
     pub scene_target_bytes: usize,
@@ -1208,6 +1294,14 @@ pub struct GpuRenderer {
     scene_textures: SceneTextureCache,
     #[cfg(feature = "cubex")]
     scene_default_texture_bind_group: wgpu::BindGroup,
+    #[cfg(feature = "cubex")]
+    scene_shadow_pipeline: wgpu::RenderPipeline,
+    #[cfg(feature = "cubex")]
+    scene_shadow_bind_group_layout: wgpu::BindGroupLayout,
+    #[cfg(feature = "cubex")]
+    scene_default_shadow_bind_group: wgpu::BindGroup,
+    #[cfg(feature = "cubex")]
+    scene_shadow_target: Option<SceneShadowTarget>,
     #[cfg(feature = "cubex")]
     scene_globals_buffer: Option<VertexUpload>,
     #[cfg(feature = "cubex")]
@@ -1420,16 +1514,30 @@ impl GpuRenderer {
         #[cfg(feature = "cubex")]
         let scene_bind_group_layout = create_scene_bind_group_layout(&device);
         #[cfg(feature = "cubex")]
+        let scene_shadow_bind_group_layout = create_scene_shadow_bind_group_layout(&device);
+        #[cfg(feature = "cubex")]
         let scene_pipeline = create_scene_pipeline(
             &device,
             &scene_shader,
             &scene_bind_group_layout,
             &texture_bind_group_layout,
+            &scene_shadow_bind_group_layout,
             SCENE_TARGET_FORMAT,
         );
         #[cfg(feature = "cubex")]
         let scene_default_texture_bind_group =
             create_default_scene_texture(&device, &queue, &texture_bind_group_layout);
+        #[cfg(feature = "cubex")]
+        let scene_shadow_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("Drawen CubeX shadow shader"),
+            source: wgpu::ShaderSource::Wgsl(SCENE_SHADOW_SHADER.into()),
+        });
+        #[cfg(feature = "cubex")]
+        let scene_shadow_pipeline =
+            create_scene_shadow_pipeline(&device, &scene_shadow_shader, &scene_bind_group_layout);
+        #[cfg(feature = "cubex")]
+        let scene_default_shadow_bind_group =
+            create_default_scene_shadow(&device, &queue, &scene_shadow_bind_group_layout);
         #[cfg(feature = "cubex")]
         let scene_composite_pipeline = create_textured_pipeline(
             &device,
@@ -1495,6 +1603,14 @@ impl GpuRenderer {
             scene_textures: SceneTextureCache::new(SCENE_TEXTURE_CACHE_BYTES),
             #[cfg(feature = "cubex")]
             scene_default_texture_bind_group,
+            #[cfg(feature = "cubex")]
+            scene_shadow_pipeline,
+            #[cfg(feature = "cubex")]
+            scene_shadow_bind_group_layout,
+            #[cfg(feature = "cubex")]
+            scene_default_shadow_bind_group,
+            #[cfg(feature = "cubex")]
+            scene_shadow_target: None,
             #[cfg(feature = "cubex")]
             scene_globals_buffer: None,
             #[cfg(feature = "cubex")]
@@ -1658,6 +1774,11 @@ impl GpuRenderer {
             scene_texture_entries: self.scene_textures.entries.len(),
             #[cfg(feature = "cubex")]
             scene_texture_bytes: self.scene_textures.bytes,
+            #[cfg(feature = "cubex")]
+            scene_shadow_bytes: self
+                .scene_shadow_target
+                .as_ref()
+                .map_or(0, |target| target.byte_count),
             #[cfg(feature = "cubex")]
             scene_target_bytes: self.scene_targets.bytes,
         }
@@ -2289,6 +2410,7 @@ impl GpuRenderer {
             );
             scene.globals_offset =
                 u32::try_from(globals.len()).map_err(|_| GpuRendererError::SceneTooLarge)?;
+            scene.shadow_view_projection = scene.scene.shadow_view_projection();
             let globals_value = scene_globals(&scene.scene, scene.camera, width, height);
             globals.extend_from_slice(bytemuck::bytes_of(&globals_value));
             globals.resize(globals.len() + (globals_stride - globals_size), 0);
@@ -2369,6 +2491,50 @@ impl GpuRenderer {
             .clone();
 
         for scene in &prepared.scenes {
+            // The shadow pass renders into the shared map right before this
+            // scene's main pass samples it, so one texture serves every scene.
+            let shadow_bind_group = if scene.shadow_view_projection.is_some() {
+                if self.scene_shadow_target.is_none() {
+                    self.scene_shadow_target = Some(create_scene_shadow_target(
+                        &self.device,
+                        &self.scene_shadow_bind_group_layout,
+                    ));
+                }
+                let shadow = self
+                    .scene_shadow_target
+                    .as_ref()
+                    .expect("shadow target was just ensured");
+                let mut shadow_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("Drawen CubeX shadow pass"),
+                    color_attachments: &[],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &shadow.view,
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(1.0),
+                            store: wgpu::StoreOp::Store,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    ..Default::default()
+                });
+                shadow_pass.set_pipeline(&self.scene_shadow_pipeline);
+                shadow_pass.set_bind_group(0, &bind_group, &[scene.globals_offset]);
+                for draw in
+                    &prepared.scene_draws[scene.draw_start..scene.draw_start + scene.draw_count]
+                {
+                    shadow_pass.set_vertex_buffer(0, draw.vertex_buffer.slice(..));
+                    shadow_pass
+                        .set_index_buffer(draw.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                    shadow_pass.draw_indexed(
+                        0..draw.index_count,
+                        0,
+                        draw.instance_index..draw.instance_index + 1,
+                    );
+                }
+                shadow.bind_group.clone()
+            } else {
+                self.scene_default_shadow_bind_group.clone()
+            };
             let target = &self.scene_targets.targets[scene.target];
             let background = scene.scene.background();
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -2399,6 +2565,7 @@ impl GpuRenderer {
             });
             pass.set_pipeline(&self.scene_pipeline);
             pass.set_bind_group(0, &bind_group, &[scene.globals_offset]);
+            pass.set_bind_group(2, &shadow_bind_group, &[]);
             for draw in &prepared.scene_draws[scene.draw_start..scene.draw_start + scene.draw_count]
             {
                 pass.set_bind_group(1, &draw.texture_bind_group, &[]);
@@ -3824,6 +3991,7 @@ struct PreparedScene {
     globals_offset: u32,
     draw_start: usize,
     draw_count: usize,
+    shadow_view_projection: Option<cubex::Mat4>,
 }
 
 /// One mesh draw inside a scene, with GPU buffers cloned from the mesh cache.
@@ -3850,6 +4018,7 @@ struct SceneVertex {
 #[cfg(feature = "cubex")]
 struct SceneGlobals {
     view_projection: [[f32; 4]; 4],
+    light_view_projection: [[f32; 4]; 4],
     camera_position: [f32; 4],
     ambient: [f32; 4],
     counts: [f32; 4],
@@ -5812,6 +5981,7 @@ impl PreparedFrame {
             globals_offset: 0,
             draw_start: 0,
             draw_count: 0,
+            shadow_view_projection: None,
         });
         self.operations.push(PreparedOperation::Scene(index));
         Ok(())
@@ -6290,11 +6460,16 @@ fn create_scene_pipeline(
     shader: &wgpu::ShaderModule,
     bind_group_layout: &wgpu::BindGroupLayout,
     texture_bind_group_layout: &wgpu::BindGroupLayout,
+    shadow_bind_group_layout: &wgpu::BindGroupLayout,
     format: wgpu::TextureFormat,
 ) -> wgpu::RenderPipeline {
     let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("Drawen CubeX scene pipeline layout"),
-        bind_group_layouts: &[Some(bind_group_layout), Some(texture_bind_group_layout)],
+        bind_group_layouts: &[
+            Some(bind_group_layout),
+            Some(texture_bind_group_layout),
+            Some(shadow_bind_group_layout),
+        ],
         immediate_size: 0,
     });
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -6338,6 +6513,206 @@ fn create_scene_pipeline(
         }),
         multiview_mask: None,
         cache: None,
+    })
+}
+
+#[cfg(feature = "cubex")]
+fn create_scene_shadow_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("Drawen CubeX shadow bind group layout"),
+        entries: &[
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    multisampled: false,
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    sample_type: wgpu::TextureSampleType::Depth,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
+                count: None,
+            },
+        ],
+    })
+}
+
+/// Depth-only pipeline for the directional shadow pass. Both faces write
+/// depth, matching the CPU shadow rasterizer; the receiver-side bias in the
+/// main shader handles self-shadowing.
+#[cfg(feature = "cubex")]
+fn create_scene_shadow_pipeline(
+    device: &wgpu::Device,
+    shader: &wgpu::ShaderModule,
+    bind_group_layout: &wgpu::BindGroupLayout,
+) -> wgpu::RenderPipeline {
+    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("Drawen CubeX shadow pipeline layout"),
+        bind_group_layouts: &[Some(bind_group_layout)],
+        immediate_size: 0,
+    });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("Drawen CubeX shadow pipeline"),
+        layout: Some(&pipeline_layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vertex"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            buffers: &[Some(wgpu::VertexBufferLayout {
+                array_stride: std::mem::size_of::<SceneVertex>() as u64,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &wgpu::vertex_attr_array![0 => Float32x3],
+            })],
+        },
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            front_face: wgpu::FrontFace::Ccw,
+            cull_mode: None,
+            ..Default::default()
+        },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: SCENE_DEPTH_FORMAT,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::Less),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        }),
+        multisample: wgpu::MultisampleState::default(),
+        fragment: None,
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+/// The single shared directional shadow map. Scenes render their shadow pass
+/// and main pass sequentially, so one 1024 by 1024 depth texture serves every
+/// scene in a frame.
+#[cfg(feature = "cubex")]
+struct SceneShadowTarget {
+    _texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    bind_group: wgpu::BindGroup,
+    byte_count: usize,
+}
+
+#[cfg(feature = "cubex")]
+fn create_scene_shadow_target(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+) -> SceneShadowTarget {
+    let size = cubex::SHADOW_MAP_SIZE;
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("Drawen CubeX shadow map"),
+        size: wgpu::Extent3d {
+            width: size,
+            height: size,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: SCENE_DEPTH_FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    });
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("Drawen CubeX shadow map"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(&view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::Sampler(&create_scene_shadow_sampler(device)),
+            },
+        ],
+    });
+    SceneShadowTarget {
+        _texture: texture,
+        view,
+        bind_group,
+        byte_count: size as usize * size as usize * 4,
+    }
+}
+
+/// A 1x1 depth texture cleared to the far plane, bound when a scene has no
+/// shadow pass so the main pipeline always sees a valid depth binding.
+#[cfg(feature = "cubex")]
+fn create_default_scene_shadow(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    layout: &wgpu::BindGroupLayout,
+) -> wgpu::BindGroup {
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("Drawen CubeX default shadow"),
+        size: wgpu::Extent3d {
+            width: 1,
+            height: 1,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: SCENE_DEPTH_FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    });
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        label: Some("Drawen CubeX default shadow clear"),
+    });
+    {
+        let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("Drawen CubeX default shadow clear"),
+            color_attachments: &[],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &view,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(1.0),
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            ..Default::default()
+        });
+    }
+    queue.submit([encoder.finish()]);
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("Drawen CubeX default shadow"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(&view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::Sampler(&create_scene_shadow_sampler(device)),
+            },
+        ],
+    })
+}
+
+/// Nearest filtering keeps each comparison tap a single texel, so the manual
+/// 2x2 PCF in the shader matches the CPU reference exactly.
+#[cfg(feature = "cubex")]
+fn create_scene_shadow_sampler(device: &wgpu::Device) -> wgpu::Sampler {
+    device.create_sampler(&wgpu::SamplerDescriptor {
+        label: Some("Drawen CubeX shadow sampler"),
+        address_mode_u: wgpu::AddressMode::ClampToEdge,
+        address_mode_v: wgpu::AddressMode::ClampToEdge,
+        address_mode_w: wgpu::AddressMode::ClampToEdge,
+        mag_filter: wgpu::FilterMode::Nearest,
+        min_filter: wgpu::FilterMode::Nearest,
+        compare: Some(wgpu::CompareFunction::LessEqual),
+        ..Default::default()
     })
 }
 
@@ -6660,15 +7035,17 @@ fn scene_globals(
         spot[spot_count * 4 + 3] = [light.outer_angle().cos(), 0.0, 0.0, 0.0];
         spot_count += 1;
     }
+    let shadow = scene.shadow_view_projection();
     SceneGlobals {
         view_projection: mat4_columns(view_projection),
+        light_view_projection: mat4_columns(shadow.unwrap_or(cubex::Mat4::IDENTITY)),
         camera_position: [position.x, position.y, position.z, 0.0],
         ambient: [ambient.red, ambient.green, ambient.blue, ambient.alpha],
         counts: [
             u32_to_f32(u32::try_from(directional_count).unwrap_or(0)),
             u32_to_f32(u32::try_from(point_count).unwrap_or(0)),
             u32_to_f32(u32::try_from(spot_count).unwrap_or(0)),
-            0.0,
+            if shadow.is_some() { 1.0 } else { 0.0 },
         ],
         directional,
         point,
@@ -8310,14 +8687,17 @@ mod tests {
         });
         let layout = super::create_scene_bind_group_layout(&device);
         let texture_layout = super::create_texture_bind_group_layout(&device);
+        let shadow_layout = super::create_scene_shadow_bind_group_layout(&device);
         let pipeline = super::create_scene_pipeline(
             &device,
             &shader,
             &layout,
             &texture_layout,
+            &shadow_layout,
             super::SCENE_TARGET_FORMAT,
         );
         let default_texture = super::create_default_scene_texture(&device, &queue, &texture_layout);
+        let default_shadow = super::create_default_scene_shadow(&device, &queue, &shadow_layout);
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor::default());
         let target = super::create_scene_target(&device, &sampler, &texture_layout, 64, 64);
 
@@ -8446,6 +8826,7 @@ mod tests {
             pass.set_pipeline(&pipeline);
             pass.set_bind_group(0, &bind_group, &[0]);
             pass.set_bind_group(1, &default_texture, &[]);
+            pass.set_bind_group(2, &default_shadow, &[]);
             pass.set_vertex_buffer(0, vertex_buffer.slice(..));
             pass.set_index_buffer(index_buffer.slice(..), wgpu::IndexFormat::Uint32);
             #[allow(clippy::cast_possible_truncation)]
@@ -8574,14 +8955,17 @@ mod tests {
         });
         let layout = super::create_scene_bind_group_layout(&device);
         let texture_layout = super::create_texture_bind_group_layout(&device);
+        let shadow_layout = super::create_scene_shadow_bind_group_layout(&device);
         let pipeline = super::create_scene_pipeline(
             &device,
             &shader,
             &layout,
             &texture_layout,
+            &shadow_layout,
             super::SCENE_TARGET_FORMAT,
         );
         let default_texture = super::create_default_scene_texture(&device, &queue, &texture_layout);
+        let default_shadow = super::create_default_scene_shadow(&device, &queue, &shadow_layout);
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor::default());
         let target = super::create_scene_target(&device, &sampler, &texture_layout, size, size);
 
@@ -8703,6 +9087,43 @@ mod tests {
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("test scene encoder"),
         });
+        let shadow_bind_group = if scene.shadow_view_projection().is_some() {
+            let shadow_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("test CubeX shadow shader"),
+                source: wgpu::ShaderSource::Wgsl(super::SCENE_SHADOW_SHADER.into()),
+            });
+            let shadow_pipeline =
+                super::create_scene_shadow_pipeline(&device, &shadow_shader, &layout);
+            let shadow_target = super::create_scene_shadow_target(&device, &shadow_layout);
+            let mut shadow_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("test shadow pass"),
+                color_attachments: &[],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &shadow_target.view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
+            shadow_pass.set_pipeline(&shadow_pipeline);
+            shadow_pass.set_bind_group(0, &bind_group, &[0]);
+            for draw in &draws {
+                shadow_pass.set_vertex_buffer(0, draw.vertex_buffer.slice(..));
+                shadow_pass
+                    .set_index_buffer(draw.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                shadow_pass.draw_indexed(
+                    0..draw.index_count,
+                    0,
+                    draw.instance_index..draw.instance_index + 1,
+                );
+            }
+            shadow_target.bind_group.clone()
+        } else {
+            default_shadow.clone()
+        };
         let background = scene.background();
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -8733,6 +9154,7 @@ mod tests {
             });
             pass.set_pipeline(&pipeline);
             pass.set_bind_group(0, &bind_group, &[0]);
+            pass.set_bind_group(2, &shadow_bind_group, &[]);
             for draw in &draws {
                 pass.set_bind_group(1, &draw.texture_bind_group, &[]);
                 pass.set_vertex_buffer(0, draw.vertex_buffer.slice(..));
@@ -8848,6 +9270,60 @@ mod tests {
         assert!(
             near_center > far_center,
             "the near point light should beat the far one: {near_center} vs {far_center}"
+        );
+    }
+
+    #[test]
+    #[cfg(feature = "cubex")]
+    fn scene_shadow_constants_match_cubex() {
+        // The WGSL shadow literals are hard-coded; this guards the pair.
+        assert_eq!(cubex::SHADOW_MAP_SIZE, 1024);
+        assert_eq!(cubex::SHADOW_DEPTH_BIAS, 0.0025);
+    }
+
+    #[test]
+    #[cfg(feature = "cubex")]
+    fn headless_scene_shadow_darkens_the_ground() {
+        let mut scene = Scene::new()
+            .with_background(CubeColor::from_srgb8(10, 20, 30, 255))
+            .with_ambient(CubeColor::linear_rgb(0.1, 0.1, 0.1));
+        scene.clear_lights();
+        scene.add_light(DirectionalLight::new(
+            Vec3::new(1.0, 1.0, 0.0),
+            CubeColor::WHITE,
+        ));
+        scene.add(
+            primitives::plane(8.0),
+            Transform::IDENTITY,
+            Material::new(CubeColor::WHITE),
+        );
+        scene.add(
+            primitives::cube(1.0),
+            Transform::from_translation(Vec3::new(1.5, 0.5, 0.0)),
+            Material::new(CubeColor::WHITE),
+        );
+        let camera = Camera::new(Vec3::new(0.0, 7.0, 3.0), Vec3::new(0.5, 0.0, 0.0));
+        let Some(lit) = headless_scene_pixels(&scene, camera, 64) else {
+            return;
+        };
+        let Some(shadowed) = headless_scene_pixels(&scene.clone().with_shadows(true), camera, 64)
+        else {
+            return;
+        };
+        // The ground point (0.5, 0, 0) sits inside the cube's cast shadow.
+        let clip = camera
+            .view_projection(1.0)
+            .transform_point(Vec3::new(0.5, 0.0, 0.0));
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let x = ((clip.x / clip.w * 0.5 + 0.5) * 64.0) as usize;
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let y = ((0.5 - clip.y / clip.w * 0.5) * 64.0) as usize;
+        let index = (y * 64 + x) * 4;
+        assert!(
+            shadowed[index] < lit[index],
+            "the cast shadow should darken the ground: {} vs {}",
+            shadowed[index],
+            lit[index]
         );
     }
 

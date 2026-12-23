@@ -1,8 +1,16 @@
 //! Colors, materials, lights, instances, and the scene container.
 
+/// Resolution of the directional shadow map, shared by every backend.
+pub const SHADOW_MAP_SIZE: u32 = 1024;
+
+/// Constant depth bias subtracted from the receiver depth before the shadow
+/// comparison, in normalized `0.0..=1.0` light clip depth. Shared by every
+/// backend so the CPU reference and GPU images agree.
+pub const SHADOW_DEPTH_BIAS: f32 = 0.0025;
+
 use std::sync::Arc;
 
-use crate::math::{Transform, Vec3};
+use crate::math::{Mat4, Transform, Vec3};
 use crate::mesh::Mesh;
 use crate::texture::Texture;
 
@@ -682,6 +690,7 @@ pub struct Scene {
     lights: Vec<DirectionalLight>,
     point_lights: Vec<PointLight>,
     spot_lights: Vec<SpotLight>,
+    shadows: bool,
     instances: Vec<Instance>,
 }
 
@@ -696,6 +705,7 @@ impl Scene {
             lights: vec![DirectionalLight::default()],
             point_lights: Vec::new(),
             spot_lights: Vec::new(),
+            shadows: false,
             instances: Vec::new(),
         }
     }
@@ -732,6 +742,17 @@ impl Scene {
     #[must_use]
     pub fn with_spot_light(mut self, light: SpotLight) -> Self {
         self.spot_lights.push(light);
+        self
+    }
+
+    /// Returns this scene with shadow mapping enabled or disabled.
+    ///
+    /// When enabled, the first directional light casts one shadow map over
+    /// every instance. Shadows are off by default, so existing scenes keep
+    /// their exact look and skip the extra depth pass.
+    #[must_use]
+    pub const fn with_shadows(mut self, shadows: bool) -> Self {
+        self.shadows = shadows;
         self
     }
 
@@ -810,6 +831,73 @@ impl Scene {
     #[must_use]
     pub fn spot_lights(&self) -> &[SpotLight] {
         &self.spot_lights
+    }
+
+    /// Enables or disables shadow mapping from the first directional light.
+    pub const fn set_shadows(&mut self, shadows: bool) {
+        self.shadows = shadows;
+    }
+
+    /// Returns whether shadow mapping is enabled.
+    #[must_use]
+    pub const fn shadows(&self) -> bool {
+        self.shadows
+    }
+
+    /// Returns the orthographic light matrix used for the shadow map, or
+    /// `None` when no shadow pass is needed.
+    ///
+    /// The matrix frames every instance bounds from the first directional
+    /// light, with clip depth in `0.0..=1.0` like the camera projection. Both
+    /// the CPU renderer and GPU backends derive the shadow pass from this one
+    /// matrix so their images agree. `None` when shadows are disabled, no
+    /// directional light exists, the scene is empty, or the bounds degenerate.
+    #[must_use]
+    #[allow(clippy::too_many_lines)]
+    pub fn shadow_view_projection(&self) -> Option<Mat4> {
+        if !self.shadows || self.lights.is_empty() || self.instances.is_empty() {
+            return None;
+        }
+        let direction = self.lights[0].direction().normalize_or_zero();
+        if direction.length_squared() <= f32::EPSILON {
+            return None;
+        }
+        let mut min = Vec3::splat(f32::INFINITY);
+        let mut max = Vec3::splat(f32::NEG_INFINITY);
+        for instance in &self.instances {
+            let bounds = instance.mesh().bounds();
+            let transform = instance.transform();
+            for x in [bounds.min.x, bounds.max.x] {
+                for y in [bounds.min.y, bounds.max.y] {
+                    for z in [bounds.min.z, bounds.max.z] {
+                        let corner = transform.transform_point(Vec3::new(x, y, z));
+                        min = min.min(corner);
+                        max = max.max(corner);
+                    }
+                }
+            }
+        }
+        if !min.is_finite() || !max.is_finite() {
+            return None;
+        }
+        let center = (min + max) * 0.5;
+        let radius = (max - min).length() * 0.5;
+        if radius <= 1.0e-6 {
+            return None;
+        }
+        // The eye sits one unit past the farthest bounds corner toward the
+        // light, so the whole scene lands between the clip planes with margin.
+        let distance = radius + 1.0;
+        let eye = center + direction * distance;
+        let up = if direction.y.abs() > 0.99 {
+            Vec3::Z
+        } else {
+            Vec3::Y
+        };
+        let view = Mat4::look_at(eye, center, up);
+        let half = radius * 1.05;
+        let projection = Mat4::orthographic(-half, half, -half, half, 0.5, distance + radius + 1.0);
+        Some(projection * view)
     }
 
     /// Adds a mesh with a transform and material.
