@@ -915,6 +915,8 @@ fn shade_pbr(
     let view = normalize_or_zero(globals.camera_position.xyz - position);
     let f0 = vec3(DIELECTRIC_F0) + (base - vec3(DIELECTRIC_F0)) * metallic;
     var color = base * globals.ambient.rgb * (1.0 - metallic) + emissive;
+    // Roughness-attenuated ambient specular stands in for an environment map.
+    color = color + f0 * globals.ambient.rgb * (1.0 - roughness);
     let directional_count = min(u32(globals.counts.x), MAX_DIRECTIONAL);
     for (var index = 0u; index < directional_count; index = index + 1u) {
         let direction = normalize(globals.directional[index * 2u].xyz);

@@ -1053,9 +1053,13 @@ fn shade_pbr(
     let view = (-position).normalize_or_zero();
     let f0 = Vec3::splat(DIELECTRIC_F0).lerp(base_rgb, metallic);
     let emissive = material.emissive();
-    let mut color =
-        base_rgb * Vec3::new(ambient.red, ambient.green, ambient.blue) * (1.0 - metallic)
-            + Vec3::new(emissive.red, emissive.green, emissive.blue);
+    let ambient_rgb = Vec3::new(ambient.red, ambient.green, ambient.blue);
+    let mut color = base_rgb * ambient_rgb * (1.0 - metallic)
+        + Vec3::new(emissive.red, emissive.green, emissive.blue);
+    // A roughness-attenuated ambient specular stands in for an environment
+    // map, so metals keep a base-tinted sheen instead of going black between
+    // analytic highlights.
+    color += f0 * ambient_rgb * (1.0 - roughness);
     for (index, light) in lights.iter().enumerate() {
         let ndotl = normal.dot(light.direction).max(0.0);
         if ndotl <= 0.0 {
