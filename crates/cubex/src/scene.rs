@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use crate::math::{Transform, Vec3};
 use crate::mesh::Mesh;
+use crate::texture::Texture;
 
 /// A linear RGB color with alpha.
 ///
@@ -161,9 +162,10 @@ fn linear_to_unorm8(value: f32) -> u8 {
 }
 
 /// How a surface responds to light.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Material {
     base_color: Color,
+    base_color_texture: Option<Arc<Texture>>,
     unlit: bool,
     double_sided: bool,
 }
@@ -174,9 +176,18 @@ impl Material {
     pub const fn new(base_color: Color) -> Self {
         Self {
             base_color,
+            base_color_texture: None,
             unlit: false,
             double_sided: false,
         }
+    }
+
+    /// Returns this material with an optional base-color texture multiplied with
+    /// [`Self::base_color`].
+    #[must_use]
+    pub fn with_base_color_texture(mut self, texture: Arc<Texture>) -> Self {
+        self.base_color_texture = Some(texture);
+        self
     }
 
     /// Returns this material with lighting enabled or disabled.
@@ -184,7 +195,7 @@ impl Material {
     /// An unlit material writes its base color directly and ignores ambient and
     /// directional light.
     #[must_use]
-    pub const fn with_unlit(mut self, unlit: bool) -> Self {
+    pub fn with_unlit(mut self, unlit: bool) -> Self {
         self.unlit = unlit;
         self
     }
@@ -194,26 +205,32 @@ impl Material {
     /// Double-sided materials flip the interpolated normal when the viewer sees
     /// the back side, so both faces receive plausible lighting.
     #[must_use]
-    pub const fn with_double_sided(mut self, double_sided: bool) -> Self {
+    pub fn with_double_sided(mut self, double_sided: bool) -> Self {
         self.double_sided = double_sided;
         self
     }
 
     /// Returns the base color.
     #[must_use]
-    pub const fn base_color(self) -> Color {
+    pub const fn base_color(&self) -> Color {
         self.base_color
+    }
+
+    /// Returns the base-color texture, if one is attached.
+    #[must_use]
+    pub const fn base_color_texture(&self) -> Option<&Arc<Texture>> {
+        self.base_color_texture.as_ref()
     }
 
     /// Returns whether lighting is disabled.
     #[must_use]
-    pub const fn is_unlit(self) -> bool {
+    pub const fn is_unlit(&self) -> bool {
         self.unlit
     }
 
     /// Returns whether back faces are rendered.
     #[must_use]
-    pub const fn is_double_sided(self) -> bool {
+    pub const fn is_double_sided(&self) -> bool {
         self.double_sided
     }
 }
@@ -324,7 +341,7 @@ impl Instance {
 
     /// Returns this instance with a different material.
     #[must_use]
-    pub const fn with_material(mut self, material: Material) -> Self {
+    pub fn with_material(mut self, material: Material) -> Self {
         self.material = material;
         self
     }
@@ -349,8 +366,8 @@ impl Instance {
 
     /// Returns the material.
     #[must_use]
-    pub const fn material(&self) -> Material {
-        self.material
+    pub const fn material(&self) -> &Material {
+        &self.material
     }
 
     /// Replaces the transform.
@@ -359,7 +376,7 @@ impl Instance {
     }
 
     /// Replaces the material.
-    pub const fn set_material(&mut self, material: Material) {
+    pub fn set_material(&mut self, material: Material) {
         self.material = material;
     }
 }

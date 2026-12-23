@@ -10,7 +10,7 @@
 use core::fmt;
 
 use crate::camera::Camera;
-use crate::math::{Mat4, Vec3};
+use crate::math::{Mat4, Vec2, Vec3};
 use crate::scene::{Color, Material, Scene};
 
 const INFINITY: f32 = f32::INFINITY;
@@ -189,14 +189,17 @@ impl Renderer {
                     ViewVertex {
                         position: model_view.transform_point(triangle[0].position).truncate(),
                         normal: normal_matrix.transform_vector(triangle[0].normal),
+                        uv: triangle[0].uv,
                     },
                     ViewVertex {
                         position: model_view.transform_point(triangle[1].position).truncate(),
                         normal: normal_matrix.transform_vector(triangle[1].normal),
+                        uv: triangle[1].uv,
                     },
                     ViewVertex {
                         position: model_view.transform_point(triangle[2].position).truncate(),
                         normal: normal_matrix.transform_vector(triangle[2].normal),
+                        uv: triangle[2].uv,
                     },
                 ];
 
@@ -237,6 +240,7 @@ impl Renderer {
 struct ViewVertex {
     position: Vec3,
     normal: Vec3,
+    uv: Vec2,
 }
 
 /// A directional light prepared once per frame for per-pixel shading.
@@ -305,6 +309,7 @@ fn clip_plane(input: &Polygon, plane_z: f32, keep_below: bool) -> Polygon {
             output.push(ViewVertex {
                 position: current.position.lerp(next.position, t),
                 normal: current.normal.lerp(next.normal, t),
+                uv: current.uv.lerp(next.uv, t),
             });
         }
     }
@@ -326,10 +331,12 @@ struct ScreenVertex {
     depth: f32,
     inverse_w: f32,
     normal: Vec3,
+    uv: Vec2,
 }
 
 #[allow(
     clippy::too_many_arguments,
+    clippy::too_many_lines,
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
     clippy::cast_precision_loss
@@ -341,7 +348,7 @@ fn rasterize(
     vertex2: ViewVertex,
     width: f32,
     height: f32,
-    material: Material,
+    material: &Material,
     ambient: Color,
     lights: &[ShadingLight],
     pixels: &mut [u8],
@@ -380,6 +387,7 @@ fn rasterize(
     }
 
     let base = material.base_color();
+    let texture = material.base_color_texture().map(std::sync::Arc::as_ref);
     let unlit = material.is_unlit();
     let inverse_area = 1.0 / area;
 
@@ -422,20 +430,30 @@ fn rasterize(
             if denominator.abs() <= EPSILON {
                 continue;
             }
-            let color = if unlit {
+            let color = if unlit && texture.is_none() {
                 base
             } else {
                 let inverse_denominator = 1.0 / denominator;
                 let perspective0 = barycentric0 * a.inverse_w * inverse_denominator;
                 let perspective1 = barycentric1 * b.inverse_w * inverse_denominator;
                 let perspective2 = barycentric2 * c.inverse_w * inverse_denominator;
-                let mut normal =
-                    a.normal * perspective0 + b.normal * perspective1 + c.normal * perspective2;
-                normal = normal.normalize_or_zero();
-                if flip_normal {
-                    normal = -normal;
+                let surface = if let Some(texture) = texture {
+                    let uv = a.uv * perspective0 + b.uv * perspective1 + c.uv * perspective2;
+                    base.multiply(texture.sample(uv))
+                } else {
+                    base
+                };
+                if unlit {
+                    surface
+                } else {
+                    let mut normal =
+                        a.normal * perspective0 + b.normal * perspective1 + c.normal * perspective2;
+                    normal = normal.normalize_or_zero();
+                    if flip_normal {
+                        normal = -normal;
+                    }
+                    shade(surface, normal, ambient, lights)
                 }
-                shade(base, normal, ambient, lights)
             };
             let color = color.to_srgb8();
             let Some(pixel) = pixels.get_mut(index * 4..index * 4 + 4) else {
@@ -459,6 +477,7 @@ fn project(vertex: ViewVertex, projection: &Mat4, width: f32, height: f32) -> Sc
         depth: normalized_z,
         inverse_w,
         normal: vertex.normal,
+        uv: vertex.uv,
     }
 }
 
@@ -637,5 +656,38 @@ mod tests {
         assert_eq!(frame.pixel(0, 0), Some([0, 0, 0, 0]));
         assert_eq!(frame.pixel(2, 0), None);
         assert_eq!(frame.pixel(0, 1), None);
+    }
+
+    #[test]
+    fn textured_material_samples_base_color_texture() {
+        use crate::texture::{FilterMode, Sampler, Texture};
+        use std::sync::Arc;
+
+        // Left half red, right half blue.
+        let texture = Arc::new(
+            Texture::from_rgba8(2, 1, vec![255, 0, 0, 255, 0, 0, 255, 255])
+                .expect("valid texture")
+                .with_sampler(Sampler::new().with_filter(FilterMode::Nearest)),
+        );
+        let camera = Camera::new(Vec3::new(0.0, 0.0, 3.0), Vec3::ZERO);
+        let mut scene = Scene::new().with_background(background());
+        scene.add(
+            primitives::cube(2.0),
+            Transform::IDENTITY,
+            Material::new(Color::WHITE)
+                .with_base_color_texture(texture)
+                .with_unlit(true),
+        );
+        let renderer = render(&scene, &camera, 64);
+        let left = renderer.frame().pixel(20, 32).expect("left pixel");
+        let right = renderer.frame().pixel(44, 32).expect("right pixel");
+        assert!(
+            left[0] > 200 && left[2] < 20,
+            "left should be red: {left:?}"
+        );
+        assert!(
+            right[2] > 200 && right[0] < 20,
+            "right should be blue: {right:?}"
+        );
     }
 }

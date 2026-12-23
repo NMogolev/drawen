@@ -60,6 +60,8 @@ const GRADIENT_RAMP_CACHE_BYTES: usize = 64 * 1024;
 #[cfg(feature = "cubex")]
 const SCENE_MESH_CACHE_BYTES: usize = 64 * 1024 * 1024;
 #[cfg(feature = "cubex")]
+const SCENE_TEXTURE_CACHE_BYTES: usize = 64 * 1024 * 1024;
+#[cfg(feature = "cubex")]
 const SCENE_TARGET_BUDGET_BYTES: usize = 64 * 1024 * 1024;
 // Offscreen layer targets (rounded clips and group opacity) stay resident up
 // to this many bytes, mirroring the software renderer's layer buffer pool.
@@ -653,10 +655,13 @@ struct Instance {
 
 @group(0) @binding(0) var<uniform> globals: Globals;
 @group(0) @binding(1) var<storage, read> instances: array<Instance>;
+@group(1) @binding(0) var base_color_texture: texture_2d<f32>;
+@group(1) @binding(1) var base_color_sampler: sampler;
 
 struct VertexInput {
     @location(0) position: vec3<f32>,
     @location(1) normal: vec3<f32>,
+    @location(2) uv: vec2<f32>,
 };
 
 struct VertexOutput {
@@ -664,6 +669,7 @@ struct VertexOutput {
     @location(0) normal: vec3<f32>,
     @location(1) color: vec4<f32>,
     @location(2) flags: vec2<f32>,
+    @location(3) uv: vec2<f32>,
 };
 
 @vertex
@@ -680,11 +686,14 @@ fn vertex(input: VertexInput, @builtin(instance_index) instance_index: u32) -> V
     output.normal = normal_matrix * input.normal;
     output.color = instance.base_color;
     output.flags = instance.flags.xy;
+    output.uv = input.uv;
     return output;
 }
 
 @fragment
 fn fragment(input: VertexOutput, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
+    // Sample before any non-uniform branch so WGSL derivative uniformity holds.
+    let sampled = textureSample(base_color_texture, base_color_sampler, input.uv);
     // Back faces are discarded unless the material is double sided. Rendering
     // with culling disabled keeps a single pipeline for both cases and lets the
     // fragment shader flip the normal for the visible back side.
@@ -702,7 +711,7 @@ fn fragment(input: VertexOutput, @builtin(front_facing) front_facing: bool) -> @
     } else {
         normal = vec3(0.0);
     }
-    let base = input.color;
+    let base = input.color * sampled;
     if (input.flags.x > 0.5) {
         return base;
     }
@@ -926,6 +935,12 @@ pub struct GpuCacheStats {
     /// GPU bytes retained by the `CubeX` mesh cache.
     #[cfg(feature = "cubex")]
     pub scene_mesh_bytes: usize,
+    /// Number of `CubeX` textures currently cached on the GPU.
+    #[cfg(feature = "cubex")]
+    pub scene_texture_entries: usize,
+    /// GPU bytes retained by the `CubeX` texture cache.
+    #[cfg(feature = "cubex")]
+    pub scene_texture_bytes: usize,
     /// GPU bytes held by the `CubeX` render target pool.
     #[cfg(feature = "cubex")]
     pub scene_target_bytes: usize,
@@ -960,6 +975,10 @@ pub struct GpuRenderer {
     scene_targets: SceneTargetPool,
     #[cfg(feature = "cubex")]
     scene_meshes: SceneMeshCache,
+    #[cfg(feature = "cubex")]
+    scene_textures: SceneTextureCache,
+    #[cfg(feature = "cubex")]
+    scene_default_texture_bind_group: wgpu::BindGroup,
     #[cfg(feature = "cubex")]
     scene_globals_buffer: Option<VertexUpload>,
     #[cfg(feature = "cubex")]
@@ -1176,8 +1195,12 @@ impl GpuRenderer {
             &device,
             &scene_shader,
             &scene_bind_group_layout,
+            &texture_bind_group_layout,
             SCENE_TARGET_FORMAT,
         );
+        #[cfg(feature = "cubex")]
+        let scene_default_texture_bind_group =
+            create_default_scene_texture(&device, &queue, &texture_bind_group_layout);
         #[cfg(feature = "cubex")]
         let scene_composite_pipeline = create_textured_pipeline(
             &device,
@@ -1239,6 +1262,10 @@ impl GpuRenderer {
             scene_targets: SceneTargetPool::new(SCENE_TARGET_BUDGET_BYTES),
             #[cfg(feature = "cubex")]
             scene_meshes: SceneMeshCache::new(SCENE_MESH_CACHE_BYTES),
+            #[cfg(feature = "cubex")]
+            scene_textures: SceneTextureCache::new(SCENE_TEXTURE_CACHE_BYTES),
+            #[cfg(feature = "cubex")]
+            scene_default_texture_bind_group,
             #[cfg(feature = "cubex")]
             scene_globals_buffer: None,
             #[cfg(feature = "cubex")]
@@ -1398,6 +1425,10 @@ impl GpuRenderer {
             scene_mesh_entries: self.scene_meshes.entries.len(),
             #[cfg(feature = "cubex")]
             scene_mesh_bytes: self.scene_meshes.bytes,
+            #[cfg(feature = "cubex")]
+            scene_texture_entries: self.scene_textures.entries.len(),
+            #[cfg(feature = "cubex")]
+            scene_texture_bytes: self.scene_textures.bytes,
             #[cfg(feature = "cubex")]
             scene_target_bytes: self.scene_targets.bytes,
         }
@@ -2045,6 +2076,16 @@ impl GpuRenderer {
                 let normal = model.normal_matrix();
                 let material = instance.material();
                 let base = material.base_color();
+                let texture_bind_group = if let Some(texture) = material.base_color_texture() {
+                    self.scene_textures.get_or_insert(
+                        texture,
+                        &self.device,
+                        &self.queue,
+                        &self.texture_bind_group_layout,
+                    )
+                } else {
+                    self.scene_default_texture_bind_group.clone()
+                };
                 instances.push(SceneInstance {
                     model: mat4_columns(model),
                     normal_x: vec3_column(normal.col(0)),
@@ -2063,6 +2104,7 @@ impl GpuRenderer {
                     index_buffer: handle.index_buffer,
                     index_count: handle.index_count,
                     instance_index,
+                    texture_bind_group,
                 });
             }
             scene.draw_count = prepared.scene_draws.len() - scene.draw_start;
@@ -2127,6 +2169,7 @@ impl GpuRenderer {
             pass.set_bind_group(0, &bind_group, &[scene.globals_offset]);
             for draw in &prepared.scene_draws[scene.draw_start..scene.draw_start + scene.draw_count]
             {
+                pass.set_bind_group(1, &draw.texture_bind_group, &[]);
                 pass.set_vertex_buffer(0, draw.vertex_buffer.slice(..));
                 pass.set_index_buffer(draw.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(
@@ -3558,6 +3601,7 @@ struct SceneDraw {
     index_buffer: wgpu::Buffer,
     index_count: u32,
     instance_index: u32,
+    texture_bind_group: wgpu::BindGroup,
 }
 
 #[repr(C)]
@@ -3566,6 +3610,7 @@ struct SceneDraw {
 struct SceneVertex {
     position: [f32; 3],
     normal: [f32; 3],
+    uv: [f32; 2],
 }
 
 #[repr(C)]
@@ -3650,6 +3695,7 @@ impl SceneMeshCache {
             .map(|vertex| SceneVertex {
                 position: [vertex.position.x, vertex.position.y, vertex.position.z],
                 normal: [vertex.normal.x, vertex.normal.y, vertex.normal.z],
+                uv: [vertex.uv.x, vertex.uv.y],
             })
             .collect();
         let vertex_bytes = bytemuck::cast_slice(&vertices);
@@ -3719,6 +3765,240 @@ impl SceneMeshCache {
         self.next_access = self.next_access.wrapping_add(1);
         self.next_access
     }
+}
+
+#[cfg(feature = "cubex")]
+struct CachedSceneTexture {
+    // Keeping the Arc alive prevents allocator address reuse from associating a
+    // different texture with this entry's GPU resources.
+    _texture: Arc<cubex::Texture>,
+    _gpu_texture: wgpu::Texture,
+    bind_group: wgpu::BindGroup,
+    byte_count: usize,
+    last_used: u64,
+}
+
+/// LRU cache of uploaded `CubeX` material textures keyed by `Arc<cubex::Texture>`
+/// pointer identity, bounded by a byte budget.
+#[cfg(feature = "cubex")]
+struct SceneTextureCache {
+    entries: HashMap<usize, CachedSceneTexture>,
+    recency: BTreeSet<(u64, usize)>,
+    bytes: usize,
+    budget: usize,
+    next_access: u64,
+}
+
+#[cfg(feature = "cubex")]
+impl SceneTextureCache {
+    fn new(budget: usize) -> Self {
+        Self {
+            entries: HashMap::new(),
+            recency: BTreeSet::new(),
+            bytes: 0,
+            budget,
+            next_access: 0,
+        }
+    }
+
+    fn get_or_insert(
+        &mut self,
+        texture: &Arc<cubex::Texture>,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        layout: &wgpu::BindGroupLayout,
+    ) -> wgpu::BindGroup {
+        let key = Arc::as_ptr(texture) as usize;
+        let access = self.record_access();
+        if let Some(entry) = self.entries.get_mut(&key) {
+            self.recency.remove(&(entry.last_used, key));
+            entry.last_used = access;
+            self.recency.insert((access, key));
+            return entry.bind_group.clone();
+        }
+
+        let format = match texture.format() {
+            cubex::TextureFormat::Rgba8Srgb => wgpu::TextureFormat::Rgba8UnormSrgb,
+            cubex::TextureFormat::Rgba8Linear => wgpu::TextureFormat::Rgba8Unorm,
+        };
+        let gpu_texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("Drawen CubeX material texture"),
+            size: wgpu::Extent3d {
+                width: texture.width(),
+                height: texture.height(),
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &gpu_texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            texture.pixels(),
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(texture.width().saturating_mul(4)),
+                rows_per_image: Some(texture.height()),
+            },
+            wgpu::Extent3d {
+                width: texture.width(),
+                height: texture.height(),
+                depth_or_array_layers: 1,
+            },
+        );
+        let view = gpu_texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let cubex_sampler = texture.sampler();
+        let filter = convert_scene_filter(cubex_sampler.filter());
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("Drawen CubeX material sampler"),
+            address_mode_u: convert_scene_wrap(cubex_sampler.wrap_u()),
+            address_mode_v: convert_scene_wrap(cubex_sampler.wrap_v()),
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: filter,
+            min_filter: filter,
+            ..Default::default()
+        });
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Drawen CubeX material texture"),
+            layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&sampler),
+                },
+            ],
+        });
+        let byte_count = texture.byte_len().max(4);
+        self.bytes = self.bytes.saturating_add(byte_count);
+        self.recency.insert((access, key));
+        self.entries.insert(
+            key,
+            CachedSceneTexture {
+                _texture: Arc::clone(texture),
+                _gpu_texture: gpu_texture,
+                bind_group: bind_group.clone(),
+                byte_count,
+                last_used: access,
+            },
+        );
+        self.evict();
+        bind_group
+    }
+
+    fn evict(&mut self) {
+        while self.bytes > self.budget && self.entries.len() > 1 {
+            let Some(&(_, key)) = self.recency.first() else {
+                break;
+            };
+            let last_used = self
+                .entries
+                .get(&key)
+                .expect("recency index references a scene texture")
+                .last_used;
+            self.recency.remove(&(last_used, key));
+            let entry = self
+                .entries
+                .remove(&key)
+                .expect("scene texture selected for eviction");
+            self.bytes = self.bytes.saturating_sub(entry.byte_count);
+        }
+    }
+
+    fn record_access(&mut self) -> u64 {
+        self.next_access = self.next_access.wrapping_add(1);
+        self.next_access
+    }
+}
+
+#[cfg(feature = "cubex")]
+const fn convert_scene_wrap(mode: cubex::WrapMode) -> wgpu::AddressMode {
+    match mode {
+        cubex::WrapMode::Repeat => wgpu::AddressMode::Repeat,
+        cubex::WrapMode::ClampToEdge => wgpu::AddressMode::ClampToEdge,
+        cubex::WrapMode::MirroredRepeat => wgpu::AddressMode::MirrorRepeat,
+    }
+}
+
+#[cfg(feature = "cubex")]
+const fn convert_scene_filter(mode: cubex::FilterMode) -> wgpu::FilterMode {
+    match mode {
+        cubex::FilterMode::Nearest => wgpu::FilterMode::Nearest,
+        cubex::FilterMode::Linear => wgpu::FilterMode::Linear,
+    }
+}
+
+#[cfg(feature = "cubex")]
+fn create_default_scene_texture(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    layout: &wgpu::BindGroupLayout,
+) -> wgpu::BindGroup {
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("Drawen CubeX default white texture"),
+        size: wgpu::Extent3d {
+            width: 1,
+            height: 1,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture: &texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        &[255, 255, 255, 255],
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(4),
+            rows_per_image: Some(1),
+        },
+        wgpu::Extent3d {
+            width: 1,
+            height: 1,
+            depth_or_array_layers: 1,
+        },
+    );
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+        label: Some("Drawen CubeX default texture sampler"),
+        mag_filter: wgpu::FilterMode::Nearest,
+        min_filter: wgpu::FilterMode::Nearest,
+        ..Default::default()
+    });
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("Drawen CubeX default white texture"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(&view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::Sampler(&sampler),
+            },
+        ],
+    })
 }
 
 #[cfg(feature = "cubex")]
@@ -5772,11 +6052,12 @@ fn create_scene_pipeline(
     device: &wgpu::Device,
     shader: &wgpu::ShaderModule,
     bind_group_layout: &wgpu::BindGroupLayout,
+    texture_bind_group_layout: &wgpu::BindGroupLayout,
     format: wgpu::TextureFormat,
 ) -> wgpu::RenderPipeline {
     let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("Drawen CubeX scene pipeline layout"),
-        bind_group_layouts: &[Some(bind_group_layout)],
+        bind_group_layouts: &[Some(bind_group_layout), Some(texture_bind_group_layout)],
         immediate_size: 0,
     });
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -5789,7 +6070,7 @@ fn create_scene_pipeline(
             buffers: &[Some(wgpu::VertexBufferLayout {
                 array_stride: std::mem::size_of::<SceneVertex>() as u64,
                 step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3],
+                attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2],
             })],
         },
         primitive: wgpu::PrimitiveState {
@@ -7755,10 +8036,16 @@ mod tests {
             source: wgpu::ShaderSource::Wgsl(super::SCENE_SHADER.into()),
         });
         let layout = super::create_scene_bind_group_layout(&device);
-        let pipeline =
-            super::create_scene_pipeline(&device, &shader, &layout, super::SCENE_TARGET_FORMAT);
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor::default());
         let texture_layout = super::create_texture_bind_group_layout(&device);
+        let pipeline = super::create_scene_pipeline(
+            &device,
+            &shader,
+            &layout,
+            &texture_layout,
+            super::SCENE_TARGET_FORMAT,
+        );
+        let default_texture = super::create_default_scene_texture(&device, &queue, &texture_layout);
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor::default());
         let target = super::create_scene_target(&device, &sampler, &texture_layout, 64, 64);
 
         let mut scene = Scene::new().with_background(CubeColor::from_srgb8(10, 20, 30, 255));
@@ -7789,6 +8076,7 @@ mod tests {
             .map(|vertex| super::SceneVertex {
                 position: [vertex.position.x, vertex.position.y, vertex.position.z],
                 normal: [vertex.normal.x, vertex.normal.y, vertex.normal.z],
+                uv: [vertex.uv.x, vertex.uv.y],
             })
             .collect();
         let vertex_bytes = bytemuck::cast_slice(&vertices);
@@ -7882,6 +8170,7 @@ mod tests {
             });
             pass.set_pipeline(&pipeline);
             pass.set_bind_group(0, &bind_group, &[0]);
+            pass.set_bind_group(1, &default_texture, &[]);
             pass.set_vertex_buffer(0, vertex_buffer.slice(..));
             pass.set_index_buffer(index_buffer.slice(..), wgpu::IndexFormat::Uint32);
             #[allow(clippy::cast_possible_truncation)]
@@ -7945,6 +8234,35 @@ mod tests {
             error.is_none(),
             "scene pipeline validation failed: {error:?}"
         );
+    }
+
+    #[test]
+    #[cfg(feature = "cubex")]
+    fn headless_scene_texture_cache_evicts_over_budget() {
+        let instance = wgpu::Instance::default();
+        let Ok(adapter) =
+            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+        else {
+            return;
+        };
+        let Ok((device, queue)) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
+        else {
+            return;
+        };
+        let layout = super::create_texture_bind_group_layout(&device);
+        let mut cache = super::SceneTextureCache::new(16);
+        let first =
+            Arc::new(cubex::Texture::from_rgba8(2, 2, vec![255; 16]).expect("valid 2x2 texture"));
+        let second =
+            Arc::new(cubex::Texture::from_rgba8(2, 2, vec![128; 16]).expect("valid 2x2 texture"));
+        let _ = cache.get_or_insert(&first, &device, &queue, &layout);
+        assert_eq!(cache.entries.len(), 1);
+        assert_eq!(cache.bytes, 16);
+        let _ = cache.get_or_insert(&second, &device, &queue, &layout);
+        assert_eq!(cache.entries.len(), 1);
+        assert_eq!(cache.bytes, 16);
+        assert!(cache.entries.contains_key(&(Arc::as_ptr(&second) as usize)));
     }
 
     #[test]
