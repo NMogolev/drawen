@@ -599,6 +599,91 @@ impl SpotLight {
     }
 }
 
+/// How fog density grows with distance from the camera.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum FogMode {
+    /// Fog starts at `start` and reaches full density at `end`.
+    Linear {
+        /// Distance where fog begins.
+        start: f32,
+        /// Distance where fog is fully opaque.
+        end: f32,
+    },
+    /// Fog approaches full density exponentially: `1 - exp(-density * d)`.
+    Exponential {
+        /// Density per world unit.
+        density: f32,
+    },
+}
+
+/// Distance fog blended over every shaded surface, including unlit ones.
+///
+/// Fog mixes the surface color toward [`Fog::color`] in linear space before
+/// the frame is encoded, so it reads as atmosphere rather than a tint.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Fog {
+    color: Color,
+    mode: FogMode,
+}
+
+impl Fog {
+    /// Creates linear fog between `start` and `end` world units.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the distances are not finite or do not satisfy
+    /// `0 <= start < end`.
+    #[must_use]
+    pub fn linear(color: Color, start: f32, end: f32) -> Self {
+        assert!(
+            start.is_finite() && end.is_finite() && start >= 0.0 && start < end,
+            "linear fog must satisfy 0 <= start < end"
+        );
+        Self {
+            color,
+            mode: FogMode::Linear { start, end },
+        }
+    }
+
+    /// Creates exponential fog with `density` per world unit.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `density` is not finite and non-negative.
+    #[must_use]
+    pub fn exponential(color: Color, density: f32) -> Self {
+        assert!(
+            density.is_finite() && density >= 0.0,
+            "fog density must be finite and non-negative"
+        );
+        Self {
+            color,
+            mode: FogMode::Exponential { density },
+        }
+    }
+
+    /// Returns the fog color.
+    #[must_use]
+    pub const fn color(self) -> Color {
+        self.color
+    }
+
+    /// Returns the fog mode.
+    #[must_use]
+    pub const fn mode(self) -> FogMode {
+        self.mode
+    }
+
+    /// Returns the fog blend factor at `distance`, in `0.0..=1.0`.
+    #[must_use]
+    pub fn factor(self, distance: f32) -> f32 {
+        match self.mode {
+            FogMode::Linear { start, end } => ((distance - start) / (end - start)).clamp(0.0, 1.0),
+            FogMode::Exponential { density } => (1.0 - (-density * distance).exp()).clamp(0.0, 1.0),
+        }
+    }
+}
+
 /// One mesh placed in a scene.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Instance {
@@ -686,7 +771,9 @@ impl Instance {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Scene {
     background: Color,
+    background_gradient: Option<(Color, Color)>,
     ambient: Color,
+    fog: Option<Fog>,
     lights: Vec<DirectionalLight>,
     point_lights: Vec<PointLight>,
     spot_lights: Vec<SpotLight>,
@@ -701,7 +788,9 @@ impl Scene {
     pub fn new() -> Self {
         Self {
             background: Color::from_srgb8(18, 20, 26, 255),
+            background_gradient: None,
             ambient: Color::linear_rgb(0.12, 0.13, 0.16),
+            fog: None,
             lights: vec![DirectionalLight::default()],
             point_lights: Vec::new(),
             spot_lights: Vec::new(),
@@ -714,6 +803,23 @@ impl Scene {
     #[must_use]
     pub const fn with_background(mut self, color: Color) -> Self {
         self.background = color;
+        self
+    }
+
+    /// Returns this scene with a vertical sky-to-horizon background gradient.
+    ///
+    /// The gradient replaces the solid background: `sky` paints the top of the
+    /// frame and `horizon` the bottom, interpolated in linear space.
+    #[must_use]
+    pub const fn with_background_gradient(mut self, sky: Color, horizon: Color) -> Self {
+        self.background_gradient = Some((sky, horizon));
+        self
+    }
+
+    /// Returns this scene with distance fog.
+    #[must_use]
+    pub const fn with_fog(mut self, fog: Fog) -> Self {
+        self.fog = Some(fog);
         self
     }
 
@@ -772,6 +878,28 @@ impl Scene {
     #[must_use]
     pub const fn background(&self) -> Color {
         self.background
+    }
+
+    /// Sets or clears the sky-to-horizon background gradient.
+    pub const fn set_background_gradient(&mut self, gradient: Option<(Color, Color)>) {
+        self.background_gradient = gradient;
+    }
+
+    /// Returns the background gradient as `(sky, horizon)`, if one is set.
+    #[must_use]
+    pub const fn background_gradient(&self) -> Option<(Color, Color)> {
+        self.background_gradient
+    }
+
+    /// Sets or clears distance fog.
+    pub const fn set_fog(&mut self, fog: Option<Fog>) {
+        self.fog = fog;
+    }
+
+    /// Returns the distance fog, if one is set.
+    #[must_use]
+    pub const fn fog(&self) -> Option<Fog> {
+        self.fog
     }
 
     /// Sets the ambient light color.
@@ -1049,6 +1177,21 @@ mod tests {
         assert_eq!(spot.outer_angle(), 0.4);
         assert!(std::panic::catch_unwind(|| spot.with_cone(0.5, 0.2)).is_err());
         assert!(std::panic::catch_unwind(|| spot.with_cone(0.1, core::f32::consts::PI)).is_err());
+    }
+
+    #[test]
+    fn fog_validates_its_parameters_and_factors() {
+        use super::{Fog, FogMode};
+        assert!(std::panic::catch_unwind(|| Fog::linear(Color::WHITE, 5.0, 1.0)).is_err());
+        assert!(std::panic::catch_unwind(|| Fog::exponential(Color::WHITE, -1.0)).is_err());
+        let linear = Fog::linear(Color::WHITE, 0.0, 10.0);
+        assert_eq!(linear.factor(0.0), 0.0);
+        assert_eq!(linear.factor(5.0), 0.5);
+        assert_eq!(linear.factor(20.0), 1.0);
+        let exponential = Fog::exponential(Color::WHITE, 0.2);
+        assert_eq!(exponential.factor(0.0), 0.0);
+        assert!(exponential.factor(10.0) > exponential.factor(1.0));
+        assert!(matches!(exponential.mode(), FogMode::Exponential { .. }));
     }
 
     #[test]

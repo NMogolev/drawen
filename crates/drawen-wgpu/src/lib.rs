@@ -654,6 +654,10 @@ struct Globals {
     light_view_projection: mat4x4<f32>,
     camera_position: vec4<f32>,
     ambient: vec4<f32>,
+    fog_color: vec4<f32>,
+    sky: vec4<f32>,
+    horizon: vec4<f32>,
+    fog_params: vec4<f32>,
     counts: vec4<f32>,
     directional: array<vec4<f32>, 16>,
     point: array<vec4<f32>, 16>,
@@ -991,16 +995,66 @@ fn fragment(input: VertexOutput, @builtin(front_facing) front_facing: bool) -> @
         normal = vec3(0.0);
     }
     let base = input.color * sampled;
-    if (input.flags.x > 0.5) {
-        return base;
-    }
     var rgb: vec3<f32>;
-    if (input.flags.z > 0.5) {
+    if (input.flags.x > 0.5) {
+        rgb = base.rgb;
+    } else if (input.flags.z > 0.5) {
         rgb = shade_pbr(base.rgb, normal, input.world_position, input.emissive, input.metallic_roughness, shadow);
     } else {
         rgb = shade_lambert(base.rgb, normal, input.world_position, shadow);
     }
+    // Fog blends every surface, unlit ones included, in linear space.
+    if (globals.fog_params.x > 0.5) {
+        let distance = length(globals.camera_position.xyz - input.world_position);
+        var t = 0.0;
+        if (globals.fog_params.x < 1.5) {
+            t = clamp(
+                (distance - globals.fog_params.y) / (globals.fog_params.z - globals.fog_params.y),
+                0.0, 1.0,
+            );
+        } else {
+            t = clamp(1.0 - exp(-globals.fog_params.w * distance), 0.0, 1.0);
+        }
+        rgb = rgb + (globals.fog_color.rgb - rgb) * t;
+    }
     return vec4(rgb, base.a);
+}
+";
+
+// Paints the sky-to-horizon background gradient over a cleared scene target.
+// The globals prefix must match SCENE_SHADER's layout through `horizon`.
+#[cfg(feature = "cubex")]
+const SCENE_BACKGROUND_SHADER: &str = r"
+struct BackgroundGlobals {
+    view_projection: mat4x4<f32>,
+    light_view_projection: mat4x4<f32>,
+    camera_position: vec4<f32>,
+    ambient: vec4<f32>,
+    fog_color: vec4<f32>,
+    sky: vec4<f32>,
+    horizon: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> globals: BackgroundGlobals;
+
+struct VertexOutput {
+    @builtin(position) position: vec4<f32>,
+    @location(0) t: f32,
+};
+
+@vertex
+fn vertex(@builtin(vertex_index) index: u32) -> VertexOutput {
+    var output: VertexOutput;
+    let uv = vec2(f32((index << 1u) & 2u), f32(index & 2u));
+    output.position = vec4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0, 1.0);
+    // t = (y + 0.5) / height at pixel centers, matching the CPU row clear.
+    output.t = uv.y;
+    return output;
+}
+
+@fragment
+fn fragment(input: VertexOutput) -> @location(0) vec4<f32> {
+    return globals.sky + (globals.horizon - globals.sky) * input.t;
 }
 ";
 
@@ -1295,6 +1349,8 @@ pub struct GpuRenderer {
     #[cfg(feature = "cubex")]
     scene_default_texture_bind_group: wgpu::BindGroup,
     #[cfg(feature = "cubex")]
+    scene_background_pipeline: wgpu::RenderPipeline,
+    #[cfg(feature = "cubex")]
     scene_shadow_pipeline: wgpu::RenderPipeline,
     #[cfg(feature = "cubex")]
     scene_shadow_bind_group_layout: wgpu::BindGroupLayout,
@@ -1528,6 +1584,17 @@ impl GpuRenderer {
         let scene_default_texture_bind_group =
             create_default_scene_texture(&device, &queue, &texture_bind_group_layout);
         #[cfg(feature = "cubex")]
+        let scene_background_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("Drawen CubeX background shader"),
+            source: wgpu::ShaderSource::Wgsl(SCENE_BACKGROUND_SHADER.into()),
+        });
+        #[cfg(feature = "cubex")]
+        let scene_background_pipeline = create_scene_background_pipeline(
+            &device,
+            &scene_background_shader,
+            &scene_bind_group_layout,
+        );
+        #[cfg(feature = "cubex")]
         let scene_shadow_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Drawen CubeX shadow shader"),
             source: wgpu::ShaderSource::Wgsl(SCENE_SHADOW_SHADER.into()),
@@ -1603,6 +1670,8 @@ impl GpuRenderer {
             scene_textures: SceneTextureCache::new(SCENE_TEXTURE_CACHE_BYTES),
             #[cfg(feature = "cubex")]
             scene_default_texture_bind_group,
+            #[cfg(feature = "cubex")]
+            scene_background_pipeline,
             #[cfg(feature = "cubex")]
             scene_shadow_pipeline,
             #[cfg(feature = "cubex")]
@@ -2566,6 +2635,11 @@ impl GpuRenderer {
             pass.set_pipeline(&self.scene_pipeline);
             pass.set_bind_group(0, &bind_group, &[scene.globals_offset]);
             pass.set_bind_group(2, &shadow_bind_group, &[]);
+            if scene.scene.background_gradient().is_some() {
+                pass.set_pipeline(&self.scene_background_pipeline);
+                pass.draw(0..3, 0..1);
+                pass.set_pipeline(&self.scene_pipeline);
+            }
             for draw in &prepared.scene_draws[scene.draw_start..scene.draw_start + scene.draw_count]
             {
                 pass.set_bind_group(1, &draw.texture_bind_group, &[]);
@@ -4021,6 +4095,10 @@ struct SceneGlobals {
     light_view_projection: [[f32; 4]; 4],
     camera_position: [f32; 4],
     ambient: [f32; 4],
+    fog_color: [f32; 4],
+    sky: [f32; 4],
+    horizon: [f32; 4],
+    fog_params: [f32; 4],
     counts: [f32; 4],
     directional: [[f32; 4]; SCENE_MAX_LIGHTS * 2],
     point: [[f32; 4]; SCENE_MAX_POINT_LIGHTS * 2],
@@ -6516,6 +6594,55 @@ fn create_scene_pipeline(
     })
 }
 
+/// Fullscreen gradient pipeline drawn before scene geometry. Depth writes stay
+/// off and the compare always passes, so geometry renders over it unchanged.
+#[cfg(feature = "cubex")]
+fn create_scene_background_pipeline(
+    device: &wgpu::Device,
+    shader: &wgpu::ShaderModule,
+    bind_group_layout: &wgpu::BindGroupLayout,
+) -> wgpu::RenderPipeline {
+    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("Drawen CubeX background pipeline layout"),
+        bind_group_layouts: &[Some(bind_group_layout)],
+        immediate_size: 0,
+    });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("Drawen CubeX background pipeline"),
+        layout: Some(&pipeline_layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vertex"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            buffers: &[],
+        },
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            ..Default::default()
+        },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: SCENE_DEPTH_FORMAT,
+            depth_write_enabled: Some(false),
+            depth_compare: Some(wgpu::CompareFunction::Always),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        }),
+        multisample: wgpu::MultisampleState::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some("fragment"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: SCENE_TARGET_FORMAT,
+                blend: None,
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
 #[cfg(feature = "cubex")]
 fn create_scene_shadow_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -7036,11 +7163,29 @@ fn scene_globals(
         spot_count += 1;
     }
     let shadow = scene.shadow_view_projection();
+    let (fog_color, fog_params) = match scene.fog() {
+        Some(fog) => {
+            let color = fog.color();
+            let params = match fog.mode() {
+                cubex::FogMode::Linear { start, end } => [1.0, start, end, 0.0],
+                cubex::FogMode::Exponential { density } => [2.0, 0.0, 0.0, density],
+            };
+            ([color.red, color.green, color.blue, color.alpha], params)
+        }
+        None => ([0.0; 4], [0.0; 4]),
+    };
+    let (sky, horizon) = scene
+        .background_gradient()
+        .unwrap_or((scene.background(), scene.background()));
     SceneGlobals {
         view_projection: mat4_columns(view_projection),
         light_view_projection: mat4_columns(shadow.unwrap_or(cubex::Mat4::IDENTITY)),
         camera_position: [position.x, position.y, position.z, 0.0],
         ambient: [ambient.red, ambient.green, ambient.blue, ambient.alpha],
+        fog_color,
+        sky: [sky.red, sky.green, sky.blue, sky.alpha],
+        horizon: [horizon.red, horizon.green, horizon.blue, horizon.alpha],
+        fog_params,
         counts: [
             u32_to_f32(u32::try_from(directional_count).unwrap_or(0)),
             u32_to_f32(u32::try_from(point_count).unwrap_or(0)),
@@ -9155,6 +9300,17 @@ mod tests {
             pass.set_pipeline(&pipeline);
             pass.set_bind_group(0, &bind_group, &[0]);
             pass.set_bind_group(2, &shadow_bind_group, &[]);
+            if scene.background_gradient().is_some() {
+                let background_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some("test CubeX background shader"),
+                    source: wgpu::ShaderSource::Wgsl(super::SCENE_BACKGROUND_SHADER.into()),
+                });
+                let background_pipeline =
+                    super::create_scene_background_pipeline(&device, &background_shader, &layout);
+                pass.set_pipeline(&background_pipeline);
+                pass.draw(0..3, 0..1);
+                pass.set_pipeline(&pipeline);
+            }
             for draw in &draws {
                 pass.set_bind_group(1, &draw.texture_bind_group, &[]);
                 pass.set_vertex_buffer(0, draw.vertex_buffer.slice(..));
@@ -9271,6 +9427,59 @@ mod tests {
             near_center > far_center,
             "the near point light should beat the far one: {near_center} vs {far_center}"
         );
+    }
+
+    #[test]
+    #[cfg(feature = "cubex")]
+    fn headless_scene_fog_blends_toward_the_fog_color() {
+        let fog_color = CubeColor::from_srgb8(200, 40, 20, 255);
+        let mut scene = Scene::new()
+            .with_background(CubeColor::from_srgb8(10, 20, 30, 255))
+            .with_fog(cubex::Fog::linear(fog_color, 0.0, 1.0));
+        scene.add(
+            primitives::cube(1.0),
+            Transform::IDENTITY,
+            Material::new(CubeColor::WHITE).with_unlit(true),
+        );
+        let camera = Camera::new(Vec3::new(0.0, 0.0, 4.0), Vec3::ZERO);
+        let Some(pixels) = headless_scene_pixels(&scene, camera, 64) else {
+            return;
+        };
+        let center = &pixels[(32 * 64 + 32) * 4..][..4];
+        assert!(
+            (i32::from(center[0]) - 200).abs() <= 1
+                && (i32::from(center[1]) - 40).abs() <= 1
+                && (i32::from(center[2]) - 20).abs() <= 1,
+            "the fully fogged cube should read back the fog color: {center:?}"
+        );
+    }
+
+    #[test]
+    #[cfg(feature = "cubex")]
+    fn headless_scene_background_gradient_reads_back() {
+        let sky = CubeColor::from_srgb8(40, 80, 160, 255);
+        let horizon = CubeColor::from_srgb8(220, 140, 60, 255);
+        let scene = Scene::new().with_background_gradient(sky, horizon);
+        let camera = Camera::new(Vec3::new(0.0, 0.0, 4.0), Vec3::ZERO);
+        let Some(pixels) = headless_scene_pixels(&scene, camera, 64) else {
+            return;
+        };
+        for (y, t) in [(0_usize, 0.5 / 64.0), (63, 63.5 / 64.0)] {
+            let expected = CubeColor::linear_rgba(
+                sky.red + (horizon.red - sky.red) * t,
+                sky.green + (horizon.green - sky.green) * t,
+                sky.blue + (horizon.blue - sky.blue) * t,
+                1.0,
+            )
+            .to_srgb8();
+            let pixel = &pixels[y * 64 * 4..][..4];
+            assert!(
+                (i32::from(pixel[0]) - i32::from(expected[0])).abs() <= 1
+                    && (i32::from(pixel[1]) - i32::from(expected[1])).abs() <= 1
+                    && (i32::from(pixel[2]) - i32::from(expected[2])).abs() <= 1,
+                "row {y} should match the gradient: {pixel:?} vs {expected:?}"
+            );
+        }
     }
 
     #[test]

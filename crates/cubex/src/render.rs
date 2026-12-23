@@ -13,7 +13,7 @@ use core::fmt;
 
 use crate::camera::Camera;
 use crate::math::{Mat4, Vec2, Vec3};
-use crate::scene::{Color, Material, SHADOW_DEPTH_BIAS, SHADOW_MAP_SIZE, Scene};
+use crate::scene::{Color, Fog, Material, SHADOW_DEPTH_BIAS, SHADOW_MAP_SIZE, Scene};
 
 const INFINITY: f32 = f32::INFINITY;
 const EPSILON: f32 = 1.0e-6;
@@ -165,7 +165,12 @@ impl Renderer {
     ///
     /// The camera's vertical field of view maps to the frame height and the
     /// projection uses the frame aspect ratio.
-    #[allow(clippy::too_many_lines)]
+    #[allow(
+        clippy::too_many_lines,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_precision_loss
+    )]
     pub fn render(&mut self, scene: &Scene, camera: &Camera) {
         let width = self.frame.width;
         let height = self.frame.height;
@@ -174,9 +179,29 @@ impl Renderer {
         #[allow(clippy::cast_precision_loss)]
         let height_f = height as f32;
 
-        let background = scene.background().to_srgb8();
-        for pixel in self.frame.pixels.as_chunks_mut::<4>().0 {
-            pixel.copy_from_slice(&background);
+        if let Some((sky, horizon)) = scene.background_gradient() {
+            // Match the GPU fullscreen gradient: t = (y + 0.5) / height, so
+            // both backends interpolate between the same texel centers.
+            for y in 0..height {
+                let t = (y as f32 + 0.5) / height_f;
+                let row = Color::linear_rgba(
+                    sky.red + (horizon.red - sky.red) * t,
+                    sky.green + (horizon.green - sky.green) * t,
+                    sky.blue + (horizon.blue - sky.blue) * t,
+                    sky.alpha + (horizon.alpha - sky.alpha) * t,
+                )
+                .to_srgb8();
+                let start = y as usize * width as usize * 4;
+                let end = start + width as usize * 4;
+                for pixel in self.frame.pixels[start..end].as_chunks_mut::<4>().0 {
+                    pixel.copy_from_slice(&row);
+                }
+            }
+        } else {
+            let background = scene.background().to_srgb8();
+            for pixel in self.frame.pixels.as_chunks_mut::<4>().0 {
+                pixel.copy_from_slice(&background);
+            }
         }
         self.depth.fill(INFINITY);
 
@@ -184,6 +209,7 @@ impl Renderer {
         let view = camera.view_matrix();
         let projection = camera.projection_matrix(aspect);
         let ambient = scene.ambient();
+        let fog = scene.fog();
 
         self.lights.clear();
         self.lights
@@ -289,6 +315,7 @@ impl Renderer {
                         height_f,
                         material,
                         ambient,
+                        fog,
                         &self.lights,
                         &self.point_lights,
                         &self.spot_lights,
@@ -453,6 +480,7 @@ fn rasterize(
     height: f32,
     material: &Material,
     ambient: Color,
+    fog: Option<Fog>,
     lights: &[ShadingLight],
     point_lights: &[PreparedPointLight],
     spot_lights: &[PreparedSpotLight],
@@ -499,7 +527,8 @@ fn rasterize(
     // The specular view vector and positional attenuation need the interpolated
     // view position; the plain Lambert path with only directional lights does
     // not pay for it.
-    let needs_position = pbr || !point_lights.is_empty() || !spot_lights.is_empty();
+    let needs_position =
+        pbr || fog.is_some() || !point_lights.is_empty() || !spot_lights.is_empty();
     let needs_shadow = shadow_map.is_some() && !unlit;
     let inverse_area = 1.0 / area;
 
@@ -542,7 +571,7 @@ fn rasterize(
             if denominator.abs() <= EPSILON {
                 continue;
             }
-            let color = if unlit && texture.is_none() {
+            let color = if unlit && texture.is_none() && fog.is_none() {
                 base
             } else {
                 let inverse_denominator = 1.0 / denominator;
@@ -555,7 +584,14 @@ fn rasterize(
                 } else {
                     base
                 };
-                if unlit {
+                let position = if needs_position {
+                    a.position * perspective0
+                        + b.position * perspective1
+                        + c.position * perspective2
+                } else {
+                    Vec3::ZERO
+                };
+                let mut color = if unlit {
                     surface
                 } else {
                     let mut normal =
@@ -564,13 +600,6 @@ fn rasterize(
                     if flip_normal {
                         normal = -normal;
                     }
-                    let position = if needs_position {
-                        a.position * perspective0
-                            + b.position * perspective1
-                            + c.position * perspective2
-                    } else {
-                        Vec3::ZERO
-                    };
                     let shadow = if needs_shadow {
                         let coord = a.shadow * perspective0
                             + b.shadow * perspective1
@@ -603,7 +632,18 @@ fn rasterize(
                             shadow,
                         )
                     }
+                };
+                if let Some(fog) = fog {
+                    let t = fog.factor(position.length());
+                    let fog_color = fog.color();
+                    color = Color::linear_rgba(
+                        color.red + (fog_color.red - color.red) * t,
+                        color.green + (fog_color.green - color.green) * t,
+                        color.blue + (fog_color.blue - color.blue) * t,
+                        color.alpha,
+                    );
                 }
+                color
             };
             let color = color.to_srgb8();
             let Some(pixel) = pixels.get_mut(index * 4..index * 4 + 4) else {
@@ -1253,6 +1293,89 @@ mod tests {
             .pixel(16, 16)
             .expect("center pixel");
         assert_eq!(dark, [0, 0, 0, 255]);
+    }
+
+    #[test]
+    fn linear_fog_blends_unlit_surfaces_toward_the_fog_color() {
+        use crate::scene::Fog;
+        let camera = Camera::new(Vec3::new(0.0, 0.0, 5.0), Vec3::ZERO);
+        let mut scene = Scene::new().with_background(background());
+        scene.add(
+            primitives::cube(1.0),
+            Transform::IDENTITY,
+            unlit(255, 255, 255),
+        );
+        let clear = render(&scene, &camera, 32);
+        assert_eq!(clear.frame().pixel(16, 16), Some([255, 255, 255, 255]));
+
+        // The front face sits 4.5 units away; fog from 4 to 5 blends halfway.
+        let fog_color = Color::from_srgb8(200, 40, 20, 255);
+        let partial = render(
+            &scene.clone().with_fog(Fog::linear(fog_color, 4.0, 5.0)),
+            &camera,
+            32,
+        );
+        let pixel = partial.frame().pixel(16, 16).expect("center pixel");
+        assert!(
+            pixel[0] < 255 && pixel[0] > 200 && pixel[2] < 255 && pixel[2] > 20,
+            "a half blend should sit between white and the fog color: {pixel:?}"
+        );
+
+        // Fully fogged pixels reproduce the fog color exactly.
+        let full = render(
+            &scene.clone().with_fog(Fog::linear(fog_color, 0.0, 1.0)),
+            &camera,
+            32,
+        );
+        assert_eq!(full.frame().pixel(16, 16), Some(fog_color.to_srgb8()));
+    }
+
+    #[test]
+    fn zero_density_exponential_fog_changes_nothing() {
+        use crate::scene::Fog;
+        let camera = Camera::new(Vec3::new(2.0, 2.0, 4.0), Vec3::ZERO);
+        let mut scene = Scene::new();
+        scene.add(
+            primitives::sphere(1.0, 16, 8),
+            Transform::IDENTITY,
+            Material::new(Color::from_srgb8(220, 120, 40, 255)),
+        );
+        let plain = render(&scene, &camera, 32);
+        let fogged = render(
+            &scene
+                .clone()
+                .with_fog(Fog::exponential(Color::from_srgb8(90, 100, 120, 255), 0.0)),
+            &camera,
+            32,
+        );
+        assert_eq!(plain.frame(), fogged.frame());
+
+        let dense = render(
+            &scene.with_fog(Fog::exponential(Color::from_srgb8(90, 100, 120, 255), 10.0)),
+            &camera,
+            32,
+        );
+        assert_ne!(plain.frame(), dense.frame());
+    }
+
+    #[test]
+    fn background_gradient_interpolates_sky_to_horizon() {
+        let sky = Color::from_srgb8(40, 80, 160, 255);
+        let horizon = Color::from_srgb8(220, 140, 60, 255);
+        let scene = Scene::new().with_background_gradient(sky, horizon);
+        let renderer = render(&scene, &Camera::default(), 4);
+        for y in 0..4_u32 {
+            #[allow(clippy::cast_precision_loss)]
+            let t = (y as f32 + 0.5) / 4.0;
+            let expected = Color::linear_rgba(
+                sky.red + (horizon.red - sky.red) * t,
+                sky.green + (horizon.green - sky.green) * t,
+                sky.blue + (horizon.blue - sky.blue) * t,
+                1.0,
+            )
+            .to_srgb8();
+            assert_eq!(renderer.frame().pixel(0, y), Some(expected), "row {y}");
+        }
     }
 
     #[test]
