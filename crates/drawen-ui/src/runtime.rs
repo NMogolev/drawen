@@ -15,8 +15,8 @@ use drawen_core::{
     Size, WidgetId,
 };
 use drawen_render::{
-    DisplayList, DisplayListStats, Easing, FrameDamage, PaintContext, PaintTransition,
-    TextLayoutCacheStats,
+    DisplayCommand, DisplayList, DisplayListStats, Easing, FrameDamage, PaintContext,
+    PaintTransition, TextLayoutCacheStats,
 };
 use drawen_signals::{Binding, Property, PropertyDamage};
 
@@ -55,20 +55,27 @@ struct AnimationDamage {
     changed: bool,
     full: bool,
     region: Option<Rect>,
+    /// Nodes whose subtrees produced local damage and can be patched
+    /// incrementally without rebuilding the whole display list.
+    nodes: Vec<WidgetId>,
 }
 
 impl AnimationDamage {
-    fn add_region(&mut self, rect: Rect) {
+    fn add_node(&mut self, id: WidgetId, rect: Rect) {
         self.changed = true;
         self.region = Some(match self.region {
             Some(existing) => existing.union(rect),
             None => rect,
         });
+        if !self.full {
+            self.nodes.push(id);
+        }
     }
 
     fn add_full(&mut self) {
         self.changed = true;
         self.full = true;
+        self.nodes.clear();
     }
 }
 
@@ -91,6 +98,7 @@ pub struct FrameDiagnostics {
     last_paint_command_count: usize,
     last_layout_reused: bool,
     last_paint_reused: bool,
+    last_paint_patched: bool,
     last_display_stats: DisplayListStats,
     last_damage: Option<Rect>,
     last_text_cache: TextLayoutCacheStats,
@@ -142,6 +150,13 @@ impl FrameDiagnostics {
         self.last_paint_reused
     }
 
+    /// Returns whether the most recent paint pass patched the retained display
+    /// list incrementally instead of rebuilding the whole tree.
+    #[must_use]
+    pub const fn last_paint_patched(self) -> bool {
+        self.last_paint_patched
+    }
+
     /// Returns per-command counters for the most recent painted display list.
     #[must_use]
     pub const fn last_display_stats(self) -> DisplayListStats {
@@ -170,11 +185,13 @@ impl FrameDiagnostics {
         self.last_layout_reused = reused;
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn record_paint(
         &mut self,
         elapsed: Duration,
         command_count: usize,
         reused: bool,
+        patched: bool,
         display: DisplayListStats,
         damage: Option<Rect>,
         text_cache: TextLayoutCacheStats,
@@ -184,6 +201,7 @@ impl FrameDiagnostics {
             self.last_paint_time = elapsed;
         }
         self.last_paint_reused = reused;
+        self.last_paint_patched = patched;
         self.last_paint_command_count = command_count;
         self.last_display_stats = display;
         self.last_damage = damage;
@@ -514,6 +532,48 @@ impl LayoutContext<'_> {
     }
 }
 
+/// Retained display-list freshness state.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum PaintInvalidation {
+    /// Retained display list is valid and can be reused untouched.
+    Clean,
+    /// Only subtrees marked dirty on `Node::paint_dirty` need re-styling and
+    /// re-painting; clean subtrees reuse their retained command slices.
+    Partial,
+    /// Retained display list must be rebuilt from scratch.
+    #[default]
+    Full,
+}
+
+impl PaintInvalidation {
+    const fn merge(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Full, _) | (_, Self::Full) => Self::Full,
+            (Self::Partial, _) | (_, Self::Partial) => Self::Partial,
+            (Self::Clean, Self::Clean) => Self::Clean,
+        }
+    }
+}
+
+/// Per-node retained paint invalidation flags.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+struct PaintDirty {
+    /// This node's own paint must be re-recorded, while clean children can
+    /// still reuse their retained command slices (set by `invalidate_rect`).
+    self_dirty: bool,
+    /// This node and its entire subtree must be re-styled and re-painted
+    /// (set by `invalidate_paint_for`, transitions, and local animations).
+    subtree_full: bool,
+    /// At least one descendant has `self_dirty` or `subtree_full`.
+    has_dirty_descendant: bool,
+}
+
+impl PaintDirty {
+    const fn any(self) -> bool {
+        self.self_dirty || self.subtree_full || self.has_dirty_descendant
+    }
+}
+
 /// Cached semantic snapshot plus its AccessKit conversion. Both are rebuilt
 /// together only after a paint, layout, or focus change invalidates them.
 struct SemanticCache {
@@ -539,6 +599,14 @@ pub struct UiRuntime {
     /// registries can detect members that stopped being laid out.
     layout_pass: u64,
     cached_display_list: Option<DisplayList>,
+    /// Command index in `cached_display_list` where the main tree ends and
+    /// the tail (overlays, floating painters, focus ring, drag preview) begins.
+    cached_tree_command_end: usize,
+    /// Freshness of `cached_display_list`.
+    paint_invalidation: PaintInvalidation,
+    /// Whether any node currently has `PaintDirty::self_dirty` (from
+    /// `invalidate_rect`), which disables the whole-subtree in-place fast path.
+    has_self_dirty_nodes: bool,
     diagnostics: Vec<Diagnostic>,
     reporter: Option<Box<dyn DiagnosticReporter>>,
     pointer_capture: HashMap<PointerId, WidgetId>,
@@ -622,7 +690,19 @@ struct Node {
     /// so style resolution reads it in O(1) instead of searching the siblings.
     child_index: usize,
     bounds: Rect,
+    /// Union of this node's bounds and its visible descendants' bounds,
+    /// refreshed at the end of every layout pass for O(1) damage lookup and
+    /// O(log N) rect-damage pruning.
+    subtree_bounds: Rect,
     visible: bool,
+    /// Command range `[paint_start..paint_end)` produced by `paint_node` inside
+    /// `UiRuntime::cached_display_list`.
+    paint_start: u32,
+    paint_end: u32,
+    /// Deferred offset to push down to direct children when descending into
+    /// this node after an earlier sibling changed command count.
+    paint_range_shift: i32,
+    paint_dirty: PaintDirty,
     /// Explicit sibling paint order from the parent's last layout; `0` keeps
     /// widget-tree order. Only floating-window hosts set nonzero values.
     paint_order: i32,
@@ -876,6 +956,9 @@ impl UiRuntime {
             last_constraints: None,
             layout_pass: 0,
             cached_display_list: None,
+            cached_tree_command_end: 0,
+            paint_invalidation: PaintInvalidation::Full,
+            has_self_dirty_nodes: false,
             diagnostics: Vec::new(),
             reporter: None,
             pointer_capture: HashMap::new(),
@@ -1023,7 +1106,13 @@ impl UiRuntime {
             return;
         }
         self.damage_rect(inflate_rect(bounds, EFFECT_DAMAGE_MARGIN));
-        self.discard_retained_paint();
+        if self.cached_display_list.is_some() && self.paint_invalidation != PaintInvalidation::Full
+        {
+            self.mark_subtree_paint_dirty(id);
+            self.mark_partial_paint_damage();
+        } else {
+            self.discard_retained_paint();
+        }
     }
 
     /// Invalidates retained paint output inside an explicit logical region.
@@ -1038,11 +1127,25 @@ impl UiRuntime {
             return;
         }
         self.damage_rect(rect);
-        self.discard_retained_paint();
+        if self.cached_display_list.is_some() && self.paint_invalidation != PaintInvalidation::Full
+        {
+            self.mark_rect_paint_dirty(self.root, rect);
+            let overlay_count = self.overlay_roots.len();
+            for index in 0..overlay_count {
+                let overlay = self.overlay_roots[index];
+                self.mark_rect_paint_dirty(overlay, rect);
+            }
+            self.mark_partial_paint_damage();
+        } else {
+            self.discard_retained_paint();
+        }
     }
 
     fn discard_retained_paint(&mut self) {
         self.cached_display_list = None;
+        self.cached_tree_command_end = 0;
+        self.paint_invalidation = PaintInvalidation::Full;
+        self.has_self_dirty_nodes = false;
         self.paint_only_damage = true;
         self.redraw_requested = true;
         self.invalidate_semantics();
@@ -1051,6 +1154,80 @@ impl UiRuntime {
         // on the next tab-order query, never per frame.
         self.invalidate_focus_order();
         self.note_animation_discovery();
+    }
+
+    fn mark_partial_paint_damage(&mut self) {
+        self.paint_invalidation = self.paint_invalidation.merge(PaintInvalidation::Partial);
+        self.paint_only_damage = true;
+        self.redraw_requested = true;
+        self.invalidate_semantics();
+        self.invalidate_focus_order();
+        self.note_animation_discovery();
+    }
+
+    fn mark_subtree_paint_dirty(&mut self, id: WidgetId) {
+        let Some(node) = self.node_mut(id) else {
+            return;
+        };
+        node.paint_dirty.subtree_full = true;
+        let mut current = id;
+        while !self.is_overlay_root(current) {
+            let Some(parent) = self.node(current).and_then(|node| node.parent) else {
+                break;
+            };
+            let Some(parent_node) = self.node_mut(parent) else {
+                break;
+            };
+            if parent_node.paint_dirty.has_dirty_descendant {
+                break;
+            }
+            parent_node.paint_dirty.has_dirty_descendant = true;
+            current = parent;
+        }
+    }
+
+    fn mark_rect_paint_dirty(&mut self, id: WidgetId, rect: Rect) -> bool {
+        let Some(node) = self.node(id) else {
+            return false;
+        };
+        if !node.visible {
+            return false;
+        }
+        let margin = EFFECT_DAMAGE_MARGIN.max(shadow_reach(node.style.elevation.unwrap_or(0.0)));
+        if !node.subtree_bounds.is_empty()
+            && inflate_rect(node.subtree_bounds, margin)
+                .intersection(rect)
+                .is_empty()
+        {
+            return false;
+        }
+        let self_hits = !node.bounds.is_empty()
+            && !inflate_rect(node.bounds, margin)
+                .intersection(rect)
+                .is_empty();
+        let child_count = node.children.len();
+        let mut any_child = false;
+        for index in 0..child_count {
+            let child = self.node(id).expect("node is live").children[index];
+            if self.is_overlay_root(child) {
+                continue;
+            }
+            any_child |= self.mark_rect_paint_dirty(child, rect);
+        }
+        if self_hits || any_child {
+            let node = self.node_mut(id).expect("node is live");
+            if self_hits {
+                node.paint_dirty.self_dirty = true;
+            }
+            if any_child {
+                node.paint_dirty.has_dirty_descendant = true;
+            }
+            if self_hits {
+                self.has_self_dirty_nodes = true;
+            }
+            return true;
+        }
+        false
     }
 
     fn damage_rect(&mut self, rect: Rect) {
@@ -1063,20 +1240,32 @@ impl UiRuntime {
         });
     }
 
-    /// Returns the union of a node's bounds and its visible descendants'.
+    /// Returns the cached union of a node's bounds and its visible descendants'.
     fn subtree_bounds(&self, id: WidgetId) -> Option<Rect> {
-        let node = self.node(id)?;
+        Some(self.node(id)?.subtree_bounds)
+    }
+
+    /// Refreshes cached `subtree_bounds` bottom-up after layout and overlay
+    /// settlement complete.
+    fn refresh_subtree_bounds(&mut self, id: WidgetId) -> Rect {
+        let Some(node) = self.node(id) else {
+            return Rect::ZERO;
+        };
         let mut bounds = if node.visible {
             node.bounds
         } else {
             Rect::ZERO
         };
-        for child in &node.children {
-            if let Some(child_bounds) = self.subtree_bounds(*child) {
-                bounds = union_non_empty(bounds, child_bounds);
-            }
+        let child_count = node.children.len();
+        for index in 0..child_count {
+            let child = self.node(id).expect("node is live").children[index];
+            let child_bounds = self.refresh_subtree_bounds(child);
+            bounds = union_non_empty(bounds, child_bounds);
         }
-        Some(bounds)
+        if let Some(node) = self.node_mut(id) {
+            node.subtree_bounds = bounds;
+        }
+        bounds
     }
 
     /// Watches `property` so each changed value invalidates retained paint.
@@ -1466,6 +1655,10 @@ impl UiRuntime {
         if transitions.changed || widgets.changed {
             if transitions.full || widgets.full {
                 self.mark_full_damage();
+                self.cached_display_list = None;
+                self.cached_tree_command_end = 0;
+                self.paint_invalidation = PaintInvalidation::Full;
+                self.has_self_dirty_nodes = false;
             } else {
                 if let Some(rect) = transitions.region {
                     self.damage_rect(rect);
@@ -1473,8 +1666,21 @@ impl UiRuntime {
                 if let Some(rect) = widgets.region {
                     self.damage_rect(rect);
                 }
+                if self.cached_display_list.is_some()
+                    && self.paint_invalidation != PaintInvalidation::Full
+                {
+                    for id in transitions.nodes.into_iter().chain(widgets.nodes) {
+                        self.mark_subtree_paint_dirty(id);
+                    }
+                    self.paint_invalidation =
+                        self.paint_invalidation.merge(PaintInvalidation::Partial);
+                } else {
+                    self.cached_display_list = None;
+                    self.cached_tree_command_end = 0;
+                    self.paint_invalidation = PaintInvalidation::Full;
+                    self.has_self_dirty_nodes = false;
+                }
             }
-            self.cached_display_list = None;
             self.paint_only_damage = true;
             self.redraw_requested = true;
         }
@@ -1545,7 +1751,7 @@ impl UiRuntime {
                 // margin. A node without bounds cannot be localized safely.
                 match self.subtree_bounds(id) {
                     Some(bounds) if !bounds.is_empty() => {
-                        damage.add_region(inflate_rect(bounds, EFFECT_DAMAGE_MARGIN));
+                        damage.add_node(id, inflate_rect(bounds, EFFECT_DAMAGE_MARGIN));
                     }
                     _ => damage.add_full(),
                 }
@@ -1614,7 +1820,7 @@ impl UiRuntime {
             };
             if widget.advance_animation(delta, false) {
                 if local && !bounds.is_empty() {
-                    damage.add_region(inflate_rect(bounds, EFFECT_DAMAGE_MARGIN));
+                    damage.add_node(id, inflate_rect(bounds, EFFECT_DAMAGE_MARGIN));
                 } else {
                     damage.add_full();
                 }
@@ -1672,7 +1878,7 @@ impl UiRuntime {
             };
             if widget.advance_animation(delta, settle) {
                 if local && !bounds.is_empty() {
-                    damage.add_region(inflate_rect(bounds, EFFECT_DAMAGE_MARGIN));
+                    damage.add_node(id, inflate_rect(bounds, EFFECT_DAMAGE_MARGIN));
                 } else {
                     damage.add_full();
                 }
@@ -2352,6 +2558,8 @@ impl UiRuntime {
                 // bounds so a modal centers in the window and a popover tracks
                 // its anchor regardless of nesting or scroll.
                 self.settle_overlay_positions(&registered);
+                let root = self.root;
+                self.refresh_subtree_bounds(root);
                 let mut ordered: Vec<WidgetId> = previous_roots
                     .iter()
                     .copied()
@@ -2370,6 +2578,10 @@ impl UiRuntime {
                 self.settle_closed_overlays(closed);
                 self.layout = Some(layout);
                 self.last_constraints = Some(constraints);
+                self.cached_display_list = None;
+                self.cached_tree_command_end = 0;
+                self.paint_invalidation = PaintInvalidation::Full;
+                self.has_self_dirty_nodes = false;
                 self.paint_only_damage = false;
                 self.redraw_requested = true;
                 self.stats.record_layout(started.elapsed(), false);
@@ -2839,7 +3051,9 @@ impl UiRuntime {
         }
         let command_count_before = context.command_count();
         let started = Instant::now();
-        if let Some(cached) = &self.cached_display_list {
+        if self.paint_invalidation == PaintInvalidation::Clean
+            && let Some(cached) = &self.cached_display_list
+        {
             context.append_display_list(cached);
             let command_count = context.command_count().saturating_sub(command_count_before);
             let display = cached.stats();
@@ -2848,23 +3062,23 @@ impl UiRuntime {
                 started.elapsed(),
                 command_count,
                 true,
+                false,
                 display,
                 None,
                 text_cache,
             );
             return Ok(());
         }
-        let mut cached = DisplayList::new();
-        let result = match catch_unwind(AssertUnwindSafe(|| {
-            self.style_tree();
-            let mut paint = PaintContext::new(&mut cached);
-            self.paint_node(self.root, &mut paint);
-            self.paint_overlay_layer(&mut paint);
-            self.paint_floating(&mut paint);
-            self.paint_focus_ring(&mut paint);
-            self.paint_drag_preview(&mut paint);
-        })) {
-            Ok(()) => {
+        let partial = self.paint_invalidation == PaintInvalidation::Partial
+            && self.cached_display_list.is_some();
+        let mut patched = false;
+        let recorded = if partial {
+            self.paint_partial(&mut patched)
+        } else {
+            self.paint_full()
+        };
+        let result = match recorded {
+            Ok(mut cached) => {
                 // A paint-only frame claims the retained layout is still
                 // honest. When the audit is on, verify that claim before
                 // freezing the recording; a mismatch heals the frame and
@@ -2878,6 +3092,7 @@ impl UiRuntime {
                     Ok(fresh) => {
                         if let Some(fresh) = fresh {
                             cached = fresh;
+                            patched = false;
                         }
                         // Freeze once per dirty frame so every later retained
                         // frame hands the backend a shared handle instead of
@@ -2885,14 +3100,19 @@ impl UiRuntime {
                         cached.freeze();
                         context.append_display_list(&cached);
                         self.cached_display_list = Some(cached);
+                        self.paint_invalidation = PaintInvalidation::Clean;
+                        self.has_self_dirty_nodes = false;
                         Ok(())
                     }
                     Err(error) => Err(error),
                 }
             }
-            Err(payload) => {
-                self.report_panic("paint", payload);
-                Err(UiRuntimeError::WidgetPanicked)
+            Err(error) => {
+                self.cached_display_list = None;
+                self.cached_tree_command_end = 0;
+                self.paint_invalidation = PaintInvalidation::Full;
+                self.has_self_dirty_nodes = false;
+                Err(error)
             }
         };
         let command_count = context.command_count().saturating_sub(command_count_before);
@@ -2910,11 +3130,267 @@ impl UiRuntime {
             started.elapsed(),
             command_count,
             false,
+            patched,
             display,
             damage,
             text_cache,
         );
         result
+    }
+
+    fn paint_full(&mut self) -> Result<DisplayList, UiRuntimeError> {
+        let mut cached = DisplayList::new();
+        let root = self.root;
+        match catch_unwind(AssertUnwindSafe(|| {
+            self.style_tree();
+            let mut paint = PaintContext::new(&mut cached);
+            self.paint_node_full(root, &mut paint);
+            let tree_end = paint.command_count();
+            self.paint_overlay_layer(&mut paint);
+            self.paint_floating(&mut paint);
+            self.paint_focus_ring(&mut paint);
+            self.paint_drag_preview(&mut paint);
+            tree_end
+        })) {
+            Ok(tree_end) => {
+                self.cached_tree_command_end = tree_end;
+                Ok(cached)
+            }
+            Err(payload) => {
+                self.report_panic("paint", payload);
+                Err(UiRuntimeError::WidgetPanicked)
+            }
+        }
+    }
+
+    fn paint_partial(&mut self, patched: &mut bool) -> Result<DisplayList, UiRuntimeError> {
+        let Some(mut previous) = self.cached_display_list.take() else {
+            return self.paint_full();
+        };
+        let can_patch_in_place = !self.has_self_dirty_nodes
+            && previous.is_unique()
+            && self.overlay_roots.is_empty()
+            && self.floating_painters.is_empty()
+            && self.drag.is_none();
+        let root = self.root;
+        if can_patch_in_place {
+            match catch_unwind(AssertUnwindSafe(|| {
+                self.style_dirty_tree(root, None);
+                self.try_patch_in_place(root, &mut previous)
+            })) {
+                Ok(true) => {
+                    *patched = true;
+                    return Ok(previous);
+                }
+                Ok(false) => {
+                    // Command count changed or a focus ring / tail needed
+                    // updating; fall through to the splicing partial pass.
+                }
+                Err(payload) => {
+                    self.report_panic("paint", payload);
+                    return Err(UiRuntimeError::WidgetPanicked);
+                }
+            }
+        }
+        let mut next = DisplayList::with_capacity(previous.len());
+        match catch_unwind(AssertUnwindSafe(|| {
+            if !can_patch_in_place {
+                self.style_dirty_tree(root, None);
+            }
+            let prev_commands = previous.commands();
+            let mut paint = PaintContext::new(&mut next);
+            self.paint_node_partial(root, prev_commands, &mut paint);
+            let tree_end = paint.command_count();
+            self.paint_overlay_layer(&mut paint);
+            self.paint_floating(&mut paint);
+            self.paint_focus_ring(&mut paint);
+            self.paint_drag_preview(&mut paint);
+            tree_end
+        })) {
+            Ok(tree_end) => {
+                self.cached_tree_command_end = tree_end;
+                *patched = true;
+                Ok(next)
+            }
+            Err(payload) => {
+                self.report_panic("paint", payload);
+                Err(UiRuntimeError::WidgetPanicked)
+            }
+        }
+    }
+
+    /// Re-styles only nodes marked dirty, skipping clean subtrees completely.
+    fn style_dirty_tree(&mut self, id: WidgetId, parent: Option<WidgetId>) {
+        let Some(dirty) = self.node(id).map(|node| node.paint_dirty) else {
+            return;
+        };
+        if !dirty.any() {
+            return;
+        }
+        if dirty.subtree_full {
+            self.compute_style_node(id, parent);
+            return;
+        }
+        if dirty.self_dirty {
+            let mut target = self.style_target_for(id);
+            let style = if let Some(parent_node) = parent.and_then(|parent| self.node(parent)) {
+                target = target.with_parent(&parent_node.style_target);
+                Self::inherit_style(self.environment.style_for(&target), &parent_node.style)
+            } else {
+                let inherited = self.environment.root_style();
+                Self::inherit_style(self.environment.style_for(&target), &inherited)
+            };
+            let mut moved_shadow = None;
+            if let Some(node) = self.node_mut(id) {
+                if node.style.elevation != style.elevation && !node.bounds.is_empty() {
+                    let elevation = node
+                        .style
+                        .elevation
+                        .unwrap_or(0.0)
+                        .max(style.elevation.unwrap_or(0.0));
+                    moved_shadow = Some(inflate_rect(node.bounds, shadow_reach(elevation)));
+                }
+                node.style_target = target;
+                node.style = style;
+            }
+            if let Some(rect) = moved_shadow {
+                self.damage_rect(rect);
+            }
+        }
+        if dirty.has_dirty_descendant {
+            let child_count = self.node(id).map_or(0, |node| node.children.len());
+            for index in 0..child_count {
+                let child = self.node(id).expect("node is live").children[index];
+                self.style_dirty_tree(child, Some(id));
+            }
+        }
+    }
+
+    /// Patches dirty subtrees directly inside `target` when each dirty subtree
+    /// produces the same number of commands as in the previous frame and the
+    /// focus-ring tail (if any) keeps the same length.
+    ///
+    /// Returns `true` when every dirty subtree was patched in place and all
+    /// dirty flags were cleared. Returns `false` if any subtree changed its
+    /// command count, leaving remaining dirty flags intact so the caller can
+    /// fall back to splicing a fresh `DisplayList`.
+    fn try_patch_in_place(&mut self, id: WidgetId, target: &mut DisplayList) -> bool {
+        let ok = self.try_patch_node_in_place(id, target);
+        if !ok {
+            return false;
+        }
+        // Re-record the focus ring tail in place if present or previously
+        // recorded; if its length changed, fall back to splicing.
+        let tail_range = self.cached_tree_command_end..target.len();
+        let mut tail = DisplayList::new();
+        {
+            let mut paint = PaintContext::new(&mut tail);
+            self.paint_focus_ring(&mut paint);
+        }
+        tail_range.len() == tail.len() && (tail.is_empty() || target.patch_range(tail_range, &tail))
+    }
+
+    fn try_patch_node_in_place(&mut self, id: WidgetId, target: &mut DisplayList) -> bool {
+        let Some((visible, dirty)) = self
+            .node(id)
+            .map(|node| (node.visible, node.paint_dirty))
+        else {
+            return true;
+        };
+        if !dirty.any() {
+            return true;
+        }
+        if !visible {
+            self.clear_paint_dirty_subtree(id);
+            return true;
+        }
+        self.push_paint_range_shift(id);
+        if dirty.subtree_full {
+            let (start, end) = {
+                let node = self.node(id).expect("node is live");
+                (node.paint_start as usize, node.paint_end as usize)
+            };
+            let mut scratch = DisplayList::with_capacity(end.saturating_sub(start));
+            {
+                let mut paint = PaintContext::new(&mut scratch);
+                self.paint_node_full(id, &mut paint);
+            }
+            if scratch.len() != end.saturating_sub(start) || !target.patch_range(start..end, &scratch)
+            {
+                // Restore this node's old range and `subtree_full` so the
+                // splicing fallback sees consistent ranges and re-records it.
+                if let Some(node) = self.node_mut(id) {
+                    node.paint_start = u32::try_from(start).unwrap_or(u32::MAX);
+                    node.paint_end = u32::try_from(end).unwrap_or(u32::MAX);
+                    node.paint_range_shift = 0;
+                    node.paint_dirty.subtree_full = true;
+                }
+                return false;
+            }
+            // `paint_node_full` recorded ranges starting at 0; shift this
+            // subtree's recorded ranges back to `start`.
+            let offset = i32::try_from(start).unwrap_or(0);
+            if offset != 0
+                && let Some(node) = self.node_mut(id)
+            {
+                node.paint_start = node.paint_start.wrapping_add_signed(offset);
+                node.paint_end = node.paint_end.wrapping_add_signed(offset);
+                node.paint_range_shift = node.paint_range_shift.wrapping_add(offset);
+            }
+            return true;
+        }
+        if dirty.has_dirty_descendant {
+            let child_count = self.node(id).map_or(0, |node| node.children.len());
+            for index in 0..child_count {
+                let child = self.node(id).expect("node is live").children[index];
+                if self.is_overlay_root(child) {
+                    continue;
+                }
+                if !self.try_patch_node_in_place(child, target) {
+                    return false;
+                }
+            }
+            if let Some(node) = self.node_mut(id) {
+                node.paint_dirty.has_dirty_descendant = false;
+            }
+        }
+        true
+    }
+
+    fn clear_paint_dirty_subtree(&mut self, id: WidgetId) {
+        let child_count = if let Some(node) = self.node_mut(id) {
+            node.paint_dirty = PaintDirty::default();
+            node.children.len()
+        } else {
+            return;
+        };
+        for index in 0..child_count {
+            let child = self.node(id).expect("node is live").children[index];
+            self.clear_paint_dirty_subtree(child);
+        }
+    }
+
+    /// Pushes a deferred command-range shift down to direct children in O(deg).
+    fn push_paint_range_shift(&mut self, id: WidgetId) {
+        let (shift, child_count) = match self.node_mut(id) {
+            Some(node) if node.paint_range_shift != 0 => {
+                let shift = node.paint_range_shift;
+                node.paint_range_shift = 0;
+                (shift, node.children.len())
+            }
+            _ => return,
+        };
+        for index in 0..child_count {
+            let child = self.node(id).expect("node is live").children[index];
+            if self.is_overlay_root(child) {
+                continue;
+            }
+            if let Some(child_node) = self.node_mut(child) {
+                child_node.paint_start = child_node.paint_start.wrapping_add_signed(shift);
+                child_node.paint_end = child_node.paint_end.wrapping_add_signed(shift);
+                child_node.paint_range_shift = child_node.paint_range_shift.wrapping_add(shift);
+            }
+        }
     }
 
     /// Verifies a paint-only frame by re-laying out and re-recording paint.
@@ -2946,17 +3422,25 @@ impl UiRuntime {
         self.layout = None;
         self.layout(constraints)?;
         let mut fresh = DisplayList::new();
-        if let Err(payload) = catch_unwind(AssertUnwindSafe(|| {
+        let root = self.root;
+        match catch_unwind(AssertUnwindSafe(|| {
             self.style_tree();
             let mut paint = PaintContext::new(&mut fresh);
-            self.paint_node(self.root, &mut paint);
+            self.paint_node_full(root, &mut paint);
+            let tree_end = paint.command_count();
             self.paint_overlay_layer(&mut paint);
             self.paint_floating(&mut paint);
             self.paint_focus_ring(&mut paint);
             self.paint_drag_preview(&mut paint);
+            tree_end
         })) {
-            self.report_panic("paint (layout audit)", payload);
-            return Err(UiRuntimeError::WidgetPanicked);
+            Ok(tree_end) => {
+                self.cached_tree_command_end = tree_end;
+            }
+            Err(payload) => {
+                self.report_panic("paint (layout audit)", payload);
+                return Err(UiRuntimeError::WidgetPanicked);
+            }
         }
         if fresh == *retained {
             return Ok(None);
@@ -3428,7 +3912,7 @@ impl UiRuntime {
         };
         self.refresh_hovered_nodes();
         self.wake_transition(target);
-        self.invalidate_paint();
+        self.invalidate_paint_for(target);
         self.dispatch_synthetic_pointer(target, &InputEvent::PointerLeave(pointer.clone()))
     }
 
@@ -3669,6 +4153,312 @@ impl UiRuntime {
                 Point::new(child_origin.x + delta.x, child_origin.y + delta.y),
             );
         }
+    }
+
+    /// Paints a subtree in full while recording each node's command range
+    /// `[paint_start..paint_end)` and clearing its dirty flags.
+    fn paint_node_full(&mut self, id: WidgetId, context: &mut PaintContext<'_>) {
+        let start = u32::try_from(context.command_count()).unwrap_or(u32::MAX);
+        let Some(visible) = self.node(id).map(|node| node.visible) else {
+            return;
+        };
+        if !visible {
+            if let Some(node) = self.node_mut(id) {
+                node.paint_start = start;
+                node.paint_end = start;
+                node.paint_range_shift = 0;
+                node.paint_dirty = PaintDirty::default();
+            }
+            return;
+        }
+        let (opacity, transform, bounds, has_overlay_child) = {
+            let node = self.node(id).expect("paint tree contains live nodes");
+            let widget = node
+                .widget
+                .as_ref()
+                .expect("widget is present outside layout call");
+            let opacity = widget.subtree_opacity() * node.style.opacity.unwrap_or(1.0);
+            let transform = widget.subtree_transform(node.bounds);
+            let has_overlay_child = if opacity < 1.0 || transform != Affine::IDENTITY {
+                node.children
+                    .iter()
+                    .any(|child| self.is_overlay_root(*child))
+            } else {
+                false
+            };
+            (opacity, transform, node.bounds, has_overlay_child)
+        };
+        if (opacity >= 1.0 && transform == Affine::IDENTITY) || has_overlay_child {
+            self.paint_node_content_full(id, context);
+        } else {
+            context.with_save(|context| {
+                if transform != Affine::IDENTITY {
+                    context.transform(transform);
+                }
+                if opacity < 1.0 && !bounds.is_empty() {
+                    let elevation = self.max_subtree_elevation(
+                        self.node(id).expect("paint tree contains live nodes"),
+                    );
+                    let margin = EFFECT_DAMAGE_MARGIN.max(shadow_reach(elevation));
+                    let layer_bounds = inflate_rect(bounds, margin);
+                    context.with_layer(layer_bounds, CornerRadii::ZERO, opacity, |context| {
+                        self.paint_node_content_full(id, context);
+                    });
+                } else if opacity < 1.0 {
+                    context.with_opacity(opacity, |context| {
+                        self.paint_node_content_full(id, context);
+                    });
+                } else {
+                    self.paint_node_content_full(id, context);
+                }
+            });
+        }
+        let end = u32::try_from(context.command_count()).unwrap_or(u32::MAX);
+        if let Some(node) = self.node_mut(id) {
+            node.paint_start = start;
+            node.paint_end = end;
+            node.paint_range_shift = 0;
+            node.paint_dirty = PaintDirty::default();
+        }
+    }
+
+    fn paint_node_content_full(&mut self, id: WidgetId, context: &mut PaintContext<'_>) {
+        let (clips_children, corners, bounds, ordered) = {
+            let node = self.node(id).expect("paint tree contains live nodes");
+            let theme = self.environment.theme();
+            context.set_transition(node.transition.eased(transition_curve(&node.style, theme)));
+            Self::paint_elevation(node, context, theme);
+            let widget = node
+                .widget
+                .as_ref()
+                .expect("widget is present outside layout call");
+            widget.paint_styled(context, &self.environment, node.bounds, &node.style);
+            let clips_children = widget.clips_children();
+            let corners = node.style.corner_radius.unwrap_or(CornerRadii::ZERO);
+            let ordered = self.ordered_children(node);
+            (clips_children, corners, node.bounds, ordered)
+        };
+        if clips_children {
+            if corners.max() > 0.0 {
+                context.with_layer(bounds, corners, 1.0, |context| {
+                    self.paint_visible_children_full(id, ordered.as_deref(), context);
+                    self.paint_above_children_by_id(id, context);
+                });
+            } else {
+                context.with_clip(bounds, |context| {
+                    self.paint_visible_children_full(id, ordered.as_deref(), context);
+                    self.paint_above_children_by_id(id, context);
+                });
+            }
+        } else {
+            self.paint_visible_children_full(id, ordered.as_deref(), context);
+            self.paint_above_children_by_id(id, context);
+        }
+    }
+
+    fn paint_visible_children_full(
+        &mut self,
+        parent: WidgetId,
+        ordered: Option<&[WidgetId]>,
+        context: &mut PaintContext<'_>,
+    ) {
+        if let Some(children) = ordered {
+            for &child in children {
+                if self.is_overlay_root(child) {
+                    continue;
+                }
+                self.paint_node_full(child, context);
+            }
+            return;
+        }
+        let child_count = self.node(parent).map_or(0, |node| node.children.len());
+        for index in 0..child_count {
+            let child = self.node(parent).expect("node is live").children[index];
+            if self.is_overlay_root(child) {
+                continue;
+            }
+            self.paint_node_full(child, context);
+        }
+    }
+
+    /// Incrementally builds a fresh display list by splicing clean subtrees
+    /// directly from `prev_commands` and re-recording only dirty nodes.
+    fn paint_node_partial(
+        &mut self,
+        id: WidgetId,
+        prev_commands: &[DisplayCommand],
+        context: &mut PaintContext<'_>,
+    ) {
+        let Some((visible, dirty, old_start, old_end)) = self.node(id).map(|node| {
+            (
+                node.visible,
+                node.paint_dirty,
+                node.paint_start as usize,
+                node.paint_end as usize,
+            )
+        }) else {
+            return;
+        };
+        if !dirty.any() {
+            let new_start = context.command_count();
+            if visible && old_start <= old_end && old_end <= prev_commands.len() {
+                context.append_commands(&prev_commands[old_start..old_end]);
+            }
+            let new_end = context.command_count();
+            let shift = i32::try_from(new_start)
+                .unwrap_or(0)
+                .wrapping_sub(i32::try_from(old_start).unwrap_or(0));
+            if let Some(node) = self.node_mut(id) {
+                node.paint_start = u32::try_from(new_start).unwrap_or(u32::MAX);
+                node.paint_end = u32::try_from(new_end).unwrap_or(u32::MAX);
+                node.paint_range_shift = node.paint_range_shift.wrapping_add(shift);
+            }
+            return;
+        }
+        if dirty.subtree_full {
+            self.paint_node_full(id, context);
+            return;
+        }
+        let start = u32::try_from(context.command_count()).unwrap_or(u32::MAX);
+        if !visible {
+            self.clear_paint_dirty_subtree(id);
+            if let Some(node) = self.node_mut(id) {
+                node.paint_start = start;
+                node.paint_end = start;
+                node.paint_range_shift = 0;
+            }
+            return;
+        }
+        self.push_paint_range_shift(id);
+        let (opacity, transform, bounds, has_overlay_child) = {
+            let node = self.node(id).expect("paint tree contains live nodes");
+            let widget = node
+                .widget
+                .as_ref()
+                .expect("widget is present outside layout call");
+            let opacity = widget.subtree_opacity() * node.style.opacity.unwrap_or(1.0);
+            let transform = widget.subtree_transform(node.bounds);
+            let has_overlay_child = if opacity < 1.0 || transform != Affine::IDENTITY {
+                node.children
+                    .iter()
+                    .any(|child| self.is_overlay_root(*child))
+            } else {
+                false
+            };
+            (opacity, transform, node.bounds, has_overlay_child)
+        };
+        if (opacity >= 1.0 && transform == Affine::IDENTITY) || has_overlay_child {
+            self.paint_node_content_partial(id, prev_commands, context);
+        } else {
+            context.with_save(|context| {
+                if transform != Affine::IDENTITY {
+                    context.transform(transform);
+                }
+                if opacity < 1.0 && !bounds.is_empty() {
+                    let elevation = self.max_subtree_elevation(
+                        self.node(id).expect("paint tree contains live nodes"),
+                    );
+                    let margin = EFFECT_DAMAGE_MARGIN.max(shadow_reach(elevation));
+                    let layer_bounds = inflate_rect(bounds, margin);
+                    context.with_layer(layer_bounds, CornerRadii::ZERO, opacity, |context| {
+                        self.paint_node_content_partial(id, prev_commands, context);
+                    });
+                } else if opacity < 1.0 {
+                    context.with_opacity(opacity, |context| {
+                        self.paint_node_content_partial(id, prev_commands, context);
+                    });
+                } else {
+                    self.paint_node_content_partial(id, prev_commands, context);
+                }
+            });
+        }
+        let end = u32::try_from(context.command_count()).unwrap_or(u32::MAX);
+        if let Some(node) = self.node_mut(id) {
+            node.paint_start = start;
+            node.paint_end = end;
+            node.paint_range_shift = 0;
+            node.paint_dirty = PaintDirty::default();
+        }
+    }
+
+    fn paint_node_content_partial(
+        &mut self,
+        id: WidgetId,
+        prev_commands: &[DisplayCommand],
+        context: &mut PaintContext<'_>,
+    ) {
+        let (clips_children, corners, bounds, ordered) = {
+            let node = self.node(id).expect("paint tree contains live nodes");
+            let theme = self.environment.theme();
+            context.set_transition(node.transition.eased(transition_curve(&node.style, theme)));
+            Self::paint_elevation(node, context, theme);
+            let widget = node
+                .widget
+                .as_ref()
+                .expect("widget is present outside layout call");
+            widget.paint_styled(context, &self.environment, node.bounds, &node.style);
+            let clips_children = widget.clips_children();
+            let corners = node.style.corner_radius.unwrap_or(CornerRadii::ZERO);
+            let ordered = self.ordered_children(node);
+            (clips_children, corners, node.bounds, ordered)
+        };
+        if clips_children {
+            if corners.max() > 0.0 {
+                context.with_layer(bounds, corners, 1.0, |context| {
+                    self.paint_visible_children_partial(
+                        id,
+                        ordered.as_deref(),
+                        prev_commands,
+                        context,
+                    );
+                    self.paint_above_children_by_id(id, context);
+                });
+            } else {
+                context.with_clip(bounds, |context| {
+                    self.paint_visible_children_partial(
+                        id,
+                        ordered.as_deref(),
+                        prev_commands,
+                        context,
+                    );
+                    self.paint_above_children_by_id(id, context);
+                });
+            }
+        } else {
+            self.paint_visible_children_partial(id, ordered.as_deref(), prev_commands, context);
+            self.paint_above_children_by_id(id, context);
+        }
+    }
+
+    fn paint_visible_children_partial(
+        &mut self,
+        parent: WidgetId,
+        ordered: Option<&[WidgetId]>,
+        prev_commands: &[DisplayCommand],
+        context: &mut PaintContext<'_>,
+    ) {
+        if let Some(children) = ordered {
+            for &child in children {
+                if self.is_overlay_root(child) {
+                    continue;
+                }
+                self.paint_node_partial(child, prev_commands, context);
+            }
+            return;
+        }
+        let child_count = self.node(parent).map_or(0, |node| node.children.len());
+        for index in 0..child_count {
+            let child = self.node(parent).expect("node is live").children[index];
+            if self.is_overlay_root(child) {
+                continue;
+            }
+            self.paint_node_partial(child, prev_commands, context);
+        }
+    }
+
+    fn paint_above_children_by_id(&self, id: WidgetId, context: &mut PaintContext<'_>) {
+        let node = self.node(id).expect("paint tree contains live nodes");
+        self.paint_above_children(node, context);
     }
 
     fn paint_node(&self, id: WidgetId, context: &mut PaintContext<'_>) {
@@ -4331,9 +5121,14 @@ impl UiRuntime {
             self.wake_transition(next);
         }
         // Hover is a style state even for widgets that do not request a redraw
-        // themselves, so the runtime always invalidates paint and schedules the
-        // next frame.
-        self.invalidate_paint();
+        // themselves, so the runtime always invalidates the affected subtrees
+        // and schedules the next frame.
+        if let Some(previous) = previous {
+            self.invalidate_paint_for(previous);
+        }
+        if let Some(next) = next {
+            self.invalidate_paint_for(next);
+        }
         if let Some(previous) = previous.filter(|id| self.is_visible(*id)) {
             self.dispatch_synthetic_pointer(previous, &InputEvent::PointerLeave(pointer.clone()));
         }
@@ -5050,8 +5845,8 @@ impl UiRuntime {
         } else {
             for target in previous.into_iter().chain(requested) {
                 self.wake_transition(target);
+                self.invalidate_paint_for(target);
             }
-            self.invalidate_paint();
         }
         let event = InputEvent::FocusChanged(FocusChanged { focused: requested });
         for target in previous.into_iter().chain(requested) {
@@ -5122,7 +5917,12 @@ impl UiRuntime {
             children: Vec::new(),
             child_index,
             bounds: Rect::ZERO,
+            subtree_bounds: Rect::ZERO,
             visible: true,
+            paint_start: 0,
+            paint_end: 0,
+            paint_range_shift: 0,
+            paint_dirty: PaintDirty::default(),
             paint_order: 0,
             accepts_focus: false,
             focus_style: None,
@@ -5234,6 +6034,9 @@ impl UiRuntime {
         self.mark_full_damage();
         self.layout = None;
         self.cached_display_list = None;
+        self.cached_tree_command_end = 0;
+        self.paint_invalidation = PaintInvalidation::Full;
+        self.has_self_dirty_nodes = false;
         self.redraw_requested = true;
         self.invalidate_focus_order();
         self.invalidate_semantics();
@@ -5243,6 +6046,9 @@ impl UiRuntime {
     fn clear_layout_state(&mut self) {
         self.layout = None;
         self.cached_display_list = None;
+        self.cached_tree_command_end = 0;
+        self.paint_invalidation = PaintInvalidation::Full;
+        self.has_self_dirty_nodes = false;
         self.paint_only_damage = false;
         self.pointer_capture.clear();
         self.invalidate_focus_order();
@@ -8571,6 +9377,272 @@ mod tests {
             runtime.stats().last_damage(),
             Some(Rect::new(Point::new(6.0, 16.0), size(68.0, 68.0)))
         );
+        assert!(runtime.stats().last_paint_patched());
+    }
+
+    #[test]
+    fn invalidate_paint_for_patches_only_the_dirty_subtree_and_skips_clean_siblings() {
+        let mut runtime = UiRuntime::new(Row::new());
+        runtime.set_layout_audit(false);
+        let root = runtime.root();
+        let left_paints = Rc::new(Cell::new(0));
+        let right_paints = Rc::new(Cell::new(0));
+        let left = runtime
+            .append_child(
+                root,
+                SizedPaintCounter {
+                    size: size(40.0, 20.0),
+                    paints: Rc::clone(&left_paints),
+                    handles_moves: false,
+                    redraw_on_key: false,
+                },
+            )
+            .expect("left child");
+        let _right = runtime
+            .append_child(
+                root,
+                SizedPaintCounter {
+                    size: size(40.0, 20.0),
+                    paints: Rc::clone(&right_paints),
+                    handles_moves: false,
+                    redraw_on_key: false,
+                },
+            )
+            .expect("right child");
+        runtime
+            .layout(Constraints::tight(size(200.0, 40.0)).expect("valid constraints"))
+            .expect("layout succeeds");
+
+        let mut initial = DisplayList::new();
+        runtime
+            .paint(&mut PaintContext::new(&mut initial))
+            .expect("initial paint succeeds");
+        assert_eq!(left_paints.get(), 1);
+        assert_eq!(right_paints.get(), 1);
+        assert!(!runtime.stats().last_paint_patched());
+        drop(initial);
+
+        runtime.invalidate_paint_for(left);
+        let mut patched = DisplayList::new();
+        runtime
+            .paint(&mut PaintContext::new(&mut patched))
+            .expect("patched paint succeeds");
+        assert_eq!(left_paints.get(), 2);
+        assert_eq!(right_paints.get(), 1);
+        assert!(runtime.stats().last_paint_patched());
+        assert!(!runtime.stats().last_paint_reused());
+
+        // A full rebuild must produce the exact same command sequence.
+        runtime.invalidate_paint();
+        let mut full = DisplayList::new();
+        runtime
+            .paint(&mut PaintContext::new(&mut full))
+            .expect("full paint succeeds");
+        assert_eq!(patched, full);
+        assert!(!runtime.stats().last_paint_patched());
+    }
+
+    #[test]
+    fn invalidate_paint_for_splices_when_dirty_subtree_changes_command_count() {
+        struct VariablePaint {
+            extra: Rc<Cell<bool>>,
+            paints: Rc<Cell<usize>>,
+        }
+
+        impl Widget for VariablePaint {
+            fn as_any(&self) -> &dyn std::any::Any {
+                self
+            }
+
+            fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+                self
+            }
+
+            fn layout(
+                &mut self,
+                _: &mut LayoutContext<'_>,
+                constraints: Constraints,
+            ) -> LayoutResult {
+                LayoutResult::new(constraints.constrain(size(40.0, 20.0)))
+            }
+
+            fn paint(
+                &self,
+                context: &mut PaintContext<'_>,
+                _: &UiEnvironment,
+                bounds: Rect,
+            ) {
+                self.paints.set(self.paints.get() + 1);
+                context.fill_rect(bounds, Color::WHITE);
+                if self.extra.get() {
+                    context.stroke_rect(bounds, 1.0, Color::BLACK);
+                }
+            }
+        }
+
+        let mut runtime = UiRuntime::new(Row::new());
+        runtime.set_layout_audit(false);
+        let root = runtime.root();
+        let extra = Rc::new(Cell::new(false));
+        let left_paints = Rc::new(Cell::new(0));
+        let right_paints = Rc::new(Cell::new(0));
+        let left = runtime
+            .append_child(
+                root,
+                VariablePaint {
+                    extra: Rc::clone(&extra),
+                    paints: Rc::clone(&left_paints),
+                },
+            )
+            .expect("left child");
+        let right = runtime
+            .append_child(
+                root,
+                SizedPaintCounter {
+                    size: size(40.0, 20.0),
+                    paints: Rc::clone(&right_paints),
+                    handles_moves: false,
+                    redraw_on_key: false,
+                },
+            )
+            .expect("right child");
+        runtime
+            .layout(Constraints::tight(size(200.0, 40.0)).expect("valid constraints"))
+            .expect("layout succeeds");
+
+        runtime
+            .paint(&mut PaintContext::new(&mut DisplayList::new()))
+            .expect("initial paint succeeds");
+        assert_eq!(left_paints.get(), 1);
+        assert_eq!(right_paints.get(), 1);
+
+        // Growing left's command count falls back to splicing without
+        // re-painting the clean right sibling.
+        extra.set(true);
+        runtime.invalidate_paint_for(left);
+        let mut spliced = DisplayList::new();
+        runtime
+            .paint(&mut PaintContext::new(&mut spliced))
+            .expect("spliced paint succeeds");
+        assert_eq!(right_paints.get(), 1);
+        assert!(runtime.stats().last_paint_patched());
+
+        // Subsequent in-place patch of the shifted right sibling must still
+        // locate its new range accurately.
+        drop(spliced);
+        runtime.invalidate_paint_for(right);
+        let mut after_right = DisplayList::new();
+        runtime
+            .paint(&mut PaintContext::new(&mut after_right))
+            .expect("right patch succeeds");
+        assert_eq!(right_paints.get(), 2);
+        assert!(runtime.stats().last_paint_patched());
+
+        runtime.invalidate_paint();
+        let mut full = DisplayList::new();
+        runtime
+            .paint(&mut PaintContext::new(&mut full))
+            .expect("full paint succeeds");
+        assert_eq!(after_right, full);
+    }
+
+    #[test]
+    fn invalidate_rect_skips_clean_subtrees_outside_the_region() {
+        let mut runtime = UiRuntime::new(Row::new());
+        runtime.set_layout_audit(false);
+        let root = runtime.root();
+        let first_paints = Rc::new(Cell::new(0));
+        let second_paints = Rc::new(Cell::new(0));
+        let _first = runtime
+            .append_child(
+                root,
+                SizedPaintCounter {
+                    size: size(40.0, 40.0),
+                    paints: Rc::clone(&first_paints),
+                    handles_moves: false,
+                    redraw_on_key: false,
+                },
+            )
+            .expect("first child");
+        let _second = runtime
+            .append_child(
+                root,
+                SizedPaintCounter {
+                    size: size(40.0, 40.0),
+                    paints: Rc::clone(&second_paints),
+                    handles_moves: false,
+                    redraw_on_key: false,
+                },
+            )
+            .expect("second child");
+        runtime
+            .layout(Constraints::tight(size(300.0, 40.0)).expect("valid constraints"))
+            .expect("layout succeeds");
+
+        runtime
+            .paint(&mut PaintContext::new(&mut DisplayList::new()))
+            .expect("initial paint succeeds");
+        assert_eq!(first_paints.get(), 1);
+        assert_eq!(second_paints.get(), 1);
+
+        // A region far to the right of the second child (x=200..220) misses
+        // both children (0..40 and 40..80 plus 24px margin = 104).
+        let far = Rect::new(Point::new(200.0, 0.0), size(20.0, 20.0));
+        runtime.invalidate_rect(far);
+        runtime
+            .paint(&mut PaintContext::new(&mut DisplayList::new()))
+            .expect("localized rect paint succeeds");
+        assert_eq!(first_paints.get(), 1);
+        assert_eq!(second_paints.get(), 1);
+        assert!(runtime.stats().last_paint_patched());
+    }
+
+    #[test]
+    fn hover_patches_only_hovered_sibling_without_repainting_clean_siblings() {
+        let mut runtime = UiRuntime::new(Row::new());
+        runtime.set_layout_audit(false);
+        let root = runtime.root();
+        let first_paints = Rc::new(Cell::new(0));
+        let second_paints = Rc::new(Cell::new(0));
+        let _first = runtime
+            .append_child(
+                root,
+                SizedPaintCounter {
+                    size: size(40.0, 40.0),
+                    paints: Rc::clone(&first_paints),
+                    handles_moves: false,
+                    redraw_on_key: false,
+                },
+            )
+            .expect("first child");
+        let _second = runtime
+            .append_child(
+                root,
+                SizedPaintCounter {
+                    size: size(40.0, 40.0),
+                    paints: Rc::clone(&second_paints),
+                    handles_moves: false,
+                    redraw_on_key: false,
+                },
+            )
+            .expect("second child");
+        runtime
+            .layout(Constraints::tight(size(200.0, 40.0)).expect("valid constraints"))
+            .expect("layout succeeds");
+
+        runtime
+            .paint(&mut PaintContext::new(&mut DisplayList::new()))
+            .expect("initial paint succeeds");
+        assert_eq!(first_paints.get(), 1);
+        assert_eq!(second_paints.get(), 1);
+
+        let _ = runtime.dispatch_event(&pointer_move(Point::new(10.0, 10.0)));
+        runtime
+            .paint(&mut PaintContext::new(&mut DisplayList::new()))
+            .expect("hover paint succeeds");
+        assert_eq!(first_paints.get(), 2);
+        assert_eq!(second_paints.get(), 1);
+        assert!(runtime.stats().last_paint_patched());
     }
 
     #[test]

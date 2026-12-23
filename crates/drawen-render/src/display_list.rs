@@ -354,6 +354,79 @@ impl DisplayList {
         self.stats = merge_stats(self.stats, other.stats);
     }
 
+    /// Appends a contiguous slice of commands in recording order.
+    ///
+    /// Used by retained runtimes to splice unchanged subtrees from a previous
+    /// frame's display list without re-recording their widgets.
+    pub fn extend_from_slice(&mut self, commands: &[DisplayCommand]) {
+        if commands.is_empty() {
+            return;
+        }
+        for command in commands {
+            count_command(&mut self.stats, command);
+            if let Some(rect) = command_bounds(command) {
+                self.bounds = Some(match self.bounds {
+                    Some(existing) => existing.union(rect),
+                    None => rect,
+                });
+            }
+        }
+        self.owned_commands().extend_from_slice(commands);
+    }
+
+    /// Returns whether this list has exclusive ownership of its command buffer.
+    ///
+    /// A frozen list is still uniquely owned once every previous frame's handle
+    /// has been dropped, allowing [`Self::patch_range`] to update a dirty
+    /// subtree in place without copying unchanged commands.
+    #[must_use]
+    pub fn is_unique(&self) -> bool {
+        match &self.commands {
+            CommandBuffer::Owned(_) => true,
+            CommandBuffer::Shared(shared) => {
+                Arc::strong_count(shared) == 1 && Arc::weak_count(shared) == 0
+            }
+        }
+    }
+
+    /// Replaces `range` in place with `replacement`'s commands when the lengths
+    /// match and this list owns its buffer exclusively.
+    ///
+    /// Returns `true` when the range was patched in place, and `false` when the
+    /// lengths differ, the range is out of bounds, or another clone shares the
+    /// frozen buffer (leaving this list untouched).
+    pub fn patch_range(&mut self, range: std::ops::Range<usize>, replacement: &Self) -> bool {
+        if range.len() != replacement.len() || range.end > self.len() {
+            return false;
+        }
+        let commands: &mut [DisplayCommand] = match &mut self.commands {
+            CommandBuffer::Owned(vec) => vec.as_mut_slice(),
+            CommandBuffer::Shared(arc) => {
+                let Some(slice) = Arc::get_mut(arc) else {
+                    return false;
+                };
+                slice
+            }
+        };
+        let target = &mut commands[range];
+        let source = replacement.commands();
+        if target == source {
+            return true;
+        }
+        for command in target.iter() {
+            uncount_command(&mut self.stats, command);
+        }
+        self.stats = merge_stats(self.stats, replacement.stats);
+        if let Some(rect) = replacement.bounds {
+            self.bounds = Some(match self.bounds {
+                Some(existing) => existing.union(rect),
+                None => rect,
+            });
+        }
+        target.clone_from_slice(source);
+        true
+    }
+
     /// Freezes the recorded commands into shared storage.
     ///
     /// After freezing, cloning this list or appending it into an empty list
@@ -428,6 +501,55 @@ fn count_command(stats: &mut DisplayListStats, command: &DisplayCommand) {
         | DisplayCommand::PopClip
         | DisplayCommand::PopOpacity
         | DisplayCommand::PopLayer => stats.state_changes += 1,
+    }
+}
+
+fn uncount_command(stats: &mut DisplayListStats, command: &DisplayCommand) {
+    match command {
+        DisplayCommand::FillRect { .. } => stats.fills = stats.fills.saturating_sub(1),
+        DisplayCommand::FillRoundedRect { .. } => {
+            stats.rounded_fills = stats.rounded_fills.saturating_sub(1);
+        }
+        DisplayCommand::StrokeRect { .. } => stats.strokes = stats.strokes.saturating_sub(1),
+        DisplayCommand::StrokeRoundedRect { .. } => {
+            stats.rounded_strokes = stats.rounded_strokes.saturating_sub(1);
+        }
+        DisplayCommand::Shadow { .. } => stats.shadows = stats.shadows.saturating_sub(1),
+        DisplayCommand::FillGradient { .. } => {
+            stats.gradients = stats.gradients.saturating_sub(1);
+        }
+        DisplayCommand::DrawText { .. } => stats.text_runs = stats.text_runs.saturating_sub(1),
+        DisplayCommand::DrawImage { .. } | DisplayCommand::DrawImageRegion { .. } => {
+            stats.images = stats.images.saturating_sub(1);
+        }
+        DisplayCommand::DrawTexture { .. } => stats.textures = stats.textures.saturating_sub(1),
+        #[cfg(feature = "cubex")]
+        DisplayCommand::DrawScene { .. } => stats.scenes = stats.scenes.saturating_sub(1),
+        DisplayCommand::PushClip { .. }
+        | DisplayCommand::PushRoundedClip { .. }
+        | DisplayCommand::PushPathClip { .. } => stats.clips = stats.clips.saturating_sub(1),
+        DisplayCommand::PushLayer { .. } => stats.layers = stats.layers.saturating_sub(1),
+        DisplayCommand::BackdropBlur { .. } => {
+            stats.backdrops = stats.backdrops.saturating_sub(1);
+        }
+        DisplayCommand::DrawLine { .. }
+        | DisplayCommand::FillCircle { .. }
+        | DisplayCommand::StrokeCircle { .. }
+        | DisplayCommand::FillEllipse { .. }
+        | DisplayCommand::StrokeEllipse { .. }
+        | DisplayCommand::StrokeArc { .. } => {
+            stats.primitives = stats.primitives.saturating_sub(1);
+        }
+        DisplayCommand::FillPath { .. } | DisplayCommand::StrokePath { .. } => {
+            stats.paths = stats.paths.saturating_sub(1);
+        }
+        DisplayCommand::Save
+        | DisplayCommand::Restore
+        | DisplayCommand::Transform { .. }
+        | DisplayCommand::PushOpacity { .. }
+        | DisplayCommand::PopClip
+        | DisplayCommand::PopOpacity
+        | DisplayCommand::PopLayer => stats.state_changes = stats.state_changes.saturating_sub(1),
     }
 }
 
@@ -1369,5 +1491,59 @@ mod tests {
             clipped.backdrop_damage_bounds().is_some(),
             "a square opaque layer is a plain clip over the frame target"
         );
+    }
+
+    #[test]
+    fn extend_from_slice_appends_commands_with_stats_and_bounds() {
+        let mut source = DisplayList::new();
+        source.push(DisplayCommand::FillRect {
+            rect: rect(),
+            color: Color::WHITE,
+        });
+        source.push(DisplayCommand::StrokeRect {
+            rect: rect(),
+            width: 2.0,
+            color: Color::BLACK,
+        });
+
+        let mut target = DisplayList::new();
+        target.extend_from_slice(&source.commands()[1..2]);
+        assert_eq!(target.len(), 1);
+        assert_eq!(target.stats().strokes, 1);
+        assert_eq!(target.stats().fills, 0);
+        assert!(target.bounds().is_some());
+    }
+
+    #[test]
+    fn patch_range_updates_unique_frozen_lists_in_place_and_refuses_shared_ones() {
+        let mut list = DisplayList::new();
+        list.push(DisplayCommand::FillRect {
+            rect: rect(),
+            color: Color::WHITE,
+        });
+        list.push(DisplayCommand::FillRect {
+            rect: rect(),
+            color: Color::BLACK,
+        });
+        list.freeze();
+        assert!(list.is_unique());
+
+        let mut replacement = DisplayList::new();
+        replacement.push(DisplayCommand::StrokeRect {
+            rect: rect(),
+            width: 1.0,
+            color: Color::rgba8(220, 40, 40, 255),
+        });
+
+        assert!(list.patch_range(1..2, &replacement));
+        assert_eq!(list.stats().fills, 1);
+        assert_eq!(list.stats().strokes, 1);
+        assert_eq!(list.commands()[1], replacement.commands()[0]);
+
+        // Sharing the frozen buffer prevents in-place mutation.
+        let shared = list.clone();
+        assert!(!list.is_unique());
+        assert!(!list.patch_range(0..1, &replacement));
+        assert_eq!(shared.commands()[0], list.commands()[0]);
     }
 }

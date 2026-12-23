@@ -132,6 +132,11 @@ impl<'a> PaintContext<'a> {
         self.display_list.extend_from(display_list);
     }
 
+    /// Appends a contiguous slice of previously recorded commands in order.
+    pub fn append_commands(&mut self, commands: &[DisplayCommand]) {
+        self.display_list.extend_from_slice(commands);
+    }
+
     /// Records a filled rectangle.
     pub fn fill_rect(&mut self, rect: Rect, color: Color) {
         self.display_list

@@ -231,6 +231,35 @@ fn animation_advance_benchmark() {
     println!("animation advance ({LEAVES} static widgets + 1 live loop)");
     print_timing(&samples);
     println!("  note: advance + next_frame_in visit only animating nodes for visibility\n");
+
+    // Measure incremental paint patching: invalidating one leaf in a 2,000-node
+    // tree must patch only that leaf instead of re-styling and re-recording all
+    // 2,000 siblings.
+    let target = runtime
+        .children(root)
+        .expect("root has children")
+        .last()
+        .copied()
+        .expect("target leaf");
+    let full_paint = measure(|| {
+        runtime.invalidate_paint();
+        paint_frame(&mut runtime);
+    });
+    let patched_paint = measure(|| {
+        runtime.invalidate_paint_for(target);
+        paint_frame(&mut runtime);
+    });
+    println!("subtree paint patch ({LEAVES} static widgets + 1 dirty leaf)");
+    println!("  full invalidate_paint");
+    print_timing(&full_paint);
+    println!("  invalidate_paint_for (patched)");
+    print_timing(&patched_paint);
+    let speedup =
+        percentile(&full_paint, 50).as_secs_f64() / percentile(&patched_paint, 50).as_secs_f64();
+    println!(
+        "  last_paint_patched {}  median speedup {speedup:.1}x\n",
+        runtime.frame_diagnostics().last_paint_patched(),
+    );
 }
 
 fn layout(runtime: &mut UiRuntime, size: Size) {

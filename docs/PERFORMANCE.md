@@ -23,9 +23,15 @@ backend rasterizes only the damage
   event, a redraw request, or runtime-owned hover/press/focus/overlay state.
   An ignored pointer move reuses the retained display list.
 - `runtime.invalidate_paint_for(widget_id)` and `runtime.invalidate_rect(rect)`
-  record local damage. The recorded region is the union of old and new bounds
-  plus a 24px effect margin (shadows, focus rings, strokes), so effects that
-  overhang a widget never leave stale pixels.
+  record local damage and patch the retained `DisplayList` incrementally: clean
+  subtrees keep their cached styles and command slices instead of re-walking the
+  whole tree. When a dirty subtree keeps the same command count and the retained
+  buffer is uniquely owned, `UiRuntime::paint` patches the range in place;
+  otherwise it splices clean command slices around the re-recorded dirty nodes.
+  Hover, focus, and local animation transitions go through the same partial
+  path. The recorded region is the union of old and new bounds plus a 24px
+  effect margin (shadows, focus rings, strokes), so effects that overhang a
+  widget never leave stale pixels.
 - Bounded animations opt into local damage through
   `Widget::local_animation_damage`; floating surfaces (tooltips, toasts,
   menus, modals) keep full-frame damage because they paint above the tree.
@@ -72,6 +78,7 @@ latest frame's counters:
 | `layout_passes` / `paint_passes` | Completed passes; cache hits do not count. |
 | `last_layout_time` / `last_paint_time` | Duration of the most recent real pass. |
 | `last_layout_reused` / `last_paint_reused` | Whether the last request hit the cache. |
+| `last_paint_patched` | Whether the last paint pass patched only dirty subtrees instead of rebuilding the whole display list. |
 | `last_paint_command_count` | Commands emitted by the last paint. |
 | `last_display_stats` | Per-command counters (fills, text runs, images, …). |
 | `last_damage` | `Some(rect)` for a rebuilt frame, `None` for a reused one. |
