@@ -169,6 +169,23 @@ fn linear_to_unorm8(value: f32) -> u8 {
     scaled as u8
 }
 
+/// How a [`Material`] handles fragment alpha.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum AlphaMode {
+    /// Fully opaque: writes depth and ignores alpha blending.
+    #[default]
+    Opaque,
+    /// Alpha cutout: fragments with `alpha < cutoff` are discarded; passing
+    /// fragments render opaquely and write depth.
+    Mask {
+        /// Threshold in `0.0..=1.0` below which fragments are discarded.
+        cutoff: f32,
+    },
+    /// Straight-alpha blending in a back-to-front sorted pass after opaque
+    /// geometry, with depth testing on and depth writes off.
+    Blend,
+}
+
 /// How a surface responds to light.
 ///
 /// The defaults keep the classic Lambert path: with zero metallic, full
@@ -182,20 +199,30 @@ pub struct Material {
     metallic: f32,
     roughness: f32,
     emissive: Color,
+    alpha_mode: AlphaMode,
     unlit: bool,
     double_sided: bool,
 }
 
 impl Material {
     /// Creates a lit, single-sided Lambert material with `base_color`.
+    ///
+    /// When `base_color.alpha < 1.0`, the material defaults to
+    /// [`AlphaMode::Blend`]; otherwise it uses [`AlphaMode::Opaque`].
     #[must_use]
     pub const fn new(base_color: Color) -> Self {
+        let alpha_mode = if base_color.alpha < 1.0 {
+            AlphaMode::Blend
+        } else {
+            AlphaMode::Opaque
+        };
         Self {
             base_color,
             base_color_texture: None,
             metallic: 0.0,
             roughness: 1.0,
             emissive: Color::BLACK,
+            alpha_mode,
             unlit: false,
             double_sided: false,
         }
@@ -260,6 +287,36 @@ impl Material {
         self
     }
 
+    /// Returns this material with an explicit [`AlphaMode`].
+    ///
+    /// # Panics
+    ///
+    /// Panics when `AlphaMode::Mask { cutoff }` has a non-finite cutoff.
+    #[must_use]
+    pub fn with_alpha_mode(mut self, mode: AlphaMode) -> Self {
+        self.alpha_mode = match mode {
+            AlphaMode::Mask { cutoff } => {
+                assert!(cutoff.is_finite(), "alpha cutoff must be finite");
+                AlphaMode::Mask {
+                    cutoff: cutoff.clamp(0.0, 1.0),
+                }
+            }
+            other => other,
+        };
+        self
+    }
+
+    /// Enables alpha cutout (`AlphaMode::Mask`) with `cutoff` clamped to
+    /// `0.0..=1.0`.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `cutoff` is not finite.
+    #[must_use]
+    pub fn with_alpha_cutoff(self, cutoff: f32) -> Self {
+        self.with_alpha_mode(AlphaMode::Mask { cutoff })
+    }
+
     /// Returns this material with back-face culling enabled or disabled.
     ///
     /// Double-sided materials flip the interpolated normal when the viewer sees
@@ -319,6 +376,28 @@ impl Material {
     #[must_use]
     pub const fn is_double_sided(&self) -> bool {
         self.double_sided
+    }
+
+    /// Returns the material's [`AlphaMode`].
+    #[must_use]
+    pub const fn alpha_mode(&self) -> AlphaMode {
+        self.alpha_mode
+    }
+
+    /// Returns the alpha cutout threshold when [`Self::alpha_mode`] is
+    /// [`AlphaMode::Mask`].
+    #[must_use]
+    pub const fn alpha_cutoff(&self) -> Option<f32> {
+        match self.alpha_mode {
+            AlphaMode::Mask { cutoff } => Some(cutoff),
+            AlphaMode::Opaque | AlphaMode::Blend => None,
+        }
+    }
+
+    /// Returns whether this material renders in the sorted transparent pass.
+    #[must_use]
+    pub const fn is_transparent(&self) -> bool {
+        matches!(self.alpha_mode, AlphaMode::Blend)
     }
 }
 

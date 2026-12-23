@@ -999,6 +999,9 @@ fn fragment(input: VertexOutput, @builtin(front_facing) front_facing: bool) -> @
         normal = vec3(0.0);
     }
     let base = input.color * sampled;
+    if (input.flags.w >= 0.0 && base.a < input.flags.w) {
+        discard;
+    }
     var rgb: vec3<f32>;
     if (input.flags.x > 0.5) {
         rgb = base.rgb;
@@ -1339,6 +1342,8 @@ pub struct GpuRenderer {
     #[cfg(feature = "cubex")]
     scene_pipeline: wgpu::RenderPipeline,
     #[cfg(feature = "cubex")]
+    scene_transparent_pipeline: wgpu::RenderPipeline,
+    #[cfg(feature = "cubex")]
     scene_composite_pipeline: wgpu::RenderPipeline,
     #[cfg(feature = "cubex")]
     scene_bind_group_layout: wgpu::BindGroupLayout,
@@ -1606,6 +1611,18 @@ impl GpuRenderer {
             &scene_shadow_bind_group_layout,
             SCENE_TARGET_FORMAT,
             scene_sample_count,
+            false,
+        );
+        #[cfg(feature = "cubex")]
+        let scene_transparent_pipeline = create_scene_pipeline(
+            &device,
+            &scene_shader,
+            &scene_bind_group_layout,
+            &texture_bind_group_layout,
+            &scene_shadow_bind_group_layout,
+            SCENE_TARGET_FORMAT,
+            scene_sample_count,
+            true,
         );
         #[cfg(feature = "cubex")]
         let scene_default_texture_bind_group =
@@ -1684,6 +1701,8 @@ impl GpuRenderer {
             layer_targets: LayerTargetPool::new(LAYER_TARGET_BUDGET_BYTES),
             #[cfg(feature = "cubex")]
             scene_pipeline,
+            #[cfg(feature = "cubex")]
+            scene_transparent_pipeline,
             #[cfg(feature = "cubex")]
             scene_composite_pipeline,
             #[cfg(feature = "cubex")]
@@ -2515,7 +2534,17 @@ impl GpuRenderer {
             globals.extend_from_slice(bytemuck::bytes_of(&globals_value));
             globals.resize(globals.len() + (globals_stride - globals_size), 0);
             scene.draw_start = prepared.scene_draws.len();
-            for instance in scene.scene.instances() {
+            let view = scene.camera.view_matrix();
+            let mut transparent_entries: Vec<(usize, f32)> = Vec::new();
+            for (index, instance) in scene.scene.instances().iter().enumerate() {
+                if instance.material().is_transparent() {
+                    let center_world = instance
+                        .transform()
+                        .transform_point(instance.mesh().bounds().center());
+                    let view_z = view.transform_point(center_world).z;
+                    transparent_entries.push((index, view_z));
+                    continue;
+                }
                 let handle = self.scene_meshes.get_or_insert(
                     instance.shared_mesh(),
                     &self.device,
@@ -2550,7 +2579,7 @@ impl GpuRenderer {
                         if material.is_unlit() { 1.0 } else { 0.0 },
                         if material.is_double_sided() { 1.0 } else { 0.0 },
                         if material.is_lambert() { 0.0 } else { 1.0 },
-                        0.0,
+                        material.alpha_cutoff().unwrap_or(-1.0),
                     ],
                 });
                 prepared.scene_draws.push(SceneDraw {
@@ -2562,6 +2591,56 @@ impl GpuRenderer {
                 });
             }
             scene.draw_count = prepared.scene_draws.len() - scene.draw_start;
+            scene.transparent_start = prepared.scene_draws.len();
+            transparent_entries.sort_by(|a, b| a.1.total_cmp(&b.1));
+            for (index, _) in transparent_entries {
+                let instance = &scene.scene.instances()[index];
+                let handle = self.scene_meshes.get_or_insert(
+                    instance.shared_mesh(),
+                    &self.device,
+                    &self.queue,
+                );
+                let instance_index =
+                    u32::try_from(instances.len()).map_err(|_| GpuRendererError::SceneTooLarge)?;
+                let model = instance.transform().matrix();
+                let normal = model.normal_matrix();
+                let material = instance.material();
+                let base = material.base_color();
+                let texture_bind_group = if let Some(texture) = material.base_color_texture() {
+                    self.scene_textures.get_or_insert(
+                        texture,
+                        &self.device,
+                        &self.queue,
+                        &self.texture_bind_group_layout,
+                    )
+                } else {
+                    self.scene_default_texture_bind_group.clone()
+                };
+                let emissive = material.emissive();
+                instances.push(SceneInstance {
+                    model: mat4_columns(model),
+                    normal_x: vec3_column(normal.col(0)),
+                    normal_y: vec3_column(normal.col(1)),
+                    normal_z: vec3_column(normal.col(2)),
+                    base_color: [base.red, base.green, base.blue, base.alpha],
+                    emissive: [emissive.red, emissive.green, emissive.blue, 0.0],
+                    params: [material.metallic(), material.roughness(), 0.0, 0.0],
+                    flags: [
+                        if material.is_unlit() { 1.0 } else { 0.0 },
+                        if material.is_double_sided() { 1.0 } else { 0.0 },
+                        if material.is_lambert() { 0.0 } else { 1.0 },
+                        -1.0,
+                    ],
+                });
+                prepared.scene_draws.push(SceneDraw {
+                    vertex_buffer: handle.vertex_buffer,
+                    index_buffer: handle.index_buffer,
+                    index_count: handle.index_count,
+                    instance_index,
+                    texture_bind_group,
+                });
+            }
+            scene.transparent_count = prepared.scene_draws.len() - scene.transparent_start;
         }
 
         let globals_grew = upload_bytes(
@@ -2685,6 +2764,21 @@ impl GpuRenderer {
                     0,
                     draw.instance_index..draw.instance_index + 1,
                 );
+            }
+            if scene.transparent_count > 0 {
+                pass.set_pipeline(&self.scene_transparent_pipeline);
+                for draw in &prepared.scene_draws
+                    [scene.transparent_start..scene.transparent_start + scene.transparent_count]
+                {
+                    pass.set_bind_group(1, &draw.texture_bind_group, &[]);
+                    pass.set_vertex_buffer(0, draw.vertex_buffer.slice(..));
+                    pass.set_index_buffer(draw.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(
+                        0..draw.index_count,
+                        0,
+                        draw.instance_index..draw.instance_index + 1,
+                    );
+                }
             }
         }
         Ok(())
@@ -4100,6 +4194,8 @@ struct PreparedScene {
     globals_offset: u32,
     draw_start: usize,
     draw_count: usize,
+    transparent_start: usize,
+    transparent_count: usize,
     shadow_view_projection: Option<cubex::Mat4>,
 }
 
@@ -6125,6 +6221,8 @@ impl PreparedFrame {
             globals_offset: 0,
             draw_start: 0,
             draw_count: 0,
+            transparent_start: 0,
+            transparent_count: 0,
             shadow_view_projection: None,
         });
         self.operations.push(PreparedOperation::Scene(index));
@@ -6599,6 +6697,7 @@ fn create_scene_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayou
 }
 
 #[cfg(feature = "cubex")]
+#[allow(clippy::too_many_arguments)]
 fn create_scene_pipeline(
     device: &wgpu::Device,
     shader: &wgpu::ShaderModule,
@@ -6607,6 +6706,7 @@ fn create_scene_pipeline(
     shadow_bind_group_layout: &wgpu::BindGroupLayout,
     format: wgpu::TextureFormat,
     sample_count: u32,
+    transparent: bool,
 ) -> wgpu::RenderPipeline {
     let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("Drawen CubeX scene pipeline layout"),
@@ -6618,7 +6718,11 @@ fn create_scene_pipeline(
         immediate_size: 0,
     });
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("Drawen CubeX scene pipeline"),
+        label: Some(if transparent {
+            "Drawen CubeX transparent scene pipeline"
+        } else {
+            "Drawen CubeX scene pipeline"
+        }),
         layout: Some(&pipeline_layout),
         vertex: wgpu::VertexState {
             module: shader,
@@ -6640,7 +6744,7 @@ fn create_scene_pipeline(
         },
         depth_stencil: Some(wgpu::DepthStencilState {
             format: SCENE_DEPTH_FORMAT,
-            depth_write_enabled: Some(true),
+            depth_write_enabled: Some(!transparent),
             depth_compare: Some(wgpu::CompareFunction::Less),
             stencil: wgpu::StencilState::default(),
             bias: wgpu::DepthBiasState::default(),
@@ -6655,7 +6759,7 @@ fn create_scene_pipeline(
             compilation_options: wgpu::PipelineCompilationOptions::default(),
             targets: &[Some(wgpu::ColorTargetState {
                 format,
-                blend: None,
+                blend: transparent.then_some(wgpu::BlendState::ALPHA_BLENDING),
                 write_mask: wgpu::ColorWrites::ALL,
             })],
         }),
@@ -8915,6 +9019,7 @@ mod tests {
             &shadow_layout,
             super::SCENE_TARGET_FORMAT,
             1,
+            false,
         );
         let default_texture = super::create_default_scene_texture(&device, &queue, &texture_layout);
         let default_shadow = super::create_default_scene_shadow(&device, &queue, &shadow_layout);
@@ -9189,6 +9294,7 @@ mod tests {
             &shadow_layout,
             super::SCENE_TARGET_FORMAT,
             sample_count,
+            false,
         );
         let default_texture = super::create_default_scene_texture(&device, &queue, &texture_layout);
         let default_shadow = super::create_default_scene_shadow(&device, &queue, &shadow_layout);

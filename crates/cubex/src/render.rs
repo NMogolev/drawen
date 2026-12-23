@@ -319,6 +319,9 @@ impl Renderer {
             }
             self.shadow_depth.fill(1.0);
             for instance in scene.instances() {
+                if instance.material().is_transparent() {
+                    continue;
+                }
                 let light_matrix = light_vp * instance.transform().matrix();
                 for triangle in instance.mesh().triangles() {
                     rasterize_shadow(
@@ -340,7 +343,20 @@ impl Renderer {
             None
         };
 
-        for instance in scene.instances() {
+        // Opaque and alpha-cutout instances render first, writing depth.
+        // Transparent instances are collected and rendered back-to-front with
+        // depth testing enabled and depth writes disabled.
+        let mut transparent: Vec<(usize, f32)> = Vec::new();
+
+        for (index, instance) in scene.instances().iter().enumerate() {
+            if instance.material().is_transparent() {
+                let center_world = instance
+                    .transform()
+                    .transform_point(instance.mesh().bounds().center());
+                let view_z = view.transform_point(center_world).z;
+                transparent.push((index, view_z));
+                continue;
+            }
             let model = instance.transform().matrix();
             let model_view = view * model;
             let normal_matrix = model.normal_matrix();
@@ -376,13 +392,13 @@ impl Renderer {
                 ];
 
                 let polygon = clip_triangle(view_vertices, camera.near(), camera.far());
-                for index in 1..polygon.len.saturating_sub(1) {
+                for tri_index in 1..polygon.len.saturating_sub(1) {
                     rasterize(
                         &projection,
                         orthographic,
                         polygon.vertices[0],
-                        polygon.vertices[index],
-                        polygon.vertices[index + 1],
+                        polygon.vertices[tri_index],
+                        polygon.vertices[tri_index + 1],
                         width_f,
                         height_f,
                         material,
@@ -395,6 +411,70 @@ impl Renderer {
                         pixels,
                         &mut self.depth,
                     );
+                }
+            }
+        }
+
+        if !transparent.is_empty() {
+            // Smaller view-space Z is farther from the camera (-Z forward).
+            transparent.sort_by(|a, b| a.1.total_cmp(&b.1));
+            for (index, _) in transparent {
+                let instance = &scene.instances()[index];
+                let model = instance.transform().matrix();
+                let model_view = view * model;
+                let normal_matrix = model.normal_matrix();
+                let material = instance.material();
+                let shadow_matrix = shadow_vp.map(|light_vp| light_vp * model);
+                let shadow_of = |position: Vec3| -> Vec3 {
+                    match shadow_matrix {
+                        Some(matrix) => matrix.transform_point(position).truncate(),
+                        None => Vec3::ZERO,
+                    }
+                };
+
+                for triangle in instance.mesh().triangles() {
+                    let view_vertices = [
+                        ViewVertex {
+                            position: model_view.transform_point(triangle[0].position).truncate(),
+                            normal: normal_matrix.transform_vector(triangle[0].normal),
+                            uv: triangle[0].uv,
+                            shadow: shadow_of(triangle[0].position),
+                        },
+                        ViewVertex {
+                            position: model_view.transform_point(triangle[1].position).truncate(),
+                            normal: normal_matrix.transform_vector(triangle[1].normal),
+                            uv: triangle[1].uv,
+                            shadow: shadow_of(triangle[1].position),
+                        },
+                        ViewVertex {
+                            position: model_view.transform_point(triangle[2].position).truncate(),
+                            normal: normal_matrix.transform_vector(triangle[2].normal),
+                            uv: triangle[2].uv,
+                            shadow: shadow_of(triangle[2].position),
+                        },
+                    ];
+
+                    let polygon = clip_triangle(view_vertices, camera.near(), camera.far());
+                    for tri_index in 1..polygon.len.saturating_sub(1) {
+                        rasterize(
+                            &projection,
+                            orthographic,
+                            polygon.vertices[0],
+                            polygon.vertices[tri_index],
+                            polygon.vertices[tri_index + 1],
+                            width_f,
+                            height_f,
+                            material,
+                            ambient,
+                            fog,
+                            &self.lights,
+                            &self.point_lights,
+                            &self.spot_lights,
+                            shadow_map,
+                            pixels,
+                            &mut self.depth,
+                        );
+                    }
                 }
             }
         }
@@ -611,6 +691,8 @@ fn rasterize(
     let texture = material.base_color_texture().map(std::sync::Arc::as_ref);
     let unlit = material.is_unlit();
     let pbr = !unlit && !material.is_lambert();
+    let alpha_cutoff = material.alpha_cutoff();
+    let transparent = material.is_transparent();
     // The specular view vector and positional attenuation need the interpolated
     // view position; the plain Lambert path with only directional lights does
     // not pay for it.
@@ -659,6 +741,11 @@ fn rasterize(
                 continue;
             }
             let color = if unlit && texture.is_none() && fog.is_none() {
+                if let Some(cutoff) = alpha_cutoff
+                    && base.alpha < cutoff
+                {
+                    continue;
+                }
                 base
             } else {
                 let inverse_denominator = 1.0 / denominator;
@@ -671,6 +758,11 @@ fn rasterize(
                 } else {
                     base
                 };
+                if let Some(cutoff) = alpha_cutoff
+                    && surface.alpha < cutoff
+                {
+                    continue;
+                }
                 let position = if needs_position {
                     a.position * perspective0
                         + b.position * perspective1
@@ -733,12 +825,28 @@ fn rasterize(
                 }
                 color
             };
-            let color = color.to_srgb8();
             let Some(pixel) = pixels.get_mut(index * 4..index * 4 + 4) else {
                 continue;
             };
-            pixel.copy_from_slice(&color);
-            *stored_depth = depth;
+            if transparent {
+                let alpha = color.alpha.clamp(0.0, 1.0);
+                if alpha <= 0.0 {
+                    continue;
+                }
+                let dst = Color::from_srgb8(pixel[0], pixel[1], pixel[2], pixel[3]);
+                let inv = 1.0 - alpha;
+                let blended = Color::linear_rgba(
+                    color.red * alpha + dst.red * inv,
+                    color.green * alpha + dst.green * inv,
+                    color.blue * alpha + dst.blue * inv,
+                    alpha + dst.alpha * inv,
+                );
+                pixel.copy_from_slice(&blended.to_srgb8());
+            } else {
+                let out = Color::linear_rgba(color.red, color.green, color.blue, 1.0).to_srgb8();
+                pixel.copy_from_slice(&out);
+                *stored_depth = depth;
+            }
         }
     }
 }
@@ -1678,5 +1786,63 @@ mod tests {
             .count();
         assert_eq!(red_pixels, 16);
         assert_eq!(blue_pixels, 16);
+    }
+
+    #[test]
+    fn transparent_surfaces_blend_back_to_front_over_opaque_geometry() {
+        let camera = Camera::new(Vec3::new(0.0, 0.0, 5.0), Vec3::ZERO);
+        let mut scene = Scene::new().with_background(background());
+        let opaque_blue = Color::from_srgb8(0, 0, 255, 255);
+        let translucent_red = Color::linear_rgba(1.0, 0.0, 0.0, 0.5);
+        // Add transparent first and opaque second to verify pass separation.
+        scene.add(
+            primitives::cube(1.5),
+            Transform::from_translation(Vec3::new(0.0, 0.0, 1.0)),
+            Material::new(translucent_red).with_unlit(true),
+        );
+        scene.add(
+            primitives::cube(2.0),
+            Transform::from_translation(Vec3::new(0.0, 0.0, -1.0)),
+            Material::new(opaque_blue).with_unlit(true),
+        );
+        let renderer = render(&scene, &camera, 32);
+        let center = renderer.frame().pixel(16, 16).expect("center pixel");
+        // Both red and blue channels should be visibly blended (linear 0.5 each -> ~188 sRGB).
+        assert!(
+            center[0] > 150 && center[2] > 150 && center[1] < 20,
+            "expected blended purple pixel, got {center:?}"
+        );
+    }
+
+    #[test]
+    fn alpha_cutout_discards_transparent_texels_and_keeps_opaque_ones() {
+        use crate::texture::{FilterMode, Sampler, Texture};
+        use std::sync::Arc;
+
+        // Left texel alpha = 0 (discarded), right texel alpha = 255 (kept).
+        let texture = Arc::new(
+            Texture::from_rgba8(2, 1, vec![255, 0, 0, 0, 0, 255, 0, 255])
+                .expect("valid texture")
+                .with_sampler(Sampler::new().with_filter(FilterMode::Nearest)),
+        );
+        let camera = Camera::new(Vec3::new(0.0, 0.0, 3.0), Vec3::ZERO);
+        let bg = Color::from_srgb8(20, 30, 40, 255);
+        let mut scene = Scene::new().with_background(bg);
+        scene.add(
+            primitives::cube(2.0),
+            Transform::IDENTITY,
+            Material::new(Color::WHITE)
+                .with_base_color_texture(texture)
+                .with_alpha_cutoff(0.5)
+                .with_unlit(true),
+        );
+        let renderer = render(&scene, &camera, 64);
+        let left = renderer.frame().pixel(20, 32).expect("left pixel");
+        let right = renderer.frame().pixel(44, 32).expect("right pixel");
+        assert_eq!(left, bg.to_srgb8(), "cutout texel should reveal background");
+        assert!(
+            right[1] > 200 && right[0] < 20,
+            "opaque texel should render green: {right:?}"
+        );
     }
 }
