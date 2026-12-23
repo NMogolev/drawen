@@ -66,6 +66,7 @@ mod graph;
 mod math;
 mod mesh;
 pub mod primitives;
+mod ray;
 mod render;
 mod scene;
 mod texture;
@@ -74,6 +75,7 @@ pub use camera::{Camera, Projection};
 pub use graph::Node;
 pub use math::{Mat3, Mat4, Quat, Transform, Vec2, Vec3, Vec4};
 pub use mesh::{Bounds, Mesh, MeshError, Triangles, Vertex};
+pub use ray::{Ray, RayHit};
 pub use render::{Frame, RenderError, Renderer};
 pub use scene::{
     Color, DirectionalLight, Fog, FogMode, Instance, InstanceId, Material, PointLight,

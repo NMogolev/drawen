@@ -1,6 +1,7 @@
 //! Perspective and orthographic cameras with an orbit-friendly constructor.
 
-use crate::math::{Mat4, Vec3};
+use crate::math::{Mat4, Vec2, Vec3};
+use crate::ray::Ray;
 
 const DEFAULT_VERTICAL_FOV: f32 = core::f32::consts::PI / 3.0;
 const DEFAULT_NEAR: f32 = 0.1;
@@ -316,6 +317,46 @@ impl Camera {
     #[must_use]
     pub fn view_projection(self, aspect: f32) -> Mat4 {
         self.projection_matrix(aspect) * self.view_matrix()
+    }
+
+    /// Returns a world-space [`Ray`] passing through normalized viewport
+    /// coordinates `uv` (`(0, 0)` top-left, `(1, 1)` bottom-right) for a
+    /// viewport with `aspect = width / height`.
+    ///
+    /// Works for both perspective and orthographic projections.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `aspect` is not finite and positive.
+    #[must_use]
+    pub fn ray_from_viewport(self, uv: Vec2, aspect: f32) -> Ray {
+        assert!(
+            aspect.is_finite() && aspect > 0.0,
+            "camera aspect ratio must be finite and positive"
+        );
+        let ndc_x = uv.x * 2.0 - 1.0;
+        let ndc_y = 1.0 - uv.y * 2.0;
+        let forward = (self.target - self.position)
+            .try_normalize()
+            .unwrap_or(Vec3::NEG_Z);
+        let right = forward.cross(self.up).try_normalize().unwrap_or(Vec3::X);
+        let cam_up = right.cross(forward);
+
+        match self.projection {
+            Projection::Perspective { vertical_fov } => {
+                let tan_half = (vertical_fov * 0.5).tan();
+                let direction = forward
+                    + right * (ndc_x * aspect * tan_half)
+                    + cam_up * (ndc_y * tan_half);
+                Ray::new(self.position, direction)
+            }
+            Projection::Orthographic { vertical_size } => {
+                let half_height = vertical_size * 0.5;
+                let half_width = half_height * aspect;
+                let origin = self.position + right * (ndc_x * half_width) + cam_up * (ndc_y * half_height);
+                Ray::new(origin, forward)
+            }
+        }
     }
 
     /// Returns whether every camera parameter is finite.

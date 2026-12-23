@@ -1133,6 +1133,96 @@ impl Scene {
     pub fn is_empty(&self) -> bool {
         self.instances.is_empty()
     }
+
+    /// Casts a world-space [`crate::Ray`] against every instance in the scene
+    /// and returns the closest hit.
+    ///
+    /// Each instance is first tested against its local [`crate::Bounds`]
+    /// before checking individual triangles with Möller–Trumbore. Back faces
+    /// are ignored unless the instance's material is double-sided.
+    #[must_use]
+    pub fn raycast(&self, ray: crate::ray::Ray) -> Option<crate::ray::RayHit> {
+        let mut closest: Option<crate::ray::RayHit> = None;
+
+        for (instance_index, instance) in self.instances.iter().enumerate() {
+            let model = instance.transform().matrix();
+            let Some(inv_model) = model.inverse() else {
+                continue;
+            };
+            let local_origin = inv_model.transform_point(ray.origin).truncate();
+            let local_dir_raw = inv_model.transform_vector(ray.direction);
+            let Some(local_dir) = local_dir_raw.try_normalize() else {
+                continue;
+            };
+            let local_ray = crate::ray::Ray {
+                origin: local_origin,
+                direction: local_dir,
+            };
+
+            let mesh = instance.mesh();
+            if local_ray.intersect_bounds(mesh.bounds()).is_none() {
+                continue;
+            }
+
+            let double_sided = instance.material().is_double_sided();
+            let normal_matrix = model.normal_matrix();
+
+            for (triangle_index, triangle) in mesh.triangles().enumerate() {
+                let Some(local_t) = local_ray.intersect_triangle(
+                    triangle[0].position,
+                    triangle[1].position,
+                    triangle[2].position,
+                    double_sided,
+                ) else {
+                    continue;
+                };
+                let local_point = local_ray.point_at(local_t);
+                let world_point = model.transform_point(local_point).truncate();
+                let distance = (world_point - ray.origin).dot(ray.direction);
+                if !distance.is_finite() || distance < 0.0 {
+                    continue;
+                }
+                if closest.is_some_and(|hit| distance >= hit.distance) {
+                    continue;
+                }
+                let local_normal = (triangle[1].position - triangle[0].position)
+                    .cross(triangle[2].position - triangle[0].position);
+                let mut world_normal = normal_matrix
+                    .transform_vector(local_normal)
+                    .normalize_or_zero();
+                if world_normal.dot(ray.direction) > 0.0 {
+                    world_normal = -world_normal;
+                }
+                closest = Some(crate::ray::RayHit {
+                    instance_index,
+                    instance_id: instance.id(),
+                    distance,
+                    point: world_point,
+                    normal: world_normal,
+                    triangle_index,
+                });
+            }
+        }
+
+        closest
+    }
+
+    /// Picks the closest instance under normalized viewport coordinates `uv`
+    /// (`(0, 0)` top-left, `(1, 1)` bottom-right) from `camera` with
+    /// `aspect = width / height`.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `aspect` is not finite and positive.
+    #[must_use]
+    pub fn pick(
+        &self,
+        camera: &crate::camera::Camera,
+        uv: crate::math::Vec2,
+        aspect: f32,
+    ) -> Option<crate::ray::RayHit> {
+        self.raycast(camera.ray_from_viewport(uv, aspect))
+    }
 }
 
 impl Default for Scene {

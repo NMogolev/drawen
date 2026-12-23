@@ -8,14 +8,14 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use cubex::{Camera, RenderError, Renderer, Scene};
+use cubex::{Camera, InstanceId, RayHit, RenderError, Renderer, Scene, Vec2};
 use drawen_core::{
     Color, Constraints, InputEvent, Point, PointerButton, PointerId, Rect, Size, WheelDelta,
 };
 use drawen_render::{PaintContext, RasterImage};
 use drawen_ui::{
     Accessibility, AccessibilityRole, DssStyle, EventContext, EventPhase, EventStatus,
-    LayoutContext, LayoutResult, StyleTarget, UiEnvironment, Widget,
+    LayoutContext, LayoutResult, Signal, StyleTarget, UiEnvironment, Widget,
 };
 
 use crate::image::{fitted_rect, image_size};
@@ -26,6 +26,7 @@ const DEFAULT_RENDER_HEIGHT: u32 = 360;
 const DEFAULT_LOGICAL_WIDTH: f32 = 480.0;
 const DEFAULT_LOGICAL_HEIGHT: f32 = 270.0;
 const ORBIT_RADIANS_PER_PIXEL: f32 = 0.01;
+const CLICK_DRAG_THRESHOLD_SQ: f32 = 16.0;
 const WHEEL_LINE_PIXELS: f32 = 40.0;
 const ZOOM_SENSITIVITY: f32 = 0.0015;
 const MINIMUM_DISTANCE: f32 = 0.5;
@@ -58,9 +59,14 @@ pub struct CubeXView {
     label: Option<String>,
     auto_rotate: Option<f32>,
     gpu: bool,
+    size: Size,
     dragging: Option<PointerId>,
+    dragged: bool,
     drag_origin: Point,
     orbit_origin: Orbit,
+    hovered_id: Option<InstanceId>,
+    hovered: Signal<Option<InstanceId>>,
+    clicked: Signal<InstanceId>,
 }
 
 impl CubeXView {
@@ -89,9 +95,14 @@ impl CubeXView {
             label: None,
             auto_rotate: None,
             gpu: false,
+            size: Size::ZERO,
             dragging: None,
+            dragged: false,
             drag_origin: Point::ZERO,
             orbit_origin: Orbit::from_camera(&camera),
+            hovered_id: None,
+            hovered: Signal::new(),
+            clicked: Signal::new(),
         }
     }
 
@@ -232,6 +243,82 @@ impl CubeXView {
         self.auto_rotate
     }
 
+    /// Returns a user-only signal emitted when the hovered [`InstanceId`]
+    /// changes as the pointer moves across the scene.
+    #[must_use]
+    pub fn hovered(&self) -> Signal<Option<InstanceId>> {
+        self.hovered.clone()
+    }
+
+    /// Returns a user-only signal emitted when the user clicks an instance
+    /// with a stable [`InstanceId`] without dragging.
+    #[must_use]
+    pub fn clicked(&self) -> Signal<InstanceId> {
+        self.clicked.clone()
+    }
+
+    /// Returns the currently hovered [`InstanceId`], if any.
+    #[must_use]
+    pub const fn hovered_id(&self) -> Option<InstanceId> {
+        self.hovered_id
+    }
+
+    /// Picks the closest instance under widget-local `position`.
+    #[must_use]
+    pub fn pick(&self, position: Point) -> Option<RayHit> {
+        let (uv, aspect) = self.viewport_uv(position)?;
+        self.scene.pick(&self.camera, uv, aspect)
+    }
+
+    fn viewport_uv(&self, position: Point) -> Option<(Vec2, f32)> {
+        let width = self.size.width();
+        let height = self.size.height();
+        if width <= 0.0 || height <= 0.0 {
+            return None;
+        }
+        let bounds = Rect::new(Point::ZERO, self.size);
+        if self.gpu {
+            if !bounds.contains(position) {
+                return None;
+            }
+            return Some((
+                Vec2::new(position.x / width, position.y / height),
+                width / height,
+            ));
+        }
+        if self.image.width() == 0 || self.image.height() == 0 {
+            return None;
+        }
+        let destination = fitted_rect(
+            bounds,
+            image_size(&self.image),
+            self.fit,
+            Alignment::Center,
+            Alignment::Center,
+        );
+        let dest_w = destination.size.width();
+        let dest_h = destination.size.height();
+        if dest_w <= 0.0 || dest_h <= 0.0 || !destination.contains(position) {
+            return None;
+        }
+        #[allow(clippy::cast_precision_loss)]
+        let aspect = self.image.width() as f32 / self.image.height() as f32;
+        Some((
+            Vec2::new(
+                (position.x - destination.origin.x) / dest_w,
+                (position.y - destination.origin.y) / dest_h,
+            ),
+            aspect,
+        ))
+    }
+
+    fn update_hover(&mut self, next: Option<InstanceId>) {
+        if self.hovered_id != next {
+            self.hovered_id = next;
+            self.hovered.emit(&next);
+        }
+    }
+
     /// Replaces the scene and re-renders the cached frame.
     pub fn set_scene(&mut self, scene: Scene) {
         self.scene = Arc::new(scene);
@@ -348,10 +435,10 @@ impl Widget for CubeXView {
         } else {
             DEFAULT_LOGICAL_HEIGHT
         };
-        LayoutResult::new(
-            constraints
-                .constrain(Size::new(width, height).expect("CubeX view sizes are non-negative")),
-        )
+        let size = constraints
+            .constrain(Size::new(width, height).expect("CubeX view sizes are non-negative"));
+        self.size = size;
+        LayoutResult::new(size)
     }
 
     fn paint(&self, context: &mut PaintContext<'_>, environment: &UiEnvironment, bounds: Rect) {
@@ -406,6 +493,7 @@ impl Widget for CubeXView {
         match event {
             InputEvent::PointerDown(pointer) if pointer.button == Some(PointerButton::Primary) => {
                 self.dragging = Some(pointer.pointer_id);
+                self.dragged = false;
                 self.drag_origin = pointer.position;
                 self.orbit_origin = self.orbit;
                 context.capture_pointer(pointer.pointer_id);
@@ -415,6 +503,9 @@ impl Widget for CubeXView {
             InputEvent::PointerMove(pointer) if self.dragging == Some(pointer.pointer_id) => {
                 let delta_x = pointer.position.x - self.drag_origin.x;
                 let delta_y = pointer.position.y - self.drag_origin.y;
+                if delta_x * delta_x + delta_y * delta_y > CLICK_DRAG_THRESHOLD_SQ {
+                    self.dragged = true;
+                }
                 self.orbit.yaw = self.orbit_origin.yaw - delta_x * ORBIT_RADIANS_PER_PIXEL;
                 self.orbit.pitch = (self.orbit_origin.pitch + delta_y * ORBIT_RADIANS_PER_PIXEL)
                     .clamp(-MAXIMUM_PITCH, MAXIMUM_PITCH);
@@ -422,13 +513,32 @@ impl Widget for CubeXView {
                 context.request_redraw();
                 EventStatus::Handled
             }
+            InputEvent::PointerMove(pointer) => {
+                let hit_id = self
+                    .pick(pointer.position)
+                    .and_then(|hit| hit.instance_id);
+                self.update_hover(hit_id);
+                EventStatus::Handled
+            }
+            InputEvent::PointerLeave(_) => {
+                self.update_hover(None);
+                EventStatus::Handled
+            }
             InputEvent::PointerUp(pointer) if self.dragging == Some(pointer.pointer_id) => {
                 self.dragging = None;
+                let was_click = !self.dragged;
+                self.dragged = false;
                 context.release_pointer(pointer.pointer_id);
+                if was_click
+                    && let Some(id) = self.pick(pointer.position).and_then(|hit| hit.instance_id)
+                {
+                    self.clicked.emit(&id);
+                }
                 EventStatus::Handled
             }
             InputEvent::PointerCancel(pointer) if self.dragging == Some(pointer.pointer_id) => {
                 self.dragging = None;
+                self.dragged = false;
                 EventStatus::Handled
             }
             InputEvent::Wheel(wheel) => {
@@ -682,5 +792,86 @@ mod tests {
         let mut view = CubeXView::new(scene(), camera());
         assert!(view.set_resolution(0, 10).is_err());
         assert_eq!(view.resolution(), (640, 360));
+    }
+
+    #[test]
+    fn hover_and_click_signals_report_stable_instance_ids() {
+        use cubex::{Instance, InstanceId};
+        use drawen_core::{
+            InputEvent, Modifiers, Point, PointerButton, PointerButtons, PointerEvent, PointerId,
+        };
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        let pointer_event = |position: Point, button: Option<PointerButton>| PointerEvent {
+            pointer_id: PointerId(1),
+            position,
+            button,
+            buttons: if button.is_some() {
+                PointerButtons::PRIMARY
+            } else {
+                PointerButtons::NONE
+            },
+            modifiers: Modifiers::NONE,
+            ..Default::default()
+        };
+
+        let id = InstanceId::new(7);
+        let mut scene = Scene::new();
+        scene.add_instance(
+            Instance::new(
+                primitives::cube(1.0),
+                Material::new(cubex::Color::from_srgb8(220, 120, 40, 255)),
+            )
+            .with_id(id),
+        );
+        let view = CubeXView::new(scene, camera()).with_resolution(320, 180);
+        let hovered_log = Rc::new(RefCell::new(Vec::new()));
+        let clicked_log = Rc::new(RefCell::new(Vec::new()));
+        let h_log = Rc::clone(&hovered_log);
+        let c_log = Rc::clone(&clicked_log);
+        let _h_sub = view.hovered().subscribe(move |&v| h_log.borrow_mut().push(v));
+        let _c_sub = view.clicked().subscribe(move |&v| c_log.borrow_mut().push(v));
+
+        let mut runtime = UiRuntime::new(view);
+        runtime
+            .layout(
+                Constraints::tight(Size::new(320.0, 180.0).expect("valid size"))
+                    .expect("valid constraints"),
+            )
+            .expect("layout succeeds");
+
+        let center = Point::new(160.0, 90.0);
+        let corner = Point::new(5.0, 5.0);
+
+        runtime.dispatch_event(&InputEvent::PointerMove(pointer_event(center, None)));
+        runtime.dispatch_event(&InputEvent::PointerMove(pointer_event(corner, None)));
+        assert_eq!(*hovered_log.borrow(), vec![Some(id), None]);
+
+        // Click without dragging emits `clicked`.
+        runtime.dispatch_event(&InputEvent::PointerDown(pointer_event(
+            center,
+            Some(PointerButton::Primary),
+        )));
+        runtime.dispatch_event(&InputEvent::PointerUp(pointer_event(
+            center,
+            Some(PointerButton::Primary),
+        )));
+        assert_eq!(*clicked_log.borrow(), vec![id]);
+
+        // Orbit drag does not emit `clicked`.
+        runtime.dispatch_event(&InputEvent::PointerDown(pointer_event(
+            center,
+            Some(PointerButton::Primary),
+        )));
+        runtime.dispatch_event(&InputEvent::PointerMove(pointer_event(
+            Point::new(200.0, 90.0),
+            Some(PointerButton::Primary),
+        )));
+        runtime.dispatch_event(&InputEvent::PointerUp(pointer_event(
+            Point::new(200.0, 90.0),
+            Some(PointerButton::Primary),
+        )));
+        assert_eq!(*clicked_log.borrow(), vec![id]);
     }
 }

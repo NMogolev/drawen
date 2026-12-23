@@ -816,6 +816,60 @@ impl Mat4 {
         self.upper_left().inverse_transpose().unwrap_or(Mat3::ZERO)
     }
 
+    /// Returns the inverse of this matrix, or `None` when it is singular or
+    /// non-finite.
+    #[must_use]
+    pub fn inverse(self) -> Option<Self> {
+        let [c0, c1, c2, c3] = self.cols;
+
+        let s0 = c0.x * c1.y - c1.x * c0.y;
+        let s1 = c0.x * c2.y - c2.x * c0.y;
+        let s2 = c0.x * c3.y - c3.x * c0.y;
+        let s3 = c1.x * c2.y - c2.x * c1.y;
+        let s4 = c1.x * c3.y - c3.x * c1.y;
+        let s5 = c2.x * c3.y - c3.x * c2.y;
+
+        let t5 = c2.z * c3.w - c3.z * c2.w;
+        let t4 = c1.z * c3.w - c3.z * c1.w;
+        let t3 = c1.z * c2.w - c2.z * c1.w;
+        let t2 = c0.z * c3.w - c3.z * c0.w;
+        let t1 = c0.z * c2.w - c2.z * c0.w;
+        let t0 = c0.z * c1.w - c1.z * c0.w;
+
+        let det = s0 * t5 - s1 * t4 + s2 * t3 + s3 * t2 - s4 * t1 + s5 * t0;
+        if !det.is_finite() || det.abs() <= EPSILON {
+            return None;
+        }
+        let inv = 1.0 / det;
+
+        Some(Self::from_cols(
+            Vec4::new(
+                (c1.y * t5 - c2.y * t4 + c3.y * t3) * inv,
+                (-c0.y * t5 + c2.y * t2 - c3.y * t1) * inv,
+                (c0.y * t4 - c1.y * t2 + c3.y * t0) * inv,
+                (-c0.y * t3 + c1.y * t1 - c2.y * t0) * inv,
+            ),
+            Vec4::new(
+                (-c1.x * t5 + c2.x * t4 - c3.x * t3) * inv,
+                (c0.x * t5 - c2.x * t2 + c3.x * t1) * inv,
+                (-c0.x * t4 + c1.x * t2 - c3.x * t0) * inv,
+                (c0.x * t3 - c1.x * t1 + c2.x * t0) * inv,
+            ),
+            Vec4::new(
+                (c1.w * s5 - c2.w * s4 + c3.w * s3) * inv,
+                (-c0.w * s5 + c2.w * s2 - c3.w * s1) * inv,
+                (c0.w * s4 - c1.w * s2 + c3.w * s0) * inv,
+                (-c0.w * s3 + c1.w * s1 - c2.w * s0) * inv,
+            ),
+            Vec4::new(
+                (-c1.z * s5 + c2.z * s4 - c3.z * s3) * inv,
+                (c0.z * s5 - c2.z * s2 + c3.z * s1) * inv,
+                (-c0.z * s4 + c1.z * s2 - c3.z * s0) * inv,
+                (c0.z * s3 - c1.z * s1 + c2.z * s0) * inv,
+            ),
+        ))
+    }
+
     /// Returns whether every component is finite.
     #[must_use]
     pub fn is_finite(self) -> bool {
