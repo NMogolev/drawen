@@ -114,6 +114,39 @@ impl CubeXView {
         self
     }
 
+    /// Returns this view with CPU supersampling.
+    ///
+    /// A factor of `2` rasterizes the cached frame at twice the resolution on
+    /// each axis and downsamples in linear light, antialiasing silhouette
+    /// edges at four times the render cost. Only CPU mode uses it: GPU mode
+    /// records the scene for the backend, which applies its own MSAA.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `factor` is zero.
+    #[must_use]
+    pub fn with_supersampling(mut self, factor: u32) -> Self {
+        self.renderer.set_supersampling(factor);
+        self.refresh_cpu();
+        self
+    }
+
+    /// Returns the CPU supersampling factor.
+    #[must_use]
+    pub const fn supersampling(&self) -> u32 {
+        self.renderer.supersampling()
+    }
+
+    /// Changes the CPU supersampling factor and re-renders the cached frame.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `factor` is zero.
+    pub fn set_supersampling(&mut self, factor: u32) {
+        self.renderer.set_supersampling(factor);
+        self.refresh_cpu();
+    }
+
     /// Returns this view with a different image fit.
     #[must_use]
     pub const fn with_fit(mut self, fit: ImageFit) -> Self {
@@ -520,6 +553,27 @@ mod tests {
         assert_eq!(view.resolution(), (160, 90));
         assert_eq!(view.image().width(), 160);
         assert_eq!(view.image().height(), 90);
+    }
+
+    #[test]
+    fn supersampling_keeps_the_logical_resolution() {
+        // A rotated cube has diagonal silhouette edges, so supersampling
+        // resolves partial coverage an axis-aligned edge can miss.
+        let mut rotated = Scene::new();
+        rotated.add(
+            primitives::cube(1.0),
+            Transform::from_rotation(cubex::Quat::from_axis_angle(Vec3::Y, 0.3)),
+            Material::new(cubex::Color::from_srgb8(220, 120, 40, 255)),
+        );
+        let view = CubeXView::new(rotated.clone(), camera())
+            .with_resolution(64, 64)
+            .with_supersampling(2);
+        assert_eq!(view.resolution(), (64, 64));
+        assert_eq!(view.supersampling(), 2);
+        assert_eq!(view.image().width(), 64);
+        assert_eq!(view.image().height(), 64);
+        let plain = CubeXView::new(rotated, camera()).with_resolution(64, 64);
+        assert_ne!(view.image().pixels(), plain.image().pixels());
     }
 
     #[test]

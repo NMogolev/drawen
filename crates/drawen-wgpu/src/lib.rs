@@ -76,6 +76,8 @@ const SCENE_MAX_SPOT_LIGHTS: usize = 4;
 const SCENE_TARGET_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 #[cfg(feature = "cubex")]
 const SCENE_DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+#[cfg(feature = "cubex")]
+const SCENE_MSAA_SAMPLES: u32 = 4;
 
 const SHAPE_SHADER: &str = r"
 struct VertexInput {
@@ -1359,6 +1361,8 @@ pub struct GpuRenderer {
     #[cfg(feature = "cubex")]
     scene_shadow_target: Option<SceneShadowTarget>,
     #[cfg(feature = "cubex")]
+    scene_sample_count: u32,
+    #[cfg(feature = "cubex")]
     scene_globals_buffer: Option<VertexUpload>,
     #[cfg(feature = "cubex")]
     scene_instances_buffer: Option<VertexUpload>,
@@ -1450,6 +1454,26 @@ impl GpuRenderer {
         }))
         .map_err(GpuError::Device)?;
         let max_texture_dimension_2d = device.limits().max_texture_dimension_2d;
+        // CubeX scene targets resolve 4x MSAA when both the color and depth
+        // formats support it; otherwise they stay single-sample.
+        #[cfg(feature = "cubex")]
+        let scene_sample_count = if adapter
+            .get_texture_format_features(SCENE_TARGET_FORMAT)
+            .flags
+            .sample_count_supported(SCENE_MSAA_SAMPLES)
+            && adapter
+                .get_texture_format_features(SCENE_TARGET_FORMAT)
+                .flags
+                .contains(wgpu::TextureFormatFeatureFlags::MULTISAMPLE_RESOLVE)
+            && adapter
+                .get_texture_format_features(SCENE_DEPTH_FORMAT)
+                .flags
+                .sample_count_supported(SCENE_MSAA_SAMPLES)
+        {
+            SCENE_MSAA_SAMPLES
+        } else {
+            1
+        };
         let config = surface
             .get_default_config(&adapter, width, height)
             .ok_or(GpuError::UnsupportedSurface)?;
@@ -1579,6 +1603,7 @@ impl GpuRenderer {
             &texture_bind_group_layout,
             &scene_shadow_bind_group_layout,
             SCENE_TARGET_FORMAT,
+            scene_sample_count,
         );
         #[cfg(feature = "cubex")]
         let scene_default_texture_bind_group =
@@ -1593,6 +1618,7 @@ impl GpuRenderer {
             &device,
             &scene_background_shader,
             &scene_bind_group_layout,
+            scene_sample_count,
         );
         #[cfg(feature = "cubex")]
         let scene_shadow_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -1680,6 +1706,8 @@ impl GpuRenderer {
             scene_default_shadow_bind_group,
             #[cfg(feature = "cubex")]
             scene_shadow_target: None,
+            #[cfg(feature = "cubex")]
+            scene_sample_count,
             #[cfg(feature = "cubex")]
             scene_globals_buffer: None,
             #[cfg(feature = "cubex")]
@@ -2476,6 +2504,7 @@ impl GpuRenderer {
                 &self.texture_bind_group_layout,
                 width,
                 height,
+                self.scene_sample_count,
             );
             scene.globals_offset =
                 u32::try_from(globals.len()).map_err(|_| GpuRendererError::SceneTooLarge)?;
@@ -2606,12 +2635,16 @@ impl GpuRenderer {
             };
             let target = &self.scene_targets.targets[scene.target];
             let background = scene.scene.background();
+            let (color_view, resolve_target) = match &target.msaa_color {
+                Some((_, msaa_view)) => (msaa_view, Some(&target.view)),
+                None => (&target.view, None),
+            };
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Drawen CubeX scene pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &target.view,
+                    view: color_view,
                     depth_slice: None,
-                    resolve_target: None,
+                    resolve_target,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color {
                             r: f64::from(background.red),
@@ -4487,10 +4520,14 @@ fn create_default_scene_texture(
 
 #[cfg(feature = "cubex")]
 struct SceneTarget {
+    // The composite source: the MSAA resolve texture when multisampling is on,
+    // otherwise the direct color attachment.
     _texture: wgpu::Texture,
     view: wgpu::TextureView,
+    // The depth attachment used by the main pass, multisampled when MSAA is on.
     _depth_texture: wgpu::Texture,
     depth_view: wgpu::TextureView,
+    msaa_color: Option<(wgpu::Texture, wgpu::TextureView)>,
     bind_group: wgpu::BindGroup,
     width: u32,
     height: u32,
@@ -4536,6 +4573,7 @@ impl SceneTargetPool {
         layout: &wgpu::BindGroupLayout,
         width: u32,
         height: u32,
+        sample_count: u32,
     ) -> usize {
         let access = self.record_access();
         if let Some(index) = self
@@ -4548,7 +4586,7 @@ impl SceneTargetPool {
             target.last_used = access;
             return index;
         }
-        let target = create_scene_target(device, sampler, layout, width, height);
+        let target = create_scene_target(device, sampler, layout, width, height, sample_count);
         self.bytes = self.bytes.saturating_add(target.byte_count);
         self.targets.push(target);
         self.targets.len() - 1
@@ -4584,12 +4622,16 @@ fn create_scene_target(
     layout: &wgpu::BindGroupLayout,
     width: u32,
     height: u32,
+    sample_count: u32,
 ) -> SceneTarget {
     let size = wgpu::Extent3d {
         width,
         height,
         depth_or_array_layers: 1,
     };
+    // With MSAA the geometry pass renders into a multisampled color texture
+    // and resolves into this single-sample texture, which the composite pass
+    // samples like any other scene target.
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("Drawen CubeX scene target"),
         size,
@@ -4603,11 +4645,25 @@ fn create_scene_target(
         view_formats: &[],
     });
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let msaa_color = (sample_count > 1).then(|| {
+        let msaa_texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("Drawen CubeX scene MSAA color"),
+            size,
+            mip_level_count: 1,
+            sample_count,
+            dimension: wgpu::TextureDimension::D2,
+            format: SCENE_TARGET_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let msaa_view = msaa_texture.create_view(&wgpu::TextureViewDescriptor::default());
+        (msaa_texture, msaa_view)
+    });
     let depth_texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("Drawen CubeX scene depth"),
         size,
         mip_level_count: 1,
-        sample_count: 1,
+        sample_count,
         dimension: wgpu::TextureDimension::D2,
         format: SCENE_DEPTH_FORMAT,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
@@ -4628,14 +4684,22 @@ fn create_scene_target(
             },
         ],
     });
+    // Color and depth at `sample_count` samples plus the single-sample resolve
+    // target; without MSAA it is just one color and one depth texture.
+    let bytes_per_pixel = if sample_count > 1 {
+        4 * (2 * sample_count as usize + 1)
+    } else {
+        8
+    };
     let byte_count = usize::try_from(u64::from(width) * u64::from(height))
         .unwrap_or(usize::MAX)
-        .saturating_mul(8);
+        .saturating_mul(bytes_per_pixel);
     SceneTarget {
         _texture: texture,
         view,
         _depth_texture: depth_texture,
         depth_view,
+        msaa_color,
         bind_group,
         width,
         height,
@@ -6540,6 +6604,7 @@ fn create_scene_pipeline(
     texture_bind_group_layout: &wgpu::BindGroupLayout,
     shadow_bind_group_layout: &wgpu::BindGroupLayout,
     format: wgpu::TextureFormat,
+    sample_count: u32,
 ) -> wgpu::RenderPipeline {
     let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("Drawen CubeX scene pipeline layout"),
@@ -6578,7 +6643,10 @@ fn create_scene_pipeline(
             stencil: wgpu::StencilState::default(),
             bias: wgpu::DepthBiasState::default(),
         }),
-        multisample: wgpu::MultisampleState::default(),
+        multisample: wgpu::MultisampleState {
+            count: sample_count,
+            ..Default::default()
+        },
         fragment: Some(wgpu::FragmentState {
             module: shader,
             entry_point: Some("fragment"),
@@ -6601,6 +6669,7 @@ fn create_scene_background_pipeline(
     device: &wgpu::Device,
     shader: &wgpu::ShaderModule,
     bind_group_layout: &wgpu::BindGroupLayout,
+    sample_count: u32,
 ) -> wgpu::RenderPipeline {
     let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("Drawen CubeX background pipeline layout"),
@@ -6627,7 +6696,10 @@ fn create_scene_background_pipeline(
             stencil: wgpu::StencilState::default(),
             bias: wgpu::DepthBiasState::default(),
         }),
-        multisample: wgpu::MultisampleState::default(),
+        multisample: wgpu::MultisampleState {
+            count: sample_count,
+            ..Default::default()
+        },
         fragment: Some(wgpu::FragmentState {
             module: shader,
             entry_point: Some("fragment"),
@@ -8840,11 +8912,12 @@ mod tests {
             &texture_layout,
             &shadow_layout,
             super::SCENE_TARGET_FORMAT,
+            1,
         );
         let default_texture = super::create_default_scene_texture(&device, &queue, &texture_layout);
         let default_shadow = super::create_default_scene_shadow(&device, &queue, &shadow_layout);
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor::default());
-        let target = super::create_scene_target(&device, &sampler, &texture_layout, 64, 64);
+        let target = super::create_scene_target(&device, &sampler, &texture_layout, 64, 64, 1);
 
         let mut scene = Scene::new().with_background(CubeColor::from_srgb8(10, 20, 30, 255));
         scene.clear_lights();
@@ -9075,7 +9148,12 @@ mod tests {
         clippy::cast_possible_truncation,
         clippy::used_underscore_binding
     )]
-    fn headless_scene_pixels(scene: &Scene, camera: Camera, size: u32) -> Option<Vec<u8>> {
+    fn headless_scene_pixels(
+        scene: &Scene,
+        camera: Camera,
+        size: u32,
+        sample_count: u32,
+    ) -> Option<Vec<u8>> {
         use std::collections::HashMap;
 
         struct Draw {
@@ -9108,11 +9186,19 @@ mod tests {
             &texture_layout,
             &shadow_layout,
             super::SCENE_TARGET_FORMAT,
+            sample_count,
         );
         let default_texture = super::create_default_scene_texture(&device, &queue, &texture_layout);
         let default_shadow = super::create_default_scene_shadow(&device, &queue, &shadow_layout);
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor::default());
-        let target = super::create_scene_target(&device, &sampler, &texture_layout, size, size);
+        let target = super::create_scene_target(
+            &device,
+            &sampler,
+            &texture_layout,
+            size,
+            size,
+            sample_count,
+        );
 
         let globals = super::scene_globals(scene, camera, size, size);
         let globals_buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -9270,13 +9356,17 @@ mod tests {
             default_shadow.clone()
         };
         let background = scene.background();
+        let (color_view, resolve_target) = match &target.msaa_color {
+            Some((_, msaa_view)) => (msaa_view, Some(&target.view)),
+            None => (&target.view, None),
+        };
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("test scene pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &target.view,
+                    view: color_view,
                     depth_slice: None,
-                    resolve_target: None,
+                    resolve_target,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color {
                             r: f64::from(background.red),
@@ -9305,8 +9395,12 @@ mod tests {
                     label: Some("test CubeX background shader"),
                     source: wgpu::ShaderSource::Wgsl(super::SCENE_BACKGROUND_SHADER.into()),
                 });
-                let background_pipeline =
-                    super::create_scene_background_pipeline(&device, &background_shader, &layout);
+                let background_pipeline = super::create_scene_background_pipeline(
+                    &device,
+                    &background_shader,
+                    &layout,
+                    sample_count,
+                );
                 pass.set_pipeline(&background_pipeline);
                 pass.draw(0..3, 0..1);
                 pass.set_pipeline(&pipeline);
@@ -9384,7 +9478,7 @@ mod tests {
             Material::new(CubeColor::BLACK).with_emissive(CubeColor::from_srgb8(200, 40, 20, 255)),
         );
         let camera = Camera::new(Vec3::new(0.0, 0.0, 4.0), Vec3::ZERO);
-        let Some(pixels) = headless_scene_pixels(&scene, camera, 64) else {
+        let Some(pixels) = headless_scene_pixels(&scene, camera, 64, 1) else {
             return;
         };
         let center = &pixels[(32 * 64 + 32) * 4..][..4];
@@ -9417,10 +9511,10 @@ mod tests {
         far.add_point_light(
             cubex::PointLight::new(Vec3::new(0.0, 0.0, 8.0), CubeColor::WHITE).with_intensity(4.0),
         );
-        let Some(near_pixels) = headless_scene_pixels(&near, camera, 64) else {
+        let Some(near_pixels) = headless_scene_pixels(&near, camera, 64, 1) else {
             return;
         };
-        let far_pixels = headless_scene_pixels(&far, camera, 64).expect("adapter available");
+        let far_pixels = headless_scene_pixels(&far, camera, 64, 1).expect("adapter available");
         let near_center = near_pixels[(32 * 64 + 32) * 4];
         let far_center = far_pixels[(32 * 64 + 32) * 4];
         assert!(
@@ -9442,7 +9536,7 @@ mod tests {
             Material::new(CubeColor::WHITE).with_unlit(true),
         );
         let camera = Camera::new(Vec3::new(0.0, 0.0, 4.0), Vec3::ZERO);
-        let Some(pixels) = headless_scene_pixels(&scene, camera, 64) else {
+        let Some(pixels) = headless_scene_pixels(&scene, camera, 64, 1) else {
             return;
         };
         let center = &pixels[(32 * 64 + 32) * 4..][..4];
@@ -9461,7 +9555,7 @@ mod tests {
         let horizon = CubeColor::from_srgb8(220, 140, 60, 255);
         let scene = Scene::new().with_background_gradient(sky, horizon);
         let camera = Camera::new(Vec3::new(0.0, 0.0, 4.0), Vec3::ZERO);
-        let Some(pixels) = headless_scene_pixels(&scene, camera, 64) else {
+        let Some(pixels) = headless_scene_pixels(&scene, camera, 64, 1) else {
             return;
         };
         for (y, t) in [(0_usize, 0.5 / 64.0), (63, 63.5 / 64.0)] {
@@ -9480,6 +9574,35 @@ mod tests {
                 "row {y} should match the gradient: {pixel:?} vs {expected:?}"
             );
         }
+    }
+
+    #[test]
+    #[cfg(feature = "cubex")]
+    fn headless_scene_msaa_smooths_the_silhouette() {
+        let mut scene = Scene::new().with_background(CubeColor::from_srgb8(10, 10, 10, 255));
+        scene.add(
+            primitives::cube(1.0),
+            Transform::from_rotation(cubex::Quat::from_axis_angle(Vec3::Y, 0.3)),
+            Material::new(CubeColor::WHITE).with_unlit(true),
+        );
+        let camera = Camera::new(Vec3::new(0.0, 0.0, 4.0), Vec3::ZERO);
+        let Some(hard) = headless_scene_pixels(&scene, camera, 64, 1) else {
+            return;
+        };
+        let Some(smooth) = headless_scene_pixels(&scene, camera, 64, 4) else {
+            return;
+        };
+        // A rotated silhouette has diagonal edges: 4x MSAA resolves partial
+        // coverage the single-sample pass cannot produce.
+        let partial = |pixels: &[u8]| {
+            pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|pixel| pixel[0] > 15 && pixel[0] < 250)
+        };
+        assert!(partial(&smooth), "MSAA should blend the silhouette edge");
+        assert!(!partial(&hard), "single-sample edges stay binary");
     }
 
     #[test]
@@ -9512,10 +9635,11 @@ mod tests {
             Material::new(CubeColor::WHITE),
         );
         let camera = Camera::new(Vec3::new(0.0, 7.0, 3.0), Vec3::new(0.5, 0.0, 0.0));
-        let Some(lit) = headless_scene_pixels(&scene, camera, 64) else {
+        let Some(lit) = headless_scene_pixels(&scene, camera, 64, 1) else {
             return;
         };
-        let Some(shadowed) = headless_scene_pixels(&scene.clone().with_shadows(true), camera, 64)
+        let Some(shadowed) =
+            headless_scene_pixels(&scene.clone().with_shadows(true), camera, 64, 1)
         else {
             return;
         };

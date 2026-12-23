@@ -117,6 +117,10 @@ pub struct Renderer {
     // Allocated on the first shadowed frame and reused afterwards; scenes
     // without shadows never pay for it.
     shadow_depth: Vec<f32>,
+    supersampling: u32,
+    // Render-sized color buffer used only while supersampling; the frame keeps
+    // the logical size and receives the linear-light downsample.
+    sample_color: Vec<u8>,
 }
 
 impl Renderer {
@@ -136,7 +140,61 @@ impl Renderer {
             point_lights: Vec::new(),
             spot_lights: Vec::new(),
             shadow_depth: Vec::new(),
+            supersampling: 1,
+            sample_color: Vec::new(),
         })
+    }
+
+    /// Returns this renderer with a supersampling factor.
+    ///
+    /// A factor of `2` rasterizes at twice the resolution on each axis and
+    /// downsamples in linear light, antialiasing silhouette edges at four
+    /// times the pixel cost. The default `1` keeps the direct path.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `factor` is zero or the supersampled dimensions overflow.
+    #[must_use]
+    pub fn with_supersampling(mut self, factor: u32) -> Self {
+        self.set_supersampling(factor);
+        self
+    }
+
+    /// Sets the supersampling factor and resizes the internal buffers.
+    ///
+    /// The logical frame size is unchanged. The previous frame is kept until
+    /// the next [`Renderer::render`].
+    ///
+    /// # Panics
+    ///
+    /// Panics when `factor` is zero or the supersampled dimensions overflow.
+    pub fn set_supersampling(&mut self, factor: u32) {
+        assert!(factor >= 1, "supersampling factor must be at least 1");
+        self.supersampling = factor;
+        let (width, height) = self.render_dimensions();
+        let pixels = width as usize * height as usize;
+        self.depth.clear();
+        self.depth.resize(pixels, INFINITY);
+        self.sample_color.clear();
+    }
+
+    /// Returns the supersampling factor.
+    #[must_use]
+    pub const fn supersampling(&self) -> u32 {
+        self.supersampling
+    }
+
+    fn render_dimensions(&self) -> (u32, u32) {
+        (
+            self.frame
+                .width
+                .checked_mul(self.supersampling)
+                .expect("supersampled width fits in u32"),
+            self.frame
+                .height
+                .checked_mul(self.supersampling)
+                .expect("supersampled height fits in u32"),
+        )
     }
 
     /// Resizes the color and depth buffers.
@@ -149,9 +207,12 @@ impl Renderer {
     /// Returns the same errors as [`Renderer::new`].
     pub fn resize(&mut self, width: u32, height: u32) -> Result<(), RenderError> {
         let frame = Frame::allocate(width, height)?;
-        self.depth.clear();
-        self.depth.resize(frame.pixel_count(), INFINITY);
         self.frame = frame;
+        let (render_width, render_height) = self.render_dimensions();
+        self.depth.clear();
+        self.depth
+            .resize(render_width as usize * render_height as usize, INFINITY);
+        self.sample_color.clear();
         Ok(())
     }
 
@@ -172,12 +233,21 @@ impl Renderer {
         clippy::cast_precision_loss
     )]
     pub fn render(&mut self, scene: &Scene, camera: &Camera) {
-        let width = self.frame.width;
-        let height = self.frame.height;
+        let (width, height) = self.render_dimensions();
         #[allow(clippy::cast_precision_loss)]
         let width_f = width as f32;
         #[allow(clippy::cast_precision_loss)]
         let height_f = height as f32;
+        let supersampling = self.supersampling;
+        if supersampling > 1 {
+            self.sample_color
+                .resize(width as usize * height as usize * 4, 0);
+        }
+        let pixels: &mut Vec<u8> = if supersampling > 1 {
+            &mut self.sample_color
+        } else {
+            &mut self.frame.pixels
+        };
 
         if let Some((sky, horizon)) = scene.background_gradient() {
             // Match the GPU fullscreen gradient: t = (y + 0.5) / height, so
@@ -193,13 +263,13 @@ impl Renderer {
                 .to_srgb8();
                 let start = y as usize * width as usize * 4;
                 let end = start + width as usize * 4;
-                for pixel in self.frame.pixels[start..end].as_chunks_mut::<4>().0 {
+                for pixel in pixels[start..end].as_chunks_mut::<4>().0 {
                     pixel.copy_from_slice(&row);
                 }
             }
         } else {
             let background = scene.background().to_srgb8();
-            for pixel in self.frame.pixels.as_chunks_mut::<4>().0 {
+            for pixel in pixels.as_chunks_mut::<4>().0 {
                 pixel.copy_from_slice(&background);
             }
         }
@@ -320,11 +390,21 @@ impl Renderer {
                         &self.point_lights,
                         &self.spot_lights,
                         shadow_map,
-                        &mut self.frame.pixels,
+                        pixels,
                         &mut self.depth,
                     );
                 }
             }
+        }
+
+        if supersampling > 1 {
+            downsample_linear(
+                &self.sample_color,
+                &mut self.frame.pixels,
+                self.frame.width,
+                self.frame.height,
+                supersampling,
+            );
         }
     }
 
@@ -735,6 +815,41 @@ fn rasterize_shadow(vertex0: Vec3, vertex1: Vec3, vertex2: Vec3, depth_buffer: &
             if depth < *stored {
                 *stored = depth;
             }
+        }
+    }
+}
+
+/// Box-downsamples a supersampled sRGBA buffer in linear light, so edge
+/// coverage blends like the GPU's MSAA resolve instead of averaging encoded
+/// sRGB values.
+#[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+fn downsample_linear(source: &[u8], target: &mut [u8], width: u32, height: u32, factor: u32) {
+    static DECODE: std::sync::OnceLock<[f32; 256]> = std::sync::OnceLock::new();
+    let decode = DECODE.get_or_init(|| {
+        core::array::from_fn(|value| Color::from_srgb8(value as u8, 0, 0, 255).red)
+    });
+    let count = (factor * factor) as f32;
+    let factor = factor as usize;
+    let stride = width as usize * factor * 4;
+    for y in 0..height as usize {
+        for x in 0..width as usize {
+            let mut red = 0.0;
+            let mut green = 0.0;
+            let mut blue = 0.0;
+            let mut alpha = 0.0;
+            for dy in 0..factor {
+                for dx in 0..factor {
+                    let index = (y * factor + dy) * stride + (x * factor + dx) * 4;
+                    red += decode[source[index] as usize];
+                    green += decode[source[index + 1] as usize];
+                    blue += decode[source[index + 2] as usize];
+                    alpha += f32::from(source[index + 3]) / 255.0;
+                }
+            }
+            let color = Color::linear_rgba(red / count, green / count, blue / count, alpha / count)
+                .to_srgb8();
+            let out = (y * width as usize + x) * 4;
+            target[out..out + 4].copy_from_slice(&color);
         }
     }
 }
@@ -1293,6 +1408,50 @@ mod tests {
             .pixel(16, 16)
             .expect("center pixel");
         assert_eq!(dark, [0, 0, 0, 255]);
+    }
+
+    #[test]
+    fn supersampling_antialiases_silhouette_edges() {
+        let camera = Camera::new(Vec3::new(0.0, 0.0, 3.0), Vec3::ZERO);
+        let mut scene = Scene::new().with_background(Color::from_srgb8(0, 0, 0, 255));
+        scene.add(
+            primitives::cube(1.0),
+            Transform::IDENTITY,
+            unlit(255, 255, 255),
+        );
+        let plain = render(&scene, &camera, 32);
+        let mut smooth = Renderer::new(32, 32)
+            .expect("valid renderer")
+            .with_supersampling(2);
+        smooth.render(&scene, &camera);
+        assert_eq!(smooth.size(), (32, 32));
+        assert_eq!(smooth.supersampling(), 2);
+        assert_eq!(smooth.frame().pixels().len(), 32 * 32 * 4);
+        assert_ne!(plain.frame(), smooth.frame());
+
+        let partial = |frame: &Frame| {
+            frame
+                .pixels()
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|pixel| pixel[0] > 0 && pixel[0] < 255)
+        };
+        assert!(
+            partial(smooth.frame()),
+            "edges should hold partial coverage"
+        );
+        assert!(!partial(plain.frame()), "the direct path has hard edges");
+
+        smooth.set_supersampling(1);
+        smooth.render(&scene, &camera);
+        assert_eq!(plain.frame(), smooth.frame());
+        assert!(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                smooth.set_supersampling(0);
+            }))
+            .is_err()
+        );
     }
 
     #[test]
