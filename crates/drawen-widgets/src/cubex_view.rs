@@ -311,6 +311,12 @@ impl CubeXView {
             return;
         }
         let factor = (-delta * ZOOM_SENSITIVITY).exp();
+        if let Some(vertical_size) = self.camera.orthographic_size() {
+            let next = (vertical_size * factor).clamp(MINIMUM_DISTANCE, MAXIMUM_DISTANCE);
+            self.camera = self.camera.with_orthographic(next);
+            self.refresh();
+            return;
+        }
         self.orbit.distance =
             (self.orbit.distance * factor).clamp(MINIMUM_DISTANCE, MAXIMUM_DISTANCE);
         self.apply_orbit();

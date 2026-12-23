@@ -69,7 +69,7 @@ mod render;
 mod scene;
 mod texture;
 
-pub use camera::Camera;
+pub use camera::{Camera, Projection};
 pub use math::{Mat3, Mat4, Quat, Transform, Vec2, Vec3, Vec4};
 pub use mesh::{Bounds, Mesh, MeshError, Triangles, Vertex};
 pub use render::{Frame, RenderError, Renderer};

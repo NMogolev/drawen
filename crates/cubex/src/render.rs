@@ -278,6 +278,7 @@ impl Renderer {
         let aspect = width_f / height_f;
         let view = camera.view_matrix();
         let projection = camera.projection_matrix(aspect);
+        let orthographic = camera.is_orthographic();
         let ambient = scene.ambient();
         let fog = scene.fog();
 
@@ -378,6 +379,7 @@ impl Renderer {
                 for index in 1..polygon.len.saturating_sub(1) {
                     rasterize(
                         &projection,
+                        orthographic,
                         polygon.vertices[0],
                         polygon.vertices[index],
                         polygon.vertices[index + 1],
@@ -553,6 +555,7 @@ struct ScreenVertex {
 )]
 fn rasterize(
     projection: &Mat4,
+    orthographic: bool,
     vertex0: ViewVertex,
     vertex1: ViewVertex,
     vertex2: ViewVertex,
@@ -569,7 +572,11 @@ fn rasterize(
     depth_buffer: &mut [f32],
 ) {
     let face = (vertex1.position - vertex0.position).cross(vertex2.position - vertex0.position);
-    let facing = face.dot(-vertex0.position);
+    let facing = if orthographic {
+        face.z
+    } else {
+        face.dot(-vertex0.position)
+    };
     if facing.abs() <= EPSILON {
         return;
     }
@@ -693,6 +700,7 @@ fn rasterize(
                             surface,
                             normal,
                             position,
+                            orthographic,
                             material,
                             ambient,
                             lights,
@@ -1040,6 +1048,7 @@ fn shade_pbr(
     base: Color,
     normal: Vec3,
     position: Vec3,
+    orthographic: bool,
     material: &Material,
     ambient: Color,
     lights: &[ShadingLight],
@@ -1050,7 +1059,11 @@ fn shade_pbr(
     let base_rgb = Vec3::new(base.red, base.green, base.blue);
     let metallic = material.metallic();
     let roughness = material.roughness().max(MIN_ROUGHNESS);
-    let view = (-position).normalize_or_zero();
+    let view = if orthographic {
+        Vec3::Z
+    } else {
+        (-position).normalize_or_zero()
+    };
     let f0 = Vec3::splat(DIELECTRIC_F0).lerp(base_rgb, metallic);
     let emissive = material.emissive();
     let ambient_rgb = Vec3::new(ambient.red, ambient.green, ambient.blue);
@@ -1638,5 +1651,32 @@ mod tests {
             right[2] > 200 && right[0] < 20,
             "right should be blue: {right:?}"
         );
+    }
+
+    #[test]
+    fn orthographic_camera_renders_equal_sizes_at_different_depths() {
+        let camera = Camera::orthographic(Vec3::new(0.0, 0.0, 10.0), Vec3::ZERO, 4.0);
+        let mut scene = Scene::new().with_background(background());
+        let red = Color::from_srgb8(220, 40, 40, 255);
+        let blue = Color::from_srgb8(40, 80, 220, 255);
+        scene.add(
+            primitives::cube(1.0),
+            Transform::from_translation(Vec3::new(-1.0, 0.0, 2.0)),
+            Material::new(red).with_unlit(true),
+        );
+        scene.add(
+            primitives::cube(1.0),
+            Transform::from_translation(Vec3::new(1.0, 0.0, -4.0)),
+            Material::new(blue).with_unlit(true),
+        );
+        let renderer = render(&scene, &camera, 64);
+        let red_pixels = (0..64)
+            .filter(|&x| renderer.frame().pixel(x, 32) == Some(red.to_srgb8()))
+            .count();
+        let blue_pixels = (0..64)
+            .filter(|&x| renderer.frame().pixel(x, 32) == Some(blue.to_srgb8()))
+            .count();
+        assert_eq!(red_pixels, 16);
+        assert_eq!(blue_pixels, 16);
     }
 }

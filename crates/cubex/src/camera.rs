@@ -1,4 +1,4 @@
-//! A perspective camera with an orbit-friendly constructor.
+//! Perspective and orthographic cameras with an orbit-friendly constructor.
 
 use crate::math::{Mat4, Vec3};
 
@@ -6,33 +6,66 @@ const DEFAULT_VERTICAL_FOV: f32 = core::f32::consts::PI / 3.0;
 const DEFAULT_NEAR: f32 = 0.1;
 const DEFAULT_FAR: f32 = 1_000.0;
 
-/// A right-handed perspective camera.
+/// How a [`Camera`] projects 3D view space onto the viewport.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Projection {
+    /// Perspective projection with a vertical field of view in radians.
+    Perspective {
+        /// Vertical field of view in radians, in `(0, pi)`.
+        vertical_fov: f32,
+    },
+    /// Orthographic projection with a constant vertical span in world units.
+    ///
+    /// Horizontal span scales with the viewport aspect ratio, so shapes keep
+    /// their proportions without perspective foreshortening.
+    Orthographic {
+        /// Full height of the view volume in world units.
+        vertical_size: f32,
+    },
+}
+
+/// A right-handed perspective or orthographic camera.
 ///
 /// The camera looks from `position` toward `target` with `up` as the preferred
-/// vertical axis. The default vertical field of view is 60 degrees and the
-/// default clip range is `0.1..=1000`.
+/// vertical axis. The default projection is perspective with a 60-degree
+/// vertical field of view and clip range `0.1..=1000`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Camera {
     position: Vec3,
     target: Vec3,
     up: Vec3,
-    vertical_fov: f32,
+    projection: Projection,
     near: f32,
     far: f32,
 }
 
 impl Camera {
-    /// Creates a camera at `position` looking at `target`.
+    /// Creates a perspective camera at `position` looking at `target`.
     #[must_use]
     pub const fn new(position: Vec3, target: Vec3) -> Self {
         Self {
             position,
             target,
             up: Vec3::Y,
-            vertical_fov: DEFAULT_VERTICAL_FOV,
+            projection: Projection::Perspective {
+                vertical_fov: DEFAULT_VERTICAL_FOV,
+            },
             near: DEFAULT_NEAR,
             far: DEFAULT_FAR,
         }
+    }
+
+    /// Creates an orthographic camera at `position` looking at `target`.
+    ///
+    /// `vertical_size` is the full height of the view volume in world units;
+    /// the horizontal span is `vertical_size * aspect`.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `vertical_size` is not finite and positive.
+    #[must_use]
+    pub fn orthographic(position: Vec3, target: Vec3, vertical_size: f32) -> Self {
+        Self::new(position, target).with_orthographic(vertical_size)
     }
 
     /// Creates a camera orbiting `target` at `distance`.
@@ -81,7 +114,7 @@ impl Camera {
         self
     }
 
-    /// Returns this camera with a vertical field of view in radians.
+    /// Returns this camera with a perspective vertical field of view in radians.
     ///
     /// # Panics
     ///
@@ -92,11 +125,13 @@ impl Camera {
             radians.is_finite() && radians > 0.0 && radians < core::f32::consts::PI,
             "camera field of view must be finite and between zero and pi"
         );
-        self.vertical_fov = radians;
+        self.projection = Projection::Perspective {
+            vertical_fov: radians,
+        };
         self
     }
 
-    /// Returns this camera with a vertical field of view in degrees.
+    /// Returns this camera with a perspective vertical field of view in degrees.
     ///
     /// # Panics
     ///
@@ -106,18 +141,63 @@ impl Camera {
         self.with_vertical_fov(degrees.to_radians())
     }
 
-    /// Returns this camera with new clip planes.
+    /// Switches this camera to orthographic projection with `vertical_size`
+    /// world units visible from bottom to top.
     ///
     /// # Panics
     ///
-    /// Panics when the planes are not finite or do not satisfy
-    /// `0 < near < far`.
+    /// Panics when `vertical_size` is not finite and positive.
+    #[must_use]
+    pub fn with_orthographic(mut self, vertical_size: f32) -> Self {
+        assert!(
+            vertical_size.is_finite() && vertical_size > 0.0,
+            "orthographic vertical size must be finite and positive"
+        );
+        self.projection = Projection::Orthographic { vertical_size };
+        self
+    }
+
+    /// Switches this camera to perspective projection with `vertical_fov` in
+    /// radians.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `vertical_fov` is not finite or not in `(0, pi)`.
+    #[must_use]
+    pub fn with_perspective(self, vertical_fov: f32) -> Self {
+        self.with_vertical_fov(vertical_fov)
+    }
+
+    /// Returns this camera with a new [`Projection`].
+    ///
+    /// # Panics
+    ///
+    /// Panics when the projection parameters are invalid.
+    #[must_use]
+    pub fn with_projection(self, projection: Projection) -> Self {
+        match projection {
+            Projection::Perspective { vertical_fov } => self.with_vertical_fov(vertical_fov),
+            Projection::Orthographic { vertical_size } => self.with_orthographic(vertical_size),
+        }
+    }
+
+    /// Returns this camera with new clip planes.
+    ///
+    /// Perspective cameras require `0 < near < far`; orthographic cameras
+    /// require finite `near < far`.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the planes are not finite or violate the ordering rules.
     #[must_use]
     pub fn with_clip_planes(mut self, near: f32, far: f32) -> Self {
         assert!(
-            near.is_finite() && far.is_finite() && near > 0.0 && far > near,
-            "camera clip planes must satisfy 0 < near < far"
+            near.is_finite() && far.is_finite() && far > near,
+            "camera clip planes must be finite and satisfy near < far"
         );
+        if matches!(self.projection, Projection::Perspective { .. }) {
+            assert!(near > 0.0, "perspective camera near plane must be positive");
+        }
         self.near = near;
         self.far = far;
         self
@@ -141,10 +221,37 @@ impl Camera {
         self.up
     }
 
+    /// Returns the active [`Projection`].
+    #[must_use]
+    pub const fn projection(self) -> Projection {
+        self.projection
+    }
+
+    /// Returns whether this camera uses orthographic projection.
+    #[must_use]
+    pub const fn is_orthographic(self) -> bool {
+        matches!(self.projection, Projection::Orthographic { .. })
+    }
+
+    /// Returns the orthographic vertical span, or `None` for perspective
+    /// cameras.
+    #[must_use]
+    pub const fn orthographic_size(self) -> Option<f32> {
+        match self.projection {
+            Projection::Orthographic { vertical_size } => Some(vertical_size),
+            Projection::Perspective { .. } => None,
+        }
+    }
+
     /// Returns the vertical field of view in radians.
+    ///
+    /// For orthographic cameras this returns the default perspective FOV.
     #[must_use]
     pub const fn vertical_fov(self) -> f32 {
-        self.vertical_fov
+        match self.projection {
+            Projection::Perspective { vertical_fov } => vertical_fov,
+            Projection::Orthographic { .. } => DEFAULT_VERTICAL_FOV,
+        }
     }
 
     /// Returns the near clip distance.
@@ -171,14 +278,34 @@ impl Camera {
         Mat4::look_at(self.position, self.target, self.up)
     }
 
-    /// Returns the perspective projection matrix for `aspect`.
+    /// Returns the projection matrix for `aspect`.
     ///
     /// # Panics
     ///
     /// Panics when `aspect` is not finite and positive.
     #[must_use]
     pub fn projection_matrix(self, aspect: f32) -> Mat4 {
-        Mat4::perspective(self.vertical_fov, aspect, self.near, self.far)
+        assert!(
+            aspect.is_finite() && aspect > 0.0,
+            "camera aspect ratio must be finite and positive"
+        );
+        match self.projection {
+            Projection::Perspective { vertical_fov } => {
+                Mat4::perspective(vertical_fov, aspect, self.near, self.far)
+            }
+            Projection::Orthographic { vertical_size } => {
+                let half_height = vertical_size * 0.5;
+                let half_width = half_height * aspect;
+                Mat4::orthographic(
+                    -half_width,
+                    half_width,
+                    -half_height,
+                    half_height,
+                    self.near,
+                    self.far,
+                )
+            }
+        }
     }
 
     /// Returns the combined projection and view matrix.
@@ -237,5 +364,25 @@ mod tests {
     fn field_of_view_degrees_are_converted() {
         let camera = Camera::default().with_vertical_fov_degrees(90.0);
         assert!((camera.vertical_fov() - FRAC_PI_2).abs() <= 1.0e-5);
+    }
+
+    #[test]
+    fn orthographic_projection_preserves_size_across_depth() {
+        use super::Projection;
+        let camera = Camera::orthographic(Vec3::new(0.0, 0.0, 10.0), Vec3::ZERO, 4.0);
+        assert!(camera.is_orthographic());
+        assert_eq!(camera.orthographic_size(), Some(4.0));
+        assert_eq!(
+            camera.projection(),
+            Projection::Orthographic { vertical_size: 4.0 }
+        );
+        let vp = camera.view_projection(2.0);
+        let near_point = vp.transform_point(Vec3::new(2.0, 1.0, 5.0));
+        let far_point = vp.transform_point(Vec3::new(2.0, 1.0, -5.0));
+        assert!((near_point.x / near_point.w - 0.5).abs() <= 1.0e-5);
+        assert!((far_point.x / far_point.w - 0.5).abs() <= 1.0e-5);
+        assert!((near_point.y / near_point.w - 0.5).abs() <= 1.0e-5);
+        assert!((far_point.y / far_point.w - 0.5).abs() <= 1.0e-5);
+        assert!(far_point.z > near_point.z);
     }
 }
