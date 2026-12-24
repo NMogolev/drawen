@@ -1,0 +1,17 @@
+[package]
+name = "drawen-custom-widget"
+description = "Safe custom-widget abstractions and typed stratagem components for Drawen"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+drawen-core = { version = "0.7", path = "../drawen-core" }
+drawen-render = { version = "0.7", path = "../drawen-render" }
+drawen-ui = { version = "0.7", path = "../drawen-ui" }

@@ -57,6 +57,7 @@ cubex = { version = "0.7", path = "../cubex", optional = true }
 drawen-agent = { version = "0.7", path = "../drawen-agent", optional = true }
 drawen-browser = { version = "0.7", path = "../drawen-browser", optional = true }
 drawen-core = { version = "0.7", path = "../drawen-core" }
+drawen-custom-widget = { version = "0.7", path = "../drawen-custom-widget" }
 drawen-director = { version = "0.7", path = "../drawen-director", optional = true }
 drawen-render = { version = "0.7", path = "../drawen-render" }
 drawen-software = { version = "0.7", path = "../drawen-software" }

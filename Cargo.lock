@@ -958,6 +958,7 @@ dependencies = [
  "drawen-agent",
  "drawen-browser",
  "drawen-core",
+ "drawen-custom-widget",
  "drawen-director",
  "drawen-platform",
  "drawen-platform-winit",
@@ -1000,6 +1001,15 @@ dependencies = [
 [[package]]
 name = "drawen-core"
 version = "0.7.0"
+
+[[package]]
+name = "drawen-custom-widget"
+version = "0.7.0"
+dependencies = [
+ "drawen-core",
+ "drawen-render",
+ "drawen-ui",
+]
 
 [[package]]
 name = "drawen-director"

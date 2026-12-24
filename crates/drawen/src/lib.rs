@@ -165,6 +165,12 @@ pub use drawen_workspace::{
     WorkspaceHistory, WorkspaceLayout, WorkspaceSerializationError,
 };
 
+/// Safe abstractions for authoring custom widgets and typed stratagem
+/// components without breaking runtime invariants.
+pub mod custom_widget {
+    pub use drawen_custom_widget::*;
+}
+
 /// Platform-independent native-window contracts.
 pub mod platform {
     pub use drawen_platform::{

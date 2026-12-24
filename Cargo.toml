@@ -12,6 +12,7 @@ members = [
     "crates/paleo-hw",
     "crates/paleo-player",
     "crates/drawen-core",
+    "crates/drawen-custom-widget",
     "crates/drawen-render",
     "crates/drawen-signals",
     "crates/drawen-ui",
