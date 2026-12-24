@@ -663,9 +663,9 @@ impl PreparedFrame {
                     {
                         let angle = dy.atan2(dx);
                         let saved = self.state.transform;
-                        self.state.transform = saved
+                        self.state.transform = Affine::rotate(angle)
                             .then(Affine::translate(from.x, from.y))
-                            .then(Affine::rotate(angle));
+                            .then(saved);
                         let rect = Rect::new(Point::new(0.0, -w * 0.5), size);
                         let radius = if matches!(stroke.cap, drawen_render::LineCap::Round) {
                             w * 0.5
@@ -705,9 +705,9 @@ impl PreparedFrame {
                             {
                                 let angle = dy.atan2(dx);
                                 let saved = self.state.transform;
-                                self.state.transform = saved
+                                self.state.transform = Affine::rotate(angle)
                                     .then(Affine::translate(from.x, from.y))
-                                    .then(Affine::rotate(angle));
+                                    .then(saved);
                                 let rect = Rect::new(Point::new(0.0, -w * 0.5), size);
                                 self.add_shape(
                                     rect,
@@ -750,9 +750,9 @@ impl PreparedFrame {
                             {
                                 let angle = dy.atan2(dx);
                                 let saved = self.state.transform;
-                                self.state.transform = saved
+                                self.state.transform = Affine::rotate(angle)
                                     .then(Affine::translate(from.x, from.y))
-                                    .then(Affine::rotate(angle));
+                                    .then(saved);
                                 let rect = Rect::new(Point::new(0.0, -w * 0.5), size);
                                 self.add_shape(rect, ShapeCorners::uniform(0.0), 0.0, 0.0, *color)?;
                                 self.state.transform = saved;
@@ -2522,5 +2522,98 @@ mod tests {
                 height: 16,
             }
         );
+    }
+
+    #[test]
+    fn draw_line_stroke_arc_and_stroke_path_compose_transforms_in_drawing_order() {
+        use drawen_render::{Path, StrokeStyle};
+
+        let ndc_to_px = |position: [f32; 2], width: f32, height: f32| {
+            Point::new(
+                f32::midpoint(position[0], 1.0) * width,
+                f32::midpoint(-position[1], 1.0) * height,
+            )
+        };
+
+        let mut line_list = DisplayList::new();
+        {
+            let mut paint = PaintContext::new(&mut line_list);
+            paint.transform(Affine::translate(10.0, 20.0));
+            paint.draw_line(
+                Point::new(30.0, 40.0),
+                Point::new(30.0, 60.0),
+                4.0,
+                Color::WHITE,
+            );
+        }
+        let mut frame = PreparedFrame::new();
+        frame.reset(200, 200, 1.0);
+        frame
+            .record(&line_list, None, &mut TextBitmapCache::default())
+            .expect("valid display list");
+        assert_eq!(frame.shape_vertices.len(), 6);
+        let points: Vec<Point> = frame
+            .shape_vertices
+            .iter()
+            .map(|vertex| ndc_to_px(vertex.position, 200.0, 200.0))
+            .collect();
+        let min_x = points.iter().map(|p| p.x).fold(f32::INFINITY, f32::min);
+        let max_x = points.iter().map(|p| p.x).fold(f32::NEG_INFINITY, f32::max);
+        let min_y = points.iter().map(|p| p.y).fold(f32::INFINITY, f32::min);
+        let max_y = points.iter().map(|p| p.y).fold(f32::NEG_INFINITY, f32::max);
+        assert!((min_x - 38.0).abs() < 1.0e-3, "min_x={min_x}");
+        assert!((max_x - 42.0).abs() < 1.0e-3, "max_x={max_x}");
+        assert!((min_y - 60.0).abs() < 1.0e-3, "min_y={min_y}");
+        assert!((max_y - 80.0).abs() < 1.0e-3, "max_y={max_y}");
+
+        let mut arc_list = DisplayList::new();
+        {
+            let mut paint = PaintContext::new(&mut arc_list);
+            paint.transform(Affine::translate(10.0, 20.0));
+            paint.stroke_arc(
+                Point::new(50.0, 60.0),
+                10.0,
+                0.0,
+                std::f32::consts::FRAC_PI_2,
+                StrokeStyle::new(2.0),
+                Color::WHITE,
+            );
+        }
+        let mut frame = PreparedFrame::new();
+        frame.reset(200, 200, 1.0);
+        frame
+            .record(&arc_list, None, &mut TextBitmapCache::default())
+            .expect("valid display list");
+        assert!(!frame.shape_vertices.is_empty());
+        for vertex in &frame.shape_vertices {
+            let p = ndc_to_px(vertex.position, 200.0, 200.0);
+            assert!(
+                (58.0..=72.0).contains(&p.x) && (78.0..=92.0).contains(&p.y),
+                "arc vertex out of bounds: {p:?}"
+            );
+        }
+
+        let mut path = Path::new();
+        path.move_to(Point::new(30.0, 40.0));
+        path.line_to(Point::new(30.0, 60.0));
+        let mut path_list = DisplayList::new();
+        {
+            let mut paint = PaintContext::new(&mut path_list);
+            paint.transform(Affine::translate(10.0, 20.0));
+            paint.stroke_path(std::sync::Arc::new(path), StrokeStyle::new(4.0), Color::WHITE);
+        }
+        let mut frame = PreparedFrame::new();
+        frame.reset(200, 200, 1.0);
+        frame
+            .record(&path_list, None, &mut TextBitmapCache::default())
+            .expect("valid display list");
+        assert_eq!(frame.shape_vertices.len(), 6);
+        for vertex in &frame.shape_vertices {
+            let p = ndc_to_px(vertex.position, 200.0, 200.0);
+            assert!(
+                (37.9..=42.1).contains(&p.x) && (59.9..=80.1).contains(&p.y),
+                "path vertex out of bounds: {p:?}"
+            );
+        }
     }
 }
