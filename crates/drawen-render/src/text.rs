@@ -18,8 +18,8 @@ use unicode_bidi::{Level, ParagraphBidiInfo};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::font::{
-    DEFAULT_DPI, Font, FontDatabase, FontDescriptor, FontError, FontFace, FontSize,
-    SystemFallbackStats, is_ignorable_for_coverage,
+    DEFAULT_DPI, Font, FontDatabase, FontDescriptor, FontError, FontFace, FontSize, FontStyle,
+    FontWeight, SystemFallbackStats, is_ignorable_for_coverage,
 };
 use crate::image::RasterImage;
 
@@ -324,6 +324,22 @@ impl TextStyle {
     #[must_use]
     pub fn with_font(mut self, font: Font) -> Self {
         self.font = font;
+        self
+    }
+
+    /// Returns this style with a different font weight, keeping the rest of
+    /// its font request (family, size, style) intact.
+    #[must_use]
+    pub fn with_weight(mut self, weight: FontWeight) -> Self {
+        self.font = self.font.with_weight(weight);
+        self
+    }
+
+    /// Returns this style with a different font style (normal, italic, oblique),
+    /// keeping the rest of its font request intact.
+    #[must_use]
+    pub fn with_style(mut self, style: FontStyle) -> Self {
+        self.font = self.font.with_style(style);
         self
     }
 
@@ -2906,6 +2922,17 @@ mod tests {
     };
     use crate::font::{Font, FontDescriptor, FontFace, FontStyle, FontWeight};
     use crate::image::RasterImage;
+
+    #[test]
+    fn with_weight_and_with_style_update_the_embedded_font_request() {
+        let style = TextStyle::new(18.0, Color::WHITE)
+            .with_weight(FontWeight::BOLD)
+            .with_style(FontStyle::Italic);
+        assert_eq!(style.font_size(), 18.0);
+        assert_eq!(style.color(), Color::WHITE);
+        assert_eq!(style.font().weight(), FontWeight::BOLD);
+        assert_eq!(style.font().style(), FontStyle::Italic);
+    }
 
     #[test]
     fn empty_layouts_share_one_static_allocation_set() {

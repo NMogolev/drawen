@@ -36,6 +36,7 @@ pub struct Button {
     style: ButtonStyle,
     activated: Signal<()>,
     enabled: Property<bool>,
+    selected: Property<bool>,
     pressed: bool,
     pressed_pointer: Option<drawen_core::PointerId>,
     pointer_inside: bool,
@@ -56,6 +57,7 @@ impl Button {
             style: ButtonStyle::default(),
             activated: Signal::new(),
             enabled: Property::new(true),
+            selected: Property::new(false),
             pressed: false,
             pressed_pointer: None,
             pointer_inside: false,
@@ -180,6 +182,36 @@ impl Button {
         self
     }
 
+    /// Returns the selected property shared with this button.
+    ///
+    /// A selected button matches `button:selected` in DSS, reports
+    /// [`AccessibilityState::SELECTED`], and uses the theme's accent surface
+    /// when no local or DSS background overrides it. Selection is plain state
+    /// driven by the application (through [`Self::with_selected`],
+    /// [`Self::set_selected`], or `runtime.bind`); clicking the button still
+    /// only emits [`Self::activated`].
+    pub fn selected(&self) -> Property<bool> {
+        self.selected.clone()
+    }
+
+    /// Returns whether the button is marked selected.
+    #[must_use]
+    pub fn is_selected(&self) -> bool {
+        self.selected.get()
+    }
+
+    /// Sets whether the button is marked selected.
+    pub fn set_selected(&mut self, selected: bool) {
+        self.selected.set(selected);
+    }
+
+    /// Returns this button with the supplied selected state.
+    #[must_use]
+    pub fn with_selected(mut self, selected: bool) -> Self {
+        self.set_selected(selected);
+        self
+    }
+
     /// Returns whether the button is currently pressed.
     #[must_use]
     pub const fn is_pressed(&self) -> bool {
@@ -204,6 +236,7 @@ impl Widget for Button {
 
     fn register_properties(&self, properties: &PropertyRegistration<'_>) {
         properties.paint(&self.enabled);
+        properties.paint(&self.selected);
     }
 
     fn layout(
@@ -245,12 +278,14 @@ impl Widget for Button {
     }
 
     fn style_target(&self) -> StyleTarget {
-        let target = StyleTarget::new("button");
+        let mut target = StyleTarget::new("button");
         if self.pressed {
-            target.with_state(PseudoClass::Pressed)
-        } else {
-            target
+            target = target.with_state(PseudoClass::Pressed);
         }
+        if self.is_selected() {
+            target = target.with_state(PseudoClass::Selected);
+        }
+        target
     }
 
     // Exact comparison is intentional: progress only moves between exact
@@ -298,18 +333,37 @@ impl Widget for Button {
         style: &DssStyle,
     ) {
         let theme = environment.theme();
+        let selected = self.is_selected();
         let styled_idle = self.style.background.or(style.background);
-        let idle = styled_idle.unwrap_or_else(|| theme.control_background());
+        let idle = styled_idle.unwrap_or_else(|| {
+            if selected {
+                theme.accent()
+            } else {
+                theme.control_background()
+            }
+        });
         let hover = self
             .style
             .hover_background
             .or(styled_idle)
-            .unwrap_or_else(|| theme.control_hover_background());
+            .unwrap_or_else(|| {
+                if selected {
+                    theme.accent().mix(theme.foreground(), 0.1)
+                } else {
+                    theme.control_hover_background()
+                }
+            });
         let pressed = self
             .style
             .pressed_background
             .or(styled_idle)
-            .unwrap_or_else(|| theme.control_pressed_background());
+            .unwrap_or_else(|| {
+                if selected {
+                    theme.accent().mix(theme.background(), 0.15)
+                } else {
+                    theme.control_pressed_background()
+                }
+            });
         let background = if self.is_enabled() {
             context.transition().control_color(idle, hover, pressed)
         } else {
@@ -399,12 +453,19 @@ impl Widget for Button {
     }
 
     fn accessibility(&self) -> Accessibility {
-        if self.is_enabled() {
-            Accessibility::new(AccessibilityRole::Button)
-                .with_states(AccessibilityState::FOCUSABLE)
-                .with_actions(AccessibilityActions::FOCUS | AccessibilityActions::CLICK)
+        let mut states = if self.is_enabled() {
+            AccessibilityState::FOCUSABLE
         } else {
-            Accessibility::new(AccessibilityRole::Button).with_states(AccessibilityState::DISABLED)
+            AccessibilityState::DISABLED
+        };
+        if self.is_selected() {
+            states |= AccessibilityState::SELECTED;
+        }
+        let accessibility = Accessibility::new(AccessibilityRole::Button).with_states(states);
+        if self.is_enabled() {
+            accessibility.with_actions(AccessibilityActions::FOCUS | AccessibilityActions::CLICK)
+        } else {
+            accessibility
         }
     }
 
@@ -924,6 +985,48 @@ mod tests {
             .paint(&mut drawen_render::PaintContext::new(&mut hovered))
             .expect("hovered disabled button paint succeeds");
         assert_eq!(fill_color(&hovered), expected);
+    }
+
+    #[test]
+    fn with_selected_sets_style_target_accessibility_and_accent_fill() {
+        let button = Button::new().with_selected(true);
+        let selected = button.selected();
+        assert!(button.is_selected());
+        assert!(
+            button
+                .accessibility()
+                .states
+                .contains(AccessibilityState::SELECTED)
+        );
+        assert!(
+            button
+                .style_target()
+                .states()
+                .contains(&drawen_ui::PseudoClass::Selected)
+        );
+
+        let mut runtime =
+            UiRuntime::with_environment(button, drawen_ui::UiEnvironment::new(ButtonTheme));
+        runtime
+            .layout(
+                Constraints::tight(Size::new(40.0, 20.0).expect("valid button size"))
+                    .expect("valid constraints"),
+            )
+            .expect("button layout succeeds");
+        let mut painted = DisplayList::new();
+        runtime
+            .paint(&mut drawen_render::PaintContext::new(&mut painted))
+            .expect("selected button paint succeeds");
+        assert_eq!(fill_color(&painted), ButtonTheme.accent());
+        assert!(runtime.take_redraw_request());
+
+        selected.set(false);
+        assert!(runtime.take_redraw_request());
+        let mut unselected = DisplayList::new();
+        runtime
+            .paint(&mut drawen_render::PaintContext::new(&mut unselected))
+            .expect("unselected button paint succeeds");
+        assert_eq!(fill_color(&unselected), ButtonTheme.control_background());
     }
 
     fn fill_color(list: &DisplayList) -> Color {

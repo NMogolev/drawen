@@ -339,6 +339,18 @@ impl Sidebar {
         self
     }
 
+    /// Returns this sidebar with `id` selected, without emitting the user-only
+    /// [`Self::changed`].
+    ///
+    /// Call after [`Self::with_items`] so `id` can be matched against the
+    /// configured rows; unknown ids clear the selection.
+    #[must_use]
+    pub fn with_selected(mut self, id: impl Into<Option<String>>) -> Self {
+        let id = id.into();
+        self.set_selected(id.as_deref());
+        self
+    }
+
     /// Replaces the rows, pruning selection to ids that still exist.
     pub fn set_items(&mut self, entries: Vec<NavigationItem>) {
         self.entries = entries;
@@ -738,6 +750,18 @@ impl NavigationRail {
     #[must_use]
     pub fn with_items(mut self, entries: Vec<NavigationItem>) -> Self {
         self.set_items(entries);
+        self
+    }
+
+    /// Returns this rail with `id` selected, without emitting the user-only
+    /// [`Self::changed`].
+    ///
+    /// Call after [`Self::with_items`] so `id` can be matched against the
+    /// configured rows; unknown ids clear the selection.
+    #[must_use]
+    pub fn with_selected(mut self, id: impl Into<Option<String>>) -> Self {
+        let id = id.into();
+        self.set_selected(id.as_deref());
         self
     }
 
@@ -2203,5 +2227,27 @@ mod tests {
         assert!(runtime.perform_accessibility_action(root, &AccessibilityAction::Decrement));
         assert!((width.get() - 96.04).abs() < 1e-3);
         assert_eq!(observed.borrow().len(), 3);
+    }
+
+    #[test]
+    fn sidebar_and_rail_with_selected_builder_sets_initial_selection() {
+        let items = vec![
+            NavigationItem::new("home", "Home"),
+            NavigationItem::new("settings", "Settings"),
+        ];
+        let sidebar = Sidebar::new()
+            .with_items(items.clone())
+            .with_selected("settings".to_owned());
+        assert_eq!(sidebar.selected().get(), Some("settings".to_owned()));
+
+        let rail = NavigationRail::new()
+            .with_items(items)
+            .with_selected("home".to_owned());
+        assert_eq!(rail.selected().get(), Some("home".to_owned()));
+
+        let cleared = Sidebar::new()
+            .with_items(vec![NavigationItem::new("home", "Home")])
+            .with_selected("missing".to_owned());
+        assert_eq!(cleared.selected().get(), None);
     }
 }

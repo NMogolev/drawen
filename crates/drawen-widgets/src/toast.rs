@@ -7,7 +7,7 @@ use std::{
 use drawen_core::{
     Color, Constraints, CornerRadii, InputEvent, Insets, Point, PointerButton, Rect, Size,
 };
-use drawen_render::{Easing, PaintContext, Progress, TextLayout, TextStyle};
+use drawen_render::{Easing, PaintContext, Progress, TextLayout, TextOverflow, TextStyle};
 use drawen_ui::{
     Accessibility, AccessibilityAction, AccessibilityActions, AccessibilityRole, DssStyle,
     EventContext, EventStatus, LayoutContext, LayoutResult, Signal, StyleTarget, UiEnvironment,
@@ -90,6 +90,7 @@ pub struct Toast {
     tone: ToastTone,
     duration: Duration,
     action: Option<String>,
+    max_lines: Option<usize>,
 }
 
 impl Toast {
@@ -101,6 +102,7 @@ impl Toast {
             tone: ToastTone::Info,
             duration: DEFAULT_DURATION,
             action: None,
+            max_lines: None,
         }
     }
 
@@ -129,6 +131,17 @@ impl Toast {
         self
     }
 
+    /// Limits the message to at most `lines` wrapped lines, ending an
+    /// overflowing final line with an ellipsis.
+    ///
+    /// Passing `0` removes the per-toast cap (falling back to the host's
+    /// [`ToastHost::with_max_lines`], if set).
+    #[must_use]
+    pub const fn with_max_lines(mut self, lines: usize) -> Self {
+        self.max_lines = if lines > 0 { Some(lines) } else { None };
+        self
+    }
+
     /// Returns the message text.
     #[must_use]
     pub fn message(&self) -> &str {
@@ -151,6 +164,12 @@ impl Toast {
     #[must_use]
     pub fn action(&self) -> Option<&str> {
         self.action.as_deref()
+    }
+
+    /// Returns the per-toast line limit, if set.
+    #[must_use]
+    pub const fn max_lines(&self) -> Option<usize> {
+        self.max_lines
     }
 }
 
@@ -287,6 +306,8 @@ pub struct ToastHost {
     queue: Rc<RefCell<ToastQueue>>,
     corner: ToastCorner,
     margin: f32,
+    max_width: f32,
+    max_lines: Option<usize>,
     viewport: Option<Rect>,
     padding: Insets,
     radius: CornerRadii,
@@ -357,6 +378,8 @@ impl ToastHost {
             queue: Rc::new(RefCell::new(ToastQueue::default())),
             corner: ToastCorner::BottomRight,
             margin: DEFAULT_MARGIN,
+            max_width: MAX_WIDTH,
+            max_lines: None,
             viewport: None,
             padding: CARD_PADDING,
             radius: CornerRadii::ZERO,
@@ -385,6 +408,28 @@ impl ToastHost {
     #[must_use]
     pub const fn with_margin(mut self, margin: f32) -> Self {
         self.margin = margin.max(0.0);
+        self
+    }
+
+    /// Returns this host with a custom maximum card width in logical pixels.
+    ///
+    /// Non-finite or non-positive values keep the default width (`380.0`).
+    #[must_use]
+    pub fn with_max_width(mut self, width: f32) -> Self {
+        if width.is_finite() && width > 0.0 {
+            self.max_width = width;
+        }
+        self
+    }
+
+    /// Limits every toast's message to at most `lines` wrapped lines, ending an
+    /// overflowing final line with an ellipsis.
+    ///
+    /// Passing `0` removes the cap. Individual toasts may override this with
+    /// [`Toast::with_max_lines`].
+    #[must_use]
+    pub const fn with_max_lines(mut self, lines: usize) -> Self {
+        self.max_lines = if lines > 0 { Some(lines) } else { None };
         self
     }
 
@@ -479,23 +524,28 @@ impl ToastHost {
             let action_reserved = action
                 .as_ref()
                 .map_or(0.0, |(_, action_size)| action_size.width() + action_gap);
-            let max_text_width = (MAX_WIDTH
+            let max_width = self.max_width;
+            let min_width = MIN_WIDTH.min(max_width);
+            let max_text_width = (max_width
                 - self.padding.horizontal()
                 - icon_reserved
                 - action_reserved
                 - close_reserved)
                 .max(1.0);
-            let message = shaper.layout(
-                entry.toast.message(),
-                &TextStyle::new_with_font(font.clone(), theme.foreground()),
-                Some(max_text_width),
-            );
+            let mut message_style = TextStyle::new_with_font(font.clone(), theme.foreground());
+            if let Some(lines) = entry.toast.max_lines().or(self.max_lines) {
+                message_style = message_style
+                    .with_max_lines(lines)
+                    .with_overflow(TextOverflow::Ellipsis);
+            }
+            let message =
+                shaper.layout(entry.toast.message(), &message_style, Some(max_text_width));
             let width = (message.size().width()
                 + icon_reserved
                 + action_reserved
                 + close_reserved
                 + self.padding.horizontal())
-            .clamp(MIN_WIDTH, MAX_WIDTH);
+            .clamp(min_width, max_width);
             let action_height = action.as_ref().map_or(0.0, |(_, s)| s.height());
             let content_height = message
                 .size()
@@ -1499,5 +1549,52 @@ mod tests {
             "shadow alpha {max_shadow_alpha} exceeded theme shadow alpha {}",
             LightTheme.shadow().alpha
         );
+    }
+
+    #[test]
+    fn max_lines_and_max_width_cap_long_multiline_toasts_with_ellipsis() {
+        let long = "Line one of a very long notification message that wraps across multiple lines \
+                    so that uncapped layout grows taller than two lines and needs truncation.";
+        let (mut runtime, handle) = laid_out(ToastHost::new().with_max_width(220.0).with_max_lines(2));
+        let _ = handle.show(Toast::new(long));
+        runtime.advance_animations(Duration::from_millis(200));
+
+        let mut list = DisplayList::new();
+        runtime
+            .paint(&mut PaintContext::new(&mut list))
+            .expect("paint succeeds");
+        let message_layout = list
+            .commands()
+            .iter()
+            .find_map(|command| match command {
+                DisplayCommand::DrawText { layout, .. } if layout.text() == long => Some(layout),
+                _ => None,
+            })
+            .expect("toast message painted");
+        assert_eq!(message_layout.lines().len(), 2);
+        assert!(
+            message_layout.size().width() <= 220.0,
+            "width {} exceeded max_width 220",
+            message_layout.size().width()
+        );
+
+        // Per-toast max_lines overrides the host setting.
+        let (mut runtime_override, handle_override) =
+            laid_out(ToastHost::new().with_max_width(220.0).with_max_lines(3));
+        let _ = handle_override.show(Toast::new(long).with_max_lines(1));
+        runtime_override.advance_animations(Duration::from_millis(200));
+        let mut override_list = DisplayList::new();
+        runtime_override
+            .paint(&mut PaintContext::new(&mut override_list))
+            .expect("paint succeeds");
+        let override_layout = override_list
+            .commands()
+            .iter()
+            .find_map(|command| match command {
+                DisplayCommand::DrawText { layout, .. } if layout.text() == long => Some(layout),
+                _ => None,
+            })
+            .expect("toast message painted");
+        assert_eq!(override_layout.lines().len(), 1);
     }
 }

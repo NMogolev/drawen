@@ -127,12 +127,27 @@ impl Text {
         }
     }
 
-    /// Creates text that reshapes and wraps to its available width during layout.
+    /// Creates text that reshapes and wraps to its available width during layout
+    /// using the runtime environment's text shaper.
     ///
-    /// The supplied shaper is used for this widget. Use [`Self::styled`] when
-    /// the runtime environment's font database should be used instead.
+    /// Equivalent to [`Self::styled`]. Use [`Self::wrapping_with`] to supply an
+    /// explicit [`FontdueTextShaper`] instead of the runtime's font database.
     #[must_use]
-    pub fn wrapping(text: impl Into<String>, shaper: FontdueTextShaper, style: TextStyle) -> Self {
+    pub fn wrapping(text: impl Into<String>, style: TextStyle) -> Self {
+        Self::styled(text, style)
+    }
+
+    /// Creates text that reshapes and wraps to its available width during layout
+    /// using an explicit [`FontdueTextShaper`].
+    ///
+    /// Use [`Self::wrapping`] or [`Self::styled`] when the runtime environment's
+    /// font database should be used instead.
+    #[must_use]
+    pub fn wrapping_with(
+        text: impl Into<String>,
+        shaper: FontdueTextShaper,
+        style: TextStyle,
+    ) -> Self {
         let text = text.into();
         let layout = shaper.layout(&text, &style, None);
         Self {
@@ -865,7 +880,6 @@ mod tests {
     fn wraps_to_the_available_width() {
         let mut runtime = UiRuntime::new(Text::wrapping(
             "one two three",
-            FontdueTextShaper::ubuntu_light(),
             TextStyle::new(16.0, Color::BLACK),
         ));
 
