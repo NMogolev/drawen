@@ -29,6 +29,62 @@ pub enum FocusStyle {
     None,
 }
 
+/// A semantic color slot resolved against the active [`Theme`] at paint time.
+///
+/// Pass a `ThemeColor` to container helpers such as
+/// `Box::with_theme_background` instead of baking `theme.background()` into a
+/// static [`Color`] at construction time, so surfaces follow live theme
+/// switches (`environment_mut().set_theme(...)`) without rebuilding or manual
+/// updates.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum ThemeColor {
+    /// [`Theme::background`].
+    Background,
+    /// [`Theme::surface`].
+    Surface,
+    /// [`Theme::raised_surface`].
+    RaisedSurface,
+    /// [`Theme::control_background`].
+    ControlBackground,
+    /// [`Theme::foreground`].
+    Foreground,
+    /// [`Theme::muted_foreground`].
+    MutedForeground,
+    /// [`Theme::accent`].
+    Accent,
+    /// [`Theme::accent_foreground`].
+    AccentForeground,
+    /// [`Theme::border`].
+    Border,
+    /// [`Theme::success`].
+    Success,
+    /// [`Theme::warning`].
+    Warning,
+    /// [`Theme::danger`].
+    Danger,
+}
+
+impl ThemeColor {
+    /// Resolves this semantic slot against `theme`.
+    #[must_use]
+    pub fn resolve(self, theme: &dyn Theme) -> Color {
+        match self {
+            Self::Background => theme.background(),
+            Self::Surface => theme.surface(),
+            Self::RaisedSurface => theme.raised_surface(),
+            Self::ControlBackground => theme.control_background(),
+            Self::Foreground => theme.foreground(),
+            Self::MutedForeground => theme.muted_foreground(),
+            Self::Accent => theme.accent(),
+            Self::AccentForeground => theme.accent_foreground(),
+            Self::Border => theme.border(),
+            Self::Success => theme.success(),
+            Self::Warning => theme.warning(),
+            Self::Danger => theme.danger(),
+        }
+    }
+}
+
 /// A small, typed set of visual values shared by standard widgets.
 ///
 /// The trait intentionally exposes semantic values rather than a generic

@@ -1,8 +1,8 @@
 use drawen_core::{Color, Constraints, CornerRadii, Point, Rect, Size};
 use drawen_render::PaintContext;
 use drawen_ui::{
-    ChildLayout, DssStyle, LayoutContext, LayoutResult, StyleTarget, SurfaceStyle, UiEnvironment,
-    Widget,
+    ChildLayout, DssStyle, LayoutContext, LayoutResult, StyleTarget, SurfaceStyle, ThemeColor,
+    UiEnvironment, Widget,
 };
 
 /// A single-child container similar to an HTML `div`.
@@ -13,6 +13,7 @@ use drawen_ui::{
 #[derive(Default)]
 pub struct Box {
     style: SurfaceStyle,
+    theme_background: Option<ThemeColor>,
 }
 
 impl Box {
@@ -26,17 +27,38 @@ impl Box {
                 corner_radius: None,
                 padding: None,
             },
+            theme_background: None,
         }
     }
 
-    /// Sets the optional background color.
+    /// Sets the optional background color, clearing any theme background token.
     pub fn set_background(&mut self, color: Option<Color>) {
         self.style.background = color;
+        if color.is_some() {
+            self.theme_background = None;
+        }
+    }
+
+    /// Sets the optional theme background token resolved at paint time,
+    /// clearing any explicit background color.
+    ///
+    /// Use this instead of `set_background(Some(theme.background()))` so the
+    /// box follows live theme switches without manual updates.
+    pub fn set_theme_background(&mut self, color: Option<ThemeColor>) {
+        self.theme_background = color;
+        if color.is_some() {
+            self.style.background = None;
+        }
     }
 
     /// Replaces the box's visual style.
+    ///
+    /// A style with an explicit `background` clears any theme background token.
     pub fn set_style(&mut self, style: SurfaceStyle) {
         self.style = style;
+        if style.background.is_some() {
+            self.theme_background = None;
+        }
     }
 
     /// Returns the box's local visual style.
@@ -49,6 +71,20 @@ impl Box {
     #[must_use]
     pub fn with_background(mut self, color: Color) -> Self {
         self.style.background = Some(color);
+        self.theme_background = None;
+        self
+    }
+
+    /// Returns this box with its background resolved from the active theme at
+    /// paint time.
+    ///
+    /// Unlike [`Self::with_background`], switching themes through
+    /// `environment_mut().set_theme(...)` updates the painted fill
+    /// automatically without rebuilding or manually mutating the box.
+    #[must_use]
+    pub const fn with_theme_background(mut self, color: ThemeColor) -> Self {
+        self.theme_background = Some(color);
+        self.style.background = None;
         self
     }
 
@@ -128,7 +164,7 @@ impl Widget for Box {
     fn paint_styled(
         &self,
         context: &mut PaintContext<'_>,
-        _: &UiEnvironment,
+        environment: &UiEnvironment,
         bounds: Rect,
         style: &DssStyle,
     ) {
@@ -138,7 +174,15 @@ impl Widget for Box {
             .map(CornerRadii::all)
             .or(style.corner_radius)
             .unwrap_or(CornerRadii::ZERO);
-        if let Some(background) = self.style.background.or(style.background) {
+        let background = self
+            .style
+            .background
+            .or_else(|| {
+                self.theme_background
+                    .map(|token| token.resolve(environment.theme()))
+            })
+            .or(style.background);
+        if let Some(background) = background {
             if radius == CornerRadii::ZERO {
                 context.fill_rect(bounds, background);
             } else {
@@ -167,7 +211,7 @@ fn size(width: f32, height: f32) -> Size {
 mod tests {
     use drawen_core::{Color, Constraints};
     use drawen_render::{DisplayCommand, DisplayList, PaintContext};
-    use drawen_ui::{Border, UiRuntime};
+    use drawen_ui::{Border, DarkTheme, LightTheme, Theme, ThemeColor, UiEnvironment, UiRuntime};
 
     use super::Box;
 
@@ -209,5 +253,53 @@ mod tests {
                 && *color == background
                 && *border_color == border.color
         ));
+    }
+
+    #[test]
+    fn theme_background_follows_live_theme_switches() {
+        let mut runtime = UiRuntime::with_environment(
+            Box::new().with_theme_background(ThemeColor::Background),
+            UiEnvironment::new(LightTheme),
+        );
+        let size = Constraints::tight(drawen_core::Size::new(24.0, 24.0).expect("valid size"))
+            .expect("valid constraints");
+        runtime.layout(size).expect("box layout succeeds");
+
+        let fill_color = |runtime: &mut UiRuntime| {
+            let mut list = DisplayList::new();
+            runtime
+                .paint(&mut PaintContext::new(&mut list))
+                .expect("box paint succeeds");
+            list.commands()
+                .iter()
+                .find_map(|command| match command {
+                    DisplayCommand::FillRect { color, .. } => Some(*color),
+                    _ => None,
+                })
+                .expect("box paints a fill rect")
+        };
+
+        assert_eq!(fill_color(&mut runtime), LightTheme.background());
+        runtime.environment_mut().set_theme(DarkTheme);
+        runtime.layout(size).expect("relayout succeeds");
+        assert_eq!(fill_color(&mut runtime), DarkTheme.background());
+    }
+
+    #[test]
+    fn explicit_and_theme_backgrounds_replace_each_other() {
+        let explicit = Color::rgba8(12, 34, 56, 255);
+        let mut b = Box::new()
+            .with_theme_background(ThemeColor::Surface)
+            .with_background(explicit);
+        assert_eq!(b.style().background, Some(explicit));
+        assert_eq!(b.theme_background, None);
+
+        b.set_theme_background(Some(ThemeColor::Accent));
+        assert_eq!(b.style().background, None);
+        assert_eq!(b.theme_background, Some(ThemeColor::Accent));
+
+        b.set_background(Some(explicit));
+        assert_eq!(b.style().background, Some(explicit));
+        assert_eq!(b.theme_background, None);
     }
 }

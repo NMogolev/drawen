@@ -96,7 +96,7 @@ pub use drawen_ui::{
     ResizeEdge, ResolvedOverlay, Row, RuntimeStats, Scrollbar, ScrollbarAxis, ScrollbarGeometry,
     ScrollbarMetrics, ScrollbarPress, Selector, SemanticNode, SemanticTree, Signal, SlotInfo,
     SlotKey, SlotRef, Slots, Stratagem, StratagemError, StyleRule, StyleSheet, StyleTarget, Styled,
-    Subscription, SurfaceStyle, SystemAppearance, SystemTheme, Theme, TransitionStyle,
+    Subscription, SurfaceStyle, SystemAppearance, SystemTheme, Theme, ThemeColor, TransitionStyle,
     UiEnvironment, UiRuntime, UiRuntimeError, Widget, WindowCommand, batch, place_overlay,
     tint_surface,
 };
