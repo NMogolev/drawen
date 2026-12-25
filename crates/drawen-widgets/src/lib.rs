@@ -89,6 +89,7 @@ mod histogram;
 mod icon;
 mod image;
 mod image_viewer;
+mod json_view;
 mod kbd;
 mod keybind_input;
 mod knob;
@@ -102,9 +103,11 @@ mod media;
 mod menu;
 mod menu_bar;
 mod meter;
+mod minimap;
 mod modal;
 mod multi_select;
 mod navigation;
+mod node_graph;
 mod number_input;
 mod padding;
 mod pagination;
@@ -145,6 +148,7 @@ mod switch;
 mod tab_bar;
 mod tab_strip;
 mod tag_input;
+mod terminal;
 mod text;
 mod text_edit;
 mod text_editor;
@@ -162,6 +166,7 @@ mod video;
 #[cfg(feature = "media")]
 mod video_ffmpeg;
 mod virtual_list;
+mod waveform;
 mod window_frame;
 mod wrap;
 
@@ -221,6 +226,7 @@ pub use histogram::{Histogram, HistogramBin, HistogramHandle};
 pub use icon::{Icon, IconName};
 pub use image::{Image, ImageFit};
 pub use image_viewer::ImageViewer;
+pub use json_view::{JsonView, StructuredTree, StructuredValue};
 pub use kbd::{Kbd, ShortcutBadge};
 pub use keybind_input::{Keybind, KeybindInput, ShortcutRecorder};
 pub use knob::{Knob, RotaryDial};
@@ -237,9 +243,11 @@ pub use media::{
 pub use menu::{Menu, MenuEntry};
 pub use menu_bar::MenuBar;
 pub use meter::{LevelBar, Meter, MeterStyle};
+pub use minimap::{MiniMap, MiniMapBand};
 pub use modal::{Modal, ModalHandle};
 pub use multi_select::MultiSelect;
 pub use navigation::{NavigationItem, NavigationRail, NavigationSplitView, Sidebar};
+pub use node_graph::{FlowView, GraphEdge, GraphNode, GraphPort, NodeGraph, PortKind};
 pub use number_input::NumberInput;
 pub use padding::Padding;
 pub use pagination::Pagination;
@@ -283,6 +291,7 @@ pub use stepper::{Stepper, StepperOrientation, StepperStep, Wizard, WizardHandle
 pub use switch::Switch;
 pub use tab_bar::TabBar;
 pub use tag_input::TagInput;
+pub use terminal::{PtyView, Terminal, TerminalCell, TerminalHandle};
 pub use text::{Text, TextLink};
 pub use timeline::{Timeline, TimelineItem, TimelineOrientation, TimelineStatus};
 pub use text_edit::TextEdit;
@@ -309,6 +318,7 @@ pub use virtual_list::{
     Column, SelectionMode, SelectionModel, SortDirection, TableSort, VirtualDataSource,
     VirtualList, VirtualListHandle, VirtualTable, VirtualTableSource,
 };
+pub use waveform::{Waveform, WaveformHandle};
 pub use window_frame::WindowFrame;
 pub use wrap::Wrap;
 
