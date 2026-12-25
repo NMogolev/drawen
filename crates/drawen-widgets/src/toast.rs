@@ -638,21 +638,39 @@ impl ToastHost {
         let icon_inset = (ICON_BADGE_SIZE - ICON_SIZE) / 2.0;
         let close_inset = (CLOSE_BUTTON_SIZE - CLOSE_ICON_SIZE) / 2.0;
 
-        // Elevation shadow preserves the theme's native shadow opacity.
-        let shadow = theme.shadow();
-        context.draw_elevation(
-            rect,
-            self.radius,
-            CARD_ELEVATION,
-            shadow.with_alpha(shadow.alpha * alpha),
-        );
-        // Subtle linear-light tone wash on top of the elevated surface keeps
-        // the card clean and legible in both dark and light themes.
-        context.fill_rounded_rect(
-            rect,
-            self.radius,
-            base_surface.mix_linear(tone, 0.04).with_alpha(alpha),
-        );
+        let material = theme.glass_material();
+        if material.is_glass() {
+            let spec = material
+                .with_elevation(CARD_ELEVATION)
+                .with_tint_alpha(material.tint_alpha * alpha)
+                .with_border_highlight(material.border_highlight * alpha)
+                .with_specular_alpha(material.specular_alpha * alpha);
+            let card_bg = base_surface.mix_linear(tone, 0.04).with_alpha(alpha);
+            drawen_ui::paint_glass_surface_with_tint(
+                context,
+                rect,
+                self.radius,
+                card_bg,
+                spec,
+                theme,
+            );
+        } else {
+            // Elevation shadow preserves the theme's native shadow opacity.
+            let shadow = theme.shadow();
+            context.draw_elevation(
+                rect,
+                self.radius,
+                CARD_ELEVATION,
+                shadow.with_alpha(shadow.alpha * alpha),
+            );
+            // Subtle linear-light tone wash on top of the elevated surface keeps
+            // the card clean and legible in both dark and light themes.
+            context.fill_rounded_rect(
+                rect,
+                self.radius,
+                base_surface.mix_linear(tone, 0.04).with_alpha(alpha),
+            );
+        }
         // Hovering or pressing the card body lifts it gently toward foreground.
         let tint = if card_pressed {
             Some(theme.overlay(0.08))

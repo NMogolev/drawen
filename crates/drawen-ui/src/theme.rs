@@ -787,6 +787,20 @@ impl GlassSpec {
         };
         self
     }
+
+    /// Returns whether this spec activates any glass effect (backdrop blur,
+    /// translucency, rim highlight, specular sheen, or squircle corners).
+    ///
+    /// Built-in opaque themes return [`GlassSpec::SOLID`], for which this is
+    /// `false`, letting widgets stay on their zero-overhead solid paint path.
+    #[must_use]
+    pub fn is_glass(self) -> bool {
+        (self.blur_radius.is_finite() && self.blur_radius > 0.0)
+            || (self.tint_alpha.is_finite() && self.tint_alpha < 1.0)
+            || (self.border_highlight.is_finite() && self.border_highlight > 0.0)
+            || (self.specular_alpha.is_finite() && self.specular_alpha > 0.0)
+            || (self.squircle.is_finite() && self.squircle > 2.0)
+    }
 }
 
 impl Default for GlassSpec {
@@ -883,7 +897,7 @@ pub fn paint_glass_surface_with_tint(
         1.0
     };
     let tinted = tint_surface(base_color, theme.elevation_tint(elevation));
-    let fill = tinted.with_alpha(tinted.alpha * tint_alpha);
+    let fill = tinted.with_alpha(tinted.alpha.min(tint_alpha));
     if fill.alpha > 0.0 {
         context.fill_rounded_rect(rect, corners, fill);
     }
@@ -1572,6 +1586,308 @@ impl Theme for SystemTheme {
     }
 }
 
+/// Opt-in frosted/liquid glass wrapper around any [`Theme`].
+///
+/// `GlassTheme` keeps the wrapped palette's colors, typography, and spacing
+/// intact while enabling Kawase [`Theme::backdrop_blur`], translucent
+/// [`Theme::surface`] / [`Theme::raised_surface`] fills, larger squircle-ready
+/// corners, and [`Theme::glass_material`] so raised widgets (`Card`, `Dialog`,
+/// `ToastHost`, `Menu`, `DropdownPopup`, `CommandPalette`, `Tooltip`,
+/// `Sidebar`, `NavigationRail`) paint frosted glass with specular sheen and
+/// inner rim highlights.
+///
+/// The built-in [`DarkTheme`], [`LightTheme`], and [`SystemTheme`] stay opaque
+/// and untouched unless explicitly wrapped in `GlassTheme`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GlassTheme<T> {
+    inner: T,
+    spec: GlassSpec,
+    surface_alpha: f32,
+    min_corner_radius: f32,
+    corner_radius: Option<f32>,
+}
+
+impl<T> GlassTheme<T> {
+    /// Wraps `inner` in a balanced frosted-glass preset (`GlassSpec::FROSTED`,
+    /// 18 px blur, squircle 3.4, corners at least 12 px).
+    #[must_use]
+    pub const fn frosted(inner: T) -> Self {
+        Self {
+            inner,
+            spec: GlassSpec::FROSTED,
+            surface_alpha: 0.70,
+            min_corner_radius: 12.0,
+            corner_radius: None,
+        }
+    }
+
+    /// Wraps `inner` in a high-clarity liquid-glass preset (`GlassSpec::CRYSTAL`,
+    /// 26 px blur, squircle 4.0, corners at least 16 px).
+    #[must_use]
+    pub const fn liquid(inner: T) -> Self {
+        Self {
+            inner,
+            spec: GlassSpec::CRYSTAL,
+            surface_alpha: 0.54,
+            min_corner_radius: 16.0,
+            corner_radius: None,
+        }
+    }
+
+    /// Wraps `inner` in an understated frosted preset (`GlassSpec::SUBTLE`,
+    /// 10 px blur, squircle 3.0, corners at least 10 px).
+    #[must_use]
+    pub const fn subtle(inner: T) -> Self {
+        Self {
+            inner,
+            spec: GlassSpec::SUBTLE,
+            surface_alpha: 0.80,
+            min_corner_radius: 10.0,
+            corner_radius: None,
+        }
+    }
+
+    /// Wraps `inner` with a custom [`GlassSpec`].
+    #[must_use]
+    pub const fn with_spec(inner: T, spec: GlassSpec) -> Self {
+        Self {
+            inner,
+            spec,
+            surface_alpha: clamp_unit(spec.tint_alpha + 0.08),
+            min_corner_radius: 0.0,
+            corner_radius: None,
+        }
+    }
+
+    /// Overrides the glass material specification.
+    #[must_use]
+    pub const fn with_material(mut self, spec: GlassSpec) -> Self {
+        self.spec = spec;
+        self
+    }
+
+    /// Overrides the alpha applied to [`Theme::surface`] panels.
+    #[must_use]
+    pub const fn with_surface_alpha(mut self, alpha: f32) -> Self {
+        self.surface_alpha = clamp_unit(alpha);
+        self
+    }
+
+    /// Overrides the base corner radius in logical pixels.
+    #[must_use]
+    pub const fn with_corner_radius(mut self, radius: f32) -> Self {
+        self.corner_radius = Some(if radius.is_finite() && radius > 0.0 {
+            radius
+        } else {
+            0.0
+        });
+        self
+    }
+
+    /// Returns a reference to the wrapped base theme.
+    #[must_use]
+    pub const fn inner(&self) -> &T {
+        &self.inner
+    }
+
+    /// Returns a mutable reference to the wrapped base theme.
+    pub fn inner_mut(&mut self) -> &mut T {
+        &mut self.inner
+    }
+
+    /// Returns the active [`GlassSpec`].
+    #[must_use]
+    pub const fn material(&self) -> GlassSpec {
+        self.spec
+    }
+}
+
+impl<T: Theme> Theme for GlassTheme<T> {
+    fn background(&self) -> Color {
+        self.inner.background()
+    }
+
+    fn foreground(&self) -> Color {
+        self.inner.foreground()
+    }
+
+    fn accent(&self) -> Color {
+        self.inner.accent()
+    }
+
+    fn surface(&self) -> Color {
+        let base = self.inner.surface();
+        base.with_alpha(base.alpha * self.surface_alpha)
+    }
+
+    fn raised_surface(&self) -> Color {
+        let base = self.inner.raised_surface();
+        base.with_alpha(base.alpha * clamp_unit(self.spec.tint_alpha))
+    }
+
+    fn border(&self) -> Color {
+        let base = self.inner.border();
+        let highlight = self.inner.foreground();
+        let rim = clamp_unit(self.spec.border_highlight);
+        base.mix(highlight, (rim * 0.6).min(0.4))
+            .with_alpha((0.28 + rim * 0.6).min(0.75))
+    }
+
+    fn focus_ring(&self) -> Color {
+        self.inner.focus_ring()
+    }
+
+    fn focus_style(&self) -> FocusStyle {
+        self.inner.focus_style()
+    }
+
+    fn shadow(&self) -> Color {
+        self.inner.shadow()
+    }
+
+    fn shadow_color(&self) -> Color {
+        self.inner.shadow_color()
+    }
+
+    fn elevation_tint(&self, elevation: f32) -> Color {
+        self.inner.elevation_tint(elevation)
+    }
+
+    fn scrim(&self) -> Color {
+        self.inner.scrim()
+    }
+
+    fn backdrop_blur(&self) -> f32 {
+        self.spec.blur_radius
+    }
+
+    fn surface_alpha(&self) -> f32 {
+        self.surface_alpha
+    }
+
+    fn glass_material(&self) -> GlassSpec {
+        self.spec
+    }
+
+    fn accent_foreground(&self) -> Color {
+        self.inner.accent_foreground()
+    }
+
+    fn selection(&self) -> Color {
+        self.inner.selection()
+    }
+
+    fn disabled_foreground(&self) -> Color {
+        self.inner.disabled_foreground()
+    }
+
+    fn muted_foreground(&self) -> Color {
+        self.inner.muted_foreground()
+    }
+
+    fn success(&self) -> Color {
+        self.inner.success()
+    }
+
+    fn warning(&self) -> Color {
+        self.inner.warning()
+    }
+
+    fn danger(&self) -> Color {
+        self.inner.danger()
+    }
+
+    fn dock_splitter(&self) -> Color {
+        self.inner.dock_splitter()
+    }
+
+    fn dock_splitter_hover(&self) -> Color {
+        self.inner.dock_splitter_hover()
+    }
+
+    fn dock_tab_hover(&self) -> Color {
+        self.inner.dock_tab_hover()
+    }
+
+    fn dock_drop_preview(&self) -> Color {
+        self.inner.dock_drop_preview()
+    }
+
+    fn dock_missing(&self) -> Color {
+        self.inner.dock_missing()
+    }
+
+    fn title_bar_background(&self) -> Color {
+        let base = self.inner.title_bar_background();
+        base.with_alpha(base.alpha * self.surface_alpha)
+    }
+
+    fn title_bar_foreground(&self) -> Color {
+        self.inner.title_bar_foreground()
+    }
+
+    fn title_bar_hover_background(&self) -> Color {
+        self.inner.title_bar_hover_background()
+    }
+
+    fn control_background(&self) -> Color {
+        self.inner.control_background()
+    }
+
+    fn control_pressed_background(&self) -> Color {
+        self.inner.control_pressed_background()
+    }
+
+    fn control_hover_background(&self) -> Color {
+        self.inner.control_hover_background()
+    }
+
+    fn control_padding(&self) -> Insets {
+        self.inner.control_padding()
+    }
+
+    fn spacing(&self) -> f32 {
+        self.inner.spacing()
+    }
+
+    fn font_size(&self) -> f32 {
+        self.inner.font_size()
+    }
+
+    fn font_family(&self) -> Option<&str> {
+        self.inner.font_family()
+    }
+
+    fn font_weight(&self) -> FontWeight {
+        self.inner.font_weight()
+    }
+
+    fn font_style(&self) -> FontStyle {
+        self.inner.font_style()
+    }
+
+    fn corner_radius(&self) -> f32 {
+        self.corner_radius
+            .unwrap_or_else(|| self.inner.corner_radius().max(self.min_corner_radius))
+    }
+
+    fn row_height(&self) -> f32 {
+        self.inner.row_height()
+    }
+
+    fn header_height(&self) -> f32 {
+        self.inner.header_height()
+    }
+
+    fn animation_duration(&self) -> Duration {
+        self.inner.animation_duration()
+    }
+
+    fn motion_curve(&self) -> Easing {
+        self.inner.motion_curve()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
@@ -1996,5 +2312,28 @@ mod tests {
             commands[8],
             drawen_render::DisplayCommand::DrawLine { .. }
         ));
+    }
+
+    #[test]
+    fn glass_theme_presets_configure_blur_translucency_corners_and_material() {
+        let frosted = super::GlassTheme::frosted(DarkTheme);
+        let liquid = super::GlassTheme::liquid(LightTheme);
+
+        assert_eq!(frosted.background(), DarkTheme.background());
+        assert_eq!(frosted.foreground(), DarkTheme.foreground());
+        assert_eq!(frosted.accent(), DarkTheme.accent());
+        assert!(frosted.backdrop_blur() > 0.0);
+        assert!(frosted.surface().alpha < 1.0);
+        assert!(frosted.raised_surface().alpha < 1.0);
+        assert!(frosted.corner_radius() >= 12.0);
+        assert!(frosted.glass_material().is_glass());
+
+        assert!(liquid.backdrop_blur() > frosted.backdrop_blur());
+        assert!(liquid.surface().alpha < frosted.surface().alpha);
+        assert!(liquid.corner_radius() >= 16.0);
+        assert!(liquid.glass_material().squircle > frosted.glass_material().squircle);
+
+        let custom = frosted.with_corner_radius(20.0);
+        assert!((custom.corner_radius() - 20.0).abs() <= f32::EPSILON);
     }
 }

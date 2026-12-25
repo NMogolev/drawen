@@ -510,7 +510,16 @@ impl Widget for Sidebar {
         let muted = theme.muted_foreground();
         let accent = style.accent_or(theme.accent());
         let radius = style.corner_radius_or(theme.corner_radius());
-        context.fill_rect(bounds, style.background_or(theme.surface()));
+        let panel_bg = style.background_or(theme.surface());
+        let material = theme.glass_material();
+        if material.is_glass() {
+            let spec = material
+                .with_elevation(0.0)
+                .with_tint_alpha(theme.surface_alpha());
+            drawen_ui::paint_glass_surface_with_tint(context, bounds, 0.0, panel_bg, spec, theme);
+        } else {
+            context.fill_rect(bounds, panel_bg);
+        }
         let selected = self.selection.selected.get();
         context.with_clip(bounds, |context| {
             let mut y = bounds.origin.y + SIDEBAR_PADDING - self.scroll_y;
@@ -950,7 +959,16 @@ impl Widget for NavigationRail {
         let muted = theme.muted_foreground();
         let accent = style.accent_or(theme.accent());
         let radius = style.corner_radius_or(theme.corner_radius());
-        context.fill_rect(bounds, style.background_or(theme.surface()));
+        let panel_bg = style.background_or(theme.surface());
+        let material = theme.glass_material();
+        if material.is_glass() {
+            let spec = material
+                .with_elevation(0.0)
+                .with_tint_alpha(theme.surface_alpha());
+            drawen_ui::paint_glass_surface_with_tint(context, bounds, 0.0, panel_bg, spec, theme);
+        } else {
+            context.fill_rect(bounds, panel_bg);
+        }
         let selected = self.selection.selected.get();
         let item_height = self.item_height();
         context.with_clip(bounds, |context| {

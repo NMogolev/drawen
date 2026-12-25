@@ -2,7 +2,7 @@ use drawen_core::{Color, Constraints, CornerRadii, Insets, Point, Rect, Size};
 use drawen_render::PaintContext;
 use drawen_ui::{
     ChildLayout, DssStyle, LayoutContext, LayoutResult, StyleTarget, SurfaceStyle, UiEnvironment,
-    Widget, tint_surface,
+    Widget, paint_glass_surface_with_tint, tint_surface,
 };
 
 const DEFAULT_ELEVATION: f32 = 6.0;
@@ -190,6 +190,25 @@ impl Widget for Card {
             .or(style.corner_radius)
             .unwrap_or_else(|| CornerRadii::all(theme.corner_radius()));
         let elevation = self.style.elevation;
+        let background = self
+            .style
+            .surface
+            .background
+            .or(style.background)
+            .unwrap_or_else(|| theme.raised_surface());
+        let material = theme.glass_material();
+        if material.is_glass() {
+            let mut spec = material.with_elevation(elevation);
+            if let Some(blur) = self.style.surface.backdrop_blur {
+                spec = spec.with_blur_radius(blur);
+            }
+            paint_glass_surface_with_tint(context, bounds, radius, background, spec, theme);
+            if let Some(border) = self.style.surface.border.or(style.border) {
+                let corners = drawen_core::ShapeCorners::new(radius).with_squircle(spec.squircle);
+                context.stroke_rounded_rect(bounds, corners, border.width, border.color);
+            }
+            return;
+        }
         let shadow = self.style.shadow_color.unwrap_or_else(|| theme.shadow());
         context.draw_elevation(bounds, radius, elevation, shadow);
         if let Some(blur) = self.style.surface.backdrop_blur
@@ -197,12 +216,6 @@ impl Widget for Card {
         {
             context.backdrop_blur(bounds, radius, blur);
         }
-        let background = self
-            .style
-            .surface
-            .background
-            .or(style.background)
-            .unwrap_or_else(|| theme.raised_surface());
         // Dark palettes tint raised surfaces with elevation so depth reads
         // even where the shadow falls on nothing; light palettes stay flat.
         let background = tint_surface(background, theme.elevation_tint(elevation));
@@ -287,5 +300,52 @@ mod tests {
                 LightTheme.raised_surface()
             );
         }
+    }
+
+    #[test]
+    fn glass_theme_paints_frosted_card_while_dark_theme_stays_solid() {
+        let bounds = Constraints::tight(size(120.0, 64.0)).expect("valid constraints");
+
+        let mut solid_runtime =
+            UiRuntime::with_environment(Card::new(), UiEnvironment::new(DarkTheme));
+        solid_runtime.layout(bounds).expect("solid layout");
+        let mut solid_list = DisplayList::new();
+        solid_runtime
+            .paint(&mut PaintContext::new(&mut solid_list))
+            .expect("solid paint");
+        assert!(
+            !solid_list
+                .commands()
+                .iter()
+                .any(|c| matches!(c, DisplayCommand::BackdropBlur { .. } | DisplayCommand::FillGradient { .. }))
+        );
+
+        let glass = drawen_ui::GlassTheme::frosted(DarkTheme);
+        let mut glass_runtime =
+            UiRuntime::with_environment(Card::new(), UiEnvironment::new(glass));
+        glass_runtime.layout(bounds).expect("glass layout");
+        let mut glass_list = DisplayList::new();
+        glass_runtime
+            .paint(&mut PaintContext::new(&mut glass_list))
+            .expect("glass paint");
+        assert!(
+            glass_list
+                .commands()
+                .iter()
+                .any(|c| matches!(c, DisplayCommand::BackdropBlur { radius, .. } if *radius > 0.0))
+        );
+        assert!(
+            glass_list
+                .commands()
+                .iter()
+                .any(|c| matches!(c, DisplayCommand::FillGradient { .. }))
+        );
+        assert!(
+            glass_list.commands().iter().any(|c| matches!(
+                c,
+                DisplayCommand::FillRoundedRect { corners, color, .. }
+                    if corners.squircle > 2.0 && color.alpha < 1.0
+            ))
+        );
     }
 }

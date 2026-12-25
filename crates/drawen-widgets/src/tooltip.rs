@@ -330,20 +330,45 @@ impl Widget for Tooltip {
         let background = theme.raised_surface();
         let nib_color = background.with_alpha(background.alpha * opacity);
         self.paint_nib(context, anchor, bubble, resolved.side, nib_color);
-        context.draw_elevation(
-            bubble,
-            self.radius,
-            4.0,
-            shadow.with_alpha(shadow.alpha * opacity * 0.55),
-        );
-        context.fill_rounded_rect(bubble, self.radius, nib_color);
-        let border = theme.border();
-        context.stroke_rounded_rect(
-            bubble,
-            self.radius,
-            1.0,
-            border.with_alpha(border.alpha * opacity),
-        );
+        let material = theme.glass_material();
+        if material.is_glass() {
+            let spec = material
+                .with_elevation(4.0)
+                .with_tint_alpha(material.tint_alpha * opacity)
+                .with_border_highlight(material.border_highlight * opacity)
+                .with_specular_alpha(material.specular_alpha * opacity);
+            drawen_ui::paint_glass_surface_with_tint(
+                context,
+                bubble,
+                self.radius,
+                nib_color,
+                spec,
+                theme,
+            );
+            let border = theme.border();
+            let corners = drawen_core::ShapeCorners::new(self.radius).with_squircle(spec.squircle);
+            context.stroke_rounded_rect(
+                bubble,
+                corners,
+                1.0,
+                border.with_alpha(border.alpha * opacity),
+            );
+        } else {
+            context.draw_elevation(
+                bubble,
+                self.radius,
+                4.0,
+                shadow.with_alpha(shadow.alpha * opacity * 0.55),
+            );
+            context.fill_rounded_rect(bubble, self.radius, nib_color);
+            let border = theme.border();
+            context.stroke_rounded_rect(
+                bubble,
+                self.radius,
+                1.0,
+                border.with_alpha(border.alpha * opacity),
+            );
+        }
         let color = self.text_color;
         let text = text
             .clone()

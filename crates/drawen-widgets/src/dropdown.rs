@@ -820,9 +820,24 @@ impl Widget for DropdownPopup {
         let theme = environment.theme();
         let surface = Rect::new(bounds.origin, self.size);
         let radius = CornerRadii::all(theme.corner_radius());
-        context.draw_elevation(surface, radius, 6.0, theme.shadow());
-        context.fill_rounded_rect(surface, radius, theme.raised_surface());
-        context.stroke_rounded_rect(surface, radius, 1.0, theme.border());
+        let material = theme.glass_material();
+        if material.is_glass() {
+            let spec = material.with_elevation(6.0);
+            drawen_ui::paint_glass_surface_with_tint(
+                context,
+                surface,
+                radius,
+                theme.raised_surface(),
+                spec,
+                theme,
+            );
+            let corners = drawen_core::ShapeCorners::new(radius).with_squircle(spec.squircle);
+            context.stroke_rounded_rect(surface, corners, 1.0, theme.border());
+        } else {
+            context.draw_elevation(surface, radius, 6.0, theme.shadow());
+            context.fill_rounded_rect(surface, radius, theme.raised_surface());
+            context.stroke_rounded_rect(surface, radius, 1.0, theme.border());
+        }
         let shared = self.shared.borrow();
         context.with_clip(surface, |context| {
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]

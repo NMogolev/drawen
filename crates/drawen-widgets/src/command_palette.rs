@@ -755,14 +755,30 @@ impl Widget for CommandPalette {
         LayoutResult::new(self.size)
     }
 
-    fn paint(&self, context: &mut PaintContext<'_>, _: &UiEnvironment, bounds: Rect) {
+    fn paint(&self, context: &mut PaintContext<'_>, environment: &UiEnvironment, bounds: Rect) {
         if self.size.width() <= 0.0 || self.size.height() <= 0.0 {
             return;
         }
         let surface = Rect::new(bounds.origin, self.size);
-        context.draw_elevation(surface, self.radius, 8.0, self.shadow_color);
-        context.fill_rounded_rect(surface, self.radius, self.surface_color);
-        context.stroke_rounded_rect(surface, self.radius, 1.0, self.border_color);
+        let theme = environment.theme();
+        let material = theme.glass_material();
+        if material.is_glass() {
+            let spec = material.with_elevation(8.0);
+            drawen_ui::paint_glass_surface_with_tint(
+                context,
+                surface,
+                self.radius,
+                self.surface_color,
+                spec,
+                theme,
+            );
+            let corners = drawen_core::ShapeCorners::new(self.radius).with_squircle(spec.squircle);
+            context.stroke_rounded_rect(surface, corners, 1.0, self.border_color);
+        } else {
+            context.draw_elevation(surface, self.radius, 8.0, self.shadow_color);
+            context.fill_rounded_rect(surface, self.radius, self.surface_color);
+            context.stroke_rounded_rect(surface, self.radius, 1.0, self.border_color);
+        }
         self.paint_query(context, surface);
         self.paint_rows(context, surface);
     }

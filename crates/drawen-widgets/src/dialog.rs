@@ -2,7 +2,8 @@ use drawen_core::{Color, Constraints, CornerRadii, Insets, Point, Rect, Size};
 use drawen_render::PaintContext;
 use drawen_ui::{
     Accessibility, AccessibilityRole, AccessibilityState, ChildLayout, DssStyle, LayoutContext,
-    LayoutResult, StyleTarget, SurfaceStyle, UiEnvironment, Widget, tint_surface,
+    LayoutResult, StyleTarget, SurfaceStyle, UiEnvironment, Widget, paint_glass_surface_with_tint,
+    tint_surface,
 };
 
 const DEFAULT_PADDING: Insets = Insets::all(20.0);
@@ -172,6 +173,24 @@ impl Widget for Dialog {
             .map(CornerRadii::all)
             .or(style.corner_radius)
             .unwrap_or_else(|| CornerRadii::all(theme.corner_radius()));
+        let background = self
+            .style
+            .background
+            .or(style.background)
+            .unwrap_or_else(|| theme.raised_surface());
+        let material = theme.glass_material();
+        if material.is_glass() {
+            let mut spec = material.with_elevation(self.elevation);
+            if let Some(blur) = self.style.backdrop_blur {
+                spec = spec.with_blur_radius(blur);
+            }
+            paint_glass_surface_with_tint(context, bounds, radius, background, spec, theme);
+            if let Some(border) = self.style.border.or(style.border) {
+                let corners = drawen_core::ShapeCorners::new(radius).with_squircle(spec.squircle);
+                context.stroke_rounded_rect(bounds, corners, border.width, border.color);
+            }
+            return;
+        }
         let shadow = self.shadow_color.unwrap_or_else(|| theme.shadow());
         context.draw_elevation(bounds, radius, self.elevation, shadow);
         if let Some(blur) = self.style.backdrop_blur
@@ -179,11 +198,6 @@ impl Widget for Dialog {
         {
             context.backdrop_blur(bounds, radius, blur);
         }
-        let background = self
-            .style
-            .background
-            .or(style.background)
-            .unwrap_or_else(|| theme.raised_surface());
         let background = tint_surface(background, theme.elevation_tint(self.elevation));
         context.fill_rounded_rect(bounds, radius, background);
         if let Some(border) = self.style.border.or(style.border) {
