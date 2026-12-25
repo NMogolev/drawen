@@ -46,6 +46,13 @@ backend rasterizes only the damage
   cascade resolution completely, while hover, focus, class/state, and tree
   edits re-resolve only the affected branch and propagate to descendants only
   when a node's resolved target or inherited style actually changes.
+- Layout caches per-node `LayoutResult` values keyed by `(Constraints, dirty)`
+  and stops localized invalidations (`invalidate_layout_for`, `widget_mut`,
+  `widget_mut_as`, runtime class/state setters) at the nearest relayout boundary
+  (any node whose parent offered tight finite constraints), so edits inside a
+  fixed-size pane re-lay out and patch only that pane. Child ownership and
+  order checks in `apply_layout` are O(1) per child using each node's stored
+  `parent` and `child_index`.
 - Equal property writes record no damage, and state changes within one event
   turn coalesce into a single repaint.
 

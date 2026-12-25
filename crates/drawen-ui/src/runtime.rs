@@ -605,6 +605,12 @@ pub struct UiRuntime {
     /// Monotonic layout pass counter, advanced once per full pass so group
     /// registries can detect members that stopped being laid out.
     layout_pass: u64,
+    /// Set when a global layout invalidation (`invalidate_layout`) requires
+    /// every node to bypass its per-node `LayoutResult` cache.
+    all_layouts_dirty: bool,
+    /// Relayout boundaries queued for localized relayout without discarding
+    /// `self.layout` for the whole window.
+    dirty_relayout_boundaries: Vec<WidgetId>,
     cached_display_list: Option<DisplayList>,
     /// Command index in `cached_display_list` where the main tree ends and
     /// the tail (overlays, floating painters, focus ring, drag preview) begins.
@@ -701,6 +707,21 @@ struct Node {
     /// so style resolution reads it in O(1) instead of searching the siblings.
     child_index: usize,
     bounds: Rect,
+    /// Parent-offered constraints from the most recent layout of this node
+    /// (before applying this node's own DSS size constraints).
+    last_offered_constraints: Option<Constraints>,
+    /// Effective constraints (`style_constraints(last_offered_constraints)`)
+    /// paired with `last_layout_result` for per-node layout caching.
+    last_layout_constraints: Option<Constraints>,
+    last_layout_result: Option<LayoutResult>,
+    /// This node must re-run `Widget::layout` on the next layout pass.
+    layout_dirty: bool,
+    /// At least one descendant has `layout_dirty == true`.
+    subtree_layout_dirty: bool,
+    /// True when parent-offered constraints were tight and finite (or this is
+    /// the root), so layout changes inside this subtree cannot affect outside
+    /// geometry.
+    is_relayout_boundary: bool,
     /// Union of this node's bounds and its visible descendants' bounds,
     /// refreshed at the end of every layout pass for O(1) damage lookup and
     /// O(log N) rect-damage pruning.
@@ -852,6 +873,12 @@ fn viewport_for(constraints: Constraints) -> Option<Rect> {
         .then(|| Rect::new(Point::ZERO, max))
 }
 
+fn is_tight_finite(constraints: Constraints) -> bool {
+    let min = constraints.min();
+    let max = constraints.max();
+    min == max && max.width().is_finite() && max.height().is_finite()
+}
+
 /// Resolves one axis of the DSS width/height properties into layout bounds.
 fn resolve_style_axis(
     parent_min: f32,
@@ -971,6 +998,8 @@ impl UiRuntime {
             layout: None,
             last_constraints: None,
             layout_pass: 0,
+            all_layouts_dirty: true,
+            dirty_relayout_boundaries: Vec::new(),
             cached_display_list: None,
             cached_tree_command_end: 0,
             paint_invalidation: PaintInvalidation::Full,
@@ -2216,7 +2245,7 @@ impl UiRuntime {
         }
         Self::prune_style_overrides(retained);
         self.mark_style_dirty(node);
-        self.invalidate_layout();
+        self.invalidate_layout_for(node);
         Ok(true)
     }
 
@@ -2241,7 +2270,7 @@ impl UiRuntime {
         }
         overrides.classes.push(class);
         self.mark_style_dirty(node);
-        self.invalidate_layout();
+        self.invalidate_layout_for(node);
         Ok(true)
     }
 
@@ -2265,7 +2294,7 @@ impl UiRuntime {
         }
         Self::prune_style_overrides(retained);
         self.mark_style_dirty(node);
-        self.invalidate_layout();
+        self.invalidate_layout_for(node);
         Ok(true)
     }
 
@@ -2301,7 +2330,7 @@ impl UiRuntime {
         }
         Self::prune_style_overrides(retained);
         self.mark_style_dirty(node);
-        self.invalidate_layout();
+        self.invalidate_layout_for(node);
         Ok(true)
     }
 
@@ -2342,7 +2371,7 @@ impl UiRuntime {
         }
         Self::prune_style_overrides(retained);
         self.mark_style_dirty(node);
-        self.invalidate_layout();
+        self.invalidate_layout_for(node);
         Ok(true)
     }
 
@@ -2380,7 +2409,7 @@ impl UiRuntime {
             Some(Box::new(next))
         };
         self.mark_style_dirty(node);
-        self.invalidate_layout();
+        self.invalidate_layout_for(node);
         Ok(true)
     }
 
@@ -2457,7 +2486,7 @@ impl UiRuntime {
     /// Returns mutable access to a widget and invalidates the retained layout.
     pub fn widget_mut(&mut self, node: WidgetId) -> Option<&mut (dyn Widget + 'static)> {
         self.mark_style_dirty(node);
-        self.invalidate_layout();
+        self.invalidate_layout_for(node);
         self.node_mut(node)?.widget.as_deref_mut()
     }
 
@@ -2483,7 +2512,7 @@ impl UiRuntime {
     /// widget.
     pub fn widget_mut_as<T: Widget + 'static>(&mut self, node: WidgetId) -> Option<&mut T> {
         self.mark_style_dirty(node);
-        self.invalidate_layout();
+        self.invalidate_layout_for(node);
         self.node_mut(node)?
             .widget
             .as_deref_mut()?
@@ -2557,22 +2586,33 @@ impl UiRuntime {
     /// [`UiRuntimeError::InvalidLayout`] when a container positions an unknown,
     /// duplicate, or out-of-order child.
     pub fn layout(&mut self, constraints: Constraints) -> Result<&LayoutResult, UiRuntimeError> {
-        let can_reuse_layout = self.last_constraints == Some(constraints) && self.layout.is_some();
-        if can_reuse_layout {
+        let same_constraints = self.last_constraints == Some(constraints) && self.layout.is_some();
+        if same_constraints && self.dirty_relayout_boundaries.is_empty() {
             self.stats.record_layout(Duration::ZERO, true);
             return self.layout.as_ref().ok_or(UiRuntimeError::InvalidLayout);
         }
+        if same_constraints && !self.dirty_relayout_boundaries.is_empty() {
+            return self.layout_dirty_boundaries();
+        }
+        self.dirty_relayout_boundaries.clear();
         self.invalidate_focus_order();
         self.invalidate_semantics();
-        self.layout_pass = self.layout_pass.wrapping_add(1);
+        let force_all = std::mem::take(&mut self.all_layouts_dirty);
+        if force_all || self.layout_pass == 0 {
+            self.layout_pass = self.layout_pass.wrapping_add(1);
+        }
         // Keep the previous stacking order: overlay roots register in tree
         // order during layout, but the layer must stay LIFO by open time so a
         // surface opened later paints and hit tests above earlier ones.
         let previous_roots = std::mem::take(&mut self.overlay_roots);
+        let bypass_cache = force_all || !previous_roots.is_empty();
         self.viewport = viewport_for(constraints);
         for slot in &mut self.nodes {
             if let Some(node) = &mut slot.node {
                 node.overlay = None;
+                if bypass_cache {
+                    node.layout_dirty = true;
+                }
             }
         }
         let started = Instant::now();
@@ -2631,6 +2671,58 @@ impl UiRuntime {
         }
     }
 
+    /// Lays out only the queued relayout boundaries whose sizes are fixed by
+    /// tight parent-offered constraints, keeping `self.layout` and clean
+    /// subtrees untouched.
+    fn layout_dirty_boundaries(&mut self) -> Result<&LayoutResult, UiRuntimeError> {
+        self.invalidate_focus_order();
+        self.invalidate_semantics();
+        let boundaries = std::mem::take(&mut self.dirty_relayout_boundaries);
+        let started = Instant::now();
+        let result = catch_unwind(AssertUnwindSafe(|| -> Result<(), UiRuntimeError> {
+            self.style_tree();
+            for boundary in boundaries {
+                let Some((dirty, offered, origin)) = self.node(boundary).map(|node| {
+                    (
+                        node.layout_dirty || node.subtree_layout_dirty,
+                        node.last_offered_constraints,
+                        node.bounds.origin,
+                    )
+                }) else {
+                    continue;
+                };
+                if !dirty {
+                    continue;
+                }
+                let Some(offered) = offered else {
+                    continue;
+                };
+                let _ = self.layout_node(boundary, offered, origin)?;
+                self.refresh_subtree_bounds(boundary);
+            }
+            Ok(())
+        }));
+        match result {
+            Ok(Ok(())) => {
+                self.paint_only_damage = false;
+                self.redraw_requested = true;
+                self.stats.record_layout(started.elapsed(), false);
+                self.layout.as_ref().ok_or(UiRuntimeError::InvalidLayout)
+            }
+            Ok(Err(error)) => {
+                self.clear_layout_state();
+                self.stats.record_layout(started.elapsed(), false);
+                Err(error)
+            }
+            Err(payload) => {
+                self.clear_layout_state();
+                self.report_panic("layout", payload);
+                self.stats.record_layout(started.elapsed(), false);
+                Err(UiRuntimeError::WidgetPanicked)
+            }
+        }
+    }
+
     /// Re-runs layout with the last constraints when invalidation discarded it.
     ///
     /// Agent bridges and headless tests call this after performing actions so
@@ -2641,7 +2733,7 @@ impl UiRuntime {
     ///
     /// Returns the same errors as [`Self::layout`] when a rebuild is needed.
     pub fn ensure_layout(&mut self) -> Result<(), UiRuntimeError> {
-        if self.layout.is_none()
+        if (self.layout.is_none() || !self.dirty_relayout_boundaries.is_empty())
             && let Some(constraints) = self.last_constraints
         {
             self.layout(constraints)?;
@@ -3058,7 +3150,7 @@ impl UiRuntime {
         // writes are drained into this frame's invalidation below.
         self.deliver_deferred_widgets();
         self.drain_property_damage();
-        if self.layout.is_none()
+        if (self.layout.is_none() || !self.dirty_relayout_boundaries.is_empty())
             && let Some(constraints) = self.last_constraints
         {
             self.layout(constraints)?;
@@ -3074,7 +3166,7 @@ impl UiRuntime {
         // overlay exit completing drops its panel). Drain again and re-lay out
         // so this frame records the settled tree, not a stale one.
         self.drain_property_damage();
-        if self.layout.is_none()
+        if (self.layout.is_none() || !self.dirty_relayout_boundaries.is_empty())
             && let Some(constraints) = self.last_constraints
         {
             self.layout(constraints)?;
@@ -3412,6 +3504,8 @@ impl UiRuntime {
             })
             .collect();
         self.layout = None;
+        self.all_layouts_dirty = true;
+        self.dirty_relayout_boundaries.clear();
         self.layout(constraints)?;
         let mut fresh = DisplayList::new();
         let root = self.root;
@@ -4126,10 +4220,27 @@ impl UiRuntime {
     fn layout_node(
         &mut self,
         id: WidgetId,
-        constraints: Constraints,
+        offered: Constraints,
         origin: Point,
     ) -> Result<LayoutResult, UiRuntimeError> {
-        let constraints = self.style_constraints(id, constraints);
+        let constraints = self.style_constraints(id, offered);
+        let is_boundary = id == self.root || is_tight_finite(offered);
+        if let Some(node) = self.node(id)
+            && !node.layout_dirty
+            && !node.subtree_layout_dirty
+            && node.last_layout_constraints == Some(constraints)
+            && let Some(cached) = node.last_layout_result.clone()
+        {
+            let needs_translate = node.bounds.origin != origin;
+            if let Some(node) = self.node_mut(id) {
+                node.last_offered_constraints = Some(offered);
+                node.is_relayout_boundary = is_boundary;
+            }
+            if needs_translate {
+                self.translate_subtree(id, origin);
+            }
+            return Ok(cached);
+        }
         let mut widget = self
             .node_mut(id)
             .ok_or(UiRuntimeError::InvalidWidgetId)?
@@ -4151,6 +4262,14 @@ impl UiRuntime {
         };
 
         self.apply_layout(id, origin, &result)?;
+        if let Some(node) = self.node_mut(id) {
+            node.last_offered_constraints = Some(offered);
+            node.last_layout_constraints = Some(constraints);
+            node.last_layout_result = Some(result.clone());
+            node.layout_dirty = false;
+            node.subtree_layout_dirty = false;
+            node.is_relayout_boundary = is_boundary;
+        }
         Ok(result)
     }
 
@@ -4160,21 +4279,21 @@ impl UiRuntime {
         origin: Point,
         result: &LayoutResult,
     ) -> Result<(), UiRuntimeError> {
-        // Validation only reads the child list, so borrow it in place; the
-        // loops below re-borrow by index because they mutate other nodes.
-        let children = &self
-            .node(id)
-            .ok_or(UiRuntimeError::InvalidWidgetId)?
-            .children;
+        if self.node(id).is_none() {
+            return Err(UiRuntimeError::InvalidWidgetId);
+        }
+        // Each node stores its parent and sibling index in O(1), so verifying
+        // ownership and strict tree order stays O(k) instead of O(k^2) on large
+        // unvirtualized containers.
         let mut next_child = 0;
         for layout in result.children() {
-            let Some(index) = children[next_child..]
-                .iter()
-                .position(|child| *child == layout.id())
-            else {
+            let Some(child_node) = self.node(layout.id()) else {
                 return Err(UiRuntimeError::InvalidLayout);
             };
-            next_child += index + 1;
+            if child_node.parent != Some(id) || child_node.child_index < next_child {
+                return Err(UiRuntimeError::InvalidLayout);
+            }
+            next_child = child_node.child_index + 1;
         }
 
         let accepts_focus = self
@@ -5988,6 +6107,12 @@ impl UiRuntime {
             children: Vec::new(),
             child_index,
             bounds: Rect::ZERO,
+            last_offered_constraints: None,
+            last_layout_constraints: None,
+            last_layout_result: None,
+            layout_dirty: true,
+            subtree_layout_dirty: false,
+            is_relayout_boundary: false,
             subtree_bounds: Rect::ZERO,
             visible: true,
             paint_start: 0,
@@ -6106,6 +6231,8 @@ impl UiRuntime {
     pub fn invalidate_layout(&mut self) {
         self.mark_full_damage();
         self.layout = None;
+        self.all_layouts_dirty = true;
+        self.dirty_relayout_boundaries.clear();
         self.cached_display_list = None;
         self.cached_tree_command_end = 0;
         self.paint_invalidation = PaintInvalidation::Full;
@@ -6116,8 +6243,75 @@ impl UiRuntime {
         self.note_animation_discovery();
     }
 
+    /// Invalidates layout for `id`, stopping at its nearest relayout boundary.
+    ///
+    /// A node whose size is fixed by tight finite parent constraints (or the
+    /// root) is a relayout boundary: changes inside its subtree cannot move
+    /// siblings outside it. When a nested boundary catches the invalidation,
+    /// `self.layout` and the retained display list outside the boundary stay
+    /// intact and only that boundary re-lays out and repaints. When no nested
+    /// boundary applies (or overlays are open, or the node has not been laid
+    /// out yet), layout walks from the root while clean subtrees with matching
+    /// constraints still reuse their cached [`LayoutResult`].
+    ///
+    /// Stale handles are ignored.
+    pub fn invalidate_layout_for(&mut self, id: WidgetId) {
+        if self.node(id).is_none() {
+            return;
+        }
+        if self.layout.is_none() || self.all_layouts_dirty || !self.overlay_roots.is_empty() {
+            self.invalidate_layout();
+            return;
+        }
+        // Walk upward from `id`, marking every node up to the nearest tight
+        // relayout boundary dirty so ancestors that depend on `id`'s size
+        // re-measure while siblings outside the boundary keep their cached
+        // `LayoutResult`.
+        let mut current = id;
+        let boundary = loop {
+            let Some(node) = self.node_mut(current) else {
+                self.invalidate_layout();
+                return;
+            };
+            node.layout_dirty = true;
+            if current != id {
+                node.subtree_layout_dirty = true;
+            }
+            if node.is_relayout_boundary && node.visible && node.last_offered_constraints.is_some() {
+                break current;
+            }
+            let Some(parent) = node.parent else {
+                break current;
+            };
+            current = parent;
+        };
+        if boundary == self.root {
+            // Re-layout from root, but keep `all_layouts_dirty = false` so
+            // clean siblings with unchanged constraints hit their per-node
+            // `LayoutResult` cache.
+            self.mark_full_damage();
+            self.layout = None;
+            self.dirty_relayout_boundaries.clear();
+            self.cached_display_list = None;
+            self.cached_tree_command_end = 0;
+            self.paint_invalidation = PaintInvalidation::Full;
+            self.has_self_dirty_nodes = false;
+            self.redraw_requested = true;
+            self.invalidate_focus_order();
+            self.invalidate_semantics();
+            self.note_animation_discovery();
+            return;
+        }
+        if !self.dirty_relayout_boundaries.contains(&boundary) {
+            self.dirty_relayout_boundaries.push(boundary);
+        }
+        self.invalidate_paint_for(boundary);
+    }
+
     fn clear_layout_state(&mut self) {
         self.layout = None;
+        self.all_layouts_dirty = true;
+        self.dirty_relayout_boundaries.clear();
         self.cached_display_list = None;
         self.cached_tree_command_end = 0;
         self.paint_invalidation = PaintInvalidation::Full;
@@ -9955,6 +10149,198 @@ mod tests {
             runtime.computed_style(child).expect("live").foreground,
             Some(Color::rgba8(0xab, 0xcd, 0xef, 255))
         );
+    }
+
+    #[test]
+    fn invalidate_layout_for_reuses_clean_siblings_when_constraints_match() {
+        struct LayoutCounter {
+            layouts: Rc<Cell<usize>>,
+            preferred: Size,
+        }
+
+        impl Widget for LayoutCounter {
+            fn as_any(&self) -> &dyn std::any::Any {
+                self
+            }
+
+            fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+                self
+            }
+
+            fn layout(
+                &mut self,
+                _: &mut LayoutContext<'_>,
+                constraints: Constraints,
+            ) -> LayoutResult {
+                self.layouts.set(self.layouts.get() + 1);
+                LayoutResult::new(constraints.constrain(self.preferred))
+            }
+
+            fn paint(&self, _: &mut PaintContext<'_>, _: &UiEnvironment, _: Rect) {}
+        }
+
+        let mut runtime = UiRuntime::new(Row::new());
+        runtime.set_layout_audit(false);
+        let root = runtime.root();
+        let left_layouts = Rc::new(Cell::new(0));
+        let right_layouts = Rc::new(Cell::new(0));
+        let left = runtime
+            .append_child(
+                root,
+                LayoutCounter {
+                    layouts: Rc::clone(&left_layouts),
+                    preferred: size(40.0, 20.0),
+                },
+            )
+            .expect("left");
+        let _right = runtime
+            .append_child(
+                root,
+                LayoutCounter {
+                    layouts: Rc::clone(&right_layouts),
+                    preferred: size(40.0, 20.0),
+                },
+            )
+            .expect("right");
+        let constraints = Constraints::tight(size(200.0, 40.0)).expect("valid");
+        runtime.layout(constraints).expect("initial layout");
+        assert_eq!(left_layouts.get(), 1);
+        assert_eq!(right_layouts.get(), 1);
+
+        // `Row` offers loose constraints to its children, so `left` bubbles up
+        // to `root`, yet clean `right` receives identical constraints and hits
+        // its per-node `LayoutResult` cache.
+        runtime.invalidate_layout_for(left);
+        runtime.layout(constraints).expect("relayout");
+        assert_eq!(left_layouts.get(), 2);
+        assert_eq!(right_layouts.get(), 1);
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn tight_relayout_boundary_relays_out_locally_without_touching_root_or_siblings() {
+        struct TightHost {
+            root_layouts: Rc<Cell<usize>>,
+        }
+
+        impl Widget for TightHost {
+            fn as_any(&self) -> &dyn std::any::Any {
+                self
+            }
+
+            fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+                self
+            }
+
+            fn layout(
+                &mut self,
+                context: &mut LayoutContext<'_>,
+                constraints: Constraints,
+            ) -> LayoutResult {
+                self.root_layouts.set(self.root_layouts.get() + 1);
+                let tight = Constraints::tight(size(80.0, 40.0)).expect("tight");
+                let mut children = Vec::new();
+                for index in 0..context.child_count() {
+                    let (id, _) = context
+                        .layout_child(index, tight)
+                        .expect("child lays out");
+                    #[allow(clippy::cast_precision_loss)]
+                    let x = (index as f32) * 80.0;
+                    children.push(crate::ChildLayout::new(id, Point::new(x, 0.0)));
+                }
+                LayoutResult::with_children(constraints.constrain(size(160.0, 40.0)), children)
+            }
+
+            fn paint(&self, _: &mut PaintContext<'_>, _: &UiEnvironment, _: Rect) {}
+        }
+
+        struct BoundaryLeaf {
+            layouts: Rc<Cell<usize>>,
+            paints: Rc<Cell<usize>>,
+        }
+
+        impl Widget for BoundaryLeaf {
+            fn as_any(&self) -> &dyn std::any::Any {
+                self
+            }
+
+            fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+                self
+            }
+
+            fn layout(
+                &mut self,
+                _: &mut LayoutContext<'_>,
+                constraints: Constraints,
+            ) -> LayoutResult {
+                self.layouts.set(self.layouts.get() + 1);
+                LayoutResult::new(constraints.constrain(size(20.0, 20.0)))
+            }
+
+            fn paint(
+                &self,
+                context: &mut PaintContext<'_>,
+                _: &UiEnvironment,
+                bounds: Rect,
+            ) {
+                self.paints.set(self.paints.get() + 1);
+                context.fill_rect(bounds, Color::WHITE);
+            }
+        }
+
+        let root_layouts = Rc::new(Cell::new(0));
+        let mut runtime = UiRuntime::new(TightHost {
+            root_layouts: Rc::clone(&root_layouts),
+        });
+        runtime.set_layout_audit(false);
+        let root = runtime.root();
+        let left_box = runtime.append_child(root, Row::new()).expect("left box");
+        let right_box = runtime.append_child(root, Row::new()).expect("right box");
+        let left_layouts = Rc::new(Cell::new(0));
+        let left_paints = Rc::new(Cell::new(0));
+        let right_layouts = Rc::new(Cell::new(0));
+        let right_paints = Rc::new(Cell::new(0));
+        let left_leaf = runtime
+            .append_child(
+                left_box,
+                BoundaryLeaf {
+                    layouts: Rc::clone(&left_layouts),
+                    paints: Rc::clone(&left_paints),
+                },
+            )
+            .expect("left leaf");
+        let _right_leaf = runtime
+            .append_child(
+                right_box,
+                BoundaryLeaf {
+                    layouts: Rc::clone(&right_layouts),
+                    paints: Rc::clone(&right_paints),
+                },
+            )
+            .expect("right leaf");
+
+        let constraints = Constraints::tight(size(160.0, 40.0)).expect("valid");
+        runtime.layout(constraints).expect("initial layout");
+        runtime
+            .paint(&mut PaintContext::new(&mut DisplayList::new()))
+            .expect("initial paint");
+        assert_eq!(root_layouts.get(), 1);
+        assert_eq!(left_layouts.get(), 1);
+        assert_eq!(right_layouts.get(), 1);
+
+        // `left_box` received tight finite constraints from `TightHost`, so it
+        // acts as a relayout boundary: invalidating `left_leaf` re-lays out and
+        // repaints only `left_box` without touching `root` or `right_box`.
+        runtime.invalidate_layout_for(left_leaf);
+        runtime
+            .paint(&mut PaintContext::new(&mut DisplayList::new()))
+            .expect("localized relayout + paint");
+        assert_eq!(root_layouts.get(), 1);
+        assert_eq!(left_layouts.get(), 2);
+        assert_eq!(right_layouts.get(), 1);
+        assert_eq!(left_paints.get(), 2);
+        assert_eq!(right_paints.get(), 1);
+        assert!(runtime.stats().last_paint_patched());
     }
 
     #[test]
