@@ -19,12 +19,15 @@ use drawen_render::{
 use crate::error::{Error, Result};
 use crate::text_bitmap::{TextBitmapCache, TextBitmapKey};
 
-/// One shape vertex, laid out exactly like the wgpu executor's `ShapeVertex`.
+/// One instanced shape primitive, expanded to a 4-vertex triangle strip in
+/// `shape.wgsl`.
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-pub(crate) struct ShapeVertex {
-    pub position: [f32; 2],
-    pub local_position: [f32; 2],
+pub(crate) struct ShapeInstance {
+    /// Physical pixel position of `local = (0, 0)` in the active target.
+    pub origin: [f32; 2],
+    /// Linear 2x2 part of `transform * scale_factor`: `[xx, yx, xy, yy]`.
+    pub xform: [f32; 4],
     pub size: [f32; 2],
     /// Corner radii in screen order: top-left, top-right, bottom-right,
     /// bottom-left.
@@ -36,32 +39,38 @@ pub(crate) struct ShapeVertex {
     pub blur: f32,
 }
 
-/// A scissored range of shape vertices, merged with neighbours when possible.
+/// A scissored range of shape instances, merged with neighbours when possible.
 #[derive(Clone)]
 pub(crate) struct ShapeDraw {
-    pub vertices: Range<u32>,
+    pub instances: Range<u32>,
     pub scissor: Scissor,
 }
 
-/// One textured-quad vertex, laid out exactly like the wgpu executor's
-/// `TextVertex` (shared by text, images, and external-texture quads).
+/// One instanced textured quad (shared by text, images, and external textures),
+/// expanded to a 4-vertex triangle strip in `quad.wgsl` / `external.wgsl`.
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-pub(crate) struct QuadVertex {
-    pub position: [f32; 2],
-    pub uv: [f32; 2],
+pub(crate) struct QuadInstance {
+    /// Physical pixel position of the quad's `(0, 0)` corner.
+    pub origin: [f32; 2],
+    /// Quad-sized 2x2 basis in physical pixels: `[xx * w, yx * h, xy * w, yy * h]`.
+    pub xform: [f32; 4],
+    /// Sample region `[u0, v0, du, dv]`.
+    pub uv_rect: [f32; 4],
     /// Layer opacity multiplied into the sampled alpha in the fragment stage,
     /// so faded text reuses the opacity-free cached bitmap.
     pub opacity: f32,
 }
 
-/// One gradient vertex, laid out exactly like the wgpu executor's
-/// `GradientVertex`.
+/// One instanced gradient primitive, expanded to a 4-vertex triangle strip in
+/// `gradient.wgsl`.
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-pub(crate) struct GradientVertex {
-    pub position: [f32; 2],
-    pub local_position: [f32; 2],
+pub(crate) struct GradientInstance {
+    /// Physical pixel position of `local = (0, 0)` in the active target.
+    pub origin: [f32; 2],
+    /// Linear 2x2 part of `transform * scale_factor`: `[xx, yx, xy, yy]`.
+    pub xform: [f32; 4],
     pub size: [f32; 2],
     /// Corner radii in screen order: top-left, top-right, bottom-right,
     /// bottom-left.
@@ -76,16 +85,18 @@ pub(crate) struct GradientVertex {
     pub opacity: f32,
 }
 
-/// One corner of a layer composite quad: the destination in the parent
-/// target, the sample position in the layer texture, and the rounded clip
-/// the fragment shader measures its coverage against. Laid out exactly like
-/// the wgpu executor's `LayerVertex`.
+/// One instanced layer-composite primitive: destination transform in the
+/// parent target, sample mapping onto the layer texture, and the rounded clip
+/// the fragment shader measures its coverage against.
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-pub(crate) struct LayerVertex {
-    pub position: [f32; 2],
-    pub uv: [f32; 2],
-    pub local_position: [f32; 2],
+pub(crate) struct LayerInstance {
+    /// Physical pixel position of `local = (0, 0)` in the parent target.
+    pub origin: [f32; 2],
+    /// Linear 2x2 part of `transform * scale_factor`: `[xx, yx, xy, yy]`.
+    pub xform: [f32; 4],
+    /// `[layer_origin_x, layer_origin_y, 1.0 / layer_width, 1.0 / layer_height]`.
+    pub uv_rect: [f32; 4],
     pub size: [f32; 2],
     /// Corner radii in screen order: top-left, top-right, bottom-right,
     /// bottom-left.
@@ -98,15 +109,14 @@ pub(crate) struct LayerVertex {
     pub glass: [f32; 2],
 }
 
-/// One full-screen quad of a backdrop blur chain: the capture blit or a
-/// Kawase down/up pass. Laid out exactly like the wgpu executor's
-/// `BackdropVertex`; `texel_size` is one texel of the sampled source in uv
+/// One full-screen pass of a backdrop blur chain: the capture blit or a
+/// Kawase down/up pass. `texel_size` is one texel of the sampled source in uv
 /// units, constant across the quad.
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-pub(crate) struct BackdropVertex {
-    pub position: [f32; 2],
-    pub uv: [f32; 2],
+pub(crate) struct BackdropInstance {
+    /// Sample region `[u0, v0, du, dv]`.
+    pub uv_rect: [f32; 4],
     pub texel_size: [f32; 2],
 }
 
@@ -115,7 +125,7 @@ pub(crate) struct BackdropVertex {
 #[derive(Clone)]
 pub(crate) struct PreparedImage {
     pub image: Arc<RasterImage>,
-    pub vertices: [QuadVertex; 6],
+    pub instance: QuadInstance,
     pub scissor: Scissor,
 }
 
@@ -125,7 +135,7 @@ pub(crate) struct PreparedImage {
 pub(crate) struct PreparedGradient {
     /// The 256x1 stop-list ramp sampled by the gradient shader.
     pub ramp: Arc<RasterImage>,
-    pub vertices: [GradientVertex; 6],
+    pub instance: GradientInstance,
     pub scissor: Scissor,
 }
 
@@ -139,7 +149,7 @@ pub(crate) struct PreparedText {
     pub width: u32,
     pub height: u32,
     pub pixels: Arc<[u8]>,
-    pub vertices: [QuadVertex; 6],
+    pub instance: QuadInstance,
     pub scissor: Scissor,
 }
 
@@ -148,7 +158,7 @@ pub(crate) struct PreparedText {
 #[derive(Clone)]
 pub(crate) struct PreparedTexture {
     pub texture: TextureId,
-    pub vertices: [QuadVertex; 6],
+    pub instance: QuadInstance,
     pub scissor: Scissor,
 }
 
@@ -171,13 +181,12 @@ pub(crate) struct PreparedLayer {
     pub culled: bool,
     /// Pool index, assigned before encoding.
     pub target: usize,
-    pub composite_vertices: Range<u32>,
+    pub composite_instances: Range<u32>,
     pub composite_scissor: Scissor,
     outer_state: RenderState,
     outer_saved: Vec<RenderState>,
     outer_opacities: Vec<f32>,
-    /// Parent target dimensions, restored at the pop so the composite quad
-    /// is baked into the parent's NDC space.
+    /// Parent target dimensions, restored at the pop.
     outer_target: (u32, u32),
 }
 
@@ -193,12 +202,12 @@ pub(crate) struct PreparedBackdrop {
     pub sizes: Vec<(u32, u32)>,
     /// Pool indices, one per size, assigned before encoding.
     pub targets: Vec<usize>,
-    /// Full-screen quads in the backdrop vertex buffer: the capture first,
-    /// then `passes` downsamples and `passes` upsamples.
+    /// Full-screen instances in the backdrop instance buffer: the capture
+    /// first, then `passes` downsamples and `passes` upsamples.
     pub quads: Vec<Range<u32>>,
-    /// The composite quad lives in the layer vertex buffer and rides the
+    /// The composite instance lives in the layer instance buffer and rides the
     /// layer pipeline, exactly like a finished layer.
-    pub composite_vertices: Range<u32>,
+    pub composite_instances: Range<u32>,
     pub composite_scissor: Scissor,
     /// True when nothing can paint: an empty device rectangle, zero opacity,
     /// or a culled ancestor. No operation reaches the stream.
@@ -378,14 +387,14 @@ impl Scissor {
     }
 }
 
-/// Reusable per-frame CPU buffers: vertices, operations, and paint state.
+/// Reusable per-frame CPU buffers: instances, operations, and paint state.
 pub(crate) struct PreparedFrame {
     width: u32,
     height: u32,
     scale_factor: f32,
-    pub shape_vertices: Vec<ShapeVertex>,
-    pub quad_vertices: Vec<QuadVertex>,
-    pub gradient_vertices: Vec<GradientVertex>,
+    pub shape_instances: Vec<ShapeInstance>,
+    pub quad_instances: Vec<QuadInstance>,
+    pub gradient_instances: Vec<GradientInstance>,
     pub operations: Vec<PreparedOperation>,
     pub texts: Vec<PreparedText>,
     pub images: Vec<PreparedImage>,
@@ -398,15 +407,14 @@ pub(crate) struct PreparedFrame {
     saved_states: Vec<RenderState>,
     opacities: Vec<f32>,
     /// Dimensions of the target draws currently record into: the frame, or
-    /// the innermost open offscreen layer. `ndc` and `scissor` bake against
-    /// these, so layer content lands in the layer's pixel grid.
+    /// the innermost open offscreen layer. `scissor` clamps against these.
     target_width: u32,
     target_height: u32,
     pub layers: Vec<PreparedLayer>,
     layer_stack: Vec<usize>,
-    pub layer_vertices: Vec<LayerVertex>,
+    pub layer_instances: Vec<LayerInstance>,
     pub backdrops: Vec<PreparedBackdrop>,
-    pub backdrop_vertices: Vec<BackdropVertex>,
+    pub backdrop_instances: Vec<BackdropInstance>,
     pub max_texture_dimension_2d: u32,
 }
 
@@ -416,9 +424,9 @@ impl PreparedFrame {
             width: 0,
             height: 0,
             scale_factor: 1.0,
-            shape_vertices: Vec::new(),
-            quad_vertices: Vec::new(),
-            gradient_vertices: Vec::new(),
+            shape_instances: Vec::new(),
+            quad_instances: Vec::new(),
+            gradient_instances: Vec::new(),
             operations: Vec::new(),
             texts: Vec::new(),
             images: Vec::new(),
@@ -432,9 +440,9 @@ impl PreparedFrame {
             target_height: 0,
             layers: Vec::new(),
             layer_stack: Vec::new(),
-            layer_vertices: Vec::new(),
+            layer_instances: Vec::new(),
             backdrops: Vec::new(),
-            backdrop_vertices: Vec::new(),
+            backdrop_instances: Vec::new(),
             max_texture_dimension_2d: u32::MAX,
         }
     }
@@ -444,9 +452,9 @@ impl PreparedFrame {
         self.width = width;
         self.height = height;
         self.scale_factor = scale_factor;
-        self.shape_vertices.clear();
-        self.quad_vertices.clear();
-        self.gradient_vertices.clear();
+        self.shape_instances.clear();
+        self.quad_instances.clear();
+        self.gradient_instances.clear();
         self.operations.clear();
         self.texts.clear();
         self.images.clear();
@@ -459,9 +467,9 @@ impl PreparedFrame {
         self.target_height = height;
         self.layers.clear();
         self.layer_stack.clear();
-        self.layer_vertices.clear();
+        self.layer_instances.clear();
         self.backdrops.clear();
-        self.backdrop_vertices.clear();
+        self.backdrop_instances.clear();
     }
 
     /// Records the display list, culling draws outside `damage` when given.
@@ -820,7 +828,7 @@ impl PreparedFrame {
             offscreen: true,
             culled: parent_culled,
             target: 0,
-            composite_vertices: 0..0,
+            composite_instances: 0..0,
             composite_scissor: Scissor::full(0, 0),
             outer_state,
             outer_saved,
@@ -914,38 +922,38 @@ impl PreparedFrame {
         if !offscreen || culled {
             return Ok(());
         }
-        let composite_vertices =
-            self.push_composite_quad(
-                bounds,
-                corners,
-                origin,
-                (layer_width, layer_height),
-                fade,
-                [0.0, 0.0],
-            )?;
+        let composite_instances = self.push_composite_quad(
+            bounds,
+            corners,
+            origin,
+            (layer_width, layer_height),
+            fade,
+            [0.0, 0.0],
+        )?;
         let scissor = self.scissor();
         let layer = &mut self.layers[index];
-        layer.composite_vertices = composite_vertices;
+        layer.composite_instances = composite_instances;
         layer.composite_scissor = scissor;
         self.operations.push(PreparedOperation::EndLayer(index));
         Ok(())
     }
 
-    /// Bakes one composite quad into the layer vertex buffer: the destination
-    /// in the current target's NDC space, the uv mapping onto the finished
-    /// buffer's texel grid, and the rounded clip the layer shader measures
-    /// its coverage against. Layers and backdrop blurs share the pipeline.
+    /// Records one composite instance into the layer instance buffer: the
+    /// destination transform in the current target's physical pixels, the uv
+    /// mapping onto the finished buffer's texel grid, and the rounded clip the
+    /// layer shader measures its coverage against. Layers and backdrop blurs
+    /// share the pipeline.
     fn push_composite_quad(
         &mut self,
         bounds: Rect,
         corners: ShapeCorners,
-        origin: (u32, u32),
+        layer_origin: (u32, u32),
         dims: (u32, u32),
         fade: f32,
         glass: [f32; 2],
     ) -> Result<Range<u32>> {
         let start =
-            u32::try_from(self.layer_vertices.len()).map_err(|_| Error::NonFiniteGeometry)?;
+            u32::try_from(self.layer_instances.len()).map_err(|_| Error::NonFiniteGeometry)?;
         let size = [bounds.size.width(), bounds.size.height()];
         let radii = corners.radii.clamped(size[0].min(size[1]) * 0.5);
         let radii = [
@@ -954,39 +962,24 @@ impl PreparedFrame {
             radii.bottom_right,
             radii.bottom_left,
         ];
-        let dims = [u32_to_f32(dims.0), u32_to_f32(dims.1)];
-        let origin = [u32_to_f32(origin.0), u32_to_f32(origin.1)];
-        for (x, y) in [
-            (0.0, 0.0),
-            (1.0, 0.0),
-            (0.0, 1.0),
-            (0.0, 1.0),
-            (1.0, 0.0),
-            (1.0, 1.0),
-        ] {
-            let local = Point::new(x * size[0], y * size[1]);
-            let point = self.state.transform.transform_point(Point::new(
-                bounds.origin.x + local.x,
-                bounds.origin.y + local.y,
-            ));
-            // The uv maps parent physical pixels onto the buffer's texel grid
-            // one-to-one, so an unscaled composite samples texel centres exactly.
-            let physical = [point.x * self.scale_factor, point.y * self.scale_factor];
-            self.layer_vertices.push(LayerVertex {
-                position: self.ndc(point),
-                uv: [
-                    (physical[0] - origin[0]) / dims[0],
-                    (physical[1] - origin[1]) / dims[1],
-                ],
-                local_position: [local.x, local.y],
-                size,
-                radii,
-                squircle: corners.squircle,
-                opacity: fade,
-                glass,
-            });
-        }
-        let end = start.checked_add(6).ok_or(Error::NonFiniteGeometry)?;
+        let (origin, xform) = self.physical_xform(bounds.origin);
+        let uv_rect = [
+            u32_to_f32(layer_origin.0),
+            u32_to_f32(layer_origin.1),
+            1.0 / u32_to_f32(dims.0),
+            1.0 / u32_to_f32(dims.1),
+        ];
+        self.layer_instances.push(LayerInstance {
+            origin,
+            xform,
+            uv_rect,
+            size,
+            radii,
+            squircle: corners.squircle,
+            opacity: fade,
+            glass,
+        });
+        let end = start.checked_add(1).ok_or(Error::NonFiniteGeometry)?;
         Ok(start..end)
     }
 
@@ -1024,7 +1017,7 @@ impl PreparedFrame {
             sizes: Vec::new(),
             targets: Vec::new(),
             quads: Vec::new(),
-            composite_vertices: 0..0,
+            composite_instances: 0..0,
             composite_scissor: Scissor::full(0, 0),
             culled: true,
         };
@@ -1053,7 +1046,7 @@ impl PreparedFrame {
             u32_to_f32(self.target_height),
         ];
         backdrop.quads.push(push_backdrop_quad(
-            &mut self.backdrop_vertices,
+            &mut self.backdrop_instances,
             (
                 u32_to_f32(bbox.x) / parent[0],
                 u32_to_f32(bbox.y) / parent[1],
@@ -1067,7 +1060,7 @@ impl PreparedFrame {
         for step in 0..passes {
             let source = backdrop.sizes[step];
             backdrop.quads.push(push_backdrop_quad(
-                &mut self.backdrop_vertices,
+                &mut self.backdrop_instances,
                 (0.0, 0.0),
                 (1.0, 1.0),
                 [1.0 / u32_to_f32(source.0), 1.0 / u32_to_f32(source.1)],
@@ -1078,13 +1071,13 @@ impl PreparedFrame {
         for step in (1..=passes).rev() {
             let source = backdrop.sizes[step];
             backdrop.quads.push(push_backdrop_quad(
-                &mut self.backdrop_vertices,
+                &mut self.backdrop_instances,
                 (0.0, 0.0),
                 (1.0, 1.0),
                 [1.0 / u32_to_f32(source.0), 1.0 / u32_to_f32(source.1)],
             ));
         }
-        backdrop.composite_vertices = self.push_composite_quad(
+        backdrop.composite_instances = self.push_composite_quad(
             bounds,
             corners,
             (bbox.x, bbox.y),
@@ -1202,7 +1195,7 @@ impl PreparedFrame {
             )
         };
         let start =
-            u32::try_from(self.shape_vertices.len()).map_err(|_| Error::NonFiniteGeometry)?;
+            u32::try_from(self.shape_instances.len()).map_err(|_| Error::NonFiniteGeometry)?;
         let size = [rect.size.width(), rect.size.height()];
         let radii = [
             radii.top_left,
@@ -1210,38 +1203,18 @@ impl PreparedFrame {
             radii.bottom_right,
             radii.bottom_left,
         ];
-        // The quad grows by `blur` on every side, while `local_position` stays
-        // relative to the original shape so the fragment shader evaluates the
-        // same rounded box and only the falloff changes.
-        let quad_size = [
-            rect.size.width() + blur * 2.0,
-            rect.size.height() + blur * 2.0,
-        ];
-        for (x, y) in [
-            (0.0, 0.0),
-            (1.0, 0.0),
-            (0.0, 1.0),
-            (0.0, 1.0),
-            (1.0, 0.0),
-            (1.0, 1.0),
-        ] {
-            let local = Point::new(x * quad_size[0] - blur, y * quad_size[1] - blur);
-            let point = self
-                .state
-                .transform
-                .transform_point(Point::new(rect.origin.x + local.x, rect.origin.y + local.y));
-            self.shape_vertices.push(ShapeVertex {
-                position: self.ndc(point),
-                local_position: [local.x, local.y],
-                size,
-                radii,
-                squircle: corners.squircle,
-                stroke_width,
-                color: [color.red, color.green, color.blue, alpha],
-                blur,
-            });
-        }
-        let end = start.checked_add(6).ok_or(Error::NonFiniteGeometry)?;
+        let (origin, xform) = self.physical_xform(rect.origin);
+        self.shape_instances.push(ShapeInstance {
+            origin,
+            xform,
+            size,
+            radii,
+            squircle: corners.squircle,
+            stroke_width,
+            color: [color.red, color.green, color.blue, alpha],
+            blur,
+        });
+        let end = start.checked_add(1).ok_or(Error::NonFiniteGeometry)?;
         self.push_shape_draw(start..end, self.scissor());
         Ok(())
     }
@@ -1313,49 +1286,27 @@ impl PreparedFrame {
             text_bitmaps.insert(key, Arc::clone(&composed));
             composed
         };
-        let logical_size = Point::new(
-            usize_to_f32(usize::try_from(width).unwrap_or(usize::MAX)) / self.scale_factor,
-            usize_to_f32(usize::try_from(height).unwrap_or(usize::MAX)) / self.scale_factor,
-        );
         let origin = Point::new(
             dest_x.floor() / self.scale_factor,
             dest_y.floor() / self.scale_factor,
         );
-        let positions = [
-            Point::new(origin.x, origin.y),
-            Point::new(origin.x + logical_size.x, origin.y),
-            Point::new(origin.x, origin.y + logical_size.y),
-            Point::new(origin.x, origin.y + logical_size.y),
-            Point::new(origin.x + logical_size.x, origin.y),
-            Point::new(origin.x + logical_size.x, origin.y + logical_size.y),
-        ];
-        let uvs = [
-            [0.0, 0.0],
-            [1.0, 0.0],
-            [0.0, 1.0],
-            [0.0, 1.0],
-            [1.0, 0.0],
-            [1.0, 1.0],
-        ];
-        let mut vertices = [QuadVertex {
-            position: [0.0; 2],
-            uv: [0.0; 2],
+        let phys_w = usize_to_f32(usize::try_from(width).unwrap_or(usize::MAX));
+        let phys_h = usize_to_f32(usize::try_from(height).unwrap_or(usize::MAX));
+        let t = self.state.transform;
+        let p = t.transform_point(origin);
+        let instance = QuadInstance {
+            origin: [p.x * self.scale_factor, p.y * self.scale_factor],
+            xform: [t.xx * phys_w, t.yx * phys_h, t.xy * phys_w, t.yy * phys_h],
+            uv_rect: [0.0, 0.0, 1.0, 1.0],
             opacity: self.state.opacity,
-        }; 6];
-        for (vertex, (position, uv)) in vertices.iter_mut().zip(positions.into_iter().zip(uvs)) {
-            *vertex = QuadVertex {
-                position: self.ndc(self.state.transform.transform_point(position)),
-                uv,
-                opacity: self.state.opacity,
-            };
-        }
+        };
         let index = self.texts.len();
         self.texts.push(PreparedText {
             key,
             width,
             height,
             pixels,
-            vertices,
+            instance,
             scissor: self.scissor(),
         });
         self.operations.push(PreparedOperation::Text(index));
@@ -1374,30 +1325,21 @@ impl PreparedFrame {
         {
             return Ok(());
         }
-        let mut vertices = [QuadVertex {
-            position: [0.0; 2],
-            uv: [0.0; 2],
+        let (origin, xform) = self.physical_quad_xform(
+            destination.origin,
+            destination.size.width(),
+            destination.size.height(),
+        );
+        let instance = QuadInstance {
+            origin,
+            xform,
+            uv_rect: [0.0, 0.0, 1.0, 1.0],
             opacity: self.state.opacity,
-        }; 6];
-        for (vertex, (x, y, uv)) in vertices.iter_mut().zip([
-            (0.0, 0.0, [0.0, 0.0]),
-            (1.0, 0.0, [1.0, 0.0]),
-            (0.0, 1.0, [0.0, 1.0]),
-            (0.0, 1.0, [0.0, 1.0]),
-            (1.0, 0.0, [1.0, 0.0]),
-            (1.0, 1.0, [1.0, 1.0]),
-        ]) {
-            let point = self.state.transform.transform_point(Point::new(
-                destination.origin.x + x * destination.size.width(),
-                destination.origin.y + y * destination.size.height(),
-            ));
-            vertex.position = self.ndc(point);
-            vertex.uv = uv;
-        }
+        };
         let index = self.images.len();
         self.images.push(PreparedImage {
             image,
-            vertices,
+            instance,
             scissor: self.scissor(),
         });
         self.operations.push(PreparedOperation::Image(index));
@@ -1427,7 +1369,7 @@ impl PreparedFrame {
             radii.bottom_right,
             radii.bottom_left,
         ];
-        // Hoist the geometry math into vertex attributes so the fragment only
+        // Hoist the geometry math into instance attributes so the fragment only
         // projects or measures a distance, matching `Gradient::sampler`.
         let (axis, radial) = match gradient.kind() {
             GradientKind::Linear { angle } => {
@@ -1448,37 +1390,21 @@ impl PreparedFrame {
             }
         };
         let ramp = self.gradient_ramps.get_or_insert(gradient);
-        let size = [width, height];
-        let mut vertices = [GradientVertex {
-            position: [0.0; 2],
-            local_position: [0.0; 2],
-            size,
+        let (origin, xform) = self.physical_xform(rect.origin);
+        let instance = GradientInstance {
+            origin,
+            xform,
+            size: [width, height],
             radii,
             squircle: corners.squircle,
             axis,
             radial,
             opacity: self.state.opacity,
-        }; 6];
-        for (vertex, (x, y)) in vertices.iter_mut().zip([
-            (0.0, 0.0),
-            (1.0, 0.0),
-            (0.0, 1.0),
-            (0.0, 1.0),
-            (1.0, 0.0),
-            (1.0, 1.0),
-        ]) {
-            let local_position = [x * width, y * height];
-            let point = self.state.transform.transform_point(Point::new(
-                rect.origin.x + local_position[0],
-                rect.origin.y + local_position[1],
-            ));
-            vertex.position = self.ndc(point);
-            vertex.local_position = local_position;
-        }
+        };
         let index = self.gradients.len();
         self.gradients.push(PreparedGradient {
             ramp,
-            vertices,
+            instance,
             scissor: self.scissor(),
         });
         self.operations.push(PreparedOperation::Gradient(index));
@@ -1493,30 +1419,21 @@ impl PreparedFrame {
         if destination.size.width() == 0.0 || destination.size.height() == 0.0 {
             return Ok(());
         }
-        let mut vertices = [QuadVertex {
-            position: [0.0; 2],
-            uv: [0.0; 2],
+        let (origin, xform) = self.physical_quad_xform(
+            destination.origin,
+            destination.size.width(),
+            destination.size.height(),
+        );
+        let instance = QuadInstance {
+            origin,
+            xform,
+            uv_rect: [0.0, 0.0, 1.0, 1.0],
             opacity: self.state.opacity,
-        }; 6];
-        for (vertex, (x, y, uv)) in vertices.iter_mut().zip([
-            (0.0, 0.0, [0.0, 0.0]),
-            (1.0, 0.0, [1.0, 0.0]),
-            (0.0, 1.0, [0.0, 1.0]),
-            (0.0, 1.0, [0.0, 1.0]),
-            (1.0, 0.0, [1.0, 0.0]),
-            (1.0, 1.0, [1.0, 1.0]),
-        ]) {
-            let point = self.state.transform.transform_point(Point::new(
-                destination.origin.x + x * destination.size.width(),
-                destination.origin.y + y * destination.size.height(),
-            ));
-            vertex.position = self.ndc(point);
-            vertex.uv = uv;
-        }
+        };
         let index = self.textures.len();
         self.textures.push(PreparedTexture {
             texture,
-            vertices,
+            instance,
             scissor: self.scissor(),
         });
         self.operations.push(PreparedOperation::Texture(index));
@@ -1527,57 +1444,61 @@ impl PreparedFrame {
     /// blending to reset the damaged region before it is repainted.
     pub fn push_damage_clear(&mut self, scissor: Scissor, color: [f32; 4]) -> Result<Range<u32>> {
         let start =
-            u32::try_from(self.shape_vertices.len()).map_err(|_| Error::NonFiniteGeometry)?;
-        let width = u32_to_f32(self.width);
-        let height = u32_to_f32(self.height);
+            u32::try_from(self.shape_instances.len()).map_err(|_| Error::NonFiniteGeometry)?;
         let left = u32_to_f32(scissor.x);
         let top = u32_to_f32(scissor.y);
         let right = u32_to_f32(scissor.x.saturating_add(scissor.width));
         let bottom = u32_to_f32(scissor.y.saturating_add(scissor.height));
         let size = [right - left, bottom - top];
-        let ndc = |x: f32, y: f32| [x / width * 2.0 - 1.0, 1.0 - y / height * 2.0];
-        for (x, y, local) in [
-            (left, top, [0.0, 0.0]),
-            (right, top, [size[0], 0.0]),
-            (left, bottom, [0.0, size[1]]),
-            (left, bottom, [0.0, size[1]]),
-            (right, top, [size[0], 0.0]),
-            (right, bottom, size),
-        ] {
-            self.shape_vertices.push(ShapeVertex {
-                position: ndc(x, y),
-                local_position: local,
-                size,
-                radii: [0.0; 4],
-                squircle: 2.0,
-                stroke_width: 0.0,
-                color,
-                blur: 0.0,
-            });
-        }
-        let end = start.checked_add(6).ok_or(Error::NonFiniteGeometry)?;
+        self.shape_instances.push(ShapeInstance {
+            origin: [left, top],
+            xform: [1.0, 0.0, 0.0, 1.0],
+            size,
+            radii: [0.0; 4],
+            squircle: 2.0,
+            stroke_width: 0.0,
+            color,
+            blur: 0.0,
+        });
+        let end = start.checked_add(1).ok_or(Error::NonFiniteGeometry)?;
         Ok(start..end)
     }
 
-    fn push_shape_draw(&mut self, vertices: Range<u32>, scissor: Scissor) {
+    fn push_shape_draw(&mut self, instances: Range<u32>, scissor: Scissor) {
         if let Some(PreparedOperation::Shape(previous)) = self.operations.last_mut()
             && previous.scissor == scissor
-            && previous.vertices.end == vertices.start
+            && previous.instances.end == instances.start
         {
-            previous.vertices.end = vertices.end;
+            previous.instances.end = instances.end;
             return;
         }
-        self.operations
-            .push(PreparedOperation::Shape(ShapeDraw { vertices, scissor }));
+        self.operations.push(PreparedOperation::Shape(ShapeDraw {
+            instances,
+            scissor,
+        }));
     }
 
-    fn ndc(&self, point: Point) -> [f32; 2] {
-        let width = u32_to_f32(self.target_width);
-        let height = u32_to_f32(self.target_height);
-        [
-            point.x * self.scale_factor / width * 2.0 - 1.0,
-            1.0 - point.y * self.scale_factor / height * 2.0,
-        ]
+    /// Physical pixel origin of `origin` and the linear 2x2 basis mapping
+    /// logical local coordinates to physical pixel deltas.
+    fn physical_xform(&self, origin: Point) -> ([f32; 2], [f32; 4]) {
+        let t = self.state.transform;
+        let p = t.transform_point(origin);
+        let s = self.scale_factor;
+        ([p.x * s, p.y * s], [t.xx * s, t.yx * s, t.xy * s, t.yy * s])
+    }
+
+    /// Physical pixel origin and quad-scaled 2x2 basis mapping unit corners
+    /// `(0..1, 0..1)` directly to physical pixel deltas.
+    fn physical_quad_xform(&self, origin: Point, width: f32, height: f32) -> ([f32; 2], [f32; 4]) {
+        let t = self.state.transform;
+        let p = t.transform_point(origin);
+        let s = self.scale_factor;
+        let sx = width * s;
+        let sy = height * s;
+        (
+            [p.x * s, p.y * s],
+            [t.xx * sx, t.yx * sy, t.xy * sx, t.yy * sy],
+        )
     }
 
     fn scissor(&self) -> Scissor {
@@ -1763,31 +1684,21 @@ fn logical_to_pixel(value: f32, scale_factor: f32) -> Result<u32> {
     Ok(value as u32)
 }
 
-/// Appends one full-screen backdrop quad: NDC covers the destination target,
-/// uv spans `uv_origin..uv_origin + uv_span` of the sampled source, and
-/// `texel_size` carries one source texel in uv units for the Kawase offsets.
+/// Appends one full-screen backdrop instance: uv spans
+/// `uv_origin..uv_origin + uv_span` of the sampled source, and `texel_size`
+/// carries one source texel in uv units for the Kawase offsets.
 fn push_backdrop_quad(
-    vertices: &mut Vec<BackdropVertex>,
+    instances: &mut Vec<BackdropInstance>,
     uv_origin: (f32, f32),
     uv_span: (f32, f32),
     texel_size: [f32; 2],
 ) -> Range<u32> {
-    let start = u32::try_from(vertices.len()).unwrap_or(u32::MAX);
-    for (x, y) in [
-        (0.0, 0.0),
-        (1.0, 0.0),
-        (0.0, 1.0),
-        (0.0, 1.0),
-        (1.0, 0.0),
-        (1.0, 1.0),
-    ] {
-        vertices.push(BackdropVertex {
-            position: [x * 2.0 - 1.0, 1.0 - y * 2.0],
-            uv: [uv_origin.0 + x * uv_span.0, uv_origin.1 + y * uv_span.1],
-            texel_size,
-        });
-    }
-    start..start.saturating_add(6)
+    let start = u32::try_from(instances.len()).unwrap_or(u32::MAX);
+    instances.push(BackdropInstance {
+        uv_rect: [uv_origin.0, uv_origin.1, uv_span.0, uv_span.1],
+        texel_size,
+    });
+    start..start.saturating_add(1)
 }
 
 #[cfg(test)]
@@ -1832,14 +1743,22 @@ mod tests {
         ));
         let prepared = &frame.gradients[0];
         assert_eq!((prepared.ramp.width(), prepared.ramp.height()), (256, 1));
-        let vertex = prepared.vertices[0];
-        assert_eq!(vertex.size, [100.0, 100.0]);
-        assert_eq!(vertex.radii, [8.0, 8.0, 8.0, 8.0]);
-        assert_eq!(vertex.squircle, 2.0);
-        assert!(vertex.axis[0].abs() < 1.0e-5, "{:?}", vertex.axis);
-        assert!((vertex.axis[1] - 1.0).abs() < 1.0e-5, "{:?}", vertex.axis);
-        assert!((vertex.axis[2] - 50.0).abs() < 1.0e-4, "{:?}", vertex.axis);
-        assert!(vertex.axis[3].abs() < f32::EPSILON);
+        let instance = prepared.instance;
+        assert_eq!(instance.size, [100.0, 100.0]);
+        assert_eq!(instance.radii, [8.0, 8.0, 8.0, 8.0]);
+        assert_eq!(instance.squircle, 2.0);
+        assert!(instance.axis[0].abs() < 1.0e-5, "{:?}", instance.axis);
+        assert!(
+            (instance.axis[1] - 1.0).abs() < 1.0e-5,
+            "{:?}",
+            instance.axis
+        );
+        assert!(
+            (instance.axis[2] - 50.0).abs() < 1.0e-4,
+            "{:?}",
+            instance.axis
+        );
+        assert!(instance.axis[3].abs() < f32::EPSILON);
         assert_eq!(frame.gradient_ramps.entries(), 1);
         assert_eq!(frame.gradient_ramps.bytes(), 256 * 4);
         // The frame reset keeps the ramp cache but clears the recorded draws.
@@ -1862,22 +1781,22 @@ mod tests {
         frame
             .record(&list, None, &mut TextBitmapCache::default())
             .expect("valid display list");
-        let vertex = frame.gradients[0].vertices[0];
-        assert!((vertex.axis[3] - 1.0).abs() < f32::EPSILON, "radial kind");
+        let instance = frame.gradients[0].instance;
+        assert!((instance.axis[3] - 1.0).abs() < f32::EPSILON, "radial kind");
         assert!(
-            (vertex.radial[0] - 10.0).abs() < 1.0e-4,
+            (instance.radial[0] - 10.0).abs() < 1.0e-4,
             "{:?}",
-            vertex.radial
+            instance.radial
         );
         assert!(
-            (vertex.radial[1] - 10.0).abs() < 1.0e-4,
+            (instance.radial[1] - 10.0).abs() < 1.0e-4,
             "{:?}",
-            vertex.radial
+            instance.radial
         );
         assert!(
-            (vertex.radial[2] - 20.0).abs() < 1.0e-4,
+            (instance.radial[2] - 20.0).abs() < 1.0e-4,
             "{:?}",
-            vertex.radial
+            instance.radial
         );
     }
 
@@ -1953,12 +1872,12 @@ mod tests {
             .record(&list, None, &mut TextBitmapCache::default())
             .expect("valid display list");
 
-        assert!((frame.shape_vertices[0].color[3] - 0.5).abs() < f32::EPSILON);
-        assert!((frame.shape_vertices[6].color[3] - 1.0).abs() < f32::EPSILON);
-        assert!((frame.gradients[0].vertices[0].opacity - 0.5).abs() < f32::EPSILON);
-        assert!((frame.texts[0].vertices[0].opacity - 0.5).abs() < f32::EPSILON);
-        assert!((frame.images[0].vertices[0].opacity - 0.5).abs() < f32::EPSILON);
-        assert!((frame.textures[0].vertices[0].opacity - 0.5).abs() < f32::EPSILON);
+        assert!((frame.shape_instances[0].color[3] - 0.5).abs() < f32::EPSILON);
+        assert!((frame.shape_instances[1].color[3] - 1.0).abs() < f32::EPSILON);
+        assert!((frame.gradients[0].instance.opacity - 0.5).abs() < f32::EPSILON);
+        assert!((frame.texts[0].instance.opacity - 0.5).abs() < f32::EPSILON);
+        assert!((frame.images[0].instance.opacity - 0.5).abs() < f32::EPSILON);
+        assert!((frame.textures[0].instance.opacity - 0.5).abs() < f32::EPSILON);
         assert_eq!(frame.opacities.len(), 0);
         assert!((frame.state.opacity - 1.0).abs() < f32::EPSILON);
     }
@@ -1978,7 +1897,7 @@ mod tests {
             paint.push_opacity(0.5);
             paint.restore();
             paint.fill_rect(rect, Color::BLACK);
-            // Zero opacity emits no fill vertices at all.
+            // Zero opacity emits no fill instances at all.
             paint.push_opacity(0.0);
             paint.fill_rect(rect, Color::BLACK);
             paint.pop_opacity();
@@ -1991,10 +1910,10 @@ mod tests {
             .record(&list, None, &mut TextBitmapCache::default())
             .expect("valid display list");
 
-        assert_eq!(frame.shape_vertices.len(), 18);
-        assert!((frame.shape_vertices[0].color[3] - 0.25).abs() < f32::EPSILON);
-        assert!((frame.shape_vertices[6].color[3] - 0.5).abs() < f32::EPSILON);
-        assert!((frame.shape_vertices[12].color[3] - 0.5).abs() < f32::EPSILON);
+        assert_eq!(frame.shape_instances.len(), 3);
+        assert!((frame.shape_instances[0].color[3] - 0.25).abs() < f32::EPSILON);
+        assert!((frame.shape_instances[1].color[3] - 0.5).abs() < f32::EPSILON);
+        assert!((frame.shape_instances[2].color[3] - 0.5).abs() < f32::EPSILON);
     }
 
     #[test]
@@ -2071,7 +1990,7 @@ mod tests {
         )));
         assert_eq!(frame.layers.len(), 1);
         assert!(!frame.layers[0].offscreen);
-        assert!(frame.layer_vertices.is_empty());
+        assert!(frame.layer_instances.is_empty());
         let PreparedOperation::Shape(inner) = &frame.operations[0] else {
             panic!("first draw should be a shape");
         };
@@ -2115,26 +2034,24 @@ mod tests {
             PreparedOperation::EndLayer(0)
         ));
         assert_eq!(frame.operations.len(), 3);
-        assert_eq!(frame.shape_vertices.len(), 12);
+        assert_eq!(frame.shape_instances.len(), 2);
         let layer = &frame.layers[0];
         assert!(layer.offscreen && !layer.culled);
         assert_eq!(layer.origin, (10, 10));
         assert_eq!((layer.width, layer.height), (20, 20));
         // Content records at full alpha into the layer's own pixel grid: the
         // origin translation moves (0,0) to (-10,-10) in a 20x20 target.
-        assert!((frame.shape_vertices[0].color[3] - 1.0).abs() < f32::EPSILON);
-        assert_eq!(frame.shape_vertices[0].position, [-2.0, 2.0]);
-        // The composite fades the composed group once, in the parent's NDC
-        // space, sampling the layer one-to-one.
-        assert_eq!(frame.layer_vertices.len(), 6);
-        let first = frame.layer_vertices[0];
-        let far_corner = frame.layer_vertices[5];
-        assert!((first.opacity - 0.5).abs() < f32::EPSILON);
-        assert_eq!(first.position, [-0.8, 0.8]);
-        assert_eq!(first.uv, [0.0, 0.0]);
-        assert_eq!(far_corner.uv, [1.0, 1.0]);
-        assert_eq!(first.radii, [4.0, 4.0, 4.0, 4.0]);
-        assert_eq!(layer.composite_vertices, 0..6);
+        assert!((frame.shape_instances[0].color[3] - 1.0).abs() < f32::EPSILON);
+        assert_eq!(frame.shape_instances[0].origin, [-10.0, -10.0]);
+        // The composite fades the composed group once, in the parent's pixel
+        // grid, sampling the layer one-to-one.
+        assert_eq!(frame.layer_instances.len(), 1);
+        let composite = frame.layer_instances[0];
+        assert!((composite.opacity - 0.5).abs() < f32::EPSILON);
+        assert_eq!(composite.origin, [10.0, 10.0]);
+        assert_eq!(composite.uv_rect, [10.0, 10.0, 1.0 / 20.0, 1.0 / 20.0]);
+        assert_eq!(composite.radii, [4.0, 4.0, 4.0, 4.0]);
+        assert_eq!(layer.composite_instances, 0..1);
         // The parent state is restored exactly.
         assert_eq!(frame.target_width, 100);
         assert_eq!(frame.target_height, 100);
@@ -2190,9 +2107,9 @@ mod tests {
         assert_eq!((frame.layers[1].width, frame.layers[1].height), (20, 20));
         // Each composite carries only its own fade times the opacity in
         // effect at its push; the nesting multiplies them on the GPU.
-        assert!((frame.layer_vertices[0].opacity - 0.5).abs() < f32::EPSILON);
-        assert!((frame.layer_vertices[6].opacity - 0.25).abs() < f32::EPSILON);
-        assert!((frame.shape_vertices[0].color[3] - 1.0).abs() < f32::EPSILON);
+        assert!((frame.layer_instances[0].opacity - 0.5).abs() < f32::EPSILON);
+        assert!((frame.layer_instances[1].opacity - 0.25).abs() < f32::EPSILON);
+        assert!((frame.shape_instances[0].color[3] - 1.0).abs() < f32::EPSILON);
     }
 
     #[test]
@@ -2230,8 +2147,8 @@ mod tests {
             .expect("valid display list");
 
         assert!(frame.operations.is_empty());
-        assert!(frame.shape_vertices.is_empty());
-        assert!(frame.layer_vertices.is_empty());
+        assert!(frame.shape_instances.is_empty());
+        assert!(frame.layer_instances.is_empty());
         assert!(frame.layers.iter().all(|layer| layer.culled));
 
         // A state imbalance inside a culled layer still surfaces.
@@ -2311,10 +2228,10 @@ mod tests {
             .expect("valid display list");
 
         // The inner opacity push applies inside the layer's restarted stack.
-        assert!((frame.shape_vertices[0].color[3] - 0.25).abs() < f32::EPSILON);
-        assert!((frame.shape_vertices[6].color[3] - 0.5).abs() < f32::EPSILON);
-        assert!((frame.shape_vertices[12].color[3] - 1.0).abs() < f32::EPSILON);
-        assert!((frame.layer_vertices[0].opacity - 0.25).abs() < f32::EPSILON);
+        assert!((frame.shape_instances[0].color[3] - 0.25).abs() < f32::EPSILON);
+        assert!((frame.shape_instances[1].color[3] - 0.5).abs() < f32::EPSILON);
+        assert!((frame.shape_instances[2].color[3] - 1.0).abs() < f32::EPSILON);
+        assert!((frame.layer_instances[0].opacity - 0.25).abs() < f32::EPSILON);
         assert_eq!(frame.state.transform, Affine::IDENTITY);
         assert_eq!(frame.saved_states.len(), 0);
         assert_eq!(frame.opacities.len(), 0);
@@ -2400,9 +2317,10 @@ mod tests {
         );
         // The composite samples the layer one-to-one in parent physical
         // pixels, despite the 2x transform.
-        assert_eq!(frame.layer_vertices[0].uv, [0.0, 0.0]);
-        assert_eq!(frame.layer_vertices[5].uv, [1.0, 1.0]);
-        assert_eq!(frame.layer_vertices[0].position, [-0.6, 0.6]);
+        let composite = frame.layer_instances[0];
+        assert_eq!(composite.origin, [40.0, 40.0]);
+        assert_eq!(composite.xform, [4.0, 0.0, 0.0, 4.0]);
+        assert_eq!(composite.uv_rect, [40.0, 40.0, 1.0 / 80.0, 1.0 / 80.0]);
     }
 
     #[test]
@@ -2440,9 +2358,9 @@ mod tests {
         assert_eq!(backdrop.sizes, [(8, 16), (4, 8), (2, 4)]);
         // One capture blit, two downsamples, two upsamples.
         assert_eq!(backdrop.quads.len(), 5);
-        assert!(backdrop.quads.iter().all(|quad| quad.len() == 6));
-        assert_eq!(backdrop.composite_vertices.len(), 6);
-        assert_eq!(frame.backdrop_vertices.len(), 30);
+        assert!(backdrop.quads.iter().all(|quad| quad.len() == 1));
+        assert_eq!(backdrop.composite_instances.len(), 1);
+        assert_eq!(frame.backdrop_instances.len(), 5);
         // Targets are assigned at render time, not record time.
         assert_eq!(backdrop.targets, [] as [usize; 0]);
         assert!(matches!(
@@ -2450,10 +2368,9 @@ mod tests {
             Some(PreparedOperation::Backdrop(0))
         ));
         // The capture quad samples the parent's subregion one-to-one.
-        assert_eq!(frame.backdrop_vertices[0].uv, [0.25, 0.0]);
-        assert_eq!(frame.backdrop_vertices[5].uv, [0.75, 1.0]);
+        assert_eq!(frame.backdrop_instances[0].uv_rect, [0.25, 0.0, 0.5, 1.0]);
         // The composite fades with the opacity in effect, like a layer.
-        assert_eq!(frame.layer_vertices[0].opacity, 1.0);
+        assert_eq!(frame.layer_instances[0].opacity, 1.0);
     }
 
     #[test]
@@ -2549,11 +2466,17 @@ mod tests {
     fn draw_line_stroke_arc_and_stroke_path_compose_transforms_in_drawing_order() {
         use drawen_render::{Path, StrokeStyle};
 
-        let ndc_to_px = |position: [f32; 2], width: f32, height: f32| {
-            Point::new(
-                f32::midpoint(position[0], 1.0) * width,
-                f32::midpoint(-position[1], 1.0) * height,
-            )
+        let instance_corners = |instance: &super::ShapeInstance| -> [Point; 4] {
+            let quad_w = instance.size[0] + instance.blur * 2.0;
+            let quad_h = instance.size[1] + instance.blur * 2.0;
+            [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)].map(|(cx, cy)| {
+                let lx = cx * quad_w - instance.blur;
+                let ly = cy * quad_h - instance.blur;
+                Point::new(
+                    instance.origin[0] + instance.xform[0] * lx + instance.xform[1] * ly,
+                    instance.origin[1] + instance.xform[2] * lx + instance.xform[3] * ly,
+                )
+            })
         };
 
         let mut line_list = DisplayList::new();
@@ -2572,12 +2495,8 @@ mod tests {
         frame
             .record(&line_list, None, &mut TextBitmapCache::default())
             .expect("valid display list");
-        assert_eq!(frame.shape_vertices.len(), 6);
-        let points: Vec<Point> = frame
-            .shape_vertices
-            .iter()
-            .map(|vertex| ndc_to_px(vertex.position, 200.0, 200.0))
-            .collect();
+        assert_eq!(frame.shape_instances.len(), 1);
+        let points = instance_corners(&frame.shape_instances[0]);
         let min_x = points.iter().map(|p| p.x).fold(f32::INFINITY, f32::min);
         let max_x = points.iter().map(|p| p.x).fold(f32::NEG_INFINITY, f32::max);
         let min_y = points.iter().map(|p| p.y).fold(f32::INFINITY, f32::min);
@@ -2605,13 +2524,14 @@ mod tests {
         frame
             .record(&arc_list, None, &mut TextBitmapCache::default())
             .expect("valid display list");
-        assert!(!frame.shape_vertices.is_empty());
-        for vertex in &frame.shape_vertices {
-            let p = ndc_to_px(vertex.position, 200.0, 200.0);
-            assert!(
-                (58.0..=72.0).contains(&p.x) && (78.0..=92.0).contains(&p.y),
-                "arc vertex out of bounds: {p:?}"
-            );
+        assert!(!frame.shape_instances.is_empty());
+        for instance in &frame.shape_instances {
+            for p in instance_corners(instance) {
+                assert!(
+                    (58.0..=72.0).contains(&p.x) && (78.0..=92.0).contains(&p.y),
+                    "arc vertex out of bounds: {p:?}"
+                );
+            }
         }
 
         let mut path = Path::new();
@@ -2628,9 +2548,8 @@ mod tests {
         frame
             .record(&path_list, None, &mut TextBitmapCache::default())
             .expect("valid display list");
-        assert_eq!(frame.shape_vertices.len(), 6);
-        for vertex in &frame.shape_vertices {
-            let p = ndc_to_px(vertex.position, 200.0, 200.0);
+        assert_eq!(frame.shape_instances.len(), 1);
+        for p in instance_corners(&frame.shape_instances[0]) {
             assert!(
                 (37.9..=42.1).contains(&p.x) && (59.9..=80.1).contains(&p.y),
                 "path vertex out of bounds: {p:?}"

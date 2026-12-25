@@ -1,4 +1,5 @@
-// Gradient shader: shades a gradient-filled rounded rect.
+// Gradient shader: shades a gradient-filled rounded rect (instanced: one
+// instance per quad, 4 vertices in a triangle strip).
 //
 // The fragment computes the gradient coordinate analytically and samples a
 // small 256x1 ramp texture holding the stop list, so a gradient stays sharp at
@@ -9,9 +10,15 @@
 // sRGB target. A 4x4 ordered dither of half a quantization step breaks the
 // banding an 8-bit ramp leaves on slow gradients; it needs no memory.
 
-struct VertexInput {
-    @location(0) position: vec2<f32>,
-    @location(1) local_position: vec2<f32>,
+struct PushConstants {
+    inv_target_size: vec2<f32>,
+};
+
+var<immediate> pc: PushConstants;
+
+struct InstanceInput {
+    @location(0) origin: vec2<f32>,
+    @location(1) xform: vec4<f32>,
     @location(2) size: vec2<f32>,
     // Corner radii in screen order: top-left, top-right, bottom-right,
     // bottom-left.
@@ -27,19 +34,30 @@ struct VertexInput {
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
     @location(0) local_position: vec2<f32>,
-    @location(1) size: vec2<f32>,
-    @location(2) radii: vec4<f32>,
-    @location(3) squircle: f32,
-    @location(4) axis: vec4<f32>,
-    @location(5) radial: vec4<f32>,
-    @location(6) opacity: f32,
+    @location(1) @interpolate(flat) size: vec2<f32>,
+    @location(2) @interpolate(flat) radii: vec4<f32>,
+    @location(3) @interpolate(flat) squircle: f32,
+    @location(4) @interpolate(flat) axis: vec4<f32>,
+    @location(5) @interpolate(flat) radial: vec4<f32>,
+    @location(6) @interpolate(flat) opacity: f32,
 };
 
 @vertex
-fn vertex(input: VertexInput) -> VertexOutput {
+fn vertex(@builtin(vertex_index) vertex_index: u32, input: InstanceInput) -> VertexOutput {
+    let corner = vec2<f32>(f32(vertex_index & 1u), f32((vertex_index >> 1u) & 1u));
+    let local = corner * input.size;
+    let phys = input.origin + vec2<f32>(
+        input.xform.x * local.x + input.xform.y * local.y,
+        input.xform.z * local.x + input.xform.w * local.y,
+    );
     var output: VertexOutput;
-    output.position = vec4(input.position, 0.0, 1.0);
-    output.local_position = input.local_position;
+    output.position = vec4<f32>(
+        phys.x * pc.inv_target_size.x * 2.0 - 1.0,
+        1.0 - phys.y * pc.inv_target_size.y * 2.0,
+        0.0,
+        1.0,
+    );
+    output.local_position = local;
     output.size = input.size;
     output.radii = input.radii;
     output.squircle = input.squircle;

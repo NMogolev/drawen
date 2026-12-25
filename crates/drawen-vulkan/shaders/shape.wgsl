@@ -1,10 +1,16 @@
-// Shape SDF shader, kept verbatim in sync with drawen-wgpu's SHAPE_SHADER so
-// both executors rasterize identical geometry. Regenerate the SPIR-V blob with
+// Shape SDF shader (instanced: one instance per quad, 4 vertices in a
+// triangle strip). Regenerate the SPIR-V blob with
 // `cargo run -p drawen-vulkan --example compile_shaders`.
 
-struct VertexInput {
-    @location(0) position: vec2<f32>,
-    @location(1) local_position: vec2<f32>,
+struct PushConstants {
+    inv_target_size: vec2<f32>,
+};
+
+var<immediate> pc: PushConstants;
+
+struct InstanceInput {
+    @location(0) origin: vec2<f32>,
+    @location(1) xform: vec4<f32>,
     @location(2) size: vec2<f32>,
     // Corner radii in screen order: top-left, top-right, bottom-right,
     // bottom-left.
@@ -18,24 +24,47 @@ struct VertexInput {
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
     @location(0) local_position: vec2<f32>,
-    @location(1) size: vec2<f32>,
-    @location(2) radii: vec4<f32>,
-    @location(3) squircle: f32,
-    @location(4) stroke_width: f32,
-    @location(5) color: vec4<f32>,
-    @location(6) blur: f32,
+    @location(1) @interpolate(flat) size: vec2<f32>,
+    @location(2) @interpolate(flat) radii: vec4<f32>,
+    @location(3) @interpolate(flat) squircle: f32,
+    @location(4) @interpolate(flat) stroke_width: f32,
+    // Linear RGB + clamped straight alpha, computed once per vertex.
+    @location(5) @interpolate(flat) color: vec4<f32>,
+    @location(6) @interpolate(flat) blur: f32,
 };
 
+fn srgb_to_linear(color: vec3<f32>) -> vec3<f32> {
+    return select(
+        color / 12.92,
+        pow((color + vec3(0.055)) / 1.055, vec3(2.4)),
+        color > vec3(0.04045),
+    );
+}
+
 @vertex
-fn vertex(input: VertexInput) -> VertexOutput {
+fn vertex(@builtin(vertex_index) vertex_index: u32, input: InstanceInput) -> VertexOutput {
+    let corner = vec2<f32>(f32(vertex_index & 1u), f32((vertex_index >> 1u) & 1u));
+    let local = corner * (input.size + vec2<f32>(input.blur * 2.0)) - vec2<f32>(input.blur);
+    let phys = input.origin + vec2<f32>(
+        input.xform.x * local.x + input.xform.y * local.y,
+        input.xform.z * local.x + input.xform.w * local.y,
+    );
     var output: VertexOutput;
-    output.position = vec4(input.position, 0.0, 1.0);
-    output.local_position = input.local_position;
+    output.position = vec4<f32>(
+        phys.x * pc.inv_target_size.x * 2.0 - 1.0,
+        1.0 - phys.y * pc.inv_target_size.y * 2.0,
+        0.0,
+        1.0,
+    );
+    output.local_position = local;
     output.size = input.size;
     output.radii = input.radii;
     output.squircle = input.squircle;
     output.stroke_width = input.stroke_width;
-    output.color = input.color;
+    output.color = vec4<f32>(
+        srgb_to_linear(clamp(input.color.rgb, vec3(0.0), vec3(1.0))),
+        clamp(input.color.a, 0.0, 1.0),
+    );
     output.blur = input.blur;
     return output;
 }
@@ -64,14 +93,6 @@ fn rounded_box_distance(
         outside = pow(pow(legs.x, squircle) + pow(legs.y, squircle), 1.0 / squircle);
     }
     return outside + min(max(offset.x, offset.y), 0.0) - radius;
-}
-
-fn srgb_to_linear(color: vec3<f32>) -> vec3<f32> {
-    return select(
-        color / 12.92,
-        pow((color + vec3(0.055)) / 1.055, vec3(2.4)),
-        color > vec3(0.04045),
-    );
 }
 
 @fragment
@@ -103,6 +124,6 @@ fn fragment(input: VertexOutput) -> @location(0) vec4<f32> {
     if (coverage <= 0.0) {
         discard;
     }
-    let alpha = clamp(input.color.a, 0.0, 1.0) * coverage;
-    return vec4(srgb_to_linear(clamp(input.color.rgb, vec3(0.0), vec3(1.0))) * alpha, alpha);
+    let alpha = input.color.a * coverage;
+    return vec4<f32>(input.color.rgb * alpha, alpha);
 }

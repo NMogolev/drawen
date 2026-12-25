@@ -1,20 +1,28 @@
-struct VertexInput {
-    @location(0) position: vec2<f32>,
-    @location(1) uv: vec2<f32>,
-    @location(2) texel_size: vec2<f32>,
+// Backdrop Kawase blur shader (instanced: one instance per fullscreen pass,
+// 4 vertices in a triangle strip).
+
+struct InstanceInput {
+    @location(0) uv_rect: vec4<f32>,
+    @location(1) texel_size: vec2<f32>,
 };
 
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
     @location(0) uv: vec2<f32>,
-    @location(1) texel_size: vec2<f32>,
+    @location(1) @interpolate(flat) texel_size: vec2<f32>,
 };
 
 @vertex
-fn vertex(input: VertexInput) -> VertexOutput {
+fn vertex(@builtin(vertex_index) vertex_index: u32, input: InstanceInput) -> VertexOutput {
+    let corner = vec2<f32>(f32(vertex_index & 1u), f32((vertex_index >> 1u) & 1u));
     var output: VertexOutput;
-    output.position = vec4(input.position, 0.0, 1.0);
-    output.uv = input.uv;
+    output.position = vec4<f32>(
+        corner.x * 2.0 - 1.0,
+        1.0 - corner.y * 2.0,
+        0.0,
+        1.0,
+    );
+    output.uv = input.uv_rect.xy + corner * input.uv_rect.zw;
     output.texel_size = input.texel_size;
     return output;
 }

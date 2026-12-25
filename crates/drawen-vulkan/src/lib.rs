@@ -48,8 +48,8 @@ pub use ember;
 use image_cache::ImageCache;
 use pipeline::Pipelines;
 use prepare::{
-    BackdropVertex, GradientVertex, LayerVertex, PreparedBackdrop, PreparedFrame,
-    PreparedOperation, QuadVertex, Scissor,
+    BackdropInstance, GradientInstance, LayerInstance, PreparedBackdrop, PreparedFrame,
+    PreparedOperation, QuadInstance, Scissor, ShapeInstance,
 };
 use text_atlas::TextAtlasCache;
 use text_bitmap::TextBitmapCache;
@@ -867,34 +867,35 @@ impl VulkanRenderer {
                 }
             }
         }
-        // Upload shape vertices.
-        let vertex_count = self.prepared.shape_vertices.len();
-        self.ensure_vertex_buffer(vertex_count * core::mem::size_of::<prepare::ShapeVertex>())?;
-        let bytes = bytemuck::cast_slice(&self.prepared.shape_vertices);
-        if !bytes.is_empty() {
+        // Upload shape instances.
+        let shape_bytes =
+            self.prepared.shape_instances.len() * core::mem::size_of::<ShapeInstance>();
+        self.ensure_vertex_buffer(shape_bytes)?;
+        if shape_bytes != 0 {
             self.vertex_buffer
                 .as_mut()
                 .expect("vertex buffer was just ensured")
-                .write(0, bytes)?;
+                .write(0, bytemuck::cast_slice(&self.prepared.shape_instances))?;
         }
-        // Upload layer composite vertices into their own persistent buffer.
-        let layer_bytes = self.prepared.layer_vertices.len() * core::mem::size_of::<LayerVertex>();
+        // Upload layer composite instances into their own persistent buffer.
+        let layer_bytes =
+            self.prepared.layer_instances.len() * core::mem::size_of::<LayerInstance>();
         self.ensure_layer_buffer(layer_bytes)?;
         if layer_bytes != 0 {
             self.layer_buffer
                 .as_mut()
                 .expect("layer buffer was just ensured")
-                .write(0, bytemuck::cast_slice(&self.prepared.layer_vertices))?;
+                .write(0, bytemuck::cast_slice(&self.prepared.layer_instances))?;
         }
-        // Upload the backdrop chain's full-screen quads.
+        // Upload the backdrop chain's full-screen pass instances.
         let backdrop_bytes =
-            self.prepared.backdrop_vertices.len() * core::mem::size_of::<BackdropVertex>();
+            self.prepared.backdrop_instances.len() * core::mem::size_of::<BackdropInstance>();
         self.ensure_backdrop_buffer(backdrop_bytes)?;
         if backdrop_bytes != 0 {
             self.backdrop_buffer
                 .as_mut()
                 .expect("backdrop buffer was just ensured")
-                .write(0, bytemuck::cast_slice(&self.prepared.backdrop_vertices))?;
+                .write(0, bytemuck::cast_slice(&self.prepared.backdrop_instances))?;
         }
         // Ensure every drawn image has a GPU texture and every text run has an
         // atlas placement, then assemble the shared quad vertex buffer and one
@@ -996,64 +997,48 @@ impl VulkanRenderer {
             }
             // Images and external textures keep their unit UVs; text UVs map
             // into the atlas. The quad buffer lists images first, then text,
-            // then external textures, but each draw references an explicit
-            // vertex range so buffer order need not match draw order.
-            self.prepared.quad_vertices.clear();
+            // then external textures, and each draw references an explicit
+            // instance range so buffer order need not match draw order.
+            self.prepared.quad_instances.clear();
             for image in &self.prepared.images {
-                self.prepared
-                    .quad_vertices
-                    .extend_from_slice(&image.vertices);
+                self.prepared.quad_instances.push(image.instance);
             }
             let atlas_extent = u32_to_f32(self.text_atlas.size());
             for (text, &(x, y)) in self.prepared.texts.iter().zip(placements.iter()) {
                 let u0 = u32_to_f32(x) / atlas_extent;
                 let v0 = u32_to_f32(y) / atlas_extent;
-                let u1 = u32_to_f32(x + text.width) / atlas_extent;
-                let v1 = u32_to_f32(y + text.height) / atlas_extent;
-                for (vertex, uv) in text.vertices.iter().zip([
-                    [u0, v0],
-                    [u1, v0],
-                    [u0, v1],
-                    [u0, v1],
-                    [u1, v0],
-                    [u1, v1],
-                ]) {
-                    self.prepared.quad_vertices.push(QuadVertex {
-                        position: vertex.position,
-                        uv,
-                        opacity: vertex.opacity,
-                    });
-                }
+                let du = u32_to_f32(text.width) / atlas_extent;
+                let dv = u32_to_f32(text.height) / atlas_extent;
+                let mut instance = text.instance;
+                instance.uv_rect = [u0, v0, du, dv];
+                self.prepared.quad_instances.push(instance);
             }
             for texture in &self.prepared.textures {
-                self.prepared
-                    .quad_vertices
-                    .extend_from_slice(&texture.vertices);
+                self.prepared.quad_instances.push(texture.instance);
             }
-            let quad_bytes = self.prepared.quad_vertices.len() * core::mem::size_of::<QuadVertex>();
+            let quad_bytes =
+                self.prepared.quad_instances.len() * core::mem::size_of::<QuadInstance>();
             self.ensure_quad_buffer(quad_bytes)?;
             if quad_bytes != 0 {
                 self.quad_buffer
                     .as_mut()
                     .expect("quad buffer was just ensured")
-                    .write(0, bytemuck::cast_slice(&self.prepared.quad_vertices))?;
+                    .write(0, bytemuck::cast_slice(&self.prepared.quad_instances))?;
             }
-            // Gradient quads carry their own seven-attribute vertex layout, so
-            // they upload into a separate persistent buffer.
-            self.prepared.gradient_vertices.clear();
+            // Gradient quads carry their own eight-attribute instance layout,
+            // so they upload into a separate persistent buffer.
+            self.prepared.gradient_instances.clear();
             for gradient in &self.prepared.gradients {
-                self.prepared
-                    .gradient_vertices
-                    .extend_from_slice(&gradient.vertices);
+                self.prepared.gradient_instances.push(gradient.instance);
             }
             let gradient_bytes =
-                self.prepared.gradient_vertices.len() * core::mem::size_of::<GradientVertex>();
+                self.prepared.gradient_instances.len() * core::mem::size_of::<GradientInstance>();
             self.ensure_gradient_buffer(gradient_bytes)?;
             if gradient_bytes != 0 {
                 self.gradient_buffer
                     .as_mut()
                     .expect("gradient buffer was just ensured")
-                    .write(0, bytemuck::cast_slice(&self.prepared.gradient_vertices))?;
+                    .write(0, bytemuck::cast_slice(&self.prepared.gradient_instances))?;
             }
             let total_sets = views.len()
                 + usize::from(has_text)
@@ -1193,6 +1178,13 @@ impl VulkanRenderer {
                 },
             };
             device.cmd_set_scissor(self.buffer, 0, &[full_scissor]);
+            push_inv_target_size(
+                device,
+                self.buffer,
+                self.pipelines.shape_layout,
+                self.width,
+                self.height,
+            );
             let mut current_pipeline = vk::Pipeline::null();
             let mut current_buffer = vk::Buffer::null();
             let mut current_set = vk::DescriptorSet::null();
@@ -1214,7 +1206,7 @@ impl VulkanRenderer {
                 device.cmd_bind_vertex_buffers(self.buffer, 0, &bindings, &offsets);
                 current_buffer = vertex_buffer;
                 device.cmd_set_scissor(self.buffer, 0, &[scissor_rect(scissor)]);
-                device.cmd_draw(self.buffer, range.end - range.start, 1, range.start, 0);
+                device.cmd_draw(self.buffer, 4, range.end - range.start, 0, range.start);
             }
             let image_count = self.prepared.images.len();
             let text_count = self.prepared.texts.len();
@@ -1259,6 +1251,13 @@ impl VulkanRenderer {
                             0,
                             &[scissor_rect(Scissor::full(layer.width, layer.height))],
                         );
+                        push_inv_target_size(
+                            device,
+                            self.buffer,
+                            self.pipelines.shape_layout,
+                            layer.width,
+                            layer.height,
+                        );
                         open_layers.push(layer.target);
                         current_pipeline = vk::Pipeline::null();
                         current_buffer = vk::Buffer::null();
@@ -1267,7 +1266,7 @@ impl VulkanRenderer {
                     PreparedOperation::EndLayer(index) => {
                         op_index += 1;
                         let layer = &self.prepared.layers[*index];
-                        let composite_vertices = layer.composite_vertices.clone();
+                        let composite_instances = layer.composite_instances.clone();
                         let composite_scissor = layer.composite_scissor;
                         let set = layer_sets
                             .get(index)
@@ -1323,6 +1322,13 @@ impl VulkanRenderer {
                             0,
                             &[scissor_rect(Scissor::full(width, height))],
                         );
+                        push_inv_target_size(
+                            device,
+                            self.buffer,
+                            self.pipelines.quad_layout,
+                            width,
+                            height,
+                        );
                         device.cmd_bind_pipeline(
                             self.buffer,
                             vk::PipelineBindPoint::GRAPHICS,
@@ -1344,7 +1350,7 @@ impl VulkanRenderer {
                         );
                         current_set = set;
                         device.cmd_set_scissor(self.buffer, 0, &[scissor_rect(composite_scissor)]);
-                        device.cmd_draw(self.buffer, 6, 1, composite_vertices.start, 0);
+                        device.cmd_draw(self.buffer, 4, 1, 0, composite_instances.start);
                     }
                     PreparedOperation::Backdrop(index) => {
                         op_index += 1;
@@ -1412,10 +1418,10 @@ impl VulkanRenderer {
                         device.cmd_set_scissor(self.buffer, 0, &[scissor_rect(draw.scissor)]);
                         device.cmd_draw(
                             self.buffer,
-                            draw.vertices.end - draw.vertices.start,
-                            1,
-                            draw.vertices.start,
+                            4,
+                            draw.instances.end - draw.instances.start,
                             0,
+                            draw.instances.start,
                         );
                     }
                     PreparedOperation::Image(index) => {
@@ -1456,8 +1462,8 @@ impl VulkanRenderer {
                             current_set = set;
                         }
                         device.cmd_set_scissor(self.buffer, 0, &[scissor_rect(image.scissor)]);
-                        let start = u32::try_from(index * 6).unwrap_or(u32::MAX);
-                        device.cmd_draw(self.buffer, 6, 1, start, 0);
+                        let start = u32::try_from(*index).unwrap_or(u32::MAX);
+                        device.cmd_draw(self.buffer, 4, 1, 0, start);
                     }
                     PreparedOperation::Gradient(index) => {
                         op_index += 1;
@@ -1496,8 +1502,8 @@ impl VulkanRenderer {
                             current_set = set;
                         }
                         device.cmd_set_scissor(self.buffer, 0, &[scissor_rect(gradient.scissor)]);
-                        let start = u32::try_from(index * 6).unwrap_or(u32::MAX);
-                        device.cmd_draw(self.buffer, 6, 1, start, 0);
+                        let start = u32::try_from(*index).unwrap_or(u32::MAX);
+                        device.cmd_draw(self.buffer, 4, 1, 0, start);
                     }
                     PreparedOperation::Text(first) => {
                         let scissor = self.prepared.texts[*first].scissor;
@@ -1548,9 +1554,9 @@ impl VulkanRenderer {
                             current_set = atlas_set;
                         }
                         device.cmd_set_scissor(self.buffer, 0, &[scissor_rect(scissor)]);
-                        let start = u32::try_from((image_count + first) * 6).unwrap_or(u32::MAX);
-                        let count = u32::try_from((last - first + 1) * 6).unwrap_or(u32::MAX);
-                        device.cmd_draw(self.buffer, count, 1, start, 0);
+                        let start = u32::try_from(image_count + first).unwrap_or(u32::MAX);
+                        let count = u32::try_from(last - first + 1).unwrap_or(u32::MAX);
+                        device.cmd_draw(self.buffer, 4, count, 0, start);
                     }
                     PreparedOperation::Texture(index) => {
                         op_index += 1;
@@ -1589,9 +1595,9 @@ impl VulkanRenderer {
                             current_set = set;
                         }
                         device.cmd_set_scissor(self.buffer, 0, &[scissor_rect(texture.scissor)]);
-                        let start = u32::try_from((image_count + text_count + index) * 6)
-                            .unwrap_or(u32::MAX);
-                        device.cmd_draw(self.buffer, 6, 1, start, 0);
+                        let start =
+                            u32::try_from(image_count + text_count + index).unwrap_or(u32::MAX);
+                        device.cmd_draw(self.buffer, 4, 1, 0, start);
                     }
                 }
             }
@@ -1604,9 +1610,11 @@ impl VulkanRenderer {
         self.fence_pending = true;
         self.retained = true;
         self.stats.rasterized_frames += 1;
-        self.stats.last_vertices = self.prepared.shape_vertices.len()
-            + self.prepared.quad_vertices.len()
-            + self.prepared.layer_vertices.len();
+        self.stats.last_vertices = (self.prepared.shape_instances.len()
+            + self.prepared.quad_instances.len()
+            + self.prepared.gradient_instances.len()
+            + self.prepared.layer_instances.len())
+            * 4;
         self.stats.last_draws = self.prepared.operations.len();
         Ok(())
     }
@@ -2025,6 +2033,13 @@ impl VulkanRenderer {
                 0,
                 &[scissor_rect(Scissor::full(parent.width, parent.height))],
             );
+            push_inv_target_size(
+                device,
+                self.buffer,
+                self.pipelines.quad_layout,
+                parent.width,
+                parent.height,
+            );
             device.cmd_bind_pipeline(
                 self.buffer,
                 vk::PipelineBindPoint::GRAPHICS,
@@ -2043,7 +2058,7 @@ impl VulkanRenderer {
                 &[],
             );
             device.cmd_set_scissor(self.buffer, 0, &[scissor_rect(backdrop.composite_scissor)]);
-            device.cmd_draw(self.buffer, 6, 1, backdrop.composite_vertices.start, 0);
+            device.cmd_draw(self.buffer, 4, 1, 0, backdrop.composite_instances.start);
         }
     }
 
@@ -2112,7 +2127,7 @@ impl VulkanRenderer {
                 &sets,
                 &[],
             );
-            device.cmd_draw(self.buffer, quad.end - quad.start, 1, quad.start, 0);
+            device.cmd_draw(self.buffer, 4, quad.end - quad.start, 0, quad.start);
             device.cmd_end_render_pass(self.buffer);
         }
     }
@@ -2257,6 +2272,31 @@ fn create_render_pass(
         .dependencies(&dependencies);
     // SAFETY: the slices are valid for the duration of the call.
     unsafe { device.create_render_pass(&create_info, None) }.map_err(Into::into)
+}
+
+/// Pushes `[1.0 / width, 1.0 / height]` for the active render target so vertex
+/// shaders convert physical pixel coordinates to NDC without a uniform buffer.
+/// `shape_layout` and `quad_layout` declare identical push constant ranges, so
+/// one push stays valid across every pipeline in the pass.
+unsafe fn push_inv_target_size(
+    device: &ash::Device,
+    commands: vk::CommandBuffer,
+    layout: vk::PipelineLayout,
+    width: u32,
+    height: u32,
+) {
+    let inv = [1.0 / u32_to_f32(width), 1.0 / u32_to_f32(height)];
+    // SAFETY: the caller guarantees `commands` is recording and `layout`
+    // declares an 8-byte VERTEX push constant range at offset 0.
+    unsafe {
+        device.cmd_push_constants(
+            commands,
+            layout,
+            vk::ShaderStageFlags::VERTEX,
+            0,
+            bytemuck::bytes_of(&inv),
+        );
+    }
 }
 
 fn scissor_rect(scissor: Scissor) -> vk::Rect2D {

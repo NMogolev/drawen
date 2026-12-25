@@ -8,7 +8,9 @@
 use ash::vk;
 
 use crate::error::{Error, Result};
-use crate::prepare::{BackdropVertex, GradientVertex, LayerVertex, QuadVertex, ShapeVertex};
+use crate::prepare::{
+    BackdropInstance, GradientInstance, LayerInstance, QuadInstance, ShapeInstance,
+};
 use ember::Context;
 
 /// The embedded shape shader, compiled with naga's Vulkan coordinate adjust.
@@ -32,7 +34,7 @@ const BACKDROP_SPIRV: &[u8] = include_bytes!("../shaders/backdrop.spv");
 pub(crate) struct Pipelines {
     context: Context,
     shape_module: vk::ShaderModule,
-    shape_layout: vk::PipelineLayout,
+    pub shape_layout: vk::PipelineLayout,
     pub shape: vk::Pipeline,
     pub clear: vk::Pipeline,
     quad_module: vk::ShaderModule,
@@ -66,12 +68,19 @@ impl Pipelines {
         cache: vk::PipelineCache,
     ) -> Result<Self> {
         let device = context.device();
+        // Both pipeline layouts declare the same 8-byte VERTEX push constant
+        // range (`inv_target_size: vec2<f32>`), so one push per render pass
+        // stays valid across every pipeline bind.
+        let push_constant_ranges = [vk::PushConstantRange::default()
+            .stage_flags(vk::ShaderStageFlags::VERTEX)
+            .offset(0)
+            .size(u32::try_from(core::mem::size_of::<[f32; 2]>()).unwrap_or(u32::MAX))];
         let shape_words = shader_words(SHAPE_SPIRV);
         let shape_module = create_module(device, &shape_words)?;
-        // SAFETY: an empty layout is valid for a shader with no descriptors.
-        let shape_layout = unsafe {
-            device.create_pipeline_layout(&vk::PipelineLayoutCreateInfo::default(), None)
-        }?;
+        let shape_layout_info =
+            vk::PipelineLayoutCreateInfo::default().push_constant_ranges(&push_constant_ranges);
+        // SAFETY: the push constant range slice is alive for the call.
+        let shape_layout = unsafe { device.create_pipeline_layout(&shape_layout_info, None) }?;
         let shape = match create_shape_pipeline(
             device,
             shape_module,
@@ -139,7 +148,9 @@ impl Pipelines {
             }
         };
         let set_layouts = [descriptor_set_layout];
-        let quad_layout_info = vk::PipelineLayoutCreateInfo::default().set_layouts(&set_layouts);
+        let quad_layout_info = vk::PipelineLayoutCreateInfo::default()
+            .set_layouts(&set_layouts)
+            .push_constant_ranges(&push_constant_ranges);
         // SAFETY: the set layout is alive for the call.
         let quad_layout = match unsafe { device.create_pipeline_layout(&quad_layout_info, None) } {
             Ok(layout) => layout,
@@ -432,48 +443,48 @@ fn create_shape_pipeline(
 ) -> Result<vk::Pipeline> {
     let binding = vk::VertexInputBindingDescription::default()
         .binding(0)
-        .stride(u32::try_from(core::mem::size_of::<ShapeVertex>()).unwrap_or(u32::MAX))
-        .input_rate(vk::VertexInputRate::VERTEX);
+        .stride(u32::try_from(core::mem::size_of::<ShapeInstance>()).unwrap_or(u32::MAX))
+        .input_rate(vk::VertexInputRate::INSTANCE);
     let attributes = [
         attribute(
             0,
             vk::Format::R32G32_SFLOAT,
-            core::mem::offset_of!(ShapeVertex, position),
+            core::mem::offset_of!(ShapeInstance, origin),
         ),
         attribute(
             1,
-            vk::Format::R32G32_SFLOAT,
-            core::mem::offset_of!(ShapeVertex, local_position),
+            vk::Format::R32G32B32A32_SFLOAT,
+            core::mem::offset_of!(ShapeInstance, xform),
         ),
         attribute(
             2,
             vk::Format::R32G32_SFLOAT,
-            core::mem::offset_of!(ShapeVertex, size),
+            core::mem::offset_of!(ShapeInstance, size),
         ),
         attribute(
             3,
             vk::Format::R32G32B32A32_SFLOAT,
-            core::mem::offset_of!(ShapeVertex, radii),
+            core::mem::offset_of!(ShapeInstance, radii),
         ),
         attribute(
             4,
             vk::Format::R32_SFLOAT,
-            core::mem::offset_of!(ShapeVertex, squircle),
+            core::mem::offset_of!(ShapeInstance, squircle),
         ),
         attribute(
             5,
             vk::Format::R32_SFLOAT,
-            core::mem::offset_of!(ShapeVertex, stroke_width),
+            core::mem::offset_of!(ShapeInstance, stroke_width),
         ),
         attribute(
             6,
             vk::Format::R32G32B32A32_SFLOAT,
-            core::mem::offset_of!(ShapeVertex, color),
+            core::mem::offset_of!(ShapeInstance, color),
         ),
         attribute(
             7,
             vk::Format::R32_SFLOAT,
-            core::mem::offset_of!(ShapeVertex, blur),
+            core::mem::offset_of!(ShapeInstance, blur),
         ),
     ];
     create_pipeline(
@@ -500,23 +511,28 @@ fn create_quad_pipeline(
 ) -> Result<vk::Pipeline> {
     let binding = vk::VertexInputBindingDescription::default()
         .binding(0)
-        .stride(u32::try_from(core::mem::size_of::<QuadVertex>()).unwrap_or(u32::MAX))
-        .input_rate(vk::VertexInputRate::VERTEX);
+        .stride(u32::try_from(core::mem::size_of::<QuadInstance>()).unwrap_or(u32::MAX))
+        .input_rate(vk::VertexInputRate::INSTANCE);
     let attributes = [
         attribute(
             0,
             vk::Format::R32G32_SFLOAT,
-            core::mem::offset_of!(QuadVertex, position),
+            core::mem::offset_of!(QuadInstance, origin),
         ),
         attribute(
             1,
-            vk::Format::R32G32_SFLOAT,
-            core::mem::offset_of!(QuadVertex, uv),
+            vk::Format::R32G32B32A32_SFLOAT,
+            core::mem::offset_of!(QuadInstance, xform),
         ),
         attribute(
             2,
+            vk::Format::R32G32B32A32_SFLOAT,
+            core::mem::offset_of!(QuadInstance, uv_rect),
+        ),
+        attribute(
+            3,
             vk::Format::R32_SFLOAT,
-            core::mem::offset_of!(QuadVertex, opacity),
+            core::mem::offset_of!(QuadInstance, opacity),
         ),
     ];
     create_pipeline(
@@ -532,8 +548,8 @@ fn create_quad_pipeline(
     )
 }
 
-/// Builds the gradient pipeline: its own eight-attribute vertex input, sharing
-/// the textured-quad descriptor set layout and premultiplied blending.
+/// Builds the gradient pipeline: its own eight-attribute instance input,
+/// sharing the textured-quad descriptor set layout and premultiplied blending.
 fn create_gradient_pipeline(
     device: &ash::Device,
     module: vk::ShaderModule,
@@ -543,48 +559,48 @@ fn create_gradient_pipeline(
 ) -> Result<vk::Pipeline> {
     let binding = vk::VertexInputBindingDescription::default()
         .binding(0)
-        .stride(u32::try_from(core::mem::size_of::<GradientVertex>()).unwrap_or(u32::MAX))
-        .input_rate(vk::VertexInputRate::VERTEX);
+        .stride(u32::try_from(core::mem::size_of::<GradientInstance>()).unwrap_or(u32::MAX))
+        .input_rate(vk::VertexInputRate::INSTANCE);
     let attributes = [
         attribute(
             0,
             vk::Format::R32G32_SFLOAT,
-            core::mem::offset_of!(GradientVertex, position),
+            core::mem::offset_of!(GradientInstance, origin),
         ),
         attribute(
             1,
-            vk::Format::R32G32_SFLOAT,
-            core::mem::offset_of!(GradientVertex, local_position),
+            vk::Format::R32G32B32A32_SFLOAT,
+            core::mem::offset_of!(GradientInstance, xform),
         ),
         attribute(
             2,
             vk::Format::R32G32_SFLOAT,
-            core::mem::offset_of!(GradientVertex, size),
+            core::mem::offset_of!(GradientInstance, size),
         ),
         attribute(
             3,
             vk::Format::R32G32B32A32_SFLOAT,
-            core::mem::offset_of!(GradientVertex, radii),
+            core::mem::offset_of!(GradientInstance, radii),
         ),
         attribute(
             4,
             vk::Format::R32_SFLOAT,
-            core::mem::offset_of!(GradientVertex, squircle),
+            core::mem::offset_of!(GradientInstance, squircle),
         ),
         attribute(
             5,
             vk::Format::R32G32B32A32_SFLOAT,
-            core::mem::offset_of!(GradientVertex, axis),
+            core::mem::offset_of!(GradientInstance, axis),
         ),
         attribute(
             6,
             vk::Format::R32G32B32A32_SFLOAT,
-            core::mem::offset_of!(GradientVertex, radial),
+            core::mem::offset_of!(GradientInstance, radial),
         ),
         attribute(
             7,
             vk::Format::R32_SFLOAT,
-            core::mem::offset_of!(GradientVertex, opacity),
+            core::mem::offset_of!(GradientInstance, opacity),
         ),
     ];
     create_pipeline(
@@ -600,9 +616,9 @@ fn create_gradient_pipeline(
     )
 }
 
-/// Builds the layer-composite pipeline: its own seven-attribute vertex input
-/// (destination, sample uv, and the rounded clip), sharing the textured-quad
-/// descriptor set layout and premultiplied blending.
+/// Builds the layer-composite pipeline: its own eight-attribute instance input
+/// (destination transform, sample uv mapping, and the rounded clip), sharing
+/// the textured-quad descriptor set layout and premultiplied blending.
 fn create_layer_pipeline(
     device: &ash::Device,
     module: vk::ShaderModule,
@@ -612,48 +628,48 @@ fn create_layer_pipeline(
 ) -> Result<vk::Pipeline> {
     let binding = vk::VertexInputBindingDescription::default()
         .binding(0)
-        .stride(u32::try_from(core::mem::size_of::<LayerVertex>()).unwrap_or(u32::MAX))
-        .input_rate(vk::VertexInputRate::VERTEX);
+        .stride(u32::try_from(core::mem::size_of::<LayerInstance>()).unwrap_or(u32::MAX))
+        .input_rate(vk::VertexInputRate::INSTANCE);
     let attributes = [
         attribute(
             0,
             vk::Format::R32G32_SFLOAT,
-            core::mem::offset_of!(LayerVertex, position),
+            core::mem::offset_of!(LayerInstance, origin),
         ),
         attribute(
             1,
-            vk::Format::R32G32_SFLOAT,
-            core::mem::offset_of!(LayerVertex, uv),
+            vk::Format::R32G32B32A32_SFLOAT,
+            core::mem::offset_of!(LayerInstance, xform),
         ),
         attribute(
             2,
-            vk::Format::R32G32_SFLOAT,
-            core::mem::offset_of!(LayerVertex, local_position),
+            vk::Format::R32G32B32A32_SFLOAT,
+            core::mem::offset_of!(LayerInstance, uv_rect),
         ),
         attribute(
             3,
             vk::Format::R32G32_SFLOAT,
-            core::mem::offset_of!(LayerVertex, size),
+            core::mem::offset_of!(LayerInstance, size),
         ),
         attribute(
             4,
             vk::Format::R32G32B32A32_SFLOAT,
-            core::mem::offset_of!(LayerVertex, radii),
+            core::mem::offset_of!(LayerInstance, radii),
         ),
         attribute(
             5,
             vk::Format::R32_SFLOAT,
-            core::mem::offset_of!(LayerVertex, squircle),
+            core::mem::offset_of!(LayerInstance, squircle),
         ),
         attribute(
             6,
             vk::Format::R32_SFLOAT,
-            core::mem::offset_of!(LayerVertex, opacity),
+            core::mem::offset_of!(LayerInstance, opacity),
         ),
         attribute(
             7,
             vk::Format::R32G32_SFLOAT,
-            core::mem::offset_of!(LayerVertex, glass),
+            core::mem::offset_of!(LayerInstance, glass),
         ),
     ];
     create_pipeline(
@@ -715,7 +731,7 @@ fn create_backdrop_pipelines(
     Ok((module, blit, down, up))
 }
 
-/// One backdrop pass pipeline: the shared three-attribute full-screen vertex
+/// One backdrop pass pipeline: the shared two-attribute full-screen instance
 /// input and the named fragment entry, sharing the textured-quad descriptor
 /// set layout.
 fn create_backdrop_pipeline(
@@ -728,23 +744,18 @@ fn create_backdrop_pipeline(
 ) -> Result<vk::Pipeline> {
     let binding = vk::VertexInputBindingDescription::default()
         .binding(0)
-        .stride(u32::try_from(core::mem::size_of::<BackdropVertex>()).unwrap_or(u32::MAX))
-        .input_rate(vk::VertexInputRate::VERTEX);
+        .stride(u32::try_from(core::mem::size_of::<BackdropInstance>()).unwrap_or(u32::MAX))
+        .input_rate(vk::VertexInputRate::INSTANCE);
     let attributes = [
         attribute(
             0,
-            vk::Format::R32G32_SFLOAT,
-            core::mem::offset_of!(BackdropVertex, position),
+            vk::Format::R32G32B32A32_SFLOAT,
+            core::mem::offset_of!(BackdropInstance, uv_rect),
         ),
         attribute(
             1,
             vk::Format::R32G32_SFLOAT,
-            core::mem::offset_of!(BackdropVertex, uv),
-        ),
-        attribute(
-            2,
-            vk::Format::R32G32_SFLOAT,
-            core::mem::offset_of!(BackdropVertex, texel_size),
+            core::mem::offset_of!(BackdropInstance, texel_size),
         ),
     ];
     create_pipeline(
@@ -760,10 +771,11 @@ fn create_backdrop_pipeline(
     )
 }
 
-/// Shared graphics-pipeline state: triangle list, no culling, dynamic viewport
-/// and scissor, and premultiplied source-over blending into the sRGB target.
-/// The fragment entry point selects the shader's pass (`fragment` for paint,
-/// `blit`/`down`/`up` for the backdrop chain).
+/// Shared graphics-pipeline state: instanced 4-vertex triangle strip, no
+/// culling, dynamic viewport and scissor, and premultiplied source-over
+/// blending into the sRGB target. The fragment entry point selects the
+/// shader's pass (`fragment` for paint, `blit`/`down`/`up` for the backdrop
+/// chain).
 #[allow(clippy::too_many_arguments)]
 fn create_pipeline(
     device: &ash::Device,
@@ -792,7 +804,7 @@ fn create_pipeline(
         .vertex_binding_descriptions(&bindings)
         .vertex_attribute_descriptions(attributes);
     let input_assembly = vk::PipelineInputAssemblyStateCreateInfo::default()
-        .topology(vk::PrimitiveTopology::TRIANGLE_LIST);
+        .topology(vk::PrimitiveTopology::TRIANGLE_STRIP);
     // Viewport and scissor are set per draw; nothing is baked into the
     // pipeline, so a resize never rebuilds it.
     let viewport_state = vk::PipelineViewportStateCreateInfo::default()

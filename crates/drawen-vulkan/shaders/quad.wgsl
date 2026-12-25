@@ -1,4 +1,5 @@
-// Textured-quad shader shared by text and raster images.
+// Textured-quad shader shared by text and raster images (instanced: one
+// instance per quad, 4 vertices in a triangle strip).
 //
 // Both sources store straight (unpremultiplied) sRGBA bytes in a linear-format
 // texture: the glyph atlas bakes the run color with coverage as alpha, and a
@@ -8,23 +9,40 @@
 // early-out). The premultiplied result is blended source-over into the sRGB
 // target, which encodes it on write.
 
-struct VertexInput {
-    @location(0) position: vec2<f32>,
-    @location(1) uv: vec2<f32>,
-    @location(2) opacity: f32,
+struct PushConstants {
+    inv_target_size: vec2<f32>,
+};
+
+var<immediate> pc: PushConstants;
+
+struct InstanceInput {
+    @location(0) origin: vec2<f32>,
+    @location(1) xform: vec4<f32>,
+    @location(2) uv_rect: vec4<f32>,
+    @location(3) opacity: f32,
 };
 
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
     @location(0) uv: vec2<f32>,
-    @location(1) opacity: f32,
+    @location(1) @interpolate(flat) opacity: f32,
 };
 
 @vertex
-fn vertex(input: VertexInput) -> VertexOutput {
+fn vertex(@builtin(vertex_index) vertex_index: u32, input: InstanceInput) -> VertexOutput {
+    let corner = vec2<f32>(f32(vertex_index & 1u), f32((vertex_index >> 1u) & 1u));
+    let phys = input.origin + vec2<f32>(
+        input.xform.x * corner.x + input.xform.y * corner.y,
+        input.xform.z * corner.x + input.xform.w * corner.y,
+    );
     var output: VertexOutput;
-    output.position = vec4(input.position, 0.0, 1.0);
-    output.uv = input.uv;
+    output.position = vec4<f32>(
+        phys.x * pc.inv_target_size.x * 2.0 - 1.0,
+        1.0 - phys.y * pc.inv_target_size.y * 2.0,
+        0.0,
+        1.0,
+    );
+    output.uv = input.uv_rect.xy + corner * input.uv_rect.zw;
     output.opacity = input.opacity;
     return output;
 }
