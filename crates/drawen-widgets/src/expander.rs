@@ -267,11 +267,18 @@ impl Widget for Expander {
             ),
         );
         let background = style.background.unwrap_or_else(|| theme.raised_surface());
-        context.fill_rounded_rect(header, radius, background);
+        if !crate::glass::try_paint_glass_control(context, header, radius, background, theme) {
+            context.fill_rounded_rect(header, radius, background);
+        }
         let border = style
             .border
             .unwrap_or_else(|| Border::new(1.0, theme.border()));
-        context.stroke_rounded_rect(header, radius, border.width, border.color);
+        context.stroke_rounded_rect(
+            header,
+            crate::glass::glass_corners(radius, theme),
+            border.width,
+            border.color,
+        );
 
         let icon_color = style.foreground_or(theme.foreground());
         let icon_size = (self.header_height * 0.36).clamp(6.0, 14.0);

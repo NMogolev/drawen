@@ -360,10 +360,17 @@ impl Widget for Accordion {
             } else {
                 style.background.unwrap_or_else(|| theme.raised_surface())
             };
-            context.fill_rounded_rect(header, radius, bg);
+            if !crate::glass::try_paint_glass_control(context, header, radius, bg, theme) {
+                context.fill_rounded_rect(header, radius, bg);
+            }
             let border_color = if is_cursor { accent } else { base_border.color };
             let border_width = if is_cursor { 1.5 } else { base_border.width };
-            context.stroke_rounded_rect(header, radius, border_width, border_color);
+            context.stroke_rounded_rect(
+                header,
+                crate::glass::glass_corners(radius, theme),
+                border_width,
+                border_color,
+            );
 
             let icon_size = (section.header_height * 0.34).clamp(6.0, 12.0);
             let bar_thickness = (icon_size * 0.17).max(1.5);

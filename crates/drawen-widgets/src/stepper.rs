@@ -369,7 +369,9 @@ impl Widget for Stepper {
         let border = theme.border();
         let accent_foreground = theme.accent_foreground();
         let radius = CIRCLE / 2.0;
-        if let Some(background) = style.background {
+        if let Some(background) = style.background
+            && !crate::glass::try_paint_glass_panel(context, bounds, 0.0, background, theme)
+        {
             context.fill_rect(bounds, background);
         }
         let current = self.current.get();
@@ -865,11 +867,19 @@ impl Widget for Wizard {
     fn paint_styled(
         &self,
         context: &mut PaintContext<'_>,
-        _environment: &UiEnvironment,
+        environment: &UiEnvironment,
         bounds: Rect,
         style: &DssStyle,
     ) {
-        if let Some(background) = style.background {
+        if let Some(background) = style.background
+            && !crate::glass::try_paint_glass_panel(
+                context,
+                bounds,
+                0.0,
+                background,
+                environment.theme(),
+            )
+        {
             context.fill_rect(bounds, background);
         }
     }

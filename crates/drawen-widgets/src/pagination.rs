@@ -450,7 +450,9 @@ impl Widget for Pagination {
         let disabled = theme.border();
         let hover = theme.control_hover_background();
         let radius = style.corner_radius_or(theme.corner_radius());
-        if let Some(background) = style.background {
+        if let Some(background) = style.background
+            && !crate::glass::try_paint_glass_panel(context, bounds, radius, background, theme)
+        {
             context.fill_rect(bounds, background);
         }
         let current = self.current.get();
@@ -460,12 +462,22 @@ impl Widget for Pagination {
                 let is_current = slot.kind == SlotKind::Page(current);
                 let enabled = self.enabled(slot.kind);
                 if is_current {
-                    context.fill_rounded_rect(rect, radius, accent);
+                    if !crate::glass::try_paint_glass_control(context, rect, radius, accent, theme)
+                    {
+                        context.fill_rounded_rect(rect, radius, accent);
+                    }
                 } else if enabled && self.hovered == Some(index) {
-                    context.fill_rounded_rect(rect, radius, hover);
+                    if !crate::glass::try_paint_glass_control(context, rect, radius, hover, theme) {
+                        context.fill_rounded_rect(rect, radius, hover);
+                    }
                 }
                 if self.focused && is_current {
-                    context.stroke_rounded_rect(rect, radius, 1.5, accent);
+                    context.stroke_rounded_rect(
+                        rect,
+                        crate::glass::glass_corners(radius, theme),
+                        1.5,
+                        accent,
+                    );
                 }
                 let color = match slot.kind {
                     SlotKind::Page(page) if page == current => theme.accent_foreground(),

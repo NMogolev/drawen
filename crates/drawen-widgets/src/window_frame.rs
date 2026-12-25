@@ -174,18 +174,26 @@ impl Widget for WindowFrame {
             .map(CornerRadii::all)
             .or(style.corner_radius)
             .unwrap_or(CornerRadii::ZERO);
+        let theme = environment.theme();
         let background = self
             .background
             .or(style.background)
-            .unwrap_or_else(|| environment.theme().surface());
-        if radius.max() > 0.0 {
-            context.fill_rounded_rect(bounds, radius, background);
-        } else {
-            context.fill_rect(bounds, background);
+            .unwrap_or_else(|| theme.surface());
+        if !crate::glass::try_paint_glass_panel(context, bounds, radius, background, theme) {
+            if radius.max() > 0.0 {
+                context.fill_rounded_rect(bounds, radius, background);
+            } else {
+                context.fill_rect(bounds, background);
+            }
         }
         if let Some(border) = self.border.or(style.border) {
             if radius.max() > 0.0 {
-                context.stroke_rounded_rect(bounds, radius, border.width, border.color);
+                context.stroke_rounded_rect(
+                    bounds,
+                    crate::glass::glass_corners(radius, theme),
+                    border.width,
+                    border.color,
+                );
             } else {
                 context.stroke_rect(bounds, border.width, border.color);
             }

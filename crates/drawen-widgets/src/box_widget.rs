@@ -177,37 +177,57 @@ impl Widget for Box {
         bounds: Rect,
         style: &DssStyle,
     ) {
+        let theme = environment.theme();
         let radius = self
             .style
             .corner_radius
             .map(CornerRadii::all)
             .or(style.corner_radius)
             .unwrap_or(CornerRadii::ZERO);
-        if let Some(blur) = self.style.backdrop_blur
-            && blur > 0.0
-        {
-            context.backdrop_blur(bounds, radius, blur);
-        }
         let background = self
             .style
             .background
-            .or_else(|| {
-                self.theme_background
-                    .map(|token| token.resolve(environment.theme()))
-            })
+            .or_else(|| self.theme_background.map(|token| token.resolve(theme)))
             .or(style.background);
-        if let Some(background) = background {
-            if radius == CornerRadii::ZERO {
-                context.fill_rect(bounds, background);
-            } else {
-                context.fill_rounded_rect(bounds, radius, background);
+        let is_window_bg = self.theme_background == Some(ThemeColor::Background);
+        let painted_glass = if let Some(background) = background
+            && !is_window_bg
+        {
+            crate::glass::try_paint_glass_panel_with_blur(
+                context,
+                bounds,
+                radius,
+                background,
+                self.style.backdrop_blur,
+                theme,
+            )
+        } else {
+            false
+        };
+        if !painted_glass {
+            if let Some(blur) = self.style.backdrop_blur
+                && blur > 0.0
+            {
+                context.backdrop_blur(bounds, radius, blur);
+            }
+            if let Some(background) = background {
+                if radius == CornerRadii::ZERO {
+                    context.fill_rect(bounds, background);
+                } else {
+                    context.fill_rounded_rect(bounds, radius, background);
+                }
             }
         }
         if let Some(border) = self.style.border.or(style.border) {
             if radius == CornerRadii::ZERO {
                 context.stroke_rect(bounds, border.width, border.color);
             } else {
-                context.stroke_rounded_rect(bounds, radius, border.width, border.color);
+                context.stroke_rounded_rect(
+                    bounds,
+                    crate::glass::glass_corners(radius, theme),
+                    border.width,
+                    border.color,
+                );
             }
         }
     }

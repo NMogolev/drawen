@@ -564,14 +564,21 @@ impl Widget for TitleBar {
             .background
             .or(style.background)
             .unwrap_or_else(|| theme.title_bar_background());
-        if radius.max() > 0.0 {
-            context.fill_rounded_rect(bounds, radius, background);
-        } else {
-            context.fill_rect(bounds, background);
+        if !crate::glass::try_paint_glass_panel(context, bounds, radius, background, theme) {
+            if radius.max() > 0.0 {
+                context.fill_rounded_rect(bounds, radius, background);
+            } else {
+                context.fill_rect(bounds, background);
+            }
         }
         if let Some(border) = self.style.border.or(style.border) {
             if radius.max() > 0.0 {
-                context.stroke_rounded_rect(bounds, radius, border.width, border.color);
+                context.stroke_rounded_rect(
+                    bounds,
+                    crate::glass::glass_corners(radius, theme),
+                    border.width,
+                    border.color,
+                );
             } else {
                 context.stroke_rect(bounds, border.width, border.color);
             }

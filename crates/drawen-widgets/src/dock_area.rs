@@ -1465,16 +1465,23 @@ impl Widget for DockArea {
         let theme = environment.theme();
         let radius = style.corner_radius_or(0.0);
         let background = style.background_or(theme.surface());
-        if radius == CornerRadii::ZERO {
-            context.fill_rect(bounds, background);
-        } else {
-            context.fill_rounded_rect(bounds, radius, background);
+        if !crate::glass::try_paint_glass_panel(context, bounds, radius, background, theme) {
+            if radius == CornerRadii::ZERO {
+                context.fill_rect(bounds, background);
+            } else {
+                context.fill_rounded_rect(bounds, radius, background);
+            }
         }
         if let Some(border) = style.border {
             if radius == CornerRadii::ZERO {
                 context.stroke_rect(bounds, border.width, border.color);
             } else {
-                context.stroke_rounded_rect(bounds, radius, border.width, border.color);
+                context.stroke_rounded_rect(
+                    bounds,
+                    crate::glass::glass_corners(radius, theme),
+                    border.width,
+                    border.color,
+                );
             }
         }
         self.paint_splitters(context, environment, bounds, style);
@@ -1511,9 +1518,23 @@ impl Widget for DockArea {
         let theme = environment.theme();
         if let Some(menu) = &self.menu {
             let menu_bounds = offset_rect(menu.bounds, bounds.origin);
-            context.draw_elevation(menu_bounds, 6.0, 8.0, theme.shadow());
-            context.fill_rounded_rect(menu_bounds, 6.0, theme.raised_surface());
-            context.stroke_rounded_rect(menu_bounds, 6.0, 1.0, theme.border());
+            if !crate::glass::try_paint_glass_floating(
+                context,
+                menu_bounds,
+                6.0,
+                theme.raised_surface(),
+                8.0,
+                theme,
+            ) {
+                context.draw_elevation(menu_bounds, 6.0, 8.0, theme.shadow());
+                context.fill_rounded_rect(menu_bounds, 6.0, theme.raised_surface());
+            }
+            context.stroke_rounded_rect(
+                menu_bounds,
+                crate::glass::glass_corners(6.0, theme),
+                1.0,
+                theme.border(),
+            );
             let font = environment.font_for(&DssStyle::default());
             for (index, entry) in menu.entries.iter().enumerate() {
                 let entry_bounds = offset_rect(entry.bounds, bounds.origin);

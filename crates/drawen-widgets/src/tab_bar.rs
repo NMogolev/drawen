@@ -276,7 +276,9 @@ impl Widget for TabBar {
             )
         };
         let font = environment.font_for(style);
-        context.fill_rect(bounds, background);
+        if !crate::glass::try_paint_glass_panel(context, bounds, 0.0, background, theme) {
+            context.fill_rect(bounds, background);
+        }
         let divider = style
             .border
             .unwrap_or_else(|| drawen_ui::Border::new(1.0, theme.border()));
@@ -284,7 +286,15 @@ impl Widget for TabBar {
             for (index, (tab, tab_bounds)) in self.tabs.iter().zip(&self.tab_bounds).enumerate() {
                 let tab_bounds = offset_rect(*tab_bounds, bounds.origin);
                 let selected = self.selected.get() == Some(index);
-                if selected {
+                if selected
+                    && !crate::glass::try_paint_glass_control(
+                        context,
+                        tab_bounds,
+                        theme.corner_radius_sm(),
+                        theme.raised_surface(),
+                        theme,
+                    )
+                {
                     context.fill_rect(tab_bounds, theme.raised_surface());
                 }
                 let text_style = tab_strip::label_style(

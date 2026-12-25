@@ -394,7 +394,9 @@ impl Widget for Breadcrumbs {
         let accent = style.accent_or(theme.accent());
         let muted = theme.muted_foreground();
         let radius = style.corner_radius_or(theme.corner_radius());
-        if let Some(background) = style.background {
+        if let Some(background) = style.background
+            && !crate::glass::try_paint_glass_panel(context, bounds, radius, background, theme)
+        {
             context.fill_rect(bounds, background);
         }
         let current = self.items.len().saturating_sub(1);
