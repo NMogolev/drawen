@@ -32,21 +32,23 @@ use drawen::{
     ColorPicker, ColorSchemePreference, ColorSwatch, CommandPalette, Constraints, ContextMenu,
     CornerRadii, Date, DatePicker, DateRangePicker, DiffMode, DiffView, Divider, DockArea,
     DockAxis, Drawer, DrawerEdge, DropZone, Dropdown, EmptyState, ErrorState, Expander, FileDialog,
-    Flexible, Font, FontWeight, Form, FormField, Gauge, GradientEditor, GradientStop, Grid,
-    Heatmap, Histogram, Icon, IconName, Image, ImageViewer, Insets, Inspector, JustifyContent,
+    Flexible, Font, FontWeight, Form, FormField, Gauge, GlassSpec, GradientEditor, GradientStop,
+    GraphEdge, GraphNode, GraphPort, Grid, Heatmap, Histogram, Icon, IconName, Image, ImageViewer,
+    Insets, Inspector, JsonView, JustifyContent,
     KeyChord, Keybind, KeybindInput, Knob, LayoutContext, LayoutNode, LayoutResult, Legend,
     LegendItem, ListView, LogEntry, LogLevel, LogView, MarkdownView, Menu, MenuBar, MenuEntry,
-    Modal, MultiSelect, NavigationItem, NavigationRail, NavigationSplitView, NoopFileDialog,
+    MiniMap, MiniMapBand, Modal, MultiSelect, NavigationItem, NavigationRail, NavigationSplitView,
+    NodeGraph, NoopFileDialog,
     NumberInput, Padding, Pagination, PaletteCommand, PanelId, PasswordField, PatternKind,
     PieChart, PinInput, Plot, PlotSeries, PlotView, Point, Popover, PopoverTrigger, ProgressBar,
     Property, PropertyEntry, PropertyValue, RadialProgress, RadioButton, RadioGroup, RangeSlider,
     Rating, Rect, Row, ScrollView, SearchField, SegmentedControl, SelectionMode, ShapeCorners,
     Sidebar, Size, SizedBox, Skeleton, Slice, Slider, Spacer, Sparkline, Spinner, SplitAxis,
     SplitButton, Splitter, Stack, Stepper, StepperStep, Styled, Subscription, SurfaceStyle, Switch,
-    SystemColorScheme, SystemTheme, TabBar, TagInput, Text, TextEdit, TextField, Theme, Time,
-    TimePicker, TitleBar, TitleBarStyle, Toast, ToastHandle, ToastHost, ToastTone, Toolbar,
-    Tooltip, TreeNode, TreeTable, TreeTableRow, TreeView, UiEnvironment, UiRuntime,
-    VirtualDataSource, VirtualList, VirtualTable, VirtualTableSource, Widget, WindowChromeState,
+    SystemColorScheme, SystemTheme, TabBar, TagInput, Terminal, Text, TextEdit,
+    TextField, Theme, Time, TimePicker, TitleBar, TitleBarStyle, Toast, ToastHandle, ToastHost,
+    ToastTone, Toolbar, Tooltip, TreeNode, TreeTable, TreeTableRow, TreeView, UiEnvironment,
+    UiRuntime, VirtualDataSource, VirtualList, VirtualTable, VirtualTableSource, Waveform, Widget, WindowChromeState,
     WindowControl, WindowFrame, Wizard, WorkspaceLayout, Wrap,
     platform::{
         WindowAction, WindowApplication, WindowEvent, WindowOptions, WindowPresentation,
@@ -58,7 +60,7 @@ use drawen::{
         TextLayout, TextOverflow, TextSpan, TextStyle, Tracking,
     },
     tasks::{TaskHandle, TaskPool, UiDispatcher, UiSender},
-    tint_surface,
+    paint_glass_surface, tint_surface,
 };
 
 #[cfg(feature = "cubex")]
@@ -87,7 +89,7 @@ const TITLE_BAR_HEIGHT: f32 = 42.0;
 const PAGE_PADDING: f32 = 24.0;
 const BASE_FONT_SIZE: f32 = 14.0;
 const BASE_SPACING: f32 = 8.0;
-const PAGE_COUNT: usize = 21;
+const PAGE_COUNT: usize = 22;
 
 /// Pages that must stay mounted while inactive. Inactive pages are unmounted by
 /// default so only the tab the user is on costs widgets, shaping, and memory.
@@ -123,6 +125,14 @@ const SHOWCASE_DSS: &str = r"
     .dss-sample button:last-child { background: rebeccapurple !important; }
     .dss-sample checkbox:checked { accent-color: var(--sample-accent); }
     .dss-sample text { color: white; font-size: calc(12px + 2px); }
+
+    box.dss-glass {
+        backdrop-filter: blur(16px);
+        background: rgb(22 30 48 / 0.42);
+        border: 1px solid rgb(255 255 255 / 0.28);
+        border-radius: calc(var(--sample-radius) * 1.25);
+        padding: 16px 20px;
+    }
 ";
 
 #[cfg(test)]
@@ -416,6 +426,7 @@ fn write_snapshots() {
         "surfaces",
         "visuals",
         "vector",
+        "studio",
     ]
     .iter()
     .enumerate()
@@ -446,8 +457,8 @@ fn write_snapshots() {
     render_snapshot_sized(&mut components, "components-tall", WINDOW_WIDTH_PX, 3_600);
 
     let mut visuals = StyleShowcase::new(19);
-    visuals.layout(valid_size(WINDOW_WIDTH, 2_420.0));
-    render_snapshot_sized(&mut visuals, "visuals-tall", WINDOW_WIDTH_PX, 2_420);
+    visuals.layout(valid_size(WINDOW_WIDTH, 2_640.0));
+    render_snapshot_sized(&mut visuals, "visuals-tall", WINDOW_WIDTH_PX, 2_640);
 
     let mut vector = StyleShowcase::new(20);
     vector.layout(valid_size(WINDOW_WIDTH, 1_520.0));
@@ -456,6 +467,20 @@ fn write_snapshots() {
     let mut inputs = StyleShowcase::new(17);
     inputs.layout(valid_size(WINDOW_WIDTH, 2_200.0));
     render_snapshot_sized(&mut inputs, "inputs-tall", WINDOW_WIDTH_PX, 2_200);
+
+    let mut liquid = StyleShowcase::new(21);
+    {
+        let mut appearance = liquid.appearance.borrow_mut();
+        appearance.glass = GlassPreset::Crystal;
+        appearance.backdrop_blur = GlassSpec::CRYSTAL.blur_radius;
+        appearance.glass_tint_alpha = GlassSpec::CRYSTAL.tint_alpha;
+        appearance.glass_refraction = GlassSpec::CRYSTAL.refraction;
+        appearance.glass_chromatic = GlassSpec::CRYSTAL.chromatic;
+    }
+    liquid.liquid_glass_toggle.set(true);
+    liquid.runtime.invalidate_layout();
+    liquid.runtime.advance_animations(Duration::from_secs(1));
+    render_snapshot(&mut liquid, "liquid-glass");
 }
 
 fn render_snapshot(app: &mut StyleShowcase, name: &str) {
@@ -514,6 +539,46 @@ impl Preset {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GlassPreset {
+    Solid,
+    Subtle,
+    Frosted,
+    Crystal,
+}
+
+impl GlassPreset {
+    const ALL: [Self; 4] = [Self::Solid, Self::Subtle, Self::Frosted, Self::Crystal];
+    const LABELS: [&'static str; 4] = ["Solid", "Subtle", "Frosted", "Crystal"];
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Solid => "Solid",
+            Self::Subtle => "Subtle",
+            Self::Frosted => "Frosted",
+            Self::Crystal => "Crystal",
+        }
+    }
+
+    const fn index(self) -> usize {
+        match self {
+            Self::Solid => 0,
+            Self::Subtle => 1,
+            Self::Frosted => 2,
+            Self::Crystal => 3,
+        }
+    }
+
+    const fn spec(self) -> GlassSpec {
+        match self {
+            Self::Solid => GlassSpec::SOLID,
+            Self::Subtle => GlassSpec::SUBTLE,
+            Self::Frosted => GlassSpec::FROSTED,
+            Self::Crystal => GlassSpec::CRYSTAL,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Appearance {
     preset: Preset,
@@ -523,6 +588,12 @@ struct Appearance {
     radius: f32,
     animations: bool,
     backdrop_blur: f32,
+    /// Opt-in global glass material applied to cards, dialogs, menus, tooltips,
+    /// dropdowns, toasts, and sidebars via `Theme::glass_material()`.
+    glass: GlassPreset,
+    glass_tint_alpha: f32,
+    glass_refraction: f32,
+    glass_chromatic: f32,
     /// Pull palette roles from the desktop color scheme instead of the preset.
     /// Density, typography, radius, and motion stay manual either way.
     follow_system: bool,
@@ -538,6 +609,10 @@ impl Default for Appearance {
             radius: 10.0,
             animations: true,
             backdrop_blur: 12.0,
+            glass: GlassPreset::Solid,
+            glass_tint_alpha: 0.62,
+            glass_refraction: 0.0,
+            glass_chromatic: 0.0,
             follow_system: false,
         }
     }
@@ -760,11 +835,20 @@ fn system_palette(theme: &SystemTheme) -> Palette {
 
 impl Theme for ShowcaseTheme {
     fn background(&self) -> Color {
-        self.palette().background
+        if self.glass_material().is_glass() {
+            Color::TRANSPARENT
+        } else {
+            self.palette().background
+        }
     }
 
     fn surface(&self) -> Color {
-        self.palette().surface
+        let base = self.palette().surface;
+        if self.glass_material().is_glass() {
+            base.with_alpha(0.32)
+        } else {
+            base
+        }
     }
 
     fn raised_surface(&self) -> Color {
@@ -862,6 +946,29 @@ impl Theme for ShowcaseTheme {
 
     fn backdrop_blur(&self) -> f32 {
         self.appearance().backdrop_blur
+    }
+
+    fn surface_alpha(&self) -> f32 {
+        let appearance = self.appearance();
+        if matches!(appearance.glass, GlassPreset::Solid) {
+            1.0
+        } else {
+            (appearance.glass_tint_alpha + 0.08).clamp(0.1, 1.0)
+        }
+    }
+
+    fn glass_material(&self) -> GlassSpec {
+        let appearance = self.appearance();
+        if matches!(appearance.glass, GlassPreset::Solid) {
+            return GlassSpec::SOLID;
+        }
+        appearance
+            .glass
+            .spec()
+            .with_blur_radius(appearance.backdrop_blur)
+            .with_tint_alpha(appearance.glass_tint_alpha)
+            .with_refraction(appearance.glass_refraction)
+            .with_chromatic(appearance.glass_chromatic)
     }
 }
 
@@ -965,6 +1072,7 @@ struct StyleShowcase {
     appearance: Rc<RefCell<Appearance>>,
     scheme: Rc<RefCell<SystemColorScheme>>,
     dirty: Rc<Cell<bool>>,
+    liquid_glass_toggle: Property<bool>,
     #[cfg(feature = "agent")]
     agent_observation_requested: Rc<Cell<bool>>,
     #[cfg(feature = "agent")]
@@ -1019,6 +1127,7 @@ impl StyleShowcase {
         let appearance = Rc::new(RefCell::new(Appearance::default()));
         let scheme = Rc::new(RefCell::new(SystemColorScheme::default()));
         let dirty = Rc::new(Cell::new(false));
+        let liquid_glass_toggle = Property::new(matches!(appearance.borrow().glass, GlassPreset::Crystal));
         #[cfg(feature = "agent")]
         let agent_observation_requested = Rc::new(Cell::new(false));
         #[cfg(feature = "agent")]
@@ -1072,10 +1181,10 @@ impl StyleShowcase {
             .append_child(root, title_bar)
             .expect("window frame exists");
         let root = runtime
-            .append_child(root, ShowcaseShell)
+            .append_child(root, ShowcaseShell::new(Rc::clone(&appearance)))
             .expect("window frame exists");
         let mut subscriptions = Vec::new();
-        let bindings = Vec::new();
+        let mut bindings = Vec::new();
 
         let menu = MenuBar::new(["File", "Edit", "View", "Help"]);
         subscriptions.push(menu.activated().subscribe(|index| {
@@ -1096,15 +1205,49 @@ impl StyleShowcase {
             ("+ New", "Created a new document."),
             ("Save", "State saved."),
             ("Undo", "Reverted the last action."),
-            ("Settings", "Open the \"Appearance\" tab."),
+            ("Settings", "Open the \"Theme\" tab."),
         ] {
             append_tool_button(&mut runtime, &mut subscriptions, toolbar, label, message);
         }
+        let liquid_switch = Switch::with_checked(liquid_glass_toggle.get());
+        bindings.push(runtime.bind(&liquid_switch.checked(), &liquid_glass_toggle));
+        subscriptions.push(liquid_switch.toggled().subscribe({
+            let appearance = Rc::clone(&appearance);
+            let dirty = Rc::clone(&dirty);
+            let liquid_glass_toggle = liquid_glass_toggle.clone();
+            move |enabled| {
+                liquid_glass_toggle.set(*enabled);
+                let mut settings = appearance.borrow_mut();
+                if *enabled {
+                    let spec = GlassSpec::CRYSTAL;
+                    settings.glass = GlassPreset::Crystal;
+                    settings.backdrop_blur = spec.blur_radius;
+                    settings.glass_tint_alpha = spec.tint_alpha;
+                    settings.glass_refraction = spec.refraction;
+                    settings.glass_chromatic = spec.chromatic;
+                } else {
+                    settings.glass = GlassPreset::Solid;
+                    settings.glass_refraction = 0.0;
+                    settings.glass_chromatic = 0.0;
+                }
+                dirty.set(true);
+            }
+        }));
+        runtime
+            .append_child(toolbar, liquid_switch)
+            .expect("toolbar exists");
+        append_label(
+            &mut runtime,
+            toolbar,
+            "Liquid Glass",
+            0.9,
+            TextTone::Primary,
+        );
 
         let mut tabs = TabBar::new([
             "Home", "Widgets", "Entry", "Data", "Layout", "Dock", "Media", "3D", "Theme", "DSS",
             "Layers", "Runtime", "Agents", "Servo", "Charts", "Tools", "Nav", "Inputs", "Extras",
-            "Visuals", "Vector",
+            "Visuals", "Vector", "Studio",
         ]);
         tabs.set_selected(Some(selected_tab.min(PAGE_COUNT - 1)));
         let page_request = Rc::new(Cell::new(None));
@@ -1138,6 +1281,7 @@ impl StyleShowcase {
             appearance,
             scheme,
             dirty,
+            liquid_glass_toggle,
             #[cfg(feature = "agent")]
             agent_observation_requested,
             #[cfg(feature = "agent")]
@@ -1248,6 +1392,7 @@ impl StyleShowcase {
             8 => append_appearance_page(
                 &mut self.runtime,
                 &mut subscriptions,
+                &mut bindings,
                 &self.appearance,
                 &self.scheme,
                 &self.dirty,
@@ -1298,6 +1443,7 @@ impl StyleShowcase {
             18 => append_surfaces_page(&mut self.runtime, &mut subscriptions, &self.dirty, host),
             19 => append_visuals_page(&mut self.runtime, host),
             20 => append_vector_page(&mut self.runtime, host),
+            21 => append_studio_page(&mut self.runtime, &mut subscriptions, &mut bindings, host),
             _ => unreachable!("page index is bounded by PAGE_COUNT"),
         }
         self.pages[index] = Some(MountedPage {
@@ -1609,7 +1755,14 @@ impl WindowApplication for StyleShowcase {
                     self.import_media(import);
                 }
                 if self.dirty.replace(false) {
-                    let animations = self.appearance.borrow().animations;
+                    let (animations, is_liquid) = {
+                        let settings = self.appearance.borrow();
+                        (
+                            settings.animations,
+                            matches!(settings.glass, GlassPreset::Crystal),
+                        )
+                    };
+                    self.liquid_glass_toggle.set(is_liquid);
                     self.runtime
                         .environment_mut()
                         .set_animations_enabled(animations);
@@ -1740,7 +1893,15 @@ impl WindowApplication for StyleShowcase {
 }
 
 /// Menu bar, quick actions, tabbed content area, and status bar.
-struct ShowcaseShell;
+struct ShowcaseShell {
+    appearance: Rc<RefCell<Appearance>>,
+}
+
+impl ShowcaseShell {
+    fn new(appearance: Rc<RefCell<Appearance>>) -> Self {
+        Self { appearance }
+    }
+}
 
 impl Widget for ShowcaseShell {
     fn as_any(&self) -> &dyn std::any::Any {
@@ -1799,7 +1960,45 @@ impl Widget for ShowcaseShell {
     }
 
     fn paint(&self, context: &mut PaintContext<'_>, environment: &UiEnvironment, bounds: Rect) {
-        context.fill_rect(bounds, environment.theme().background());
+        let theme = environment.theme();
+        if !theme.glass_material().is_glass() {
+            context.fill_rect(bounds, theme.background());
+            return;
+        }
+        // In glass / liquid-glass mode paint a rich chromatic backdrop across
+        // the entire window so every card, dialog, menu, tooltip, and sidebar
+        // visibly refracts and blurs real color behind it.
+        let is_dark = self.appearance.borrow().preset.is_dark();
+        let stops = if is_dark {
+            vec![
+                GradientStop::new(0.0, Color::rgba8(10, 22, 42, 255)),
+                GradientStop::new(0.35, Color::rgba8(24, 28, 68, 255)),
+                GradientStop::new(0.7, Color::rgba8(56, 22, 66, 255)),
+                GradientStop::new(1.0, Color::rgba8(12, 46, 58, 255)),
+            ]
+        } else {
+            vec![
+                GradientStop::new(0.0, Color::rgba8(219, 234, 254, 255)),
+                GradientStop::new(0.35, Color::rgba8(237, 233, 254, 255)),
+                GradientStop::new(0.7, Color::rgba8(252, 231, 243, 255)),
+                GradientStop::new(1.0, Color::rgba8(204, 251, 241, 255)),
+            ]
+        };
+        context.fill_rounded_gradient(bounds, 0.0, Gradient::linear(135.0, stops));
+        let alpha: u8 = if is_dark { 110 } else { 140 };
+        for (cx, cy, r, rgb) in [
+            (0.18, 0.28, 0.42, [20, 184, 166]),
+            (0.82, 0.24, 0.40, [139, 92, 246]),
+            (0.54, 0.80, 0.46, [236, 72, 153]),
+        ] {
+            let glow = Gradient::radial(vec![
+                GradientStop::new(0.0, Color::rgba8(rgb[0], rgb[1], rgb[2], alpha)),
+                GradientStop::new(1.0, Color::rgba8(rgb[0], rgb[1], rgb[2], 0)),
+            ])
+            .with_center(cx, cy)
+            .with_radius(r);
+            context.fill_rounded_gradient(bounds, 0.0, glow);
+        }
     }
 
     fn participates_in_hit_test(&self) -> bool {
@@ -1836,7 +2035,10 @@ impl Widget for Page {
     }
 
     fn paint(&self, context: &mut PaintContext<'_>, environment: &UiEnvironment, bounds: Rect) {
-        context.fill_rect(bounds, environment.theme().background());
+        let theme = environment.theme();
+        if !theme.glass_material().is_glass() {
+            context.fill_rect(bounds, theme.background());
+        }
     }
 
     fn participates_in_hit_test(&self) -> bool {
@@ -2583,6 +2785,10 @@ enum Metric {
     Preset,
     Animation,
     Backdrop,
+    Glass,
+    GlassTint,
+    GlassRefraction,
+    GlassChromatic,
 }
 
 impl Metric {
@@ -2607,6 +2813,22 @@ impl Metric {
             Self::Backdrop => {
                 if appearance.backdrop_blur > 0.0 {
                     format!("{:.0} px", appearance.backdrop_blur)
+                } else {
+                    "Off".to_owned()
+                }
+            }
+            Self::Glass => appearance.glass.label().to_owned(),
+            Self::GlassTint => format!("{:.0}%", appearance.glass_tint_alpha * 100.0),
+            Self::GlassRefraction => {
+                if appearance.glass_refraction > 0.0 {
+                    format!("{:.1} px", appearance.glass_refraction)
+                } else {
+                    "Off".to_owned()
+                }
+            }
+            Self::GlassChromatic => {
+                if appearance.glass_chromatic > 0.0 {
+                    format!("{:.2} px", appearance.glass_chromatic)
                 } else {
                     "Off".to_owned()
                 }
@@ -4025,6 +4247,7 @@ fn append_data_page(
 fn append_appearance_page(
     runtime: &mut UiRuntime,
     subscriptions: &mut Vec<Subscription>,
+    bindings: &mut Vec<Binding>,
     appearance: &Rc<RefCell<Appearance>>,
     scheme: &Rc<RefCell<SystemColorScheme>>,
     dirty: &Rc<Cell<bool>>,
@@ -4162,7 +4385,58 @@ fn append_appearance_page(
         animations,
     );
 
-    let blur = Slider::with_value(0.0, 24.0, appearance.borrow().backdrop_blur);
+    let glass_card = append_card(
+        runtime,
+        stack,
+        "Glass & liquid glass",
+        "Opt-in GlassSpec material applied globally through Theme::glass_material() and Theme::surface_alpha(). Card, Dialog, ToastHost, Menu, DropdownPopup, CommandPalette, Tooltip, Sidebar, and NavigationRail switch automatically to paint_glass_surface_with_tint when active. GPU backends run SDF edge lens refraction, chromatic dispersion, and Fresnel rim highlight inside the existing layer composite pass.",
+    );
+
+    let blur_value = Property::new(appearance.borrow().backdrop_blur);
+    let tint_value = Property::new(appearance.borrow().glass_tint_alpha);
+    let refraction_value = Property::new(appearance.borrow().glass_refraction);
+    let chromatic_value = Property::new(appearance.borrow().glass_chromatic);
+
+    let glass_preset =
+        SegmentedControl::new(GlassPreset::LABELS).with_selected(appearance.borrow().glass.index());
+    subscriptions.push(glass_preset.changed().subscribe({
+        let appearance = Rc::clone(appearance);
+        let dirty = Rc::clone(dirty);
+        let blur_value = blur_value.clone();
+        let tint_value = tint_value.clone();
+        let refraction_value = refraction_value.clone();
+        let chromatic_value = chromatic_value.clone();
+        move |index| {
+            if let Some(next) = GlassPreset::ALL.get(*index) {
+                let mut settings = appearance.borrow_mut();
+                settings.glass = *next;
+                if !matches!(next, GlassPreset::Solid) {
+                    let spec = next.spec();
+                    settings.backdrop_blur = spec.blur_radius;
+                    settings.glass_tint_alpha = spec.tint_alpha;
+                    settings.glass_refraction = spec.refraction;
+                    settings.glass_chromatic = spec.chromatic;
+                    blur_value.set(spec.blur_radius);
+                    tint_value.set(spec.tint_alpha);
+                    refraction_value.set(spec.refraction);
+                    chromatic_value.set(spec.chromatic);
+                }
+                dirty.set(true);
+            }
+        }
+    }));
+    append_form(
+        runtime,
+        glass_card,
+        FormRow::new("Material preset")
+            .with_description("Solid keeps built-in zero-overhead opaque surfaces. Crystal enables liquid glass refraction and dispersion.")
+            .with_metric(Metric::Glass, Rc::clone(appearance)),
+        glass_preset,
+    );
+
+    let blur = Slider::with_value(0.0, 32.0, appearance.borrow().backdrop_blur);
+    let blur_slider_prop = blur.value();
+    bindings.push(runtime.bind(&blur_slider_prop, &blur_value));
     subscriptions.push(blur.changed().subscribe({
         let appearance = Rc::clone(appearance);
         let dirty = Rc::clone(dirty);
@@ -4173,13 +4447,84 @@ fn append_appearance_page(
     }));
     append_form(
         runtime,
-        card,
+        glass_card,
         FormRow::new("Backdrop blur")
             .with_description(
-                "Kawase blur through the layer pool under modal scrims. Zero keeps the plain dim; open a modal from \"Layers\" to compare.",
+                "Kawase blur radius in logical pixels (also drives Theme::backdrop_blur() under modal scrims).",
             )
             .with_metric(Metric::Backdrop, Rc::clone(appearance)),
         blur,
+    );
+
+    let tint = Slider::with_value(0.1, 1.0, appearance.borrow().glass_tint_alpha);
+    let tint_slider_prop = tint.value();
+    bindings.push(runtime.bind(&tint_slider_prop, &tint_value));
+    subscriptions.push(tint.changed().subscribe({
+        let appearance = Rc::clone(appearance);
+        let dirty = Rc::clone(dirty);
+        move |value| {
+            appearance.borrow_mut().glass_tint_alpha = *value;
+            dirty.set(true);
+        }
+    }));
+    append_form(
+        runtime,
+        glass_card,
+        FormRow::new("Surface tint alpha")
+            .with_description("Opacity of the elevation-tinted fill layered over the blurred backdrop.")
+            .with_metric(Metric::GlassTint, Rc::clone(appearance)),
+        tint,
+    );
+
+    let refraction = Slider::with_value(0.0, 16.0, appearance.borrow().glass_refraction);
+    let refraction_slider_prop = refraction.value();
+    bindings.push(runtime.bind(&refraction_slider_prop, &refraction_value));
+    subscriptions.push(refraction.changed().subscribe({
+        let appearance = Rc::clone(appearance);
+        let dirty = Rc::clone(dirty);
+        move |value| {
+            appearance.borrow_mut().glass_refraction = *value;
+            dirty.set(true);
+        }
+    }));
+    append_form(
+        runtime,
+        glass_card,
+        FormRow::new("Lens refraction")
+            .with_description("SDF rim UV displacement in logical pixels (GPU backends: wgpu and ember/Vulkan; CPU falls back to rim sheen).")
+            .with_metric(Metric::GlassRefraction, Rc::clone(appearance)),
+        refraction,
+    );
+
+    let chromatic = Slider::with_value(0.0, 4.0, appearance.borrow().glass_chromatic);
+    let chromatic_slider_prop = chromatic.value();
+    bindings.push(runtime.bind(&chromatic_slider_prop, &chromatic_value));
+    subscriptions.push(chromatic.changed().subscribe({
+        let appearance = Rc::clone(appearance);
+        let dirty = Rc::clone(dirty);
+        move |value| {
+            appearance.borrow_mut().glass_chromatic = *value;
+            dirty.set(true);
+        }
+    }));
+    append_form(
+        runtime,
+        glass_card,
+        FormRow::new("Chromatic dispersion")
+            .with_description("Micro R/G/B separation along the rim normal for liquid-glass edges.")
+            .with_metric(Metric::GlassChromatic, Rc::clone(appearance)),
+        chromatic,
+    );
+
+    runtime
+        .append_child(glass_card, GlassGalleryPanel::new(Rc::clone(appearance)))
+        .expect("glass card exists");
+    append_label(
+        runtime,
+        glass_card,
+        "For OS-level translucency behind the native window itself, opt into WindowOptions::with_transparent(true) and WindowOptions::with_backdrop(WindowBackdrop::Blur | Mica | TabbedMica | Acrylic).",
+        0.88,
+        TextTone::Muted,
     );
 
     append_divider(runtime, card);
@@ -5087,6 +5432,44 @@ fn append_dss_page(runtime: &mut UiRuntime, tabs: drawen::WidgetId) {
         0.9,
         TextTone::Muted,
     );
+
+    let dss_glass_card = append_card(
+        runtime,
+        stack,
+        "DSS backdrop-filter: blur()",
+        "Declarative glass through `box.dss-glass { backdrop-filter: blur(16px); background: rgb(22 30 48 / 0.42); }`. DSS accepts both `backdrop-blur: <px>` and `backdrop-filter: blur(<px>)` (clamped to 0..=256px, never inherited).",
+    );
+    let glass_bg = runtime
+        .append_child(
+            dss_glass_card,
+            Background::new()
+                .with_linear_gradient(
+                    120.0,
+                    vec![
+                        GradientStop::new(0.0, Color::rgba8(94, 234, 212, 255)),
+                        GradientStop::new(0.35, Color::rgba8(129, 140, 248, 255)),
+                        GradientStop::new(0.7, Color::rgba8(244, 114, 182, 255)),
+                        GradientStop::new(1.0, Color::rgba8(251, 191, 36, 255)),
+                    ],
+                )
+                .with_radius(14.0),
+        )
+        .expect("dss glass card exists");
+    let glass_pad = runtime
+        .append_child(glass_bg, Padding::new(Insets::all(20.0)))
+        .expect("dss glass bg exists");
+    let dss_glass_box = runtime
+        .append_child(glass_pad, Styled::new(DrawenBox::new()).with_class("dss-glass"))
+        .expect("dss glass pad exists");
+    runtime
+        .append_child(
+            dss_glass_box,
+            Text::styled(
+                "Frosted via DSS backdrop-filter: blur(16px) — zero manual PaintContext calls.",
+                TextStyle::new(BASE_FONT_SIZE, Color::WHITE),
+            ),
+        )
+        .expect("dss glass box exists");
 }
 
 fn append_dss_button(
@@ -7994,6 +8377,185 @@ impl Widget for SpringPlot {
     }
 }
 
+/// Vivid chromatic backdrop with four `paint_glass_surface` panes comparing
+/// `Solid`, `Subtle`, `Frosted`, and `Crystal` (liquid glass with refraction
+/// and chromatic dispersion).
+struct GlassGalleryPanel {
+    appearance: Option<Rc<RefCell<Appearance>>>,
+    labels: [MemoText; 4],
+    captions: [MemoText; 4],
+}
+
+impl GlassGalleryPanel {
+    fn new(appearance: Rc<RefCell<Appearance>>) -> Self {
+        Self {
+            appearance: Some(appearance),
+            labels: std::array::from_fn(|_| MemoText::default()),
+            captions: std::array::from_fn(|_| MemoText::default()),
+        }
+    }
+
+    fn static_gallery() -> Self {
+        Self {
+            appearance: None,
+            labels: std::array::from_fn(|_| MemoText::default()),
+            captions: std::array::from_fn(|_| MemoText::default()),
+        }
+    }
+
+    const TINTS: [[u8; 3]; 6] = [
+        [20, 184, 166],
+        [99, 102, 241],
+        [236, 72, 153],
+        [245, 158, 11],
+        [56, 189, 248],
+        [139, 92, 246],
+    ];
+
+    fn paint_backdrop(context: &mut PaintContext<'_>, bounds: Rect) {
+        let radius = 14.0;
+        context.with_rounded_clip(bounds, radius, |context| {
+            let band_width = bounds.size.width() / usize_to_f32(Self::TINTS.len());
+            for (index, rgb) in Self::TINTS.iter().enumerate() {
+                let band = Rect::new(
+                    Point::new(
+                        bounds.origin.x + usize_to_f32(index) * band_width,
+                        bounds.origin.y,
+                    ),
+                    valid_size(band_width + 1.0, bounds.size.height()),
+                );
+                context.fill_rect(band, Color::rgba8(rgb[0], rgb[1], rgb[2], 255));
+            }
+            // High-contrast rings and diagonal stripes make SDF edge refraction and
+            // chromatic R/G/B dispersion immediately visible around liquid-glass rims.
+            for ring in 0..4 {
+                let t = usize_to_f32(ring);
+                let center = Point::new(
+                    bounds.origin.x + bounds.size.width() * (0.14 + t * 0.24),
+                    bounds.origin.y
+                        + bounds.size.height() * if ring % 2 == 0 { 0.34 } else { 0.66 },
+                );
+                context.fill_circle(center, 34.0, Color::rgba8(255, 255, 255, 200));
+                context.stroke_circle(
+                    center,
+                    44.0,
+                    StrokeStyle::new(4.0),
+                    Color::rgba8(15, 23, 42, 210),
+                );
+            }
+            for i in 0..16 {
+                let x = bounds.origin.x + usize_to_f32(i) * (bounds.size.width() / 14.0) - 40.0;
+                context.draw_line(
+                    Point::new(x, bounds.origin.y),
+                    Point::new(x + 90.0, bounds.origin.y + bounds.size.height()),
+                    3.0,
+                    Color::rgba8(255, 255, 255, 90),
+                );
+            }
+        });
+    }
+}
+
+impl Widget for GlassGalleryPanel {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+
+    fn layout(
+        &mut self,
+        context: &mut LayoutContext<'_>,
+        constraints: Constraints,
+    ) -> LayoutResult {
+        let width = available_size(constraints).width();
+        let pane_width = ((width - 64.0) / 4.0 - 20.0).max(40.0);
+        let env = context.environment();
+        let fg = env.theme().foreground();
+        let caption_color = fg.with_alpha(0.84);
+        let specs = [
+            ("Solid", "opaque · 0 px blur"),
+            ("Subtle", "10 px · 0.72 tint"),
+            ("Frosted", "18 px · 0.62 tint"),
+            ("Crystal", "26 px · refr 6 · disp 1.25"),
+        ];
+        for (i, (title, caption)) in specs.iter().enumerate() {
+            self.labels[i].resolve(env, title, 0.96, fg, Some(pane_width));
+            self.captions[i].resolve(env, caption, 0.72, caption_color, Some(pane_width));
+        }
+        LayoutResult::new(valid_size(width, 196.0))
+    }
+
+    fn paint(&self, context: &mut PaintContext<'_>, environment: &UiEnvironment, bounds: Rect) {
+        let theme = environment.theme();
+        Self::paint_backdrop(context, bounds);
+        let gap = 14.0;
+        let pad_x = 18.0;
+        let pad_y = 22.0;
+        let inner_w = (bounds.size.width() - pad_x * 2.0 - gap * 3.0).max(80.0);
+        let pane_w = inner_w / 4.0;
+        let pane_h = (bounds.size.height() - pad_y * 2.0).max(40.0);
+        let live = self.appearance.as_ref().map(|a| *a.borrow());
+        let specs = [
+            (GlassPreset::Solid, GlassSpec::SOLID),
+            (GlassPreset::Subtle, GlassSpec::SUBTLE),
+            (GlassPreset::Frosted, GlassSpec::FROSTED),
+            (GlassPreset::Crystal, GlassSpec::CRYSTAL),
+        ];
+        for (i, (preset, default_spec)) in specs.iter().enumerate() {
+            let pane = Rect::new(
+                Point::new(
+                    bounds.origin.x + pad_x + usize_to_f32(i) * (pane_w + gap),
+                    bounds.origin.y + pad_y,
+                ),
+                valid_size(pane_w, pane_h),
+            );
+            let spec = if let Some(app) = live
+                && app.glass == *preset
+                && !matches!(preset, GlassPreset::Solid)
+            {
+                default_spec
+                    .with_blur_radius(app.backdrop_blur)
+                    .with_tint_alpha(app.glass_tint_alpha)
+                    .with_refraction(app.glass_refraction)
+                    .with_chromatic(app.glass_chromatic)
+            } else {
+                *default_spec
+            };
+            let radius = theme.corner_radius_xl().max(16.0);
+            paint_glass_surface(context, pane, radius, spec, theme);
+            if let Some(app) = live
+                && app.glass == *preset
+            {
+                context.stroke_rounded_rect(
+                    pane,
+                    ShapeCorners::uniform(radius).with_squircle(spec.squircle),
+                    2.0,
+                    theme.accent(),
+                );
+            }
+            if let Some(title) = &self.labels[i].layout {
+                context.draw_text(
+                    title.clone(),
+                    Point::new(pane.origin.x + 14.0, pane.origin.y + 18.0),
+                );
+            }
+            if let Some(caption) = &self.captions[i].layout {
+                context.draw_text(
+                    caption.clone(),
+                    Point::new(pane.origin.x + 14.0, pane.origin.y + 44.0),
+                );
+            }
+        }
+    }
+
+    fn participates_in_hit_test(&self) -> bool {
+        false
+    }
+}
+
 /// A strip of saturated color seen through a frosted rounded pane.
 struct FrostedPanel {
     memo: MemoText,
@@ -8402,9 +8964,12 @@ fn append_visuals_page(runtime: &mut UiRuntime, tabs: drawen::WidgetId) {
     let materials = append_card(
         runtime,
         stack,
-        "Materials · frosted glass",
-        "backdrop_blur records a Kawase blur through the same byte-budgeted, LRU-evicted layer pool as group opacity and rounded clips. Modal scrims use Theme::backdrop_blur() before the scrim tint; this showcase returns the value from the \"Backdrop blur\" slider on \"Theme\", and the panel below calls the command directly.",
+        "Materials · frosted & liquid glass",
+        "GlassSpec unifies elevation shadow, Kawase backdrop blur (with optional GPU SDF edge lens refraction and chromatic dispersion), elevation-tinted fill, top-down specular sheen, and inner rim highlight. Toggle presets globally on \"Theme\" to restyle every floating widget and Card live.",
     );
+    runtime
+        .append_child(materials, GlassGalleryPanel::static_gallery())
+        .expect("materials card exists");
     runtime
         .append_child(materials, FrostedPanel::new())
         .expect("materials card exists");
@@ -9406,6 +9971,261 @@ impl Widget for SchemeReadout {
 
 /// Fills a page host with a scrollable stack. The host itself is created up
 /// front so tab indices stay stable while content mounts lazily.
+// ---------------------------------------------------------------------------
+// Page content: studio (NodeGraph, Waveform, JsonView, MiniMap, Terminal)
+// ---------------------------------------------------------------------------
+
+#[allow(clippy::too_many_lines)]
+fn append_studio_page(
+    runtime: &mut UiRuntime,
+    subscriptions: &mut Vec<Subscription>,
+    bindings: &mut Vec<Binding>,
+    tabs: drawen::WidgetId,
+) {
+    let stack = append_scroll_page(runtime, tabs);
+
+    // 1. NodeGraph
+    let graph_card = append_card(
+        runtime,
+        stack,
+        "NodeGraph · interactive shader pipeline",
+        "Drag nodes, pan the canvas, scroll to zoom, and connect output ports to input ports. Styled here as the liquid-glass pipeline running behind every translucent card.",
+    );
+    let nodes = vec![
+        GraphNode::new(1, "Backdrop Source", Point::new(24.0, 72.0))
+            .with_width(168.0)
+            .with_color(Color::rgba8(20, 184, 166, 255))
+            .with_port(GraphPort::output(10, "RGBA").with_color(Color::rgba8(94, 234, 212, 255))),
+        GraphNode::new(2, "Kawase Blur", Point::new(248.0, 28.0))
+            .with_width(168.0)
+            .with_color(Color::rgba8(99, 102, 241, 255))
+            .with_port(GraphPort::input(20, "Image").with_color(Color::rgba8(94, 234, 212, 255)))
+            .with_port(GraphPort::output(21, "Blurred").with_color(Color::rgba8(165, 180, 252, 255))),
+        GraphNode::new(3, "SDF Corners", Point::new(248.0, 146.0))
+            .with_width(168.0)
+            .with_color(Color::rgba8(236, 72, 153, 255))
+            .with_port(GraphPort::output(30, "Normal").with_color(Color::rgba8(249, 168, 212, 255))),
+        GraphNode::new(4, "Liquid Glass", Point::new(476.0, 68.0))
+            .with_width(176.0)
+            .with_color(Color::rgba8(56, 189, 248, 255))
+            .with_port(GraphPort::input(40, "Backdrop").with_color(Color::rgba8(165, 180, 252, 255)))
+            .with_port(GraphPort::input(41, "SDF").with_color(Color::rgba8(249, 168, 212, 255)))
+            .with_port(GraphPort::output(42, "Composite").with_color(Color::rgba8(251, 191, 36, 255))),
+        GraphNode::new(5, "Swapchain Out", Point::new(712.0, 84.0))
+            .with_width(160.0)
+            .with_color(Color::rgba8(245, 158, 11, 255))
+            .with_port(GraphPort::input(50, "Frame").with_color(Color::rgba8(251, 191, 36, 255))),
+    ];
+    let edges = vec![
+        GraphEdge {
+            from_node: 1,
+            from_port: 10,
+            to_node: 2,
+            to_port: 20,
+        },
+        GraphEdge {
+            from_node: 2,
+            from_port: 21,
+            to_node: 4,
+            to_port: 40,
+        },
+        GraphEdge {
+            from_node: 3,
+            from_port: 30,
+            to_node: 4,
+            to_port: 41,
+        },
+        GraphEdge {
+            from_node: 4,
+            from_port: 42,
+            to_node: 5,
+            to_port: 50,
+        },
+    ];
+    let graph = NodeGraph::new(nodes, edges).with_label("Liquid glass node graph");
+    let graph_status = Property::new("Select or drag a node to inspect the pipeline.".to_owned());
+    subscriptions.push(graph.selection_changed().subscribe({
+        let graph_status = graph_status.clone();
+        move |selected| {
+            let text = match selected {
+                Some(id) => format!("Selected node #{id} · drag to reposition or drag between ports to connect."),
+                None => "Select or drag a node to inspect the pipeline.".to_owned(),
+            };
+            graph_status.set(text);
+        }
+    }));
+    let graph_frame = runtime
+        .append_child(graph_card, FixedHeight::new(260.0))
+        .expect("graph card exists");
+    runtime
+        .append_child(graph_frame, graph)
+        .expect("graph frame exists");
+    let graph_label = Text::styled(
+        graph_status.get(),
+        TextStyle::new(
+            runtime.environment().theme().font_size() * 0.86,
+            runtime.environment().theme().muted_foreground(),
+        ),
+    );
+    if let Some(prop) = graph_label.text() {
+        bindings.push(runtime.bind_layout(&prop, &graph_status));
+    }
+    runtime
+        .append_child(graph_card, graph_label)
+        .expect("graph card exists");
+
+    // 2. Waveform
+    let wave_card = append_card(
+        runtime,
+        stack,
+        "Waveform · seekable audio envelope",
+        "Procedural stereo-like envelope rendered from samples. Click to seek or drag across a range to select a loop region.",
+    );
+    let samples: Vec<f32> = (0..1_200)
+        .map(|i| {
+            let t = usize_to_f32(i) / 1_200.0;
+            let env = (t * std::f32::consts::PI).sin().powf(0.45);
+            let tone = (t * 48.0).sin() * 0.55 + (t * 117.0).cos() * 0.30 + (t * 17.0).sin() * 0.15;
+            env * tone
+        })
+        .collect();
+    let waveform = Waveform::from_samples(&samples, 180)
+        .with_position(0.36)
+        .with_selection(Some((0.22, 0.58)))
+        .with_label("Demo audio waveform");
+    let wave_frame = runtime
+        .append_child(wave_card, FixedHeight::new(112.0))
+        .expect("wave card exists");
+    runtime
+        .append_child(wave_frame, waveform)
+        .expect("wave frame exists");
+
+    // 3. JsonView + MiniMap side by side
+    let inspect_card = append_card(
+        runtime,
+        stack,
+        "JsonView & MiniMap",
+        "Expandable structured JSON tree with search filter on the left, paired with a source MiniMap showing viewport thumb and diagnostic/diff bands on the right.",
+    );
+    let row = runtime
+        .append_child(inspect_card, Row::new().with_gap(16.0))
+        .expect("inspect card exists");
+
+    let json_sample = r#"{
+  "theme": "GlassTheme::liquid",
+  "material": {
+    "preset": "CRYSTAL",
+    "blur_radius": 26.0,
+    "tint_alpha": 0.48,
+    "squircle": 4.0,
+    "elevation": 16.0,
+    "refraction": 6.0,
+    "chromatic": 1.25
+  },
+  "backends": ["drawen-wgpu", "drawen-vulkan", "drawen-software"],
+  "window": {
+    "transparent": true,
+    "backdrop": "Blur"
+  }
+}"#;
+    let json_flex = runtime
+        .append_child(row, Flexible::expanded())
+        .expect("row exists");
+    let json_frame = runtime
+        .append_child(json_flex, FixedHeight::new(220.0))
+        .expect("json flex exists");
+    let mut json_view = JsonView::from_json(json_sample)
+        .expect("sample JSON is valid")
+        .with_label("GlassSpec JSON");
+    json_view.expand_all();
+    runtime
+        .append_child(json_frame, json_view)
+        .expect("json frame exists");
+
+    let code_preview = "\
+fn paint_glass(ctx: &mut PaintContext<'_>, rect: Rect, spec: GlassSpec) {
+    let corners = ShapeCorners::uniform(16.0).with_squircle(spec.squircle);
+    ctx.draw_elevation(rect, corners, spec.elevation, shadow);
+    ctx.backdrop_glass(
+        rect,
+        corners,
+        spec.blur_radius,
+        spec.refraction,
+        spec.chromatic,
+    );
+    ctx.fill_rounded_rect(rect, corners, fill);
+    ctx.stroke_rounded_rect(rect, corners, 1.0, rim);
+}
+fn main() {
+    let theme = GlassTheme::liquid(DarkTheme);
+    let _ = theme.glass_material();
+}
+// additional lines for minimap thumb
+// kawase downsample pass 0..3
+// kawase upsample pass 3..0
+// sdf gradient normal calculation
+// chromatic r/g/b offset sampling
+// fresnel rim highlight blend
+";
+    let minimap = MiniMap::new()
+        .with_text_preview(code_preview, 72)
+        .with_viewport_start(0.18)
+        .with_viewport_size(0.38)
+        .with_bands(vec![
+            MiniMapBand::new(0.12, 0.22, Color::rgba8(94, 234, 212, 220)),
+            MiniMapBand::new(0.45, 0.56, Color::rgba8(245, 158, 11, 220)),
+            MiniMapBand::new(0.76, 0.84, Color::rgba8(236, 72, 153, 220)),
+        ])
+        .with_label("Source minimap");
+    let map_box = runtime
+        .append_child(row, SizedBox::new(Some(140.0), Some(220.0)))
+        .expect("row exists");
+    runtime
+        .append_child(map_box, minimap)
+        .expect("map box exists");
+
+    // 4. Terminal
+    let term_card = append_card(
+        runtime,
+        stack,
+        "Terminal · cell grid & scrollback",
+        "Retained character-cell terminal emulator with pen colors, cursor state, scrollback, and keyboard input signals.",
+    );
+    let terminal = Terminal::with_grid(76, 9).with_label("Demo terminal");
+    let term = terminal.handle();
+    term.set_pen(Some(Color::rgba8(94, 234, 212, 255)), None);
+    term.write_str("drawen@lab");
+    term.set_pen(Some(Color::rgba8(148, 163, 184, 255)), None);
+    term.write_str(":");
+    term.set_pen(Some(Color::rgba8(129, 140, 248, 255)), None);
+    term.write_str("~/drawen");
+    term.set_pen(None, None);
+    term.write_str("$ cargo run -p drawen --example ember_style_showcase\r\n");
+    term.set_pen(Some(Color::rgba8(52, 211, 153, 255)), None);
+    term.write_str("    Finished ");
+    term.set_pen(None, None);
+    term.write_str("dev profile [optimized] — Vulkan ember backend ready\r\n");
+    term.set_pen(Some(Color::rgba8(251, 191, 36, 255)), None);
+    term.write_str("  [glass] ");
+    term.set_pen(None, None);
+    term.write_str("GlassSpec::CRYSTAL active (blur 26px · refr 6.0 · disp 1.25)\r\n");
+    term.set_pen(Some(Color::rgba8(244, 114, 182, 255)), None);
+    term.write_str("  [shader] ");
+    term.set_pen(None, None);
+    term.write_str("layer.wgsl SDF refraction + Fresnel rim highlight compiled\r\n");
+    term.set_pen(Some(Color::rgba8(94, 234, 212, 255)), None);
+    term.write_str("drawen@lab");
+    term.set_pen(None, None);
+    term.write_str(":~/drawen$ ");
+    term.set_cursor_visible(true);
+    let term_frame = runtime
+        .append_child(term_card, FixedHeight::new(208.0))
+        .expect("term card exists");
+    runtime
+        .append_child(term_frame, terminal)
+        .expect("term frame exists");
+}
+
 fn append_scroll_page(runtime: &mut UiRuntime, page: drawen::WidgetId) -> drawen::WidgetId {
     let scroll = runtime
         .append_child(page, ScrollView::vertical())
