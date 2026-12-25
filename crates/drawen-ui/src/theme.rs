@@ -1,7 +1,10 @@
 use std::time::Duration;
 
-use drawen_core::{Color, ColorSchemePreference, Insets, SystemColorScheme, SystemPalette};
-use drawen_render::{Easing, Font, FontStyle, FontWeight};
+use drawen_core::{
+    Color, ColorSchemePreference, Insets, Point, Rect, ShapeCorners, Size, SystemColorScheme,
+    SystemPalette,
+};
+use drawen_render::{Easing, Font, FontStyle, FontWeight, Gradient, GradientStop, PaintContext};
 
 /// How the runtime marks the keyboard-focused control.
 ///
@@ -275,6 +278,44 @@ pub trait Theme {
     /// result through the scrim. Non-finite values are treated as `0.0`.
     fn backdrop_blur(&self) -> f32 {
         0.0
+    }
+
+    /// Default alpha coverage for translucent/glass surfaces, in `0.0..=1.0`.
+    ///
+    /// The default `1.0` keeps built-in themes fully opaque and byte-identical.
+    /// Themes that opt into frosted glass override this alongside
+    /// [`Self::backdrop_blur`] or [`Self::glass_material`].
+    fn surface_alpha(&self) -> f32 {
+        1.0
+    }
+
+    /// Material specification used by [`paint_glass_surface`] when a theme opts
+    /// into frosted glass surfaces.
+    ///
+    /// Defaults to an opaque, flat [`GlassSpec::SOLID`] when both
+    /// [`Self::backdrop_blur`] is zero and [`Self::surface_alpha`] is `1.0`,
+    /// recording zero blur, specular, or rim overhead. When a theme enables a
+    /// positive backdrop blur or translucent surface alpha, a balanced frosted
+    /// spec is derived from those tokens automatically.
+    fn glass_material(&self) -> GlassSpec {
+        let blur = if self.backdrop_blur().is_finite() {
+            self.backdrop_blur().max(0.0)
+        } else {
+            0.0
+        };
+        let alpha = if self.surface_alpha().is_finite() {
+            self.surface_alpha().clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        if blur <= 0.0 && alpha >= 1.0 {
+            GlassSpec::SOLID
+        } else {
+            GlassSpec::new(blur, alpha)
+                .with_border_highlight(0.18)
+                .with_specular_alpha(0.08)
+                .with_squircle(3.2)
+        }
     }
 
     /// Text and icon color placed on top of an [`Self::accent`] fill.
@@ -607,6 +648,322 @@ pub fn tint_surface(background: Color, tint: Color) -> Color {
         (tint.blue * tint.alpha + background.blue * keep) / total,
         background.alpha,
     )
+}
+
+/// Visual parameters for a frosted / translucent glass surface.
+///
+/// A [`GlassSpec`] describes the material layers painted by
+/// [`paint_glass_surface`]: drop shadow elevation, Kawase backdrop blur,
+/// translucent tint opacity, crisp inner rim highlight, optional top-down
+/// specular sheen, and corner squircle exponent.
+///
+/// [`GlassSpec::default()`] is [`GlassSpec::SOLID`] (opaque, flat, circular,
+/// zero blur/specular/rim) so opting out records no extra commands.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GlassSpec {
+    /// Kawase backdrop blur radius in logical pixels. Zero disables blur.
+    pub blur_radius: f32,
+    /// Alpha multiplier applied to the surface's tint fill, in `0.0..=1.0`.
+    pub tint_alpha: f32,
+    /// Strength of the thin inner rim highlight (bright top/edges, subtly
+    /// shaded bottom), in `0.0..=1.0`. Zero disables the rim.
+    pub border_highlight: f32,
+    /// Peak opacity of the soft top-down specular sheen gradient, in
+    /// `0.0..=1.0`. Zero disables the specular pass.
+    pub specular_alpha: f32,
+    /// Corner superellipse (Lp) exponent applied to [`ShapeCorners`], clamped
+    /// into `2.0..=8.0` (`2.0` is a circular arc).
+    pub squircle: f32,
+    /// Drop-shadow elevation in logical pixels. Zero disables the shadow.
+    pub elevation: f32,
+}
+
+impl GlassSpec {
+    /// Opaque, flat, circular surface with zero blur, specular, or rim cost.
+    pub const SOLID: Self = Self {
+        blur_radius: 0.0,
+        tint_alpha: 1.0,
+        border_highlight: 0.0,
+        specular_alpha: 0.0,
+        squircle: 2.0,
+        elevation: 0.0,
+    };
+
+    /// Lightly frosted panel material (toolbars, sidebars, subtle cards).
+    pub const SUBTLE: Self = Self {
+        blur_radius: 10.0,
+        tint_alpha: 0.72,
+        border_highlight: 0.14,
+        specular_alpha: 0.06,
+        squircle: 3.0,
+        elevation: 4.0,
+    };
+
+    /// Standard frosted glass material (cards, popovers, floating panels).
+    pub const FROSTED: Self = Self {
+        blur_radius: 18.0,
+        tint_alpha: 0.62,
+        border_highlight: 0.22,
+        specular_alpha: 0.10,
+        squircle: 3.4,
+        elevation: 10.0,
+    };
+
+    /// High-clarity liquid glass material (dialogs, hero overlays, docks).
+    pub const CRYSTAL: Self = Self {
+        blur_radius: 26.0,
+        tint_alpha: 0.48,
+        border_highlight: 0.30,
+        specular_alpha: 0.16,
+        squircle: 4.0,
+        elevation: 16.0,
+    };
+
+    /// Creates a glass spec from `blur_radius` and `tint_alpha`, leaving rim,
+    /// specular, squircle, and elevation at their solid defaults.
+    #[must_use]
+    pub const fn new(blur_radius: f32, tint_alpha: f32) -> Self {
+        Self {
+            blur_radius: if blur_radius.is_finite() && blur_radius > 0.0 {
+                blur_radius
+            } else {
+                0.0
+            },
+            tint_alpha: clamp_unit(tint_alpha),
+            ..Self::SOLID
+        }
+    }
+
+    /// Returns this spec with `radius` logical pixels of Kawase backdrop blur.
+    #[must_use]
+    pub const fn with_blur_radius(mut self, radius: f32) -> Self {
+        self.blur_radius = if radius.is_finite() && radius > 0.0 {
+            radius
+        } else {
+            0.0
+        };
+        self
+    }
+
+    /// Returns this spec with surface tint opacity `alpha` in `0.0..=1.0`.
+    #[must_use]
+    pub const fn with_tint_alpha(mut self, alpha: f32) -> Self {
+        self.tint_alpha = clamp_unit(alpha);
+        self
+    }
+
+    /// Returns this spec with inner rim-highlight strength in `0.0..=1.0`.
+    #[must_use]
+    pub const fn with_border_highlight(mut self, strength: f32) -> Self {
+        self.border_highlight = clamp_unit(strength);
+        self
+    }
+
+    /// Returns this spec with top-down specular sheen opacity in `0.0..=1.0`.
+    #[must_use]
+    pub const fn with_specular_alpha(mut self, alpha: f32) -> Self {
+        self.specular_alpha = clamp_unit(alpha);
+        self
+    }
+
+    /// Returns this spec with corner squircle exponent clamped to `2.0..=8.0`.
+    #[must_use]
+    pub const fn with_squircle(mut self, exponent: f32) -> Self {
+        self.squircle = if exponent.is_finite() && exponent > 2.0 {
+            if exponent < 8.0 { exponent } else { 8.0 }
+        } else {
+            2.0
+        };
+        self
+    }
+
+    /// Returns this spec with drop-shadow `elevation` in logical pixels.
+    #[must_use]
+    pub const fn with_elevation(mut self, elevation: f32) -> Self {
+        self.elevation = if elevation.is_finite() && elevation > 0.0 {
+            elevation
+        } else {
+            0.0
+        };
+        self
+    }
+}
+
+impl Default for GlassSpec {
+    fn default() -> Self {
+        Self::SOLID
+    }
+}
+
+const fn clamp_unit(value: f32) -> f32 {
+    if !value.is_finite() || value <= 0.0 {
+        0.0
+    } else if value >= 1.0 {
+        1.0
+    } else {
+        value
+    }
+}
+
+/// Paints a layered glass surface inside `rect` using `theme.raised_surface()`
+/// as the base tint color.
+///
+/// The pass records up to four layers back-to-front, skipping any layer whose
+/// parameter is zero so an opaque, flat [`GlassSpec::SOLID`] emits only the
+/// base fill:
+///
+/// 1. Drop shadow via [`PaintContext::draw_elevation`] (`spec.elevation > 0.0`).
+/// 2. Kawase backdrop blur via [`PaintContext::backdrop_blur`]
+///    (`spec.blur_radius > 0.0`).
+/// 3. Translucent surface fill tinted with [`Theme::elevation_tint`] via
+///    [`tint_surface`], scaled by `spec.tint_alpha`.
+/// 4. Optional soft top-down specular gradient (`spec.specular_alpha > 0.0`)
+///    and thin inner rim highlight (`spec.border_highlight > 0.0`: bright
+///    top/edges, subtly darker bottom).
+///
+/// When `spec.squircle > 2.0`, `corners` is upgraded with
+/// [`ShapeCorners::with_squircle`] for every layer so shadow, blur, fill,
+/// sheen, and rim follow the same superellipse.
+pub fn paint_glass_surface(
+    context: &mut PaintContext<'_>,
+    rect: Rect,
+    corners: impl Into<ShapeCorners>,
+    spec: GlassSpec,
+    theme: &dyn Theme,
+) {
+    paint_glass_surface_with_tint(
+        context,
+        rect,
+        corners,
+        theme.raised_surface(),
+        spec,
+        theme,
+    );
+}
+
+/// Variant of [`paint_glass_surface`] that accepts an explicit `base_color`
+/// instead of reading [`Theme::raised_surface`].
+pub fn paint_glass_surface_with_tint(
+    context: &mut PaintContext<'_>,
+    rect: Rect,
+    corners: impl Into<ShapeCorners>,
+    base_color: Color,
+    spec: GlassSpec,
+    theme: &dyn Theme,
+) {
+    if rect.is_empty() {
+        return;
+    }
+    let mut corners = corners.into();
+    if spec.squircle.is_finite() && spec.squircle > 2.0 {
+        corners = corners.with_squircle(spec.squircle);
+    }
+
+    let elevation = if spec.elevation.is_finite() && spec.elevation > 0.0 {
+        spec.elevation
+    } else {
+        0.0
+    };
+    if elevation > 0.0 {
+        context.draw_elevation(rect, corners, elevation, theme.shadow());
+    }
+
+    let blur_radius = if spec.blur_radius.is_finite() && spec.blur_radius > 0.0 {
+        spec.blur_radius
+    } else {
+        0.0
+    };
+    if blur_radius > 0.0 {
+        context.backdrop_blur(rect, corners, blur_radius);
+    }
+
+    let tint_alpha = if spec.tint_alpha.is_finite() {
+        spec.tint_alpha.clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    let tinted = tint_surface(base_color, theme.elevation_tint(elevation));
+    let fill = tinted.with_alpha(tinted.alpha * tint_alpha);
+    if fill.alpha > 0.0 {
+        context.fill_rounded_rect(rect, corners, fill);
+    }
+
+    let specular = clamp_unit(spec.specular_alpha);
+    if specular > 0.0 {
+        let sheen = Gradient::linear(
+            90.0,
+            vec![
+                GradientStop::new(0.0, Color::rgba(1.0, 1.0, 1.0, specular)),
+                GradientStop::new(0.42, Color::rgba(1.0, 1.0, 1.0, specular * 0.22)),
+                GradientStop::new(1.0, Color::rgba(1.0, 1.0, 1.0, 0.0)),
+            ],
+        );
+        context.fill_rounded_gradient(rect, corners, sheen);
+    }
+
+    let rim = clamp_unit(spec.border_highlight);
+    if rim > 0.0 {
+        paint_glass_rim(context, rect, corners, rim);
+    }
+}
+
+/// Paints a crisp 1px inner bevel: bright perimeter highlight, stronger top
+/// catch-light, and subtle bottom shade.
+fn paint_glass_rim(
+    context: &mut PaintContext<'_>,
+    rect: Rect,
+    corners: ShapeCorners,
+    strength: f32,
+) {
+    let inset = 0.5;
+    let width = rect.size.width() - inset * 2.0;
+    let height = rect.size.height() - inset * 2.0;
+    let Ok(inner_size) = Size::new(width, height) else {
+        return;
+    };
+    if inner_size.width() <= 0.0 || inner_size.height() <= 0.0 {
+        return;
+    }
+    let inner_rect = Rect::new(
+        Point::new(rect.origin.x + inset, rect.origin.y + inset),
+        inner_size,
+    );
+    let inner_corners = ShapeCorners {
+        radii: corners.radii.expanded(-inset).floored(0.0),
+        squircle: corners.squircle,
+    };
+    context.stroke_rounded_rect(
+        inner_rect,
+        inner_corners,
+        1.0,
+        Color::rgba(1.0, 1.0, 1.0, strength),
+    );
+
+    // Directional top catch-light and subtle bottom shade along the straight
+    // horizontal spans between corner arcs.
+    let top_left = rect.origin.x + corners.radii.top_left.max(inset);
+    let top_right = rect.origin.x + rect.size.width() - corners.radii.top_right.max(inset);
+    if top_right > top_left {
+        let y = rect.origin.y + inset;
+        context.draw_line(
+            Point::new(top_left, y),
+            Point::new(top_right, y),
+            1.0,
+            Color::rgba(1.0, 1.0, 1.0, (strength * 0.65).min(1.0)),
+        );
+    }
+
+    let bottom_left = rect.origin.x + corners.radii.bottom_left.max(inset);
+    let bottom_right = rect.origin.x + rect.size.width() - corners.radii.bottom_right.max(inset);
+    if bottom_right > bottom_left {
+        let y = rect.origin.y + rect.size.height() - inset;
+        context.draw_line(
+            Point::new(bottom_left, y),
+            Point::new(bottom_right, y),
+            1.0,
+            Color::rgba(0.0, 0.0, 0.0, (strength * 0.35).min(1.0)),
+        );
+    }
 }
 
 /// Built-in dark color theme.
@@ -1504,5 +1861,140 @@ mod tests {
         assert_eq!(overlay.alpha, 0.08);
         assert_eq!(DarkTheme.overlay(2.0).alpha, 1.0);
         assert_eq!(DarkTheme.overlay(-1.0).alpha, 0.0);
+    }
+
+    #[test]
+    fn glass_tokens_default_to_solid_and_derive_when_opted_in() {
+        struct FrostedTheme;
+        impl Theme for FrostedTheme {
+            fn background(&self) -> Color {
+                DarkTheme.background()
+            }
+            fn foreground(&self) -> Color {
+                DarkTheme.foreground()
+            }
+            fn accent(&self) -> Color {
+                DarkTheme.accent()
+            }
+            fn spacing(&self) -> f32 {
+                DarkTheme.spacing()
+            }
+            fn font_size(&self) -> f32 {
+                DarkTheme.font_size()
+            }
+            fn corner_radius(&self) -> f32 {
+                DarkTheme.corner_radius()
+            }
+            fn backdrop_blur(&self) -> f32 {
+                16.0
+            }
+            fn surface_alpha(&self) -> f32 {
+                0.65
+            }
+        }
+
+        assert!((DarkTheme.surface_alpha() - 1.0).abs() <= f32::EPSILON);
+        assert_eq!(DarkTheme.glass_material(), super::GlassSpec::SOLID);
+        assert_eq!(LightTheme.glass_material(), super::GlassSpec::SOLID);
+
+        let spec = FrostedTheme.glass_material();
+        assert!((spec.blur_radius - 16.0).abs() <= f32::EPSILON);
+        assert!((spec.tint_alpha - 0.65).abs() <= f32::EPSILON);
+        assert!(spec.border_highlight > 0.0);
+        assert!(spec.specular_alpha > 0.0);
+        assert!(spec.squircle > 2.0);
+    }
+
+    #[test]
+    fn paint_glass_surface_solid_records_only_the_fill() {
+        let mut list = drawen_render::DisplayList::new();
+        let rect = super::Rect::new(
+            super::Point::new(10.0, 20.0),
+            super::Size::new(120.0, 80.0).expect("valid size"),
+        );
+        super::paint_glass_surface(
+            &mut drawen_render::PaintContext::new(&mut list),
+            rect,
+            12.0,
+            super::GlassSpec::SOLID,
+            &DarkTheme,
+        );
+        assert!(matches!(
+            list.commands(),
+            [drawen_render::DisplayCommand::FillRoundedRect {
+                rect: painted,
+                corners,
+                color,
+            }] if *painted == rect
+                && corners.radii == drawen_core::CornerRadii::all(12.0)
+                && (corners.squircle - 2.0).abs() <= f32::EPSILON
+                && *color == DarkTheme.raised_surface()
+        ));
+    }
+
+    #[test]
+    fn paint_glass_surface_records_elevation_blur_tint_specular_and_rim_in_order() {
+        let mut list = drawen_render::DisplayList::new();
+        let rect = super::Rect::new(
+            super::Point::new(0.0, 0.0),
+            super::Size::new(160.0, 96.0).expect("valid size"),
+        );
+        let spec = super::GlassSpec::FROSTED;
+        super::paint_glass_surface(
+            &mut drawen_render::PaintContext::new(&mut list),
+            rect,
+            14.0,
+            spec,
+            &DarkTheme,
+        );
+
+        let commands = list.commands();
+        // 3 elevation shadows -> 1 backdrop blur -> 1 translucent tinted fill
+        // -> 1 specular gradient -> 1 inner rim stroke -> 2 top/bottom rim lines
+        assert_eq!(commands.len(), 9);
+        for shadow in &commands[0..3] {
+            assert!(matches!(
+                shadow,
+                drawen_render::DisplayCommand::Shadow { corners, .. }
+                    if (corners.squircle - spec.squircle).abs() <= f32::EPSILON
+            ));
+        }
+        assert!(matches!(
+            commands[3],
+            drawen_render::DisplayCommand::BackdropBlur { bounds, corners, radius }
+                if bounds == rect
+                    && (corners.squircle - spec.squircle).abs() <= f32::EPSILON
+                    && (radius - spec.blur_radius).abs() <= f32::EPSILON
+        ));
+        let expected_fill = super::tint_surface(
+            DarkTheme.raised_surface(),
+            DarkTheme.elevation_tint(spec.elevation),
+        )
+        .with_alpha(spec.tint_alpha);
+        assert!(matches!(
+            commands[4],
+            drawen_render::DisplayCommand::FillRoundedRect { corners, color, .. }
+                if (corners.squircle - spec.squircle).abs() <= f32::EPSILON
+                    && color == expected_fill
+        ));
+        assert!(matches!(
+            commands[5],
+            drawen_render::DisplayCommand::FillGradient { corners, .. }
+                if (corners.squircle - spec.squircle).abs() <= f32::EPSILON
+        ));
+        assert!(matches!(
+            commands[6],
+            drawen_render::DisplayCommand::StrokeRoundedRect { corners, width, .. }
+                if (corners.squircle - spec.squircle).abs() <= f32::EPSILON
+                    && (width - 1.0).abs() <= f32::EPSILON
+        ));
+        assert!(matches!(
+            commands[7],
+            drawen_render::DisplayCommand::DrawLine { .. }
+        ));
+        assert!(matches!(
+            commands[8],
+            drawen_render::DisplayCommand::DrawLine { .. }
+        ));
     }
 }

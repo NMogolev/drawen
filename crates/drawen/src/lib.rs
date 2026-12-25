@@ -90,15 +90,15 @@ pub use drawen_ui::{
     DragPreview, DragSnapshot, DropEffect, DssError, DssStyle, DssTheme, DssTokens, EventContext,
     EventPhase, EventStatus, FlexParams, FocusStyle, Font, FontDatabase, FontDescriptor,
     FontFamily, FontMetrics, FontSize, FontStyle, FontWeight, FrameDiagnostics, Gem, GemContext,
-    JustifyContent, KeyChord, KeyboardCommand, LayoutContext, LayoutResult, LightTheme,
+    GlassSpec, JustifyContent, KeyChord, KeyboardCommand, LayoutContext, LayoutResult, LightTheme,
     MAX_EXPANSION_DEPTH, OverlayAlign, OverlayOptions, OverlayPlacement, OverlaySide,
     ParseKeyChordError, PlacedGem, Property, PropertyDamage, PropertyRegistration, PseudoClass,
     ResizeEdge, ResolvedOverlay, Row, RuntimeStats, Scrollbar, ScrollbarAxis, ScrollbarGeometry,
     ScrollbarMetrics, ScrollbarPress, Selector, SemanticNode, SemanticTree, Signal, SlotInfo,
     SlotKey, SlotRef, Slots, Stratagem, StratagemError, StyleRule, StyleSheet, StyleTarget, Styled,
     Subscription, SurfaceStyle, SystemAppearance, SystemTheme, Theme, ThemeColor, TransitionStyle,
-    UiEnvironment, UiRuntime, UiRuntimeError, Widget, WindowCommand, batch, place_overlay,
-    tint_surface,
+    UiEnvironment, UiRuntime, UiRuntimeError, Widget, WindowCommand, batch, paint_glass_surface,
+    paint_glass_surface_with_tint, place_overlay, tint_surface,
 };
 #[cfg(feature = "audio")]
 pub use drawen_widgets::AudioPaleoSession;

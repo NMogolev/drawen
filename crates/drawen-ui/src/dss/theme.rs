@@ -121,6 +121,25 @@ impl<T: Theme> Theme for DssTheme<T> {
             .unwrap_or_else(|| self.fallback.backdrop_blur())
     }
 
+    fn surface_alpha(&self) -> f32 {
+        self.fallback.surface_alpha()
+    }
+
+    fn glass_material(&self) -> crate::GlassSpec {
+        let Some(blur) = self.root.backdrop_blur else {
+            return self.fallback.glass_material();
+        };
+        let fallback = self.fallback.glass_material();
+        if blur > 0.0 && fallback == crate::GlassSpec::SOLID {
+            crate::GlassSpec::new(blur, self.surface_alpha())
+                .with_border_highlight(0.18)
+                .with_specular_alpha(0.08)
+                .with_squircle(3.2)
+        } else {
+            fallback.with_blur_radius(blur)
+        }
+    }
+
     fn accent_foreground(&self) -> Color {
         self.tokens()
             .and_then(|tokens| tokens.accent_foreground)

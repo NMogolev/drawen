@@ -70,7 +70,7 @@ pub use stratagem::{
 pub use style::{Border, SurfaceStyle};
 pub use styled::Styled;
 pub use theme::{
-    DarkTheme, FocusStyle, LightTheme, SystemAppearance, SystemTheme, Theme, ThemeColor,
-    tint_surface,
+    DarkTheme, FocusStyle, GlassSpec, LightTheme, SystemAppearance, SystemTheme, Theme, ThemeColor,
+    paint_glass_surface, paint_glass_surface_with_tint, tint_surface,
 };
 pub use widget::{PropertyRegistration, Widget};
