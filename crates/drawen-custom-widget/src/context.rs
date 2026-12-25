@@ -82,10 +82,17 @@ impl<'a, 'b> LayoutCtx<'a, 'b> {
     /// Lays out a single optional child inset by `padding` (DSS `padding`
     /// overrides `fallback_padding`), constraining the resulting box to
     /// `constraints`.
-    pub fn single_child(&mut self, constraints: Constraints, fallback_padding: Insets) -> LayoutResult {
+    pub fn single_child(
+        &mut self,
+        constraints: Constraints,
+        fallback_padding: Insets,
+    ) -> LayoutResult {
         let padding = self.style().padding.unwrap_or(fallback_padding);
         let max = constraints.max();
-        let child_max = safe_size(max.width() - padding.horizontal(), max.height() - padding.vertical());
+        let child_max = safe_size(
+            max.width() - padding.horizontal(),
+            max.height() - padding.vertical(),
+        );
         let mut children = Vec::new();
         let content_size = if self.inner.child_count() > 0
             && let Ok((id, child)) = self.inner.layout_child(0, Constraints::loose(child_max))

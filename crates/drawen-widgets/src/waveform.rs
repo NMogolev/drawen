@@ -288,7 +288,10 @@ impl Widget for Waveform {
             let sx = bounds.origin.x + start * w;
             let sw = ((end - start) * w).max(1.0);
             context.fill_rect(
-                Rect::new(Point::new(sx, bounds.origin.y + 1.0), size(sw, (h - 2.0).max(0.0))),
+                Rect::new(
+                    Point::new(sx, bounds.origin.y + 1.0),
+                    size(sw, (h - 2.0).max(0.0)),
+                ),
                 accent.with_alpha(0.16),
             );
         }
@@ -329,7 +332,10 @@ impl Widget for Waveform {
         if let Some(ht) = self.hovered_t {
             let hx = bounds.origin.x + ht * w;
             context.fill_rect(
-                Rect::new(Point::new(hx, bounds.origin.y + 2.0), size(1.0, (h - 4.0).max(0.0))),
+                Rect::new(
+                    Point::new(hx, bounds.origin.y + 2.0),
+                    size(1.0, (h - 4.0).max(0.0)),
+                ),
                 theme.foreground().with_alpha(0.25),
             );
         }
@@ -369,7 +375,9 @@ impl Widget for Waveform {
                 if let Some(mut drag) = self.drag
                     && drag.pointer == pointer.pointer_id
                 {
-                    if !drag.selecting && (pointer.position.x - drag.anchor_x).abs() >= DRAG_SELECT_THRESHOLD {
+                    if !drag.selecting
+                        && (pointer.position.x - drag.anchor_x).abs() >= DRAG_SELECT_THRESHOLD
+                    {
                         drag.selecting = true;
                     }
                     self.drag = Some(drag);
@@ -469,8 +477,7 @@ fn normalize_range(range: Option<(f32, f32)>) -> Option<(f32, f32)> {
 }
 
 fn size(width: f32, height: f32) -> Size {
-    Size::new(width.max(0.0), height.max(0.0))
-        .expect("waveform sizes are non-negative and finite")
+    Size::new(width.max(0.0), height.max(0.0)).expect("waveform sizes are non-negative and finite")
 }
 
 #[cfg(test)]
@@ -519,12 +526,20 @@ mod tests {
 
         // Click at 25% (x = 100) and drag to 75% (x = 300).
         assert_eq!(
-            runtime.dispatch_event(&ptr(InputEvent::PointerDown, 100.0, PointerButtons::PRIMARY)),
+            runtime.dispatch_event(&ptr(
+                InputEvent::PointerDown,
+                100.0,
+                PointerButtons::PRIMARY
+            )),
             EventStatus::Handled
         );
         assert!((pos.get() - 0.25).abs() < 1e-4);
         assert_eq!(
-            runtime.dispatch_event(&ptr(InputEvent::PointerMove, 300.0, PointerButtons::PRIMARY)),
+            runtime.dispatch_event(&ptr(
+                InputEvent::PointerMove,
+                300.0,
+                PointerButtons::PRIMARY
+            )),
             EventStatus::Handled
         );
         let (a, b) = sel.get().expect("range selected");

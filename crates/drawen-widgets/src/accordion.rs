@@ -3,9 +3,7 @@
 
 use std::time::Duration;
 
-use drawen_core::{
-    Constraints, InputEvent, Key, NamedKey, Point, PointerButton, Rect, Size,
-};
+use drawen_core::{Constraints, InputEvent, Key, NamedKey, Point, PointerButton, Rect, Size};
 use drawen_render::{Easing, PaintContext, Progress, TextLayout, TextStyle};
 use drawen_ui::{
     Accessibility, AccessibilityAction, AccessibilityActions, AccessibilityRole,
@@ -288,8 +286,8 @@ impl Widget for Accordion {
             if !self.laid_out || self.reduced_motion {
                 section.progress = Progress::at(target);
             }
-            let header_height = (title_layout.size().height() + HEADER_VERTICAL_PADDING)
-                .max(MIN_HEADER_HEIGHT);
+            let header_height =
+                (title_layout.size().height() + HEADER_VERTICAL_PADDING).max(MIN_HEADER_HEIGHT);
             section.header_y = y;
             section.header_height = header_height;
             section.title_layout = Some(title_layout);
@@ -311,7 +309,11 @@ impl Widget for Accordion {
                     body_height =
                         section.body_height * section.progress.eased(self.curve).clamp(0.0, 1.0);
                 }
-                children.push(ChildLayout::with_visibility(id, Point::new(0.0, y), on_screen));
+                children.push(ChildLayout::with_visibility(
+                    id,
+                    Point::new(0.0, y),
+                    on_screen,
+                ));
             }
             y += body_height + gap;
         }
@@ -506,9 +508,9 @@ impl Widget for Accordion {
     }
 
     fn is_animating(&self) -> bool {
-        self.sections
-            .iter()
-            .any(|section| (section.progress.value() - f32::from(section.open)).abs() > f32::EPSILON)
+        self.sections.iter().any(|section| {
+            (section.progress.value() - f32::from(section.open)).abs() > f32::EPSILON
+        })
     }
 
     fn accepts_focus(&self) -> bool {
@@ -580,9 +582,7 @@ mod tests {
         runtime
             .layout(Constraints::loose(size(300.0, 500.0)))
             .expect("layout succeeds");
-        runtime
-            .focus_widget(root)
-            .expect("accordion accepts focus");
+        runtime.focus_widget(root).expect("accordion accepts focus");
         runtime
     }
 

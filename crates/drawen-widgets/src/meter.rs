@@ -165,7 +165,11 @@ impl Widget for Meter {
         self.paint_styled(context, environment, bounds, &DssStyle::default());
     }
 
-    #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    #[allow(
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss
+    )]
     fn paint_styled(
         &self,
         context: &mut PaintContext<'_>,
@@ -190,7 +194,11 @@ impl Widget for Meter {
                         GradientStop::new(self.danger_threshold, theme.danger()),
                     ];
                     context.with_clip(clip, |context| {
-                        context.fill_rounded_gradient(bounds, radius, Gradient::linear(90.0, stops));
+                        context.fill_rounded_gradient(
+                            bounds,
+                            radius,
+                            Gradient::linear(90.0, stops),
+                        );
                     });
                 }
             }

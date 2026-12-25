@@ -123,9 +123,9 @@ impl Widget for Masonry {
                     .expect("runtime child index is valid");
                 measured.push((id, layout.size()));
             }
-            measured
-                .iter()
-                .fold(0.0_f32, |widest, (_, child_size)| widest.max(child_size.width()))
+            measured.iter().fold(0.0_f32, |widest, (_, child_size)| {
+                widest.max(child_size.width())
+            })
         };
 
         let mut column_heights = vec![0.0_f32; columns];
@@ -214,7 +214,10 @@ mod tests {
     #[test]
     fn packs_variable_height_cards_into_the_shortest_column() {
         let items = &[(100.0, 80.0), (100.0, 30.0), (100.0, 40.0), (100.0, 20.0)];
-        let (mut runtime, ids) = runtime_with(items, Masonry::new(2).with_spacing(10.0).with_run_spacing(6.0));
+        let (mut runtime, ids) = runtime_with(
+            items,
+            Masonry::new(2).with_spacing(10.0).with_run_spacing(6.0),
+        );
         runtime
             .layout(Constraints::loose(size(210.0, 500.0)))
             .expect("layout succeeds");

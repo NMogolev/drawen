@@ -727,7 +727,9 @@ impl StagingRing {
                         .size(staged.size);
                     // SAFETY: `command_buffer` is recording and both buffers
                     // belong to this device.
-                    unsafe { device.cmd_copy_buffer(command_buffer, staged.buffer, dst, &[region]) };
+                    unsafe {
+                        device.cmd_copy_buffer(command_buffer, staged.buffer, dst, &[region]);
+                    }
                     index += 1;
                 }
                 QueuedCopy::Image {

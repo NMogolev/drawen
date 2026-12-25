@@ -172,8 +172,11 @@ pub fn cylinder(radius: f32, height: f32, segments: u32) -> Mesh {
         let (sin_phi, cos_phi) = (u * TAU).sin_cos();
         let normal = Vec3::new(cos_phi, 0.0, sin_phi);
         vertices.push(
-            Vertex::new(Vec3::new(radius * cos_phi, half_height, radius * sin_phi), normal)
-                .with_uv(Vec2::new(u, 0.0)),
+            Vertex::new(
+                Vec3::new(radius * cos_phi, half_height, radius * sin_phi),
+                normal,
+            )
+            .with_uv(Vec2::new(u, 0.0)),
         );
         vertices.push(
             Vertex::new(
@@ -270,9 +273,8 @@ pub fn cone(radius: f32, height: f32, segments: u32) -> Mesh {
     let mut vertices = Vec::with_capacity(
         usize::try_from(segments * 3 + segments + 2).expect("cone vertex count fits in memory"),
     );
-    let mut indices = Vec::with_capacity(
-        usize::try_from(segments * 6).expect("cone index count fits in memory"),
-    );
+    let mut indices =
+        Vec::with_capacity(usize::try_from(segments * 6).expect("cone index count fits in memory"));
 
     // Side wall: one apex vertex per segment so normals match the slant angle
     // cleanly around the tip.

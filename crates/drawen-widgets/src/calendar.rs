@@ -1,8 +1,6 @@
 //! A monthly schedule calendar grid with event pills inside day cells.
 
-use drawen_core::{
-    Color, Constraints, InputEvent, Point, PointerButton, Rect, Size,
-};
+use drawen_core::{Color, Constraints, InputEvent, Point, PointerButton, Rect, Size};
 use drawen_render::{PaintContext, TextStyle};
 use drawen_ui::{
     Accessibility, AccessibilityRole, AccessibilityState, DssStyle, EventContext, EventPhase,
@@ -295,14 +293,20 @@ impl Widget for Calendar {
         paint_glyph(
             context,
             IconName::ChevronLeft,
-            Rect::new(Point::new(prev.origin.x + 6.0, prev.origin.y + 6.0), size(14.0, 14.0)),
+            Rect::new(
+                Point::new(prev.origin.x + 6.0, prev.origin.y + 6.0),
+                size(14.0, 14.0),
+            ),
             1.5,
             fg,
         );
         paint_glyph(
             context,
             IconName::ChevronRight,
-            Rect::new(Point::new(next.origin.x + 6.0, next.origin.y + 6.0), size(14.0, 14.0)),
+            Rect::new(
+                Point::new(next.origin.x + 6.0, next.origin.y + 6.0),
+                size(14.0, 14.0),
+            ),
             1.5,
             fg,
         );
@@ -313,7 +317,8 @@ impl Widget for Calendar {
         for (col, day_name) in WEEKDAYS.iter().enumerate() {
             let layout = shaper.layout(day_name, &weekday_style, None);
             let x = bounds.origin.x + col as f32 * cell_w + (cell_w - layout.size().width()) / 2.0;
-            let y = bounds.origin.y + HEADER_HEIGHT + (WEEKDAY_HEIGHT - layout.size().height()) / 2.0;
+            let y =
+                bounds.origin.y + HEADER_HEIGHT + (WEEKDAY_HEIGHT - layout.size().height()) / 2.0;
             context.draw_text(layout, Point::new(x, y));
         }
 
@@ -334,7 +339,10 @@ impl Widget for Calendar {
                     continue;
                 };
                 let cell = Rect::new(
-                    Point::new(bounds.origin.x + col as f32 * cell_w, grid_top + row as f32 * cell_h),
+                    Point::new(
+                        bounds.origin.x + col as f32 * cell_w,
+                        grid_top + row as f32 * cell_h,
+                    ),
                     size(cell_w, cell_h),
                 );
                 let in_month = date.month() == self.month && date.year() == self.year;
@@ -473,8 +481,7 @@ impl Widget for Calendar {
 }
 
 fn size(width: f32, height: f32) -> Size {
-    Size::new(width.max(0.0), height.max(0.0))
-        .expect("calendar sizes are non-negative and finite")
+    Size::new(width.max(0.0), height.max(0.0)).expect("calendar sizes are non-negative and finite")
 }
 
 #[cfg(test)]
@@ -524,9 +531,10 @@ mod tests {
 
     #[test]
     fn clicking_a_day_selects_it_and_emits_date_selected() {
-        let calendar = Calendar::new(2026, 12).with_events(vec![
-            CalendarEvent::new(Date::new(2026, 12, 22).unwrap(), "Release"),
-        ]);
+        let calendar = Calendar::new(2026, 12).with_events(vec![CalendarEvent::new(
+            Date::new(2026, 12, 22).unwrap(),
+            "Release",
+        )]);
         let selected = calendar.selected();
         let emitted = Rc::new(RefCell::new(Vec::new()));
         let _sub = calendar.date_selected().subscribe({
@@ -540,7 +548,11 @@ mod tests {
 
         // Click inside the grid (row 0, col 1 is 2026-12-01 since Dec 1, 2026 is Tuesday).
         let cell_w = DEFAULT_WIDTH / 7.0;
-        click(&mut runtime, cell_w * 1.5, HEADER_HEIGHT + WEEKDAY_HEIGHT + 16.0);
+        click(
+            &mut runtime,
+            cell_w * 1.5,
+            HEADER_HEIGHT + WEEKDAY_HEIGHT + 16.0,
+        );
         let expected = Date::new(2026, 12, 1).unwrap();
         assert_eq!(selected.get(), Some(expected));
         assert_eq!(*emitted.borrow(), vec![expected]);

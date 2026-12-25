@@ -258,7 +258,10 @@ impl Widget for MiniMap {
                 }
                 let y = bounds.origin.y + (index as f32 / count as f32) * h;
                 context.fill_rect(
-                    Rect::new(Point::new(bounds.origin.x + pad, y), size(len * inner_w, bar_h)),
+                    Rect::new(
+                        Point::new(bounds.origin.x + pad, y),
+                        size(len * inner_w, bar_h),
+                    ),
                     bar_color,
                 );
             }
@@ -269,7 +272,10 @@ impl Widget for MiniMap {
             let y = bounds.origin.y + band.start * h;
             let bh = ((band.end - band.start) * h).max(2.0);
             context.fill_rect(
-                Rect::new(Point::new(bounds.origin.x + 2.0, y), size((w - 4.0).max(0.0), bh)),
+                Rect::new(
+                    Point::new(bounds.origin.x + 2.0, y),
+                    size((w - 4.0).max(0.0), bh),
+                ),
                 band.color.with_alpha(0.45),
             );
         }
@@ -332,7 +338,10 @@ impl Widget for MiniMap {
                 EventStatus::Handled
             }
             InputEvent::PointerUp(pointer) | InputEvent::PointerCancel(pointer) => {
-                if self.dragging.is_some_and(|(id, _)| id == pointer.pointer_id) {
+                if self
+                    .dragging
+                    .is_some_and(|(id, _)| id == pointer.pointer_id)
+                {
                     self.dragging = None;
                     context.release_pointer(pointer.pointer_id);
                     context.request_redraw();
@@ -383,8 +392,7 @@ fn normalize_viewport_size(value: f32) -> f32 {
 }
 
 fn size(width: f32, height: f32) -> Size {
-    Size::new(width.max(0.0), height.max(0.0))
-        .expect("minimap sizes are non-negative and finite")
+    Size::new(width.max(0.0), height.max(0.0)).expect("minimap sizes are non-negative and finite")
 }
 
 #[cfg(test)]

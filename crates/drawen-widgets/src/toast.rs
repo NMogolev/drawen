@@ -1573,7 +1573,8 @@ mod tests {
     fn max_lines_and_max_width_cap_long_multiline_toasts_with_ellipsis() {
         let long = "Line one of a very long notification message that wraps across multiple lines \
                     so that uncapped layout grows taller than two lines and needs truncation.";
-        let (mut runtime, handle) = laid_out(ToastHost::new().with_max_width(220.0).with_max_lines(2));
+        let (mut runtime, handle) =
+            laid_out(ToastHost::new().with_max_width(220.0).with_max_lines(2));
         let _ = handle.show(Toast::new(long));
         runtime.advance_animations(Duration::from_millis(200));
 

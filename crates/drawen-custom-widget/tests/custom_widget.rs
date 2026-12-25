@@ -147,7 +147,8 @@ fn register_downcast_dss_and_press_tracker_work_together() {
         move |()| clicks.set(clicks.get() + 1)
     });
 
-    let mut runtime = UiRuntime::with_environment(badge.into_widget(), UiEnvironment::new(LightTheme));
+    let mut runtime =
+        UiRuntime::with_environment(badge.into_widget(), UiEnvironment::new(LightTheme));
     let sheet = StyleSheet::parse("badge-button { background: #112233; border-radius: 6px; }")
         .expect("valid DSS");
     runtime.environment_mut().set_stylesheet(Some(sheet));
@@ -632,10 +633,7 @@ fn press_tracker_preserves_focus_guards_multitouch_and_tracks_move() {
     runtime.focus_widget(input).expect("focus input");
     assert_eq!(runtime.focused_widget(), Some(input));
 
-    let tile_pos = runtime
-        .bounds(tile)
-        .expect("tile bounds")
-        .origin;
+    let tile_pos = runtime.bounds(tile).expect("tile bounds").origin;
     let inside = Point::new(tile_pos.x + 10.0, tile_pos.y + 10.0);
     let outside = Point::new(tile_pos.x + 200.0, tile_pos.y + 200.0);
 

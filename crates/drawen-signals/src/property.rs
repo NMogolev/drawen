@@ -573,8 +573,7 @@ mod tests {
         count.watch(&damage, false);
 
         let (label, _label_sub) = count.map(|value| format!("Count: {value}"));
-        let (can_submit, _combine_sub) =
-            count.combine(&enabled, |value, on| *on && *value > 0);
+        let (can_submit, _combine_sub) = count.combine(&enabled, |value, on| *on && *value > 0);
 
         assert_eq!(label.get(), "Count: 1");
         assert!(!can_submit.get());

@@ -195,11 +195,7 @@ impl Timeline {
             .position(|item| item.bounds.contains(position))
     }
 
-    fn layout_vertical(
-        &mut self,
-        context: &LayoutContext<'_>,
-        constraints: Constraints,
-    ) -> Size {
+    fn layout_vertical(&mut self, context: &LayoutContext<'_>, constraints: Constraints) -> Size {
         let style = context.style();
         let environment = context.environment();
         let theme = environment.theme();
@@ -208,7 +204,8 @@ impl Timeline {
         let mut small_font = base_font.clone();
         small_font.set_size(drawen_render::FontSize::Pixels(theme.font_size_sm()));
 
-        let title_style = TextStyle::new_with_font(base_font, style.foreground_or(theme.foreground()));
+        let title_style =
+            TextStyle::new_with_font(base_font, style.foreground_or(theme.foreground()));
         let desc_style = TextStyle::new_with_font(small_font.clone(), theme.muted_foreground());
         let time_style = TextStyle::new_with_font(small_font, theme.muted_foreground());
 
@@ -257,11 +254,7 @@ impl Timeline {
     }
 
     #[allow(clippy::cast_precision_loss)]
-    fn layout_horizontal(
-        &mut self,
-        context: &LayoutContext<'_>,
-        constraints: Constraints,
-    ) -> Size {
+    fn layout_horizontal(&mut self, context: &LayoutContext<'_>, constraints: Constraints) -> Size {
         let style = context.style();
         let environment = context.environment();
         let theme = environment.theme();
@@ -270,7 +263,8 @@ impl Timeline {
         let mut small_font = base_font.clone();
         small_font.set_size(drawen_render::FontSize::Pixels(theme.font_size_sm()));
 
-        let title_style = TextStyle::new_with_font(base_font, style.foreground_or(theme.foreground()));
+        let title_style =
+            TextStyle::new_with_font(base_font, style.foreground_or(theme.foreground()));
         let desc_style = TextStyle::new_with_font(small_font.clone(), theme.muted_foreground());
         let time_style = TextStyle::new_with_font(small_font, theme.muted_foreground());
 
@@ -383,11 +377,17 @@ impl Widget for Timeline {
             let b = pair[1].marker_center;
             let rail = match self.orientation {
                 TimelineOrientation::Vertical => Rect::new(
-                    Point::new(ox + a.x - RAIL_THICKNESS / 2.0, oy + a.y + MARKER_DIAMETER / 2.0),
+                    Point::new(
+                        ox + a.x - RAIL_THICKNESS / 2.0,
+                        oy + a.y + MARKER_DIAMETER / 2.0,
+                    ),
                     size(RAIL_THICKNESS, (b.y - a.y - MARKER_DIAMETER).max(0.0)),
                 ),
                 TimelineOrientation::Horizontal => Rect::new(
-                    Point::new(ox + a.x + MARKER_DIAMETER / 2.0, oy + a.y - RAIL_THICKNESS / 2.0),
+                    Point::new(
+                        ox + a.x + MARKER_DIAMETER / 2.0,
+                        oy + a.y - RAIL_THICKNESS / 2.0,
+                    ),
                     size((b.x - a.x - MARKER_DIAMETER).max(0.0), RAIL_THICKNESS),
                 ),
             };
@@ -532,8 +532,7 @@ impl Widget for Timeline {
 }
 
 fn size(width: f32, height: f32) -> Size {
-    Size::new(width.max(0.0), height.max(0.0))
-        .expect("timeline sizes are non-negative and finite")
+    Size::new(width.max(0.0), height.max(0.0)).expect("timeline sizes are non-negative and finite")
 }
 
 #[cfg(test)]
@@ -553,10 +552,8 @@ mod tests {
                 .with_description("Compiled cleanly")
                 .with_timestamp("12:00")
                 .with_status(TimelineStatus::Done),
-            TimelineItem::new("Deploy")
-                .with_status(TimelineStatus::Active),
-            TimelineItem::new("Verify")
-                .with_status(TimelineStatus::Pending),
+            TimelineItem::new("Deploy").with_status(TimelineStatus::Active),
+            TimelineItem::new("Verify").with_status(TimelineStatus::Pending),
         ]);
         let clicked = Rc::new(RefCell::new(Vec::new()));
         let _sub = timeline.item_clicked().subscribe({

@@ -278,10 +278,9 @@ impl Widget for ReorderableList {
             .enumerate()
             .map(|(index, id)| {
                 let item_y = match self.drag {
-                    Some(drag) if drag.active && drag.from == index => {
-                        (drag.current_y - drag.grab_offset_y)
-                            .clamp(0.0, (content_height - self.item_heights[index]).max(0.0))
-                    }
+                    Some(drag) if drag.active && drag.from == index => (drag.current_y
+                        - drag.grab_offset_y)
+                        .clamp(0.0, (content_height - self.item_heights[index]).max(0.0)),
                     _ => self.item_ys[index] + self.display_offsets[index],
                 };
                 ChildLayout::new(id, Point::new(0.0, item_y))
@@ -389,7 +388,10 @@ impl Widget for ReorderableList {
                 EventStatus::Handled
             }
             InputEvent::PointerCancel(pointer) => {
-                if self.drag.is_some_and(|drag| drag.pointer == pointer.pointer_id) {
+                if self
+                    .drag
+                    .is_some_and(|drag| drag.pointer == pointer.pointer_id)
+                {
                     context.release_pointer(pointer.pointer_id);
                     self.clear_drag();
                     context.request_layout();
@@ -471,7 +473,11 @@ mod tests {
     use super::*;
     use crate::SizedBox;
 
-    fn pointer(kind: fn(PointerEvent) -> InputEvent, y: f32, buttons: PointerButtons) -> InputEvent {
+    fn pointer(
+        kind: fn(PointerEvent) -> InputEvent,
+        y: f32,
+        buttons: PointerButtons,
+    ) -> InputEvent {
         kind(PointerEvent {
             pointer_id: PointerId(1),
             position: Point::new(50.0, y),
@@ -486,7 +492,10 @@ mod tests {
 
     type EventLog = Rc<RefCell<Vec<(usize, usize)>>>;
 
-    fn mounted(count: usize, gap: f32) -> (UiRuntime, Vec<WidgetId>, EventLog, drawen_ui::Subscription) {
+    fn mounted(
+        count: usize,
+        gap: f32,
+    ) -> (UiRuntime, Vec<WidgetId>, EventLog, drawen_ui::Subscription) {
         let list = ReorderableList::new().with_gap(gap);
         let events = Rc::new(RefCell::new(Vec::new()));
         let sub = list.reordered().subscribe({
@@ -518,11 +527,19 @@ mod tests {
 
         // Grab item 0 at y=20 and drag it down past item 2's midpoint (y=124).
         assert_eq!(
-            runtime.dispatch_event(&pointer(InputEvent::PointerDown, 20.0, PointerButtons::PRIMARY)),
+            runtime.dispatch_event(&pointer(
+                InputEvent::PointerDown,
+                20.0,
+                PointerButtons::PRIMARY
+            )),
             EventStatus::Handled
         );
         assert_eq!(
-            runtime.dispatch_event(&pointer(InputEvent::PointerMove, 124.0, PointerButtons::PRIMARY)),
+            runtime.dispatch_event(&pointer(
+                InputEvent::PointerMove,
+                124.0,
+                PointerButtons::PRIMARY
+            )),
             EventStatus::Handled
         );
         runtime

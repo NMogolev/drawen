@@ -492,11 +492,7 @@ impl Drop for FrameSlot {
 
 /// Grows a per-slot persistent upload vertex/instance buffer to hold `bytes`,
 /// doubling capacity so a steady UI never reallocates.
-fn ensure_upload_buffer(
-    context: &Context,
-    slot: &mut Option<Buffer>,
-    bytes: usize,
-) -> Result<()> {
+fn ensure_upload_buffer(context: &Context, slot: &mut Option<Buffer>, bytes: usize) -> Result<()> {
     if bytes == 0 {
         return Ok(());
     }

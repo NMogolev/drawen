@@ -976,7 +976,6 @@ impl<'a> IntoIterator for &'a LineList {
 }
 
 impl LineList {
-
     /// Builds RGB world-axis segments (`+X` red, `+Y` green, `+Z` blue) of
     /// length `length` starting at the origin.
     ///

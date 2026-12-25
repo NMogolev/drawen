@@ -1987,9 +1987,11 @@ mod tests {
 
         let camera = Camera::new(Vec3::new(0.0, 0.0, 5.0), Vec3::ZERO);
         let red = Color::from_srgb8(240, 40, 40, 255);
-        let mut scene = Scene::new()
-            .with_background(background())
-            .with_line(Vec3::new(-1.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0), red);
+        let mut scene = Scene::new().with_background(background()).with_line(
+            Vec3::new(-1.0, 0.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            red,
+        );
         let renderer = render(&scene, &camera, 64);
         let center = renderer.frame().pixel(32, 32).expect("center pixel");
         assert_eq!(center, red.to_srgb8(), "line should draw through center");
@@ -2008,9 +2010,13 @@ mod tests {
         assert_eq!(LineList::axes(1.0).segments().len(), 3);
         assert_eq!(LineList::grid(4.0, 4, Color::WHITE).segments().len(), 10);
         assert_eq!(
-            LineList::bounds(primitives::cube(1.0).bounds(), Transform::IDENTITY, Color::WHITE)
-                .segments()
-                .len(),
+            LineList::bounds(
+                primitives::cube(1.0).bounds(),
+                Transform::IDENTITY,
+                Color::WHITE
+            )
+            .segments()
+            .len(),
             12
         );
         assert_eq!(

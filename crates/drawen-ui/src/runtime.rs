@@ -3375,9 +3375,7 @@ impl UiRuntime {
     }
 
     fn try_patch_node_in_place(&mut self, id: WidgetId, target: &mut DisplayList) -> bool {
-        let Some((visible, dirty)) = self
-            .node(id)
-            .map(|node| (node.visible, node.paint_dirty))
+        let Some((visible, dirty)) = self.node(id).map(|node| (node.visible, node.paint_dirty))
         else {
             return true;
         };
@@ -3399,7 +3397,8 @@ impl UiRuntime {
                 let mut paint = PaintContext::new(&mut scratch);
                 self.paint_node_full(id, &mut paint);
             }
-            if scratch.len() != end.saturating_sub(start) || !target.patch_range(start..end, &scratch)
+            if scratch.len() != end.saturating_sub(start)
+                || !target.patch_range(start..end, &scratch)
             {
                 // Restore this node's old range and `subtree_full` so the
                 // splicing fallback sees consistent ranges and re-records it.
@@ -4062,10 +4061,13 @@ impl UiRuntime {
     }
 
     fn compute_style_node(&mut self, id: WidgetId, parent: Option<WidgetId>, force: bool) {
-        let Some((self_dirty, subtree_dirty, child_count)) = self
-            .node(id)
-            .map(|node| (node.style_dirty, node.subtree_style_dirty, node.children.len()))
-        else {
+        let Some((self_dirty, subtree_dirty, child_count)) = self.node(id).map(|node| {
+            (
+                node.style_dirty,
+                node.subtree_style_dirty,
+                node.children.len(),
+            )
+        }) else {
             return;
         };
         if !force && !self_dirty && !subtree_dirty {
@@ -5408,7 +5410,9 @@ impl UiRuntime {
             }
             match command.scope() {
                 None => true,
-                Some(scope) => focused.is_some_and(|target| self.is_descendant_or_self(target, scope)),
+                Some(scope) => {
+                    focused.is_some_and(|target| self.is_descendant_or_self(target, scope))
+                }
             }
         }) else {
             return false;
@@ -6296,7 +6300,8 @@ impl UiRuntime {
             if current != id {
                 node.subtree_layout_dirty = true;
             }
-            if node.is_relayout_boundary && node.visible && node.last_offered_constraints.is_some() {
+            if node.is_relayout_boundary && node.visible && node.last_offered_constraints.is_some()
+            {
                 break current;
             }
             let Some(parent) = node.parent else {
@@ -9753,12 +9758,7 @@ mod tests {
                 LayoutResult::new(constraints.constrain(size(40.0, 20.0)))
             }
 
-            fn paint(
-                &self,
-                context: &mut PaintContext<'_>,
-                _: &UiEnvironment,
-                bounds: Rect,
-            ) {
+            fn paint(&self, context: &mut PaintContext<'_>, _: &UiEnvironment, bounds: Rect) {
                 self.paints.set(self.paints.get() + 1);
                 context.fill_rect(bounds, Color::WHITE);
                 if self.extra.get() {
@@ -10062,11 +10062,8 @@ mod tests {
 
     #[test]
     fn parent_style_change_cascades_to_descendants_while_skipping_clean_siblings() {
-        let env = UiEnvironment::from_dss(
-            crate::LightTheme,
-            ".parent-accent { color: #123456; }",
-        )
-        .expect("valid DSS");
+        let env = UiEnvironment::from_dss(crate::LightTheme, ".parent-accent { color: #123456; }")
+            .expect("valid DSS");
         let mut runtime = UiRuntime::with_environment(Row::new(), env);
         runtime.set_layout_audit(false);
         let root = runtime.root();
@@ -10118,9 +10115,7 @@ mod tests {
             let s = runtime.environment().style_cache_stats();
             s.hits + s.misses
         };
-        runtime
-            .add_class(left, "parent-accent")
-            .expect("live node");
+        runtime.add_class(left, "parent-accent").expect("live node");
         runtime
             .layout(Constraints::tight(size(200.0, 40.0)).expect("valid constraints"))
             .expect("relayout succeeds");
@@ -10132,10 +10127,22 @@ mod tests {
         // and its 10 children stay untouched.
         assert_eq!(after - before, 3);
         let expected = Some(Color::rgba8(0x12, 0x34, 0x56, 255));
-        assert_eq!(runtime.computed_style(left).expect("live").foreground, expected);
-        assert_eq!(runtime.computed_style(left_a).expect("live").foreground, expected);
-        assert_eq!(runtime.computed_style(left_b).expect("live").foreground, expected);
-        assert_eq!(runtime.computed_style(right).expect("live").foreground, None);
+        assert_eq!(
+            runtime.computed_style(left).expect("live").foreground,
+            expected
+        );
+        assert_eq!(
+            runtime.computed_style(left_a).expect("live").foreground,
+            expected
+        );
+        assert_eq!(
+            runtime.computed_style(left_b).expect("live").foreground,
+            expected
+        );
+        assert_eq!(
+            runtime.computed_style(right).expect("live").foreground,
+            None
+        );
     }
 
     #[test]
@@ -10157,7 +10164,10 @@ mod tests {
         runtime
             .layout(Constraints::tight(size(100.0, 40.0)).expect("valid constraints"))
             .expect("layout succeeds");
-        assert_eq!(runtime.computed_style(child).expect("live").foreground, None);
+        assert_eq!(
+            runtime.computed_style(child).expect("live").foreground,
+            None
+        );
 
         let sheet = crate::StyleSheet::parse("* { color: #abcdef; }").expect("valid DSS");
         runtime.environment_mut().set_stylesheet(Some(sheet));
@@ -10260,9 +10270,7 @@ mod tests {
                 let tight = Constraints::tight(size(80.0, 40.0)).expect("tight");
                 let mut children = Vec::new();
                 for index in 0..context.child_count() {
-                    let (id, _) = context
-                        .layout_child(index, tight)
-                        .expect("child lays out");
+                    let (id, _) = context.layout_child(index, tight).expect("child lays out");
                     #[allow(clippy::cast_precision_loss)]
                     let x = (index as f32) * 80.0;
                     children.push(crate::ChildLayout::new(id, Point::new(x, 0.0)));
@@ -10296,12 +10304,7 @@ mod tests {
                 LayoutResult::new(constraints.constrain(size(20.0, 20.0)))
             }
 
-            fn paint(
-                &self,
-                context: &mut PaintContext<'_>,
-                _: &UiEnvironment,
-                bounds: Rect,
-            ) {
+            fn paint(&self, context: &mut PaintContext<'_>, _: &UiEnvironment, bounds: Rect) {
                 self.paints.set(self.paints.get() + 1);
                 context.fill_rect(bounds, Color::WHITE);
             }

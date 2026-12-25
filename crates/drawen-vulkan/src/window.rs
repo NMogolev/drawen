@@ -127,8 +127,14 @@ impl WindowRenderer {
             window: window.window_handle().map_err(ember::Error::from)?.as_raw(),
         };
         let context = Context::new()?;
-        let swapchain =
-            Swapchain::new_with_transparency(&context, &handles, &handles, width, height, transparent)?;
+        let swapchain = Swapchain::new_with_transparency(
+            &context,
+            &handles,
+            &handles,
+            width,
+            height,
+            transparent,
+        )?;
         let renderer = build_renderer(
             &context,
             width,

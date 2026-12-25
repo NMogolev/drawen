@@ -169,9 +169,23 @@ mod tests {
         let front = Ray::new(Vec3::new(0.0, 0.0, 3.0), Vec3::NEG_Z);
         let back = Ray::new(Vec3::new(0.0, 0.0, -3.0), Vec3::Z);
 
-        assert!((front.intersect_triangle(v0, v1, v2, false).expect("front hit") - 3.0).abs() <= 1.0e-5);
+        assert!(
+            (front
+                .intersect_triangle(v0, v1, v2, false)
+                .expect("front hit")
+                - 3.0)
+                .abs()
+                <= 1.0e-5
+        );
         assert!(back.intersect_triangle(v0, v1, v2, false).is_none());
-        assert!((back.intersect_triangle(v0, v1, v2, true).expect("double-sided hit") - 3.0).abs() <= 1.0e-5);
+        assert!(
+            (back
+                .intersect_triangle(v0, v1, v2, true)
+                .expect("double-sided hit")
+                - 3.0)
+                .abs()
+                <= 1.0e-5
+        );
     }
 
     #[test]

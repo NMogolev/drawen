@@ -135,8 +135,16 @@ impl GraphNode {
 
     #[allow(clippy::cast_precision_loss)]
     fn height(&self) -> f32 {
-        let inputs = self.ports.iter().filter(|p| p.kind == PortKind::Input).count();
-        let outputs = self.ports.iter().filter(|p| p.kind == PortKind::Output).count();
+        let inputs = self
+            .ports
+            .iter()
+            .filter(|p| p.kind == PortKind::Input)
+            .count();
+        let outputs = self
+            .ports
+            .iter()
+            .filter(|p| p.kind == PortKind::Output)
+            .count();
         let rows = inputs.max(outputs).max(1);
         NODE_HEADER_HEIGHT + 8.0 + rows as f32 * PORT_ROW_HEIGHT + 6.0
     }
@@ -461,7 +469,11 @@ impl Widget for NodeGraph {
                     self.port_screen_pos(bounds.origin, edge.from_node, edge.from_port),
                     self.port_screen_pos(bounds.origin, edge.to_node, edge.to_port),
                 ) {
-                    context.stroke_path(bezier_edge(a, b), edge_stroke.clone(), accent.with_alpha(0.85));
+                    context.stroke_path(
+                        bezier_edge(a, b),
+                        edge_stroke.clone(),
+                        accent.with_alpha(0.85),
+                    );
                 }
             }
 
@@ -531,7 +543,8 @@ impl Widget for NodeGraph {
                     let pl = self.world_to_local(world);
                     let pc = Point::new(bounds.origin.x + pl.x, bounds.origin.y + pl.y);
                     let pcolor = port.color.unwrap_or(node_accent);
-                    let prect = Rect::new(Point::new(pc.x - pr, pc.y - pr), size(pr * 2.0, pr * 2.0));
+                    let prect =
+                        Rect::new(Point::new(pc.x - pr, pc.y - pr), size(pr * 2.0, pr * 2.0));
                     context.fill_rounded_rect(prect, pr, pcolor);
                     context.stroke_rounded_rect(prect, pr, 1.0, theme.surface());
 
@@ -544,7 +557,10 @@ impl Widget for NodeGraph {
                         PortKind::Input => pc.x + pr + 5.0 * zoom,
                         PortKind::Output => pc.x - pr - 5.0 * zoom - lbl.size().width(),
                     };
-                    context.draw_text(lbl.clone(), Point::new(lx, pc.y - lbl.size().height() / 2.0));
+                    context.draw_text(
+                        lbl.clone(),
+                        Point::new(lx, pc.y - lbl.size().height() / 2.0),
+                    );
                 }
             }
         });
@@ -748,7 +764,11 @@ impl Widget for NodeGraph {
 
     fn accessibility(&self) -> Accessibility {
         let accessibility = Accessibility::new(AccessibilityRole::List)
-            .with_value(format!("{} nodes, {} edges", self.nodes.len(), self.edges.len()))
+            .with_value(format!(
+                "{} nodes, {} edges",
+                self.nodes.len(),
+                self.edges.len()
+            ))
             .with_states(AccessibilityState::FOCUSABLE);
         match &self.label {
             Some(label) => accessibility.with_label(label.clone()),
@@ -829,8 +849,16 @@ mod tests {
             .expect("layout succeeds");
 
         // Drag from n1 output port to n2 input port.
-        let _ = runtime.dispatch_event(&ptr(InputEvent::PointerDown, out_pos, PointerButtons::PRIMARY));
-        let _ = runtime.dispatch_event(&ptr(InputEvent::PointerMove, in_pos, PointerButtons::PRIMARY));
+        let _ = runtime.dispatch_event(&ptr(
+            InputEvent::PointerDown,
+            out_pos,
+            PointerButtons::PRIMARY,
+        ));
+        let _ = runtime.dispatch_event(&ptr(
+            InputEvent::PointerMove,
+            in_pos,
+            PointerButtons::PRIMARY,
+        ));
         let _ = runtime.dispatch_event(&ptr(InputEvent::PointerUp, in_pos, PointerButtons::NONE));
         assert_eq!(
             *connected.borrow(),

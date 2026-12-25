@@ -293,10 +293,7 @@ impl ComponentScope<'_, '_> {
     /// # Errors
     ///
     /// Returns [`StratagemError::Runtime`] when the runtime rejects the append.
-    pub fn append_custom(
-        &mut self,
-        widget: impl CustomWidget,
-    ) -> Result<WidgetId, StratagemError> {
+    pub fn append_custom(&mut self, widget: impl CustomWidget) -> Result<WidgetId, StratagemError> {
         self.ctx.append(widget.into_widget())
     }
 

@@ -514,9 +514,7 @@ impl Widget for CubeXView {
                 EventStatus::Handled
             }
             InputEvent::PointerMove(pointer) => {
-                let hit_id = self
-                    .pick(pointer.position)
-                    .and_then(|hit| hit.instance_id);
+                let hit_id = self.pick(pointer.position).and_then(|hit| hit.instance_id);
                 self.update_hover(hit_id);
                 EventStatus::Handled
             }
@@ -830,8 +828,12 @@ mod tests {
         let clicked_log = Rc::new(RefCell::new(Vec::new()));
         let h_log = Rc::clone(&hovered_log);
         let c_log = Rc::clone(&clicked_log);
-        let _h_sub = view.hovered().subscribe(move |&v| h_log.borrow_mut().push(v));
-        let _c_sub = view.clicked().subscribe(move |&v| c_log.borrow_mut().push(v));
+        let _h_sub = view
+            .hovered()
+            .subscribe(move |&v| h_log.borrow_mut().push(v));
+        let _c_sub = view
+            .clicked()
+            .subscribe(move |&v| c_log.borrow_mut().push(v));
 
         let mut runtime = UiRuntime::new(view);
         runtime

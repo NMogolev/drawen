@@ -54,7 +54,10 @@ impl StructuredValue {
         let value = parser.parse_value()?;
         parser.skip_ws();
         if parser.pos < parser.bytes.len() {
-            return Err(format!("unexpected trailing character at byte {}", parser.pos));
+            return Err(format!(
+                "unexpected trailing character at byte {}",
+                parser.pos
+            ));
         }
         Ok(value)
     }
@@ -380,7 +383,13 @@ impl Widget for JsonView {
         let selected = self.selected_path.get();
 
         context.with_clip(bounds, |context| {
-            for (idx, row) in self.rows.iter().enumerate().skip(first).take(last.saturating_sub(first)) {
+            for (idx, row) in self
+                .rows
+                .iter()
+                .enumerate()
+                .skip(first)
+                .take(last.saturating_sub(first))
+            {
                 let y = bounds.origin.y + idx as f32 * self.row_height - scroll;
                 let row_rect = Rect::new(
                     Point::new(bounds.origin.x, y),
@@ -406,7 +415,11 @@ impl Widget for JsonView {
 
                 if let Some(key) = &row.key_label {
                     let key_text = format!("{key}: ");
-                    let kl = shaper.layout(&key_text, &TextStyle::new_with_font(font.clone(), accent), None);
+                    let kl = shaper.layout(
+                        &key_text,
+                        &TextStyle::new_with_font(font.clone(), accent),
+                        None,
+                    );
                     let ty = y + (self.row_height - kl.size().height()) / 2.0;
                     context.draw_text(kl.clone(), Point::new(x, ty));
                     x += kl.size().width();
@@ -419,7 +432,11 @@ impl Widget for JsonView {
                     RowKind::Bool => accent,
                     RowKind::Null => theme.danger(),
                 };
-                let vl = shaper.layout(&row.value_label, &TextStyle::new_with_font(font.clone(), val_color), None);
+                let vl = shaper.layout(
+                    &row.value_label,
+                    &TextStyle::new_with_font(font.clone(), val_color),
+                    None,
+                );
                 let ty = y + (self.row_height - vl.size().height()) / 2.0;
                 context.draw_text(vl, Point::new(x, ty));
                 let _ = fg;
@@ -642,8 +659,16 @@ fn flatten_node(
         StructuredValue::Bool(b) => (b.to_string(), RowKind::Bool, false),
         StructuredValue::Number(n) => (n.clone(), RowKind::Number, false),
         StructuredValue::String(s) => (format!("\"{s}\""), RowKind::String, false),
-        StructuredValue::Array(items) => (format!("[{}]", items.len()), RowKind::Container, !items.is_empty()),
-        StructuredValue::Object(entries) => (format!("{{{}}}", entries.len()), RowKind::Container, !entries.is_empty()),
+        StructuredValue::Array(items) => (
+            format!("[{}]", items.len()),
+            RowKind::Container,
+            !items.is_empty(),
+        ),
+        StructuredValue::Object(entries) => (
+            format!("{{{}}}", entries.len()),
+            RowKind::Container,
+            !entries.is_empty(),
+        ),
     };
     out.push(FlatRow {
         path: path.to_string(),
@@ -697,8 +722,7 @@ fn normalize_offset(offset: f32) -> f32 {
 }
 
 fn size(width: f32, height: f32) -> Size {
-    Size::new(width.max(0.0), height.max(0.0))
-        .expect("json view sizes are non-negative and finite")
+    Size::new(width.max(0.0), height.max(0.0)).expect("json view sizes are non-negative and finite")
 }
 
 // ---------------------------------------------------------------------------
@@ -736,11 +760,18 @@ impl<'a> JsonParser<'a> {
             Some(b'{') => self.parse_object(),
             Some(b'[') => self.parse_array(),
             Some(b'"') => self.parse_string().map(StructuredValue::String),
-            Some(b't') => self.expect_lit("true").map(|()| StructuredValue::Bool(true)),
-            Some(b'f') => self.expect_lit("false").map(|()| StructuredValue::Bool(false)),
+            Some(b't') => self
+                .expect_lit("true")
+                .map(|()| StructuredValue::Bool(true)),
+            Some(b'f') => self
+                .expect_lit("false")
+                .map(|()| StructuredValue::Bool(false)),
             Some(b'n') => self.expect_lit("null").map(|()| StructuredValue::Null),
             Some(b'-' | b'0'..=b'9') => Ok(self.parse_number()),
-            Some(other) => Err(format!("unexpected byte '{}' at {}", other as char, self.pos)),
+            Some(other) => Err(format!(
+                "unexpected byte '{}' at {}",
+                other as char, self.pos
+            )),
             None => Err("unexpected end of JSON input".to_string()),
         }
     }
@@ -784,8 +815,8 @@ impl<'a> JsonParser<'a> {
                             .src
                             .get(self.pos..self.pos + 4)
                             .ok_or("truncated \\u escape")?;
-                        let code = u32::from_str_radix(hex, 16)
-                            .map_err(|_| "invalid \\u hex escape")?;
+                        let code =
+                            u32::from_str_radix(hex, 16).map_err(|_| "invalid \\u hex escape")?;
                         if let Some(ch) = char::from_u32(code) {
                             out.push(ch);
                         }
@@ -795,10 +826,7 @@ impl<'a> JsonParser<'a> {
                 }
                 continue;
             }
-            let ch = self.src[self.pos..]
-                .chars()
-                .next()
-                .ok_or("invalid UTF-8")?;
+            let ch = self.src[self.pos..].chars().next().ok_or("invalid UTF-8")?;
             out.push(ch);
             self.pos += ch.len_utf8();
         }

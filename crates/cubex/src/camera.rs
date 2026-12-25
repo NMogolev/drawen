@@ -345,15 +345,15 @@ impl Camera {
         match self.projection {
             Projection::Perspective { vertical_fov } => {
                 let tan_half = (vertical_fov * 0.5).tan();
-                let direction = forward
-                    + right * (ndc_x * aspect * tan_half)
-                    + cam_up * (ndc_y * tan_half);
+                let direction =
+                    forward + right * (ndc_x * aspect * tan_half) + cam_up * (ndc_y * tan_half);
                 Ray::new(self.position, direction)
             }
             Projection::Orthographic { vertical_size } => {
                 let half_height = vertical_size * 0.5;
                 let half_width = half_height * aspect;
-                let origin = self.position + right * (ndc_x * half_width) + cam_up * (ndc_y * half_height);
+                let origin =
+                    self.position + right * (ndc_x * half_width) + cam_up * (ndc_y * half_height);
                 Ray::new(origin, forward)
             }
         }

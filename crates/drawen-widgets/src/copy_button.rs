@@ -340,7 +340,10 @@ impl Widget for CopyButton {
 fn paint_copy_glyph(context: &mut PaintContext<'_>, bounds: Rect, color: Color) {
     let w = bounds.size.width() * 0.64;
     let h = bounds.size.height() * 0.72;
-    let back = Rect::new(Point::new(bounds.origin.x + 1.0, bounds.origin.y + 0.5), size(w, h));
+    let back = Rect::new(
+        Point::new(bounds.origin.x + 1.0, bounds.origin.y + 0.5),
+        size(w, h),
+    );
     let front = Rect::new(
         Point::new(bounds.right() - w - 1.0, bounds.bottom() - h - 0.5),
         size(w, h),

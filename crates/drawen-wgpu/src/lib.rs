@@ -5816,15 +5816,14 @@ impl PreparedFrame {
         if !offscreen || culled {
             return Ok(());
         }
-        let composite_vertices =
-            self.push_composite_quad(
-                bounds,
-                corners,
-                origin,
-                (layer_width, layer_height),
-                fade,
-                [0.0, 0.0],
-            )?;
+        let composite_vertices = self.push_composite_quad(
+            bounds,
+            corners,
+            origin,
+            (layer_width, layer_height),
+            fade,
+            [0.0, 0.0],
+        )?;
         let scissor = self.scissor();
         let layer = &mut self.layers[index];
         layer.composite_vertices = composite_vertices;

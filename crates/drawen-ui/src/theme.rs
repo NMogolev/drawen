@@ -883,14 +883,7 @@ pub fn paint_glass_surface(
     spec: GlassSpec,
     theme: &dyn Theme,
 ) {
-    paint_glass_surface_with_tint(
-        context,
-        rect,
-        corners,
-        theme.raised_surface(),
-        spec,
-        theme,
-    );
+    paint_glass_surface_with_tint(context, rect, corners, theme.raised_surface(), spec, theme);
 }
 
 /// Variant of [`paint_glass_surface`] that accepts an explicit `base_color`

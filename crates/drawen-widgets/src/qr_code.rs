@@ -415,10 +415,23 @@ impl Widget for QrCode {
                 }
                 let color = color_at(x as f32, y as f32);
                 let rect = Rect::new(
-                    Point::new(origin.x + x as f32 * cell + inset, origin.y + y as f32 * cell + inset),
+                    Point::new(
+                        origin.x + x as f32 * cell + inset,
+                        origin.y + y as f32 * cell + inset,
+                    ),
                     size(draw_size, draw_size),
                 );
-                paint_module(context, matrix, x, y, origin, cell, rect, color, self.module_shape);
+                paint_module(
+                    context,
+                    matrix,
+                    x,
+                    y,
+                    origin,
+                    cell,
+                    rect,
+                    color,
+                    self.module_shape,
+                );
             }
         }
 
@@ -454,7 +467,10 @@ impl Widget for QrCode {
                 context,
                 icon,
                 Rect::new(
-                    Point::new(badge_rect.origin.x + icon_pad, badge_rect.origin.y + icon_pad),
+                    Point::new(
+                        badge_rect.origin.x + icon_pad,
+                        badge_rect.origin.y + icon_pad,
+                    ),
                     size(icon_side, icon_side),
                 ),
                 (icon_side * 0.12).max(1.4),
@@ -468,7 +484,8 @@ impl Widget for QrCode {
     }
 
     fn accessibility(&self) -> Accessibility {
-        let accessibility = Accessibility::new(AccessibilityRole::Label).with_value(self.data.get());
+        let accessibility =
+            Accessibility::new(AccessibilityRole::Label).with_value(self.data.get());
         match &self.label {
             Some(label) => accessibility.with_label(label.clone()),
             None => accessibility.with_label("QR code"),
@@ -477,8 +494,7 @@ impl Widget for QrCode {
 }
 
 fn size(width: f32, height: f32) -> Size {
-    Size::new(width.max(0.0), height.max(0.0))
-        .expect("qr code sizes are non-negative and finite")
+    Size::new(width.max(0.0), height.max(0.0)).expect("qr code sizes are non-negative and finite")
 }
 
 #[allow(clippy::cast_precision_loss)]
@@ -608,12 +624,42 @@ struct VersionSpec {
 }
 
 const VERSIONS: [VersionSpec; 6] = [
-    VersionSpec { version: 1, data_codewords: 19, ec_codewords: 7, align: &[] },
-    VersionSpec { version: 2, data_codewords: 34, ec_codewords: 10, align: &[6, 18] },
-    VersionSpec { version: 3, data_codewords: 55, ec_codewords: 15, align: &[6, 22] },
-    VersionSpec { version: 4, data_codewords: 80, ec_codewords: 20, align: &[6, 26] },
-    VersionSpec { version: 5, data_codewords: 108, ec_codewords: 26, align: &[6, 30] },
-    VersionSpec { version: 6, data_codewords: 136, ec_codewords: 18, align: &[6, 34] },
+    VersionSpec {
+        version: 1,
+        data_codewords: 19,
+        ec_codewords: 7,
+        align: &[],
+    },
+    VersionSpec {
+        version: 2,
+        data_codewords: 34,
+        ec_codewords: 10,
+        align: &[6, 18],
+    },
+    VersionSpec {
+        version: 3,
+        data_codewords: 55,
+        ec_codewords: 15,
+        align: &[6, 22],
+    },
+    VersionSpec {
+        version: 4,
+        data_codewords: 80,
+        ec_codewords: 20,
+        align: &[6, 26],
+    },
+    VersionSpec {
+        version: 5,
+        data_codewords: 108,
+        ec_codewords: 26,
+        align: &[6, 30],
+    },
+    VersionSpec {
+        version: 6,
+        data_codewords: 136,
+        ec_codewords: 18,
+        align: &[6, 34],
+    },
 ];
 
 /// Encodes `text` as a UTF-8 byte-mode QR code matrix (Versions 1–6, EC level L).
@@ -663,7 +709,11 @@ fn build_codewords(payload: &[u8], spec: &VersionSpec) -> Vec<u8> {
         .as_chunks::<8>()
         .0
         .iter()
-        .map(|chunk| chunk.iter().fold(0_u8, |acc, &bit| (acc << 1) | u8::from(bit)))
+        .map(|chunk| {
+            chunk
+                .iter()
+                .fold(0_u8, |acc, &bit| (acc << 1) | u8::from(bit))
+        })
         .collect();
     // Alternating pad bytes per spec.
     let pads = [0xEC_u8, 0x11_u8];
@@ -985,7 +1035,10 @@ mod tests {
             .layout(Constraints::loose(size(300.0, 300.0)))
             .expect("layout succeeds");
         // Version 1 = 21 + 2*4 = 29 modules * 4px = 116px.
-        assert_eq!(runtime.bounds(runtime.root()).unwrap().size, size(116.0, 116.0));
+        assert_eq!(
+            runtime.bounds(runtime.root()).unwrap().size,
+            size(116.0, 116.0)
+        );
 
         let mut list = DisplayList::new();
         runtime

@@ -197,7 +197,8 @@ impl TerminalState {
         for row in &mut self.screen {
             row.resize(cols, TerminalCell::default());
         }
-        self.screen.resize_with(rows, || vec![TerminalCell::default(); cols]);
+        self.screen
+            .resize_with(rows, || vec![TerminalCell::default(); cols]);
         self.cols = cols;
         self.rows = rows;
         self.cursor_col = self.cursor_col.min(cols - 1);
@@ -460,9 +461,11 @@ impl Widget for Terminal {
             FontFamily::new("DejaVu Sans Mono"),
             FontFamily::new("monospace"),
         ]);
-        let sample = environment
-            .text_shaper()
-            .layout("M", &TextStyle::new_with_font(font, theme.foreground()), None);
+        let sample = environment.text_shaper().layout(
+            "M",
+            &TextStyle::new_with_font(font, theme.foreground()),
+            None,
+        );
         self.cell_width = sample.size().width().max(6.0);
         self.cell_height = (sample.size().height() + 4.0).max(14.0);
 
@@ -480,7 +483,8 @@ impl Widget for Terminal {
         self.viewport = constraints.constrain(size(width, height));
 
         let cols = ((self.viewport.width() - 12.0).max(self.cell_width) / self.cell_width) as usize;
-        let rows = ((self.viewport.height() - 8.0).max(self.cell_height) / self.cell_height) as usize;
+        let rows =
+            ((self.viewport.height() - 8.0).max(self.cell_height) / self.cell_height) as usize;
         let old = self.handle().dimensions();
         if old != (cols.max(1), rows.max(1)) {
             self.state.borrow_mut().resize(cols.max(1), rows.max(1));
@@ -606,7 +610,10 @@ impl Widget for Terminal {
                         );
                         context.draw_text(
                             layout,
-                            Point::new(bounds.origin.x + pad_x + start as f32 * self.cell_width, y + 2.0),
+                            Point::new(
+                                bounds.origin.x + pad_x + start as f32 * self.cell_width,
+                                y + 2.0,
+                            ),
                         );
                     }
                 }
@@ -809,8 +816,7 @@ fn normalize_offset(offset: f32) -> f32 {
 }
 
 fn size(width: f32, height: f32) -> Size {
-    Size::new(width.max(0.0), height.max(0.0))
-        .expect("terminal sizes are non-negative and finite")
+    Size::new(width.max(0.0), height.max(0.0)).expect("terminal sizes are non-negative and finite")
 }
 
 #[cfg(test)]

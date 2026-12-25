@@ -1756,7 +1756,10 @@ mod tests {
         assert_eq!(FrameDamage::from(region), FrameDamage::Unchanged);
 
         let a = Rect::new(Point::new(0.0, 0.0), Size::new(20.0, 20.0).expect("size"));
-        let b = Rect::new(Point::new(1000.0, 800.0), Size::new(20.0, 20.0).expect("size"));
+        let b = Rect::new(
+            Point::new(1000.0, 800.0),
+            Size::new(20.0, 20.0).expect("size"),
+        );
         region.add(a);
         assert_eq!(FrameDamage::from(region), FrameDamage::Region(a));
         region.add(b);

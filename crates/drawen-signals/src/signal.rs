@@ -30,7 +30,7 @@ impl Subscription {
     }
 
     /// Combines two subscriptions so dropping either handle disconnects both.
-    #[must_use]
+    #[must_use = "dropping a subscription disconnects its listener immediately"]
     pub fn merge(mut self, mut other: Self) -> Self {
         let first = self.disconnect.take();
         let second = other.disconnect.take();

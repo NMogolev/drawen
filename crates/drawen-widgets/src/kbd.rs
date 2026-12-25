@@ -215,10 +215,7 @@ impl Widget for Kbd {
                 if let Some(sep) = &self.sep_layout {
                     let sep_x = x + PLUS_GAP;
                     let sep_y = bounds.origin.y + (h - sep.size().height()) / 2.0;
-                    context.draw_text(
-                        sep.clone().with_color(sep_fg),
-                        Point::new(sep_x, sep_y),
-                    );
+                    context.draw_text(sep.clone().with_color(sep_fg), Point::new(sep_x, sep_y));
                     x += sep.size().width() + 2.0 * PLUS_GAP;
                 } else {
                     x += PLUS_GAP;
@@ -227,10 +224,7 @@ impl Widget for Kbd {
             let cap_w = (layout.size().width() + 2.0 * CAP_PAD_H).max(MIN_CAP_WIDTH);
             let cap_h = (layout.size().height() + 2.0 * CAP_PAD_V).min((h - BOTTOM_LIP).max(0.0));
             let cap_y = bounds.origin.y + (h - cap_h - BOTTOM_LIP) / 2.0;
-            let lip_rect = Rect::new(
-                Point::new(x, cap_y + BOTTOM_LIP),
-                size(cap_w, cap_h),
-            );
+            let lip_rect = Rect::new(Point::new(x, cap_y + BOTTOM_LIP), size(cap_w, cap_h));
             let cap_rect = Rect::new(Point::new(x, cap_y), size(cap_w, cap_h));
             context.fill_rounded_rect(lip_rect, radius, lip_color);
             context.fill_rounded_rect(cap_rect, radius, cap_bg);

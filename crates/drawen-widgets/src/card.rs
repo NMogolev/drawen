@@ -313,16 +313,13 @@ mod tests {
         solid_runtime
             .paint(&mut PaintContext::new(&mut solid_list))
             .expect("solid paint");
-        assert!(
-            !solid_list
-                .commands()
-                .iter()
-                .any(|c| matches!(c, DisplayCommand::BackdropBlur { .. } | DisplayCommand::FillGradient { .. }))
-        );
+        assert!(!solid_list.commands().iter().any(|c| matches!(
+            c,
+            DisplayCommand::BackdropBlur { .. } | DisplayCommand::FillGradient { .. }
+        )));
 
         let glass = drawen_ui::GlassTheme::frosted(DarkTheme);
-        let mut glass_runtime =
-            UiRuntime::with_environment(Card::new(), UiEnvironment::new(glass));
+        let mut glass_runtime = UiRuntime::with_environment(Card::new(), UiEnvironment::new(glass));
         glass_runtime.layout(bounds).expect("glass layout");
         let mut glass_list = DisplayList::new();
         glass_runtime
@@ -340,12 +337,10 @@ mod tests {
                 .iter()
                 .any(|c| matches!(c, DisplayCommand::FillGradient { .. }))
         );
-        assert!(
-            glass_list.commands().iter().any(|c| matches!(
-                c,
-                DisplayCommand::FillRoundedRect { corners, color, .. }
-                    if corners.squircle > 2.0 && color.alpha < 1.0
-            ))
-        );
+        assert!(glass_list.commands().iter().any(|c| matches!(
+            c,
+            DisplayCommand::FillRoundedRect { corners, color, .. }
+                if corners.squircle > 2.0 && color.alpha < 1.0
+        )));
     }
 }

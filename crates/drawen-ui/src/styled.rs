@@ -131,7 +131,8 @@ where
         environment: &UiEnvironment,
         bounds: Rect,
     ) {
-        self.inner.paint_above_children(context, environment, bounds);
+        self.inner
+            .paint_above_children(context, environment, bounds);
     }
 
     fn paint_above_children_styled(

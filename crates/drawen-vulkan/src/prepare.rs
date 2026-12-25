@@ -1472,10 +1472,8 @@ impl PreparedFrame {
             previous.instances.end = instances.end;
             return;
         }
-        self.operations.push(PreparedOperation::Shape(ShapeDraw {
-            instances,
-            scissor,
-        }));
+        self.operations
+            .push(PreparedOperation::Shape(ShapeDraw { instances, scissor }));
     }
 
     /// Physical pixel origin of `origin` and the linear 2x2 basis mapping
@@ -2541,7 +2539,11 @@ mod tests {
         {
             let mut paint = PaintContext::new(&mut path_list);
             paint.transform(Affine::translate(10.0, 20.0));
-            paint.stroke_path(std::sync::Arc::new(path), StrokeStyle::new(4.0), Color::WHITE);
+            paint.stroke_path(
+                std::sync::Arc::new(path),
+                StrokeStyle::new(4.0),
+                Color::WHITE,
+            );
         }
         let mut frame = PreparedFrame::new();
         frame.reset(200, 200, 1.0);
