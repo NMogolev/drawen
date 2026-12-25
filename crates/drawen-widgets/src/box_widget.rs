@@ -26,6 +26,7 @@ impl Box {
                 border: None,
                 corner_radius: None,
                 padding: None,
+                backdrop_blur: None,
             },
             theme_background: None,
         }
@@ -108,6 +109,14 @@ impl Box {
         self.style.padding = Some(padding);
         self
     }
+
+    /// Returns this box with a Kawase backdrop blur of `radius` logical pixels
+    /// behind its surface.
+    #[must_use]
+    pub fn with_backdrop_blur(mut self, radius: f32) -> Self {
+        self.style.backdrop_blur = Some(radius.max(0.0));
+        self
+    }
 }
 
 impl Widget for Box {
@@ -174,6 +183,11 @@ impl Widget for Box {
             .map(CornerRadii::all)
             .or(style.corner_radius)
             .unwrap_or(CornerRadii::ZERO);
+        if let Some(blur) = self.style.backdrop_blur
+            && blur > 0.0
+        {
+            context.backdrop_blur(bounds, radius, blur);
+        }
         let background = self
             .style
             .background
@@ -301,5 +315,54 @@ mod tests {
         b.set_background(Some(explicit));
         assert_eq!(b.style().background, Some(explicit));
         assert_eq!(b.theme_background, None);
+    }
+
+    #[test]
+    fn backdrop_blur_records_before_fill_and_skips_when_zero() {
+        let background = Color::rgba8(255, 255, 255, 128);
+        let size = Constraints::tight(drawen_core::Size::new(32.0, 24.0).expect("valid size"))
+            .expect("valid constraints");
+
+        let mut runtime = UiRuntime::new(
+            Box::new()
+                .with_background(background)
+                .with_corner_radius(8.0)
+                .with_backdrop_blur(10.0),
+        );
+        let mut display_list = DisplayList::new();
+        runtime.layout(size).expect("box layout succeeds");
+        runtime
+            .paint(&mut PaintContext::new(&mut display_list))
+            .expect("box paint succeeds");
+
+        assert!(matches!(
+            display_list.commands(),
+            [
+                DisplayCommand::BackdropBlur {
+                    corners,
+                    radius,
+                    ..
+                },
+                DisplayCommand::FillRoundedRect { .. }
+            ] if corners.radii == drawen_core::CornerRadii::all(8.0)
+                && (*radius - 10.0).abs() <= f32::EPSILON
+        ));
+
+        let mut zero_runtime = UiRuntime::new(
+            Box::new()
+                .with_background(background)
+                .with_backdrop_blur(0.0),
+        );
+        let mut zero_list = DisplayList::new();
+        zero_runtime.layout(size).expect("box layout succeeds");
+        zero_runtime
+            .paint(&mut PaintContext::new(&mut zero_list))
+            .expect("box paint succeeds");
+        assert!(
+            !zero_list
+                .commands()
+                .iter()
+                .any(|command| matches!(command, DisplayCommand::BackdropBlur { .. }))
+        );
     }
 }

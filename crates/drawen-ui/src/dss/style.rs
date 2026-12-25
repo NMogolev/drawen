@@ -167,6 +167,10 @@ pub struct DssStyle {
     pub opacity: Option<f32>,
     /// Drop-shadow height from `elevation`, in logical pixels.
     pub elevation: Option<f32>,
+    /// Backdrop blur radius from `backdrop-blur` or `backdrop-filter: blur()`,
+    /// in logical pixels. On `:root` it also feeds
+    /// [`crate::DssTheme::backdrop_blur`] as the modal scrim blur radius.
+    pub backdrop_blur: Option<f32>,
     /// Global theme tokens from `:root` declarations, allocated on demand.
     pub tokens: Option<Box<DssTokens>>,
 }
@@ -236,6 +240,9 @@ impl DssStyle {
         if style.elevation.is_some() {
             self.elevation = style.elevation;
         }
+        if style.backdrop_blur.is_some() {
+            self.backdrop_blur = style.backdrop_blur;
+        }
         if let Some(tokens) = &style.tokens {
             self.tokens
                 .get_or_insert_with(Box::<DssTokens>::default)
@@ -261,7 +268,7 @@ impl DssStyle {
     /// `color`, `font-family`, `font-size`, `font-weight`, `font-style`, and
     /// `accent-color` inherit from a parent node. Surface properties such as
     /// `background`, `border`, `padding`, `gap`, and `border-radius` do not,
-    /// and neither do `transition`, `opacity`, and `elevation`.
+    /// and neither do `transition`, `opacity`, `elevation`, and `backdrop-blur`.
     /// Theme tokens are global `:root` values and never inherit.
     pub fn inherit_from(&mut self, parent: &Self) {
         self.foreground = self.foreground.or(parent.foreground);
@@ -298,6 +305,7 @@ impl DssStyle {
             && self.transition.is_none()
             && self.opacity.is_none()
             && self.elevation.is_none()
+            && self.backdrop_blur.is_none()
             && self.tokens.is_none()
     }
 

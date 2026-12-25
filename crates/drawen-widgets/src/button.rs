@@ -139,6 +139,14 @@ impl Button {
         self
     }
 
+    /// Returns this button with a Kawase backdrop blur of `radius` logical
+    /// pixels behind its surface.
+    #[must_use]
+    pub fn with_backdrop_blur(mut self, radius: f32) -> Self {
+        self.style.surface.backdrop_blur = Some(radius.max(0.0));
+        self
+    }
+
     /// Returns a signal emitted after a completed primary click or keyboard activation.
     #[must_use]
     pub fn activated(&self) -> Signal<()> {
@@ -376,6 +384,11 @@ impl Widget for Button {
             .map(CornerRadii::all)
             .or(style.corner_radius)
             .unwrap_or_else(|| CornerRadii::all(theme.corner_radius()));
+        if let Some(blur) = self.style.surface.backdrop_blur
+            && blur > 0.0
+        {
+            context.backdrop_blur(bounds, radius, blur);
+        }
         context.fill_rounded_rect(bounds, radius, background);
         if let Some(border) = self.style.surface.border.or(style.border) {
             context.stroke_rounded_rect(bounds, radius, border.width, border.color);

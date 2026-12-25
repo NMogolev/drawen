@@ -42,6 +42,7 @@ impl Dialog {
                 border: None,
                 corner_radius: None,
                 padding: Some(DEFAULT_PADDING),
+                backdrop_blur: None,
             },
             elevation: DEFAULT_ELEVATION,
             shadow_color: None,
@@ -73,6 +74,14 @@ impl Dialog {
     #[must_use]
     pub const fn with_padding(mut self, padding: Insets) -> Self {
         self.style.padding = Some(padding);
+        self
+    }
+
+    /// Returns this dialog with a Kawase backdrop blur of `radius` logical
+    /// pixels behind its surface.
+    #[must_use]
+    pub const fn with_backdrop_blur(mut self, radius: f32) -> Self {
+        self.style.backdrop_blur = Some(radius.max(0.0));
         self
     }
 
@@ -165,6 +174,11 @@ impl Widget for Dialog {
             .unwrap_or_else(|| CornerRadii::all(theme.corner_radius()));
         let shadow = self.shadow_color.unwrap_or_else(|| theme.shadow());
         context.draw_elevation(bounds, radius, self.elevation, shadow);
+        if let Some(blur) = self.style.backdrop_blur
+            && blur > 0.0
+        {
+            context.backdrop_blur(bounds, radius, blur);
+        }
         let background = self
             .style
             .background

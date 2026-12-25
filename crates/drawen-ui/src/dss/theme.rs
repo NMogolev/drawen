@@ -116,7 +116,9 @@ impl<T: Theme> Theme for DssTheme<T> {
     }
 
     fn backdrop_blur(&self) -> f32 {
-        self.fallback.backdrop_blur()
+        self.root
+            .backdrop_blur
+            .unwrap_or_else(|| self.fallback.backdrop_blur())
     }
 
     fn accent_foreground(&self) -> Color {

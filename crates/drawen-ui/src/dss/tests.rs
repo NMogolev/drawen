@@ -420,7 +420,7 @@ fn rejects_invalid_transition_values() {
 #[test]
 fn transition_opacity_and_elevation_never_inherit() {
     let root = resolve(
-        ":root { transition: 120ms linear; opacity: 0.5; elevation: 4px; }",
+        ":root { transition: 120ms linear; opacity: 0.5; elevation: 4px; backdrop-blur: 12px; }",
         &StyleTarget::root(),
     );
     assert_eq!(
@@ -432,12 +432,14 @@ fn transition_opacity_and_elevation_never_inherit() {
     );
     assert_eq!(root.opacity, Some(0.5));
     assert_eq!(root.elevation, Some(4.0));
+    assert_eq!(root.backdrop_blur, Some(12.0));
 
     let mut child = DssStyle::default();
     child.inherit_from(&root);
     assert_eq!(child.transition, None, "transition never inherits");
     assert_eq!(child.opacity, None, "opacity never inherits");
     assert_eq!(child.elevation, None, "elevation never inherits");
+    assert_eq!(child.backdrop_blur, None, "backdrop-blur never inherits");
 }
 
 #[test]
@@ -499,6 +501,51 @@ fn parses_elevation_lengths_and_clamps_them() {
             "value {value} must be rejected"
         );
     }
+}
+
+#[test]
+fn parses_backdrop_blur_and_backdrop_filter() {
+    for (declaration, expected) in [
+        ("backdrop-blur: none", 0.0),
+        ("backdrop-blur: 0", 0.0),
+        ("backdrop-blur: 0px", 0.0),
+        ("backdrop-blur: 12px", 12.0),
+        ("backdrop-blur: calc(4px + 8px)", 12.0),
+        ("backdrop-blur: 500px", 256.0),
+        ("backdrop-filter: none", 0.0),
+        ("backdrop-filter: blur(0)", 0.0),
+        ("backdrop-filter: blur(16px)", 16.0),
+        ("backdrop-filter: BLUR(calc(2px * 5))", 10.0),
+        ("backdrop-filter: blur(999px)", 256.0),
+    ] {
+        let style = resolve(
+            &format!("box {{ {declaration}; }}"),
+            &StyleTarget::new("box"),
+        );
+        assert_eq!(style.backdrop_blur, Some(expected), "{declaration}");
+    }
+    for declaration in [
+        "backdrop-blur: -4px",
+        "backdrop-blur: 12",
+        "backdrop-blur: blur(12px)",
+        "backdrop-filter: 12px",
+        "backdrop-filter: blur(-4px)",
+        "backdrop-filter: blur(12)",
+        "backdrop-filter: saturate(1.2)",
+        "backdrop-filter: blur(8px) saturate(1.2)",
+    ] {
+        assert!(
+            StyleSheet::parse(&format!("box {{ {declaration}; }}")).is_err(),
+            "`{declaration}` must be rejected"
+        );
+    }
+
+    let theme = StyleSheet::parse(":root { backdrop-filter: blur(14px); }")
+        .expect("valid DSS")
+        .theme(LightTheme);
+    assert_eq!(theme.backdrop_blur(), 14.0);
+    let plain = StyleSheet::parse("").expect("valid DSS").theme(LightTheme);
+    assert_eq!(plain.backdrop_blur(), 0.0);
 }
 
 #[test]

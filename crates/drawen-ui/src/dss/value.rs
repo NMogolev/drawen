@@ -12,6 +12,12 @@ use super::style::{DssStyle, DssTokens, TransitionStyle};
 /// Largest drop-shadow height DSS `elevation` accepts, in logical pixels.
 const MAX_ELEVATION: f32 = 64.0;
 
+/// Largest Kawase blur radius DSS `backdrop-blur` / `backdrop-filter: blur()`
+/// accepts, in logical pixels. Matches `2^BACKDROP_MAX_PASSES` at 1x scale so
+/// every visually distinct pass count remains reachable while bounding extreme
+/// inputs.
+const MAX_BACKDROP_BLUR: f32 = 256.0;
+
 /// Returns the rule's theme-token group, allocating it on first use.
 fn tokens_mut(style: &mut DssStyle) -> &mut DssTokens {
     style.tokens.get_or_insert_with(Box::<DssTokens>::default)
@@ -77,6 +83,8 @@ pub(super) fn set_property(
         "transition" => style.transition = Some(parse_transition(value, position)?),
         "opacity" => style.opacity = Some(parse_opacity(value, position)?),
         "elevation" => style.elevation = Some(parse_elevation(value, position)?),
+        "backdrop-blur" => style.backdrop_blur = Some(parse_backdrop_blur(value, position)?),
+        "backdrop-filter" => style.backdrop_blur = Some(parse_backdrop_filter(value, position)?),
         _ => {
             return Err(DssError::new(
                 position,
@@ -1031,6 +1039,31 @@ fn parse_opacity(value: &str, position: usize) -> Result<f32, DssError> {
 /// Parses `elevation: <length>`, clamped to `0.0..=64.0` logical pixels.
 fn parse_elevation(value: &str, position: usize) -> Result<f32, DssError> {
     Ok(parse_length(value, position)?.min(MAX_ELEVATION))
+}
+
+/// Parses `backdrop-blur: none | <length>`, clamped to `0.0..=256.0` logical
+/// pixels.
+fn parse_backdrop_blur(value: &str, position: usize) -> Result<f32, DssError> {
+    if value.trim().eq_ignore_ascii_case("none") {
+        return Ok(0.0);
+    }
+    Ok(parse_length(value, position)?.min(MAX_BACKDROP_BLUR))
+}
+
+/// Parses `backdrop-filter: none | blur(<length>)`, clamped to `0.0..=256.0`
+/// logical pixels.
+fn parse_backdrop_filter(value: &str, position: usize) -> Result<f32, DssError> {
+    let value = value.trim();
+    if value.eq_ignore_ascii_case("none") {
+        return Ok(0.0);
+    }
+    let Some(arguments) = function_arguments(value, "blur") else {
+        return Err(DssError::new(
+            position,
+            "backdrop-filter must be `none` or `blur(<length>)`",
+        ));
+    };
+    Ok(parse_length(arguments, position)?.min(MAX_BACKDROP_BLUR))
 }
 
 /// Recursive-descent evaluator for `calc()` expressions in logical pixels.

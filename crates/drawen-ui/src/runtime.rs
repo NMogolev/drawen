@@ -4415,6 +4415,7 @@ impl UiRuntime {
             let theme = self.environment.theme();
             context.set_transition(node.transition.eased(transition_curve(&node.style, theme)));
             Self::paint_elevation(node, context, theme);
+            Self::paint_backdrop_blur(node, context);
             let widget = node
                 .widget
                 .as_ref()
@@ -4579,6 +4580,7 @@ impl UiRuntime {
             let theme = self.environment.theme();
             context.set_transition(node.transition.eased(transition_curve(&node.style, theme)));
             Self::paint_elevation(node, context, theme);
+            Self::paint_backdrop_blur(node, context);
             let widget = node
                 .widget
                 .as_ref()
@@ -4721,6 +4723,7 @@ impl UiRuntime {
         let theme = self.environment.theme();
         context.set_transition(node.transition.eased(transition_curve(&node.style, theme)));
         Self::paint_elevation(node, context, theme);
+        Self::paint_backdrop_blur(node, context);
         node.widget
             .as_ref()
             .expect("widget is present outside layout call")
@@ -4793,6 +4796,22 @@ impl UiRuntime {
         }
         let corners = node.style.corner_radius_or(theme.corner_radius());
         context.draw_elevation(bounds, corners, elevation, theme.shadow_color());
+    }
+
+    /// Blurs the content painted beneath a node styled with DSS
+    /// `backdrop-blur` or `backdrop-filter: blur(...)`.
+    ///
+    /// Recorded before the node's own paint so its translucent surface and
+    /// border composite over the frosted backdrop. A missing or non-positive
+    /// radius records nothing.
+    fn paint_backdrop_blur(node: &Node, context: &mut PaintContext<'_>) {
+        let bounds = node.bounds;
+        let radius = node.style.backdrop_blur.unwrap_or(0.0);
+        if radius <= 0.0 || bounds.is_empty() {
+            return;
+        }
+        let corners = node.style.corner_radius.unwrap_or(CornerRadii::ZERO);
+        context.backdrop_blur(bounds, corners, radius);
     }
 
     /// Returns the children sorted by explicit paint order, or `None` when
@@ -12097,6 +12116,84 @@ mod tests {
         );
         assert!(damage.origin.y <= 20.0 - reach + f32::EPSILON);
         assert!(damage.origin.x <= -reach + f32::EPSILON);
+    }
+
+    #[test]
+    fn backdrop_blur_records_before_the_node_and_skips_when_zero() {
+        let (_, _, display_list) =
+            card_runtime("card { backdrop-blur: 12px; border-radius: 6px; }");
+        let commands = display_list.commands();
+        assert!(matches!(
+            commands.first(),
+            Some(DisplayCommand::BackdropBlur {
+                bounds,
+                corners,
+                radius,
+            }) if *bounds == Rect::new(Point::new(0.0, 0.0), size(20.0, 20.0))
+                && corners.radii == CornerRadii::all(6.0)
+                && (*radius - 12.0).abs() <= f32::EPSILON
+        ));
+        assert!(matches!(
+            commands.get(1),
+            Some(DisplayCommand::FillRect { .. })
+        ));
+
+        let (_, _, filter_list) =
+            card_runtime("card { backdrop-filter: blur(8px); border-radius: 8px 0 0 8px; }");
+        assert!(matches!(
+            filter_list.commands().first(),
+            Some(DisplayCommand::BackdropBlur { corners, radius, .. })
+                if corners.radii == CornerRadii::new(8.0, 0.0, 0.0, 8.0)
+                    && (*radius - 8.0).abs() <= f32::EPSILON
+        ));
+
+        let (_, _, sharp) = card_runtime("card { backdrop-filter: blur(10px); }");
+        assert!(matches!(
+            sharp.commands().first(),
+            Some(DisplayCommand::BackdropBlur { corners, radius, .. })
+                if corners.radii == CornerRadii::ZERO
+                    && (*radius - 10.0).abs() <= f32::EPSILON
+        ));
+
+        for dss in [
+            "card {}",
+            "card { backdrop-blur: 0; }",
+            "card { backdrop-blur: none; }",
+            "card { backdrop-filter: none; }",
+            "card { backdrop-filter: blur(0px); }",
+        ] {
+            let (_, _, list) = card_runtime(dss);
+            assert!(
+                !list
+                    .commands()
+                    .iter()
+                    .any(|command| matches!(command, DisplayCommand::BackdropBlur { .. })),
+                "`{dss}` must record no BackdropBlur"
+            );
+        }
+    }
+
+    #[test]
+    fn backdrop_blur_updates_on_hover_state_change() {
+        let (mut runtime, _, initial) =
+            card_runtime("card { backdrop-blur: 0; } card:hover { backdrop-filter: blur(16px); }");
+        assert!(
+            !initial
+                .commands()
+                .iter()
+                .any(|command| matches!(command, DisplayCommand::BackdropBlur { .. }))
+        );
+
+        let _ = runtime.dispatch_event(&pointer_move(Point::new(5.0, 5.0)));
+        let mut display_list = DisplayList::new();
+        runtime
+            .paint(&mut PaintContext::new(&mut display_list))
+            .expect("paint succeeds");
+        assert!(matches!(
+            display_list.commands().first(),
+            Some(DisplayCommand::BackdropBlur { radius, .. })
+                if (*radius - 16.0).abs() <= f32::EPSILON
+        ));
     }
 
     #[test]

@@ -32,4 +32,8 @@ pub struct SurfaceStyle {
     pub corner_radius: Option<f32>,
     /// Empty space between the surface edge and its direct child.
     pub padding: Option<Insets>,
+    /// Kawase blur radius applied behind the surface in logical pixels.
+    ///
+    /// `None` or `Some(0.0)` records no backdrop blur.
+    pub backdrop_blur: Option<f32>,
 }

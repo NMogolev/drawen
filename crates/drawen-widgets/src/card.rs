@@ -38,6 +38,7 @@ impl Card {
                     border: None,
                     corner_radius: None,
                     padding: Some(Insets::all(12.0)),
+                    backdrop_blur: None,
                 },
                 elevation: DEFAULT_ELEVATION,
                 shadow_color: None,
@@ -88,6 +89,14 @@ impl Card {
     #[must_use]
     pub const fn with_padding(mut self, padding: Insets) -> Self {
         self.style.surface.padding = Some(padding);
+        self
+    }
+
+    /// Returns this card with a Kawase backdrop blur of `radius` logical pixels
+    /// behind its surface.
+    #[must_use]
+    pub const fn with_backdrop_blur(mut self, radius: f32) -> Self {
+        self.style.surface.backdrop_blur = Some(radius.max(0.0));
         self
     }
 
@@ -183,6 +192,11 @@ impl Widget for Card {
         let elevation = self.style.elevation;
         let shadow = self.style.shadow_color.unwrap_or_else(|| theme.shadow());
         context.draw_elevation(bounds, radius, elevation, shadow);
+        if let Some(blur) = self.style.surface.backdrop_blur
+            && blur > 0.0
+        {
+            context.backdrop_blur(bounds, radius, blur);
+        }
         let background = self
             .style
             .surface
