@@ -181,8 +181,8 @@ pub mod custom_widget {
 pub mod platform {
     pub use drawen_platform::{
         BACKGROUND_FRAME_INTERVAL, INACTIVE_FRAME_INTERVAL, MultiWindowCommand, UserAttentionLevel,
-        WindowAction, WindowApplication, WindowEvent, WindowIcon, WindowId, WindowManager,
-        WindowOptions, WindowPresentation, WindowResizeDirection, WindowWaker,
+        WindowAction, WindowApplication, WindowBackdrop, WindowEvent, WindowIcon, WindowId,
+        WindowManager, WindowOptions, WindowPresentation, WindowResizeDirection, WindowWaker,
     };
 
     use drawen_ui::{ResizeEdge, WindowCommand};

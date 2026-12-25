@@ -368,6 +368,44 @@ impl core::fmt::Debug for WindowWaker {
     }
 }
 
+/// Optional OS-level backdrop material applied *behind* the native window so
+/// the desktop wallpaper and underlying windows are blurred by the operating
+/// system or compositor.
+///
+/// This is distinct from Drawen's in-window `DisplayCommand::BackdropBlur` /
+/// DSS `backdrop-blur`, which blurs content painted *inside* the application
+/// window. Both can be combined: `WindowBackdrop` frosts the desktop behind
+/// translucent window pixels (pair with [`WindowOptions::with_transparent`] and
+/// a translucent background/clear color), while in-window `backdrop-blur`
+/// frosts application content behind floating cards, dialogs, and overlays.
+///
+/// Every variant is best-effort: when the active OS or compositor does not
+/// support the requested material, the window still opens normally.
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub enum WindowBackdrop {
+    /// No OS-level backdrop blur (the default).
+    #[default]
+    None,
+    /// Platform-default desktop blur behind translucent window pixels.
+    ///
+    /// - **macOS**: CoreGraphics window background blur.
+    /// - **Windows**: Background Acrylic (`DWMSBT_TRANSIENTWINDOW`).
+    /// - **Linux/Wayland**: `KWin` blur protocol (`org_kde_kwin_blur_manager`)
+    ///   when advertised by the compositor; on compositors such as
+    ///   Hyprland/Omarchy, [`WindowOptions::transparent`] lets compositor blur
+    ///   rules take effect.
+    Blur,
+    /// Windows 11 Mica material (`DWMSBT_MAINWINDOW`), falling back to
+    /// platform blur on macOS and Wayland.
+    Mica,
+    /// Windows 11 Tabbed Mica (`DWMSBT_TABBEDWINDOW`), falling back to
+    /// platform blur on macOS and Wayland.
+    TabbedMica,
+    /// Windows 11 Background Acrylic (`DWMSBT_TRANSIENTWINDOW`), falling back
+    /// to platform blur on macOS and Wayland.
+    Acrylic,
+}
+
 /// Initial properties of a native application window.
 // Four independent window states are clearer as named booleans than as an
 // artificial state machine; every builder changes exactly one of them.
@@ -397,6 +435,12 @@ pub struct WindowOptions {
     /// works alongside transparent clear colors and compositor/OS backdrop
     /// materials.
     pub transparent: bool,
+    /// Optional OS-level backdrop blur behind the native window.
+    ///
+    /// Distinct from in-window `backdrop-blur` (which blurs Drawen content
+    /// inside the window). Pair with [`Self::with_transparent`] and a
+    /// translucent background/clear color to let the OS backdrop show through.
+    pub backdrop: WindowBackdrop,
     /// Optional minimum content size in logical pixels.
     pub min_size: Option<Size>,
 }
@@ -414,6 +458,7 @@ impl WindowOptions {
             maximized: false,
             fullscreen: false,
             transparent: false,
+            backdrop: WindowBackdrop::None,
             min_size: None,
         }
     }
@@ -451,6 +496,14 @@ impl WindowOptions {
     #[must_use]
     pub fn with_transparent(mut self, transparent: bool) -> Self {
         self.transparent = transparent;
+        self
+    }
+
+    /// Returns these options with an optional OS-level window backdrop
+    /// material (best-effort; distinct from in-window `backdrop-blur`).
+    #[must_use]
+    pub fn with_backdrop(mut self, backdrop: WindowBackdrop) -> Self {
+        self.backdrop = backdrop;
         self
     }
 
@@ -903,7 +956,7 @@ mod tests {
 
     use drawen_core::Size;
 
-    use super::{WindowOptions, WindowPresentation, WindowWaker};
+    use super::{WindowBackdrop, WindowOptions, WindowPresentation, WindowWaker};
 
     #[test]
     fn waker_clones_share_the_wake_up() {
@@ -963,6 +1016,7 @@ mod tests {
         let defaults =
             WindowOptions::new("Drawen", Size::new(640.0, 480.0).expect("valid test size"));
         assert!(!defaults.transparent);
+        assert_eq!(defaults.backdrop, WindowBackdrop::None);
 
         let options = defaults
             .with_decorations(false)
@@ -970,6 +1024,7 @@ mod tests {
             .with_maximized(true)
             .with_fullscreen(true)
             .with_transparent(true)
+            .with_backdrop(WindowBackdrop::Mica)
             .with_min_size(minimum);
 
         assert!(!options.decorations);
@@ -977,6 +1032,7 @@ mod tests {
         assert!(options.maximized);
         assert!(options.fullscreen);
         assert!(options.transparent);
+        assert_eq!(options.backdrop, WindowBackdrop::Mica);
         assert_eq!(options.min_size, Some(minimum));
     }
 

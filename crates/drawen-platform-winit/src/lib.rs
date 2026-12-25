@@ -1007,6 +1007,7 @@ impl ManagedWindow {
             .with_resizable(self.options.resizable)
             .with_maximized(self.options.maximized)
             .with_transparent(self.options.transparent)
+            .with_blur(self.options.backdrop != drawen_platform::WindowBackdrop::None)
             .with_visible(false)
             .with_fullscreen(
                 self.options
@@ -1020,10 +1021,22 @@ impl ManagedWindow {
             ));
         }
         #[cfg(target_os = "windows")]
-        if !self.options.decorations {
-            use winit::platform::windows::WindowAttributesExtWindows;
+        {
+            use winit::platform::windows::{BackdropType, WindowAttributesExtWindows};
 
-            attributes = attributes.with_undecorated_shadow(true);
+            if !self.options.decorations {
+                attributes = attributes.with_undecorated_shadow(true);
+            }
+            let system_backdrop = match self.options.backdrop {
+                drawen_platform::WindowBackdrop::None => None,
+                drawen_platform::WindowBackdrop::Blur
+                | drawen_platform::WindowBackdrop::Acrylic => Some(BackdropType::TransientWindow),
+                drawen_platform::WindowBackdrop::Mica => Some(BackdropType::MainWindow),
+                drawen_platform::WindowBackdrop::TabbedMica => Some(BackdropType::TabbedWindow),
+            };
+            if let Some(backdrop) = system_backdrop {
+                attributes = attributes.with_system_backdrop(backdrop);
+            }
         }
         let Ok(window) = event_loop.create_window(attributes) else {
             return None;
