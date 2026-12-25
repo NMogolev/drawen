@@ -190,6 +190,42 @@ fn ring_wraps_and_recycles() {
     assert_eq!(stats.wraps, 3, "two 512-byte uploads per pass: {stats:?}");
     assert_eq!(stats.uploads, 8);
     assert_eq!(stats.pending_batches, 0);
+    assert_eq!(stats.used, 0);
+}
+
+#[test]
+fn ring_reclaims_tail_incrementally_without_stalling() {
+    let Some(context) = context() else { return };
+    // 1024-byte ring; upload 512 bytes, let it finish, then upload 512 + 512
+    // more: the third upload wraps around to offset 0, which was already freed
+    // by `prune()` advancing `tail`, so it must wrap with zero stalls.
+    let mut ring = StagingRing::with_capacity(&context, 1024).expect("ring");
+    let dst = Buffer::new(&context, 1536, BufferUsage::TRANSFER_DST, Memory::Device).expect("dst");
+    let first = [1u8; 512];
+    let second = [2u8; 512];
+    let third = [3u8; 512];
+    ring.upload_buffer(dst.handle(), 0, &first).expect("first");
+    ring.wait_idle().expect("first completes");
+    assert_eq!(ring.stats().used, 0);
+
+    ring.upload_buffer(dst.handle(), 512, &second)
+        .expect("second");
+    ring.upload_buffer(dst.handle(), 1024, &third)
+        .expect("third wraps into reclaimed space");
+    let stats = ring.stats();
+    assert_eq!(stats.wraps, 1);
+    assert_eq!(stats.stalls, 0, "reclaimed tail must avoid stalling: {stats:?}");
+
+    let readback =
+        Buffer::new(&context, 1536, BufferUsage::TRANSFER_DST, Memory::Readback).expect("readback");
+    ring.copy_buffer(dst.handle(), 0, readback.handle(), 0, 1536)
+        .expect("readback");
+    ring.wait_idle().expect("wait");
+    let mut out = vec![0u8; 1536];
+    readback.read(0, &mut out).expect("read");
+    assert_eq!(&out[0..512], &first);
+    assert_eq!(&out[512..1024], &second);
+    assert_eq!(&out[1024..1536], &third);
 }
 
 #[test]

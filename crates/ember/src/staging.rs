@@ -1,12 +1,12 @@
 //! A fenced staging ring for asynchronous CPU → GPU uploads.
 //!
-//! Bytes are bump-allocated into one persistently mapped host-visible buffer
-//! and copied by one-shot command buffers the ring submits itself. Each
-//! in-flight copy owns a fence; completed batches recycle their command
-//! buffer and fence, so a steady upload stream never churns allocations.
-//! Wrapping the ring waits for every pending copy, which is rare with the
-//! default 4 MiB capacity and two frames in flight. Uploads larger than the
-//! ring travel through a dedicated staging buffer freed on completion.
+//! Bytes are allocated in a circular persistently mapped host-visible buffer
+//! and copied by command buffers the ring submits (or records inline via
+//! [`StagingRing::record_batch_into`]). Each in-flight batch records its
+//! monotonic end offset in the ring; completed batches advance `tail`
+//! incrementally in `prune()`, so the ring reclaims space without stalling the
+//! CPU for unrelated newer copies. Uploads larger than the ring travel through
+//! a dedicated staging buffer freed on completion.
 
 use std::collections::VecDeque;
 
@@ -53,11 +53,13 @@ pub struct Staged {
     size: u64,
 }
 
-/// An in-flight copy batch: its recorder, its fence, and any dedicated staging
-/// buffers that must stay alive until the GPU finishes reading them.
+/// An in-flight copy batch: its recorder, its fence, the monotonic ring offset
+/// up to which its staged bytes extend, and any dedicated staging buffers that
+/// must stay alive until the GPU finishes reading them.
 struct Batch {
     buffer: vk::CommandBuffer,
     fence: vk::Fence,
+    ring_end: u64,
     dedicated: Vec<Buffer>,
 }
 
@@ -97,7 +99,10 @@ pub struct StagingRing {
     buffer: vk::Buffer,
     allocation: Option<Allocation>,
     capacity: u64,
+    /// Monotonic write cursor (total ring bytes advanced so far).
     head: u64,
+    /// Monotonic read/reclaim cursor (advanced as pending batches complete).
+    tail: u64,
     pool: vk::CommandPool,
     idle_buffers: Vec<vk::CommandBuffer>,
     idle_fences: Vec<vk::Fence>,
@@ -136,6 +141,7 @@ impl StagingRing {
             allocation: None,
             capacity,
             head: 0,
+            tail: 0,
             pool: vk::CommandPool::null(),
             idle_buffers: Vec::new(),
             idle_fences: Vec::new(),
@@ -202,7 +208,7 @@ impl StagingRing {
     pub fn stats(&self) -> StagingStats {
         let mut stats = self.stats;
         stats.pending_batches = self.pending.len();
-        stats.used = self.head;
+        stats.used = self.head - self.tail;
         stats
     }
 
@@ -237,6 +243,7 @@ impl StagingRing {
             self.drain()?;
         }
         self.head = 0;
+        self.tail = 0;
         Ok(())
     }
 
@@ -328,18 +335,37 @@ impl StagingRing {
             return Err(Error::InvalidSize);
         }
         self.prune();
-        let mut start = self.head.next_multiple_of(ALIGNMENT);
-        if start + size > self.capacity {
-            // Bump allocation never overlaps within one pass: flush any queued
-            // deferred copies and wait for every pending copy so the whole
-            // ring is reusable.
-            if !self.queued.is_empty() {
+        let phys_head = self.head % self.capacity;
+        let aligned_phys = phys_head.next_multiple_of(ALIGNMENT);
+        let (phys_start, needed, crossed_end) = if aligned_phys + size <= self.capacity {
+            let pad = aligned_phys - phys_head;
+            (aligned_phys, pad + size, phys_head == 0 && self.head > 0)
+        } else {
+            // Skip the tail of the physical buffer so this allocation stays
+            // contiguous starting at offset 0.
+            let pad = self.capacity - phys_head;
+            (0, pad + size, true)
+        };
+        let mut stalled = false;
+        while (self.head - self.tail) + needed > self.capacity {
+            if !self.pending.is_empty() {
+                if !stalled {
+                    self.stats.stalls += 1;
+                    stalled = true;
+                }
+                self.wait_oldest()?;
+            } else if !self.queued.is_empty() {
+                // Deferred copies occupy the ring; submit them once so we can
+                // wait for the oldest batch instead of overwriting them.
                 self.flush_batch()?;
+            } else {
+                // Unsubmitted `stage()`-only usage: nothing is pending on GPU.
+                self.tail = self.head;
+                break;
             }
-            self.drain()?;
+        }
+        if crossed_end {
             self.stats.wraps += 1;
-            self.stats.stalls += 1;
-            start = 0;
         }
         let allocation = self.allocation.as_ref().expect("ring owns its allocation");
         let base = allocation
@@ -347,14 +373,15 @@ impl StagingRing {
             .ok_or(Error::NotHostVisible)?
             .cast::<u8>()
             .as_ptr();
-        // SAFETY: the region was bounds-checked against the ring capacity and
-        // no pending copy covers it; the memory is host-coherent.
-        let offset = usize::try_from(start).map_err(|_| Error::OutOfBounds)?;
+        // SAFETY: `[phys_start, phys_start + size)` is within `capacity` and
+        // disjoint from every pending batch's `[tail, head)` range; the memory
+        // is host-coherent.
+        let offset = usize::try_from(phys_start).map_err(|_| Error::OutOfBounds)?;
         unsafe { core::ptr::copy_nonoverlapping(data.as_ptr(), base.add(offset), data.len()) };
-        self.head = start + size;
+        self.head += needed;
         Ok(Staged {
             buffer: self.buffer,
-            offset: start,
+            offset: phys_start,
             size,
         })
     }
@@ -1042,6 +1069,7 @@ impl StagingRing {
         self.pending.push_back(Batch {
             buffer: command_buffer,
             fence,
+            ring_end: self.head,
             dedicated,
         });
         self.stats.uploads += 1;
@@ -1068,7 +1096,25 @@ impl StagingRing {
         self.idle_fences.push(fence);
     }
 
-    /// Recycles completed batches without blocking.
+    /// Waits for only the oldest pending batch to finish, advancing `tail`,
+    /// then prunes any further batches that also completed in the meantime.
+    fn wait_oldest(&mut self) -> Result<()> {
+        let Some(batch) = self.pending.pop_front() else {
+            return Ok(());
+        };
+        // SAFETY: the fence belongs to this device and was submitted.
+        let waited = unsafe {
+            self.context
+                .device()
+                .wait_for_fences(&[batch.fence], true, u64::MAX)
+        };
+        self.recycle(batch);
+        waited?;
+        self.prune();
+        Ok(())
+    }
+
+    /// Recycles completed batches without blocking, advancing `tail`.
     fn prune(&mut self) {
         while let Some(batch) = self.pending.front() {
             // SAFETY: the fence belongs to this device; a zero timeout only
@@ -1102,10 +1148,12 @@ impl StagingRing {
             }
             self.recycle(batch);
         }
+        self.tail = self.head;
         result
     }
 
     fn recycle(&mut self, batch: Batch) {
+        self.tail = self.tail.max(batch.ring_end);
         // SAFETY: the batch's copy completed, so its recorder and fence are
         // idle and any dedicated staging buffers are no longer read by the GPU.
         unsafe {
