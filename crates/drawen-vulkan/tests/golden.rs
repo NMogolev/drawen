@@ -1580,6 +1580,7 @@ fn foreign_pipeline_cache_data_falls_back_to_empty() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn window_renderer_first_present_shows_rendered_pixels() {
     use winit::{
         application::ApplicationHandler,
@@ -1589,10 +1590,14 @@ fn window_renderer_first_present_shows_rendered_pixels() {
     };
 
     /// Renders one frame into a hidden window and reads the retained target
-    /// back, all inside the event loop so the window handles stay alive.
+    /// back, then renders sustained full frames directly to the swapchain and
+    /// verifies transparent recovery back to the retained target on partial
+    /// damage — all inside one `EventLoop` (winit allows one per process).
     struct Probe {
         status: Option<PresentStatus>,
-        pixels: Option<Vec<u8>>,
+        first_pixels: Option<Vec<u8>>,
+        direct_frames: u64,
+        recovered_pixels: Option<Vec<u8>>,
     }
     impl ApplicationHandler for Probe {
         fn window_event(
@@ -1616,7 +1621,26 @@ fn window_renderer_first_present_shows_rendered_pixels() {
             );
             let context = renderer.renderer().context().clone();
             let mut ring = StagingRing::new(&context).unwrap();
-            self.pixels = Some(renderer.renderer_mut().read_pixels(&mut ring).unwrap());
+            self.first_pixels = Some(renderer.renderer_mut().read_pixels(&mut ring).unwrap());
+            // Subsequent full frames (even with rounded layers!) render
+            // directly into the swapchain image, skipping the offscreen copy.
+            renderer
+                .render_with_damage(&layer_scene(8.0), 1.0, FrameDamage::Full)
+                .unwrap();
+            renderer
+                .render_with_damage(&layer_scene(12.0), 1.0, FrameDamage::Full)
+                .unwrap();
+            self.direct_frames = renderer.renderer().direct_present_frames();
+            // Transitioning back to partial damage transparently repaints the
+            // retained buffer so readback and future damage repaints work.
+            renderer
+                .render_with_damage(
+                    &scene(20.0),
+                    1.0,
+                    FrameDamage::Region(rect(0.0, 0.0, 80.0, 80.0)),
+                )
+                .unwrap();
+            self.recovered_pixels = Some(renderer.renderer_mut().read_pixels(&mut ring).unwrap());
             event_loop.exit();
         }
     }
@@ -1626,7 +1650,9 @@ fn window_renderer_first_present_shows_rendered_pixels() {
 
     let mut probe = Probe {
         status: None,
-        pixels: None,
+        first_pixels: None,
+        direct_frames: 0,
+        recovered_pixels: None,
     };
     // Cargo runs tests off the main thread; winit's platform extensions
     // allow that opt-in on Windows and on Linux (X11 and Wayland alike).
@@ -1649,15 +1675,87 @@ fn window_renderer_first_present_shows_rendered_pixels() {
     // present copies the rendered frame; a format retarget here would report
     // OutOfDate and (before the fix) show one cleared black frame instead.
     assert!(matches!(probe.status, Some(PresentStatus::Presented)));
+    assert_eq!(
+        probe.direct_frames, 2,
+        "sustained full frames should render directly into the swapchain"
+    );
     let mut reference = PixelBuffer::new(WIDTH, HEIGHT).unwrap();
     SoftwareRenderer
         .render(&scene(12.0), &mut reference)
         .unwrap();
     assert_parity(
         &reference,
-        &probe.pixels.unwrap(),
+        &probe.first_pixels.unwrap(),
         WIDTH,
         HEIGHT,
         "window first present",
     );
+    let mut recovered_ref = PixelBuffer::new(WIDTH, HEIGHT).unwrap();
+    SoftwareRenderer
+        .render(&scene(20.0), &mut recovered_ref)
+        .unwrap();
+    assert_parity(
+        &recovered_ref,
+        &probe.recovered_pixels.unwrap(),
+        WIDTH,
+        HEIGHT,
+        "direct-to-swapchain recovery to retained",
+    );
+}
+
+#[test]
+fn multi_region_damage_repaints_only_disjoint_regions() {
+    use drawen_render::DamageRegion;
+
+    let _gpu = gpu_lock();
+    let Some(context) = context() else { return };
+    let mut renderer = VulkanRenderer::new(&context, WIDTH, HEIGHT).unwrap();
+    let mut ring = StagingRing::new(&context).unwrap();
+
+    let build = |tl: Color, br: Color| {
+        let mut list = DisplayList::new();
+        let mut paint = PaintContext::new(&mut list);
+        paint.fill_rect(rect(0.0, 0.0, 256.0, 192.0), Color::rgba8(24, 28, 36, 255));
+        // Top-left corner (translucent to catch any double-blending).
+        paint.fill_rounded_rect(rect(8.0, 8.0, 40.0, 32.0), 6.0, tl);
+        // Untouched center widgets — must be culled during multi-region damage.
+        for i in 0u16..8 {
+            let x = 90.0 + f32::from(i) * 8.0;
+            paint.fill_rect(rect(x, 76.0, 6.0, 40.0), Color::rgba8(180, 180, 190, 255));
+        }
+        // Bottom-right corner.
+        paint.fill_rounded_rect(rect(208.0, 152.0, 40.0, 32.0), 6.0, br);
+        list
+    };
+
+    let initial = build(
+        Color::rgba8(220, 60, 50, 180),
+        Color::rgba8(60, 160, 220, 180),
+    );
+    renderer.render(&initial, 1.0, FrameDamage::Full).unwrap();
+    let full_vertices = renderer.stats().last_vertices;
+
+    let updated = build(
+        Color::rgba8(60, 220, 120, 180),
+        Color::rgba8(230, 190, 50, 180),
+    );
+    let mut regions = DamageRegion::from_rect(rect(6.0, 6.0, 44.0, 36.0));
+    regions.add(rect(206.0, 150.0, 44.0, 36.0));
+    assert_eq!(regions.rects().len(), 2);
+
+    renderer
+        .render(&updated, 1.0, FrameDamage::Regions(regions))
+        .unwrap();
+    let partial_vertices = renderer.stats().last_vertices;
+    // The 8 center rects were culled instead of collapsed into a full-screen
+    // bounding box: 3 shapes + 2 damage clears = 5 instances vs 11 full.
+    assert!(
+        partial_vertices < full_vertices,
+        "expected center widgets to be culled: partial={partial_vertices}, full={full_vertices}"
+    );
+
+    let actual = renderer.read_pixels(&mut ring).unwrap();
+    let mut reference = PixelBuffer::new(WIDTH, HEIGHT).unwrap();
+    SoftwareRenderer.render(&updated, &mut reference).unwrap();
+    assert_parity(&reference, &actual, WIDTH, HEIGHT, "multi-region damage");
 }

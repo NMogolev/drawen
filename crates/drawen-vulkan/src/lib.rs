@@ -50,7 +50,7 @@ use image_cache::ImageCache;
 use pipeline::Pipelines;
 use prepare::{
     BackdropInstance, GradientInstance, LayerInstance, PreparedBackdrop, PreparedFrame,
-    PreparedOperation, QuadInstance, Scissor, ShapeInstance,
+    PreparedOperation, QuadInstance, Scissor, ShapeInstance, coalesce_scissors,
 };
 use text_atlas::TextAtlasCache;
 use text_bitmap::TextBitmapCache;
@@ -509,11 +509,24 @@ fn ensure_upload_buffer(context: &Context, slot: &mut Option<Buffer>, bytes: usi
     Ok(())
 }
 
-/// Resolved damage action for a frame.
+/// Resolved damage action for a frame; partial damage details live in
+/// `VulkanRenderer::scratch_damage_rects` and `scratch_damage_scissors`.
+#[derive(Clone, Copy, Eq, PartialEq)]
 enum DamageResolution {
     Skip,
     Full,
-    Region(drawen_core::Rect, Scissor),
+    Partial,
+}
+
+/// Primary render target for one frame: either the retained offscreen
+/// `Target` or a swapchain image rendered directly without an intermediate
+/// copy.
+#[derive(Clone, Copy)]
+struct PrimaryTarget {
+    framebuffer: vk::Framebuffer,
+    clear_pass: vk::RenderPass,
+    load_pass: vk::RenderPass,
+    descriptor_set: vk::DescriptorSet,
 }
 
 /// Executes Drawen display lists on Vulkan through ember.
@@ -562,6 +575,10 @@ pub struct VulkanRenderer {
     scratch_gradient_sets: Vec<vk::DescriptorSet>,
     scratch_placements: Vec<(u32, u32)>,
     scratch_open_layers: Vec<usize>,
+    scratch_damage_rects: Vec<drawen_core::Rect>,
+    scratch_damage_scissors: Vec<Scissor>,
+    consecutive_full_frames: u32,
+    direct_present_frames: u64,
     clear_color: drawen_core::Color,
     retained: bool,
     stats: RendererStats,
@@ -704,6 +721,10 @@ impl VulkanRenderer {
             scratch_gradient_sets: Vec::new(),
             scratch_placements: Vec::new(),
             scratch_open_layers: Vec::new(),
+            scratch_damage_rects: Vec::new(),
+            scratch_damage_scissors: Vec::new(),
+            consecutive_full_frames: 0,
+            direct_present_frames: 0,
             clear_color: drawen_core::Color::TRANSPARENT,
             retained: false,
             stats: RendererStats::default(),
@@ -720,7 +741,15 @@ impl VulkanRenderer {
         if self.clear_color != color {
             self.clear_color = color;
             self.retained = false;
+            self.consecutive_full_frames = 0;
         }
+    }
+
+    /// Number of frames rendered directly into the swapchain image, skipping
+    /// the offscreen retained target and full-frame `vkCmdCopyImage`.
+    #[must_use]
+    pub const fn direct_present_frames(&self) -> u64 {
+        self.direct_present_frames
     }
 
     /// Returns the background color used to clear the framebuffer.
@@ -945,12 +974,23 @@ impl VulkanRenderer {
         Ok(pixels)
     }
 
+    fn retained_primary_target(&self) -> PrimaryTarget {
+        PrimaryTarget {
+            framebuffer: self.target.framebuffer,
+            clear_pass: self.target.clear_pass,
+            load_pass: self.target.load_pass,
+            descriptor_set: self.target.descriptor_set,
+        }
+    }
+
     fn resolve_damage(
-        &self,
+        &mut self,
         display_list: &DisplayList,
         scale_factor: f32,
         damage: FrameDamage,
     ) -> DamageResolution {
+        self.scratch_damage_rects.clear();
+        self.scratch_damage_scissors.clear();
         // Partial damage is only meaningful once a complete frame is retained.
         if !self.retained {
             return DamageResolution::Full;
@@ -976,27 +1016,33 @@ impl VulkanRenderer {
                 if scissor.is_empty() {
                     DamageResolution::Skip
                 } else {
-                    DamageResolution::Region(rect, scissor)
+                    self.scratch_damage_rects.push(rect);
+                    self.scratch_damage_scissors.push(scissor);
+                    DamageResolution::Partial
                 }
             }
             FrameDamage::Regions(mut regions) => {
                 if let Some(backdrop) = display_list.backdrop_damage_bounds() {
                     regions.add(backdrop);
                 }
-                let Some(rect) = regions.bounds() else {
-                    return DamageResolution::Skip;
-                };
-                let scissor = Scissor::from_rect(
-                    rect,
-                    Affine::IDENTITY,
-                    scale_factor,
-                    self.width,
-                    self.height,
-                );
-                if scissor.is_empty() {
+                for &rect in regions.rects() {
+                    let scissor = Scissor::from_rect(
+                        rect,
+                        Affine::IDENTITY,
+                        scale_factor,
+                        self.width,
+                        self.height,
+                    );
+                    if !scissor.is_empty() {
+                        self.scratch_damage_rects.push(rect);
+                        self.scratch_damage_scissors.push(scissor);
+                    }
+                }
+                coalesce_scissors(&mut self.scratch_damage_scissors);
+                if self.scratch_damage_scissors.is_empty() {
                     DamageResolution::Skip
                 } else {
-                    DamageResolution::Region(rect, scissor)
+                    DamageResolution::Partial
                 }
             }
             FrameDamage::Full => DamageResolution::Full,
@@ -1005,10 +1051,11 @@ impl VulkanRenderer {
 
     /// Rasterizes `display_list` into the retained offscreen frame.
     ///
-    /// [`FrameDamage::Region`] repaints only the supplied logical rectangle
-    /// over the previous frame; [`FrameDamage::Unchanged`] skips rasterization
-    /// entirely. The first frame after creation or [`Self::resize`] is always
-    /// rasterized in full regardless of `damage`.
+    /// [`FrameDamage::Region`] and [`FrameDamage::Regions`] repaint only the
+    /// supplied logical rectangles over the previous frame;
+    /// [`FrameDamage::Unchanged`] skips rasterization entirely. The first frame
+    /// after creation or [`Self::resize`] is always rasterized in full
+    /// regardless of `damage`.
     ///
     /// Uses a 2-slot frame ring so CPU preparation of frame N+1 overlaps GPU
     /// execution of frame N.
@@ -1038,14 +1085,11 @@ impl VulkanRenderer {
             self.stats.skipped_frames += 1;
             return Ok(());
         }
-        let region = match self.resolve_damage(display_list, scale_factor, damage) {
-            DamageResolution::Skip => {
-                self.stats.skipped_frames += 1;
-                return Ok(());
-            }
-            DamageResolution::Full => None,
-            DamageResolution::Region(rect, scissor) => Some((rect, scissor)),
-        };
+        let resolution = self.resolve_damage(display_list, scale_factor, damage);
+        if resolution == DamageResolution::Skip {
+            self.stats.skipped_frames += 1;
+            return Ok(());
+        }
         if self.swapchain_submit_pending {
             // A previous combined swapchain submit owns its own fence; drain
             // once before switching back to headless slot fences.
@@ -1071,9 +1115,15 @@ impl VulkanRenderer {
                     .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
             )?;
         }
-        if let Err(error) =
-            self.record_frame_into(slot_index, commands, display_list, scale_factor, region)
-        {
+        let primary = self.retained_primary_target();
+        if let Err(error) = self.record_frame_into(
+            slot_index,
+            commands,
+            primary,
+            display_list,
+            scale_factor,
+            resolution == DamageResolution::Partial,
+        ) {
             // SAFETY: aborting a failed recording before submit leaves the
             // recorder reset for the next frame.
             let _ = unsafe { self.context.device().end_command_buffer(commands) };
@@ -1090,22 +1140,25 @@ impl VulkanRenderer {
             device.queue_submit(self.context.queue(), &submits, fence)?;
         }
         self.slots[slot_index].fence_pending = true;
+        self.retained = true;
+        self.consecutive_full_frames = 0;
         Ok(())
     }
 
     /// Prepares the frame, stages uploads into `slot_index`'s batched ring,
     /// and records all uploads plus render passes into the already-begun
-    /// `commands` buffer. Leaves `commands` open (outside any render pass) so
-    /// callers can either submit directly or append a swapchain present copy
-    /// in the same submit.
+    /// `commands` buffer targeting `primary`. Leaves `commands` open (outside
+    /// any render pass) so callers can either submit directly or append a
+    /// swapchain present copy in the same submit.
     #[allow(clippy::too_many_lines)]
     fn record_frame_into(
         &mut self,
         slot_index: usize,
         commands: vk::CommandBuffer,
+        primary: PrimaryTarget,
         display_list: &DisplayList,
         scale_factor: f32,
-        region: Option<(drawen_core::Rect, Scissor)>,
+        partial: bool,
     ) -> Result<()> {
         self.frame_counter = self.frame_counter.wrapping_add(1);
         let current_frame = self.frame_counter;
@@ -1120,11 +1173,13 @@ impl VulkanRenderer {
             &mut self.slots[slot_index].retired_textures,
         );
         self.prepared.reset(self.width, self.height, scale_factor);
-        self.prepared.record(
-            display_list,
-            region.map(|(rect, _)| rect),
-            &mut self.text_bitmaps,
-        )?;
+        let damage_rects: &[drawen_core::Rect] = if partial {
+            &self.scratch_damage_rects
+        } else {
+            &[]
+        };
+        self.prepared
+            .record(display_list, damage_rects, &mut self.text_bitmaps)?;
         // Validate external textures up front so the render loop cannot fail
         // after GPU work has already been encoded.
         for texture in &self.prepared.textures {
@@ -1132,20 +1187,22 @@ impl VulkanRenderer {
                 return Err(Error::UnknownTexture);
             }
         }
-        let clear_range = match region {
-            Some((_, scissor)) => Some(self.prepared.push_damage_clear(
-                scissor,
+        let clear_range = if partial {
+            Some(self.prepared.push_damage_clears(
+                &self.scratch_damage_scissors,
                 [
                     self.clear_color.red,
                     self.clear_color.green,
                     self.clear_color.blue,
                     self.clear_color.alpha,
                 ],
-            )?),
-            None => None,
+            )?)
+        } else {
+            None
         };
-        if let Some((_, damage)) = region {
-            self.prepared.restrict_to_damage(damage);
+        if partial && self.scratch_damage_scissors.len() == 1 {
+            self.prepared
+                .restrict_to_damage(self.scratch_damage_scissors[0]);
         }
         // Acquire offscreen targets in record order. Trimmed cold targets park
         // in `slot.retired_targets` until this slot's GPU work completes.
@@ -1382,6 +1439,11 @@ impl VulkanRenderer {
             .as_ref()
             .map_or(vk::Buffer::null(), Buffer::handle);
         self.scratch_open_layers.clear();
+        let multi_damage: &[Scissor] = if partial && self.scratch_damage_scissors.len() > 1 {
+            &self.scratch_damage_scissors
+        } else {
+            &[]
+        };
         let device = self.context.device();
         // SAFETY: `commands` is recording outside any render pass; every handle
         // belongs to this device and the framebuffer matches the pass.
@@ -1392,12 +1454,12 @@ impl VulkanRenderer {
                 },
             }];
             let begin = vk::RenderPassBeginInfo::default()
-                .render_pass(if region.is_some() {
-                    self.target.load_pass
+                .render_pass(if partial {
+                    primary.load_pass
                 } else {
-                    self.target.clear_pass
+                    primary.clear_pass
                 })
-                .framebuffer(self.target.framebuffer)
+                .framebuffer(primary.framebuffer)
                 .render_area(vk::Rect2D {
                     offset: vk::Offset2D::default(),
                     extent: vk::Extent2D {
@@ -1434,7 +1496,7 @@ impl VulkanRenderer {
             let mut current_pipeline = vk::Pipeline::null();
             let mut current_buffer = vk::Buffer::null();
             let mut current_set = vk::DescriptorSet::null();
-            if let (Some(range), Some((_, scissor))) = (clear_range, region) {
+            if let Some(range) = clear_range {
                 device.cmd_bind_pipeline(
                     commands,
                     vk::PipelineBindPoint::GRAPHICS,
@@ -1445,8 +1507,11 @@ impl VulkanRenderer {
                 let offsets = [0u64];
                 device.cmd_bind_vertex_buffers(commands, 0, &bindings, &offsets);
                 current_buffer = vertex_buffer;
-                device.cmd_set_scissor(commands, 0, &[scissor_rect(scissor)]);
-                device.cmd_draw(commands, 4, range.end - range.start, 0, range.start);
+                for (index, &scissor) in self.scratch_damage_scissors.iter().enumerate() {
+                    let instance = range.start + u32::try_from(index).unwrap_or(0);
+                    device.cmd_set_scissor(commands, 0, &[scissor_rect(scissor)]);
+                    device.cmd_draw(commands, 4, 1, 0, instance);
+                }
             }
             let image_count = self.prepared.images.len();
             let text_count = self.prepared.texts.len();
@@ -1519,8 +1584,8 @@ impl VulkanRenderer {
                                     )
                                 }
                                 None => (
-                                    self.target.framebuffer,
-                                    self.target.load_pass,
+                                    primary.framebuffer,
+                                    primary.load_pass,
                                     self.width,
                                     self.height,
                                 ),
@@ -1575,8 +1640,19 @@ impl VulkanRenderer {
                             &[],
                         );
                         current_set = set;
-                        device.cmd_set_scissor(commands, 0, &[scissor_rect(composite_scissor)]);
-                        device.cmd_draw(commands, 4, 1, 0, composite_instances.start);
+                        let active_damage: &[Scissor] = if self.scratch_open_layers.is_empty() {
+                            multi_damage
+                        } else {
+                            &[]
+                        };
+                        emit_scissored_draw(
+                            device,
+                            commands,
+                            composite_scissor,
+                            active_damage,
+                            1,
+                            composite_instances.start,
+                        );
                     }
                     PreparedOperation::Backdrop(index) => {
                         op_index += 1;
@@ -1593,12 +1669,17 @@ impl VulkanRenderer {
                                 }
                             }
                             None => BackdropParent {
-                                framebuffer: self.target.framebuffer,
-                                load_pass: self.target.load_pass,
+                                framebuffer: primary.framebuffer,
+                                load_pass: primary.load_pass,
                                 width: self.width,
                                 height: self.height,
-                                set: self.target.descriptor_set,
+                                set: primary.descriptor_set,
                             },
+                        };
+                        let active_damage: &[Scissor] = if self.scratch_open_layers.is_empty() {
+                            multi_damage
+                        } else {
+                            &[]
                         };
                         device.cmd_end_render_pass(commands);
                         self.encode_backdrop(
@@ -1607,6 +1688,7 @@ impl VulkanRenderer {
                             &parent,
                             backdrop_buffer,
                             layer_buffer,
+                            active_damage,
                         );
                         current_pipeline = self.pipelines.layer;
                         current_buffer = layer_buffer;
@@ -1633,12 +1715,17 @@ impl VulkanRenderer {
                             device.cmd_bind_vertex_buffers(commands, 0, &bindings, &offsets);
                             current_buffer = vertex_buffer;
                         }
-                        device.cmd_set_scissor(commands, 0, &[scissor_rect(draw.scissor)]);
-                        device.cmd_draw(
+                        let active_damage: &[Scissor] = if self.scratch_open_layers.is_empty() {
+                            multi_damage
+                        } else {
+                            &[]
+                        };
+                        emit_scissored_draw(
+                            device,
                             commands,
-                            4,
+                            draw.scissor,
+                            active_damage,
                             draw.instances.end - draw.instances.start,
-                            0,
                             draw.instances.start,
                         );
                     }
@@ -1678,9 +1765,13 @@ impl VulkanRenderer {
                             );
                             current_set = set;
                         }
-                        device.cmd_set_scissor(commands, 0, &[scissor_rect(image.scissor)]);
+                        let active_damage: &[Scissor] = if self.scratch_open_layers.is_empty() {
+                            multi_damage
+                        } else {
+                            &[]
+                        };
                         let start = u32::try_from(*index).unwrap_or(u32::MAX);
-                        device.cmd_draw(commands, 4, 1, 0, start);
+                        emit_scissored_draw(device, commands, image.scissor, active_damage, 1, start);
                     }
                     PreparedOperation::Gradient(index) => {
                         op_index += 1;
@@ -1718,9 +1809,20 @@ impl VulkanRenderer {
                             );
                             current_set = set;
                         }
-                        device.cmd_set_scissor(commands, 0, &[scissor_rect(gradient.scissor)]);
+                        let active_damage: &[Scissor] = if self.scratch_open_layers.is_empty() {
+                            multi_damage
+                        } else {
+                            &[]
+                        };
                         let start = u32::try_from(*index).unwrap_or(u32::MAX);
-                        device.cmd_draw(commands, 4, 1, 0, start);
+                        emit_scissored_draw(
+                            device,
+                            commands,
+                            gradient.scissor,
+                            active_damage,
+                            1,
+                            start,
+                        );
                     }
                     PreparedOperation::Text(first) => {
                         let scissor = self.prepared.texts[*first].scissor;
@@ -1768,10 +1870,14 @@ impl VulkanRenderer {
                             );
                             current_set = atlas_set;
                         }
-                        device.cmd_set_scissor(commands, 0, &[scissor_rect(scissor)]);
+                        let active_damage: &[Scissor] = if self.scratch_open_layers.is_empty() {
+                            multi_damage
+                        } else {
+                            &[]
+                        };
                         let start = u32::try_from(image_count + first).unwrap_or(u32::MAX);
                         let count = u32::try_from(last - first + 1).unwrap_or(u32::MAX);
-                        device.cmd_draw(commands, 4, count, 0, start);
+                        emit_scissored_draw(device, commands, scissor, active_damage, count, start);
                     }
                     PreparedOperation::Texture(index) => {
                         op_index += 1;
@@ -1810,16 +1916,26 @@ impl VulkanRenderer {
                             );
                             current_set = set;
                         }
-                        device.cmd_set_scissor(commands, 0, &[scissor_rect(texture.scissor)]);
+                        let active_damage: &[Scissor] = if self.scratch_open_layers.is_empty() {
+                            multi_damage
+                        } else {
+                            &[]
+                        };
                         let start =
                             u32::try_from(image_count + text_count + index).unwrap_or(u32::MAX);
-                        device.cmd_draw(commands, 4, 1, 0, start);
+                        emit_scissored_draw(
+                            device,
+                            commands,
+                            texture.scissor,
+                            active_damage,
+                            1,
+                            start,
+                        );
                     }
                 }
             }
             device.cmd_end_render_pass(commands);
         }
-        self.retained = true;
         self.stats.rasterized_frames += 1;
         self.stats.last_vertices = (self.prepared.shape_instances.len()
             + self.prepared.quad_instances.len()
@@ -1888,10 +2004,11 @@ impl VulkanRenderer {
 
     /// Renders and presents in one call — and a single `vkQueueSubmit`.
     ///
-    /// Uploads, rasterization into the retained offscreen target, and the copy
-    /// into the acquired swapchain image are all recorded into the swapchain
-    /// frame's command buffer and submitted together, locked 1:1 to the
-    /// swapchain's 2-slot frame-in-flight ring.
+    /// Sustained [`FrameDamage::Full`] frames without `BackdropBlur` render
+    /// directly into the swapchain image, skipping the offscreen retained
+    /// target and the full-frame `vkCmdCopyImage`. Partial-damage, unchanged,
+    /// and backdrop-blur frames render through the retained offscreen target
+    /// and copy into the swapchain image in the same submit.
     ///
     /// # Errors
     ///
@@ -1924,21 +2041,61 @@ impl VulkanRenderer {
         let copy_width = self.width.min(frame.width());
         let copy_height = self.height.min(frame.height());
         let swapchain_image = frame.image();
+        let can_direct = resolution == DamageResolution::Full
+            && matches!(damage, FrameDamage::Full)
+            && self.consecutive_full_frames >= 1
+            && display_list.backdrop_damage_bounds().is_none()
+            && frame.width() == self.width
+            && frame.height() == self.height;
         match resolution {
             DamageResolution::Skip => {
                 self.stats.skipped_frames += 1;
+                self.consecutive_full_frames = 0;
             }
-            DamageResolution::Full | DamageResolution::Region(_, _) => {
-                let region = match resolution {
-                    DamageResolution::Region(rect, scissor) => Some((rect, scissor)),
-                    _ => None,
-                };
-                // `swapchain.acquire()` already waited on the swapchain fence
-                // for `slot_index`; wait on any earlier headless fence too.
+            DamageResolution::Full if can_direct => {
                 let slot_index = frame.slot();
                 self.slots[slot_index].wait_fence()?;
                 self.completed_frame = self.completed_frame.max(self.slots[slot_index].last_frame);
-                self.record_frame_into(slot_index, commands, display_list, scale_factor, region)?;
+                let direct_target = PrimaryTarget {
+                    framebuffer: frame.framebuffer(),
+                    clear_pass: frame.clear_render_pass(),
+                    load_pass: frame.load_render_pass(),
+                    descriptor_set: vk::DescriptorSet::null(),
+                };
+                self.record_frame_into(
+                    slot_index,
+                    commands,
+                    direct_target,
+                    display_list,
+                    scale_factor,
+                    false,
+                )?;
+                self.retained = false;
+                self.consecutive_full_frames = self.consecutive_full_frames.saturating_add(1);
+                self.direct_present_frames += 1;
+                let status = frame.present()?;
+                self.swapchain_submit_pending = true;
+                return Ok(status);
+            }
+            DamageResolution::Full | DamageResolution::Partial => {
+                let slot_index = frame.slot();
+                self.slots[slot_index].wait_fence()?;
+                self.completed_frame = self.completed_frame.max(self.slots[slot_index].last_frame);
+                let primary = self.retained_primary_target();
+                self.record_frame_into(
+                    slot_index,
+                    commands,
+                    primary,
+                    display_list,
+                    scale_factor,
+                    resolution == DamageResolution::Partial,
+                )?;
+                self.retained = true;
+                self.consecutive_full_frames = if matches!(damage, FrameDamage::Full) {
+                    self.consecutive_full_frames.saturating_add(1)
+                } else {
+                    0
+                };
             }
         }
         // SAFETY: `commands` is open outside any render pass and `self.target`
@@ -1989,6 +2146,7 @@ impl VulkanRenderer {
         self.height = height;
         self.suspended = false;
         self.retained = false;
+        self.consecutive_full_frames = 0;
         Ok(())
     }
 
@@ -2015,6 +2173,7 @@ impl VulkanRenderer {
         // match the frame's render passes.
         self.layer_targets.clear(&mut self.descriptors);
         self.retained = false;
+        self.consecutive_full_frames = 0;
         self.clear_target()
     }
 
@@ -2065,6 +2224,7 @@ impl VulkanRenderer {
     /// bounds, run the Kawase down/up chain through pooled targets, and
     /// composite the result back through the layer pipeline. Leaves the
     /// parent pass open with its pixels intact.
+    #[allow(clippy::too_many_arguments)]
     fn encode_backdrop(
         &self,
         commands: vk::CommandBuffer,
@@ -2072,6 +2232,7 @@ impl VulkanRenderer {
         parent: &BackdropParent,
         backdrop_buffer: vk::Buffer,
         layer_buffer: vk::Buffer,
+        multi_damage: &[Scissor],
     ) {
         let targets = &self.layer_targets.targets;
         let set_of = |index: usize| targets[index].target.descriptor_set;
@@ -2165,8 +2326,14 @@ impl VulkanRenderer {
                 &sets,
                 &[],
             );
-            device.cmd_set_scissor(commands, 0, &[scissor_rect(backdrop.composite_scissor)]);
-            device.cmd_draw(commands, 4, 1, 0, backdrop.composite_instances.start);
+            emit_scissored_draw(
+                device,
+                commands,
+                backdrop.composite_scissor,
+                multi_damage,
+                1,
+                backdrop.composite_instances.start,
+            );
         }
     }
 
@@ -2464,6 +2631,38 @@ unsafe fn push_inv_target_size(
             0,
             bytemuck::bytes_of(&inv),
         );
+    }
+}
+
+/// Issues an instanced quad draw clipped to `draw_scissor` — once when
+/// `multi_damage` is empty (full repaint or single-region damage already
+/// intersected into `draw_scissor`), or once per disjoint damage scissor it
+/// intersects when multiple damage regions are active.
+unsafe fn emit_scissored_draw(
+    device: &ash::Device,
+    commands: vk::CommandBuffer,
+    draw_scissor: Scissor,
+    multi_damage: &[Scissor],
+    instance_count: u32,
+    first_instance: u32,
+) {
+    if multi_damage.is_empty() {
+        // SAFETY: caller guarantees `commands` is recording inside a render pass.
+        unsafe {
+            device.cmd_set_scissor(commands, 0, &[scissor_rect(draw_scissor)]);
+            device.cmd_draw(commands, 4, instance_count, 0, first_instance);
+        }
+        return;
+    }
+    for &damage in multi_damage {
+        let clipped = draw_scissor.intersect(damage);
+        if !clipped.is_empty() {
+            // SAFETY: caller guarantees `commands` is recording inside a render pass.
+            unsafe {
+                device.cmd_set_scissor(commands, 0, &[scissor_rect(clipped)]);
+                device.cmd_draw(commands, 4, instance_count, 0, first_instance);
+            }
+        }
     }
 }
 

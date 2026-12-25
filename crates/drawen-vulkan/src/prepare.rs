@@ -382,8 +382,59 @@ impl Scissor {
         }
     }
 
+    pub fn union(self, other: Self) -> Self {
+        if self.is_empty() {
+            return other;
+        }
+        if other.is_empty() {
+            return self;
+        }
+        let left = self.x.min(other.x);
+        let top = self.y.min(other.y);
+        let right = self
+            .x
+            .saturating_add(self.width)
+            .max(other.x.saturating_add(other.width));
+        let bottom = self
+            .y
+            .saturating_add(self.height)
+            .max(other.y.saturating_add(other.height));
+        Self {
+            x: left,
+            y: top,
+            width: right.saturating_sub(left),
+            height: bottom.saturating_sub(top),
+        }
+    }
+
     pub const fn is_empty(self) -> bool {
         self.width == 0 || self.height == 0
+    }
+}
+
+/// Merges any overlapping physical-pixel scissors in place so the resulting
+/// list is strictly disjoint. This prevents translucent primitives from
+/// compositing twice when two logical damage rectangles touch after
+/// `floor`/`ceil` pixel rounding.
+pub(crate) fn coalesce_scissors(scissors: &mut Vec<Scissor>) {
+    scissors.retain(|scissor| !scissor.is_empty());
+    let mut i = 0;
+    while i < scissors.len() {
+        let mut merged = false;
+        let mut j = i + 1;
+        while j < scissors.len() {
+            if scissors[i].intersect(scissors[j]).is_empty() {
+                j += 1;
+            } else {
+                let combined = scissors[i].union(scissors[j]);
+                scissors[i] = combined;
+                scissors.swap_remove(j);
+                merged = true;
+            }
+        }
+        if !merged {
+            i += 1;
+        }
     }
 }
 
@@ -472,24 +523,26 @@ impl PreparedFrame {
         self.backdrop_instances.clear();
     }
 
-    /// Records the display list, culling draws outside `damage` when given.
+    /// Records the display list, culling draws outside `damage` when non-empty.
     #[allow(clippy::too_many_lines)]
     pub fn record(
         &mut self,
         display_list: &DisplayList,
-        damage: Option<Rect>,
+        damage: &[Rect],
         text_bitmaps: &mut TextBitmapCache,
     ) -> Result<()> {
         for command in display_list.commands() {
-            // Commands whose conservative bounds miss the damage region cannot
-            // change any repainted pixel, so skip their vertex generation.
-            // State commands always run. Inside a layer the offscreen target
-            // starts empty, so every draw runs; the composite is clipped to
-            // the damage region instead.
+            // Commands whose conservative bounds miss every damage region
+            // cannot change any repainted pixel, so skip their instance
+            // generation. State commands always run. Inside a layer the
+            // offscreen target starts empty, so every draw runs; the composite
+            // is clipped to the damage regions instead.
             if self.layer_stack.is_empty()
-                && let Some(damage) = damage
+                && !damage.is_empty()
                 && let Some(bounds) = command.conservative_bounds(self.state.transform)
-                && bounds.intersection(damage).is_empty()
+                && !damage
+                    .iter()
+                    .any(|&rect| !bounds.intersection(rect).is_empty())
             {
                 continue;
             }
@@ -1440,27 +1493,35 @@ impl PreparedFrame {
         Ok(())
     }
 
-    /// Appends a solid quad covering `scissor` with sRGB `color`, drawn without
-    /// blending to reset the damaged region before it is repainted.
-    pub fn push_damage_clear(&mut self, scissor: Scissor, color: [f32; 4]) -> Result<Range<u32>> {
+    /// Appends one solid quad per scissor in `scissors` with sRGB `color`,
+    /// drawn without blending to reset each damaged region before it is
+    /// repainted.
+    pub fn push_damage_clears(
+        &mut self,
+        scissors: &[Scissor],
+        color: [f32; 4],
+    ) -> Result<Range<u32>> {
         let start =
             u32::try_from(self.shape_instances.len()).map_err(|_| Error::NonFiniteGeometry)?;
-        let left = u32_to_f32(scissor.x);
-        let top = u32_to_f32(scissor.y);
-        let right = u32_to_f32(scissor.x.saturating_add(scissor.width));
-        let bottom = u32_to_f32(scissor.y.saturating_add(scissor.height));
-        let size = [right - left, bottom - top];
-        self.shape_instances.push(ShapeInstance {
-            origin: [left, top],
-            xform: [1.0, 0.0, 0.0, 1.0],
-            size,
-            radii: [0.0; 4],
-            squircle: 2.0,
-            stroke_width: 0.0,
-            color,
-            blur: 0.0,
-        });
-        let end = start.checked_add(1).ok_or(Error::NonFiniteGeometry)?;
+        for &scissor in scissors {
+            let left = u32_to_f32(scissor.x);
+            let top = u32_to_f32(scissor.y);
+            let right = u32_to_f32(scissor.x.saturating_add(scissor.width));
+            let bottom = u32_to_f32(scissor.y.saturating_add(scissor.height));
+            let size = [right - left, bottom - top];
+            self.shape_instances.push(ShapeInstance {
+                origin: [left, top],
+                xform: [1.0, 0.0, 0.0, 1.0],
+                size,
+                radii: [0.0; 4],
+                squircle: 2.0,
+                stroke_width: 0.0,
+                color,
+                blur: 0.0,
+            });
+        }
+        let end =
+            u32::try_from(self.shape_instances.len()).map_err(|_| Error::NonFiniteGeometry)?;
         Ok(start..end)
     }
 
@@ -1733,7 +1794,7 @@ mod tests {
         let mut frame = PreparedFrame::new();
         frame.reset(100, 100, 1.0);
         frame
-            .record(&list, None, &mut TextBitmapCache::default())
+            .record(&list, &[], &mut TextBitmapCache::default())
             .expect("valid display list");
         assert!(matches!(
             frame.operations[0],
@@ -1777,7 +1838,7 @@ mod tests {
         let mut frame = PreparedFrame::new();
         frame.reset(40, 20, 1.0);
         frame
-            .record(&list, None, &mut TextBitmapCache::default())
+            .record(&list, &[], &mut TextBitmapCache::default())
             .expect("valid display list");
         let instance = frame.gradients[0].instance;
         assert!((instance.axis[3] - 1.0).abs() < f32::EPSILON, "radial kind");
@@ -1828,7 +1889,7 @@ mod tests {
         let mut frame = PreparedFrame::new();
         frame.reset(100, 100, 1.0);
         frame
-            .record(&list, None, &mut TextBitmapCache::default())
+            .record(&list, &[], &mut TextBitmapCache::default())
             .expect("valid display list");
         assert_eq!(
             frame.gradients[0].scissor,
@@ -1867,7 +1928,7 @@ mod tests {
         frame.reset(100, 100, 1.0);
 
         frame
-            .record(&list, None, &mut TextBitmapCache::default())
+            .record(&list, &[], &mut TextBitmapCache::default())
             .expect("valid display list");
 
         assert!((frame.shape_instances[0].color[3] - 0.5).abs() < f32::EPSILON);
@@ -1905,7 +1966,7 @@ mod tests {
         frame.reset(100, 100, 1.0);
 
         frame
-            .record(&list, None, &mut TextBitmapCache::default())
+            .record(&list, &[], &mut TextBitmapCache::default())
             .expect("valid display list");
 
         assert_eq!(frame.shape_instances.len(), 3);
@@ -1921,14 +1982,14 @@ mod tests {
         let mut frame = PreparedFrame::new();
         frame.reset(100, 100, 1.0);
         assert!(matches!(
-            frame.record(&list, None, &mut TextBitmapCache::default()),
+            frame.record(&list, &[], &mut TextBitmapCache::default()),
             Err(Error::UnmatchedOpacityPop)
         ));
 
         let mut list = DisplayList::new();
         PaintContext::new(&mut list).push_opacity(f32::NAN);
         assert!(matches!(
-            frame.record(&list, None, &mut TextBitmapCache::default()),
+            frame.record(&list, &[], &mut TextBitmapCache::default()),
             Err(Error::NonFiniteGeometry)
         ));
     }
@@ -1944,7 +2005,7 @@ mod tests {
         let mut frame = PreparedFrame::new();
         frame.reset(100, 100, 1.0);
         frame
-            .record(&list, None, &mut TextBitmapCache::default())
+            .record(&list, &[], &mut TextBitmapCache::default())
             .expect("valid display list");
         assert_eq!(frame.opacities.len(), 1);
 
@@ -1978,7 +2039,7 @@ mod tests {
         let mut frame = layer_frame(100, 100, 1.0);
 
         frame
-            .record(&list, None, &mut TextBitmapCache::default())
+            .record(&list, &[], &mut TextBitmapCache::default())
             .expect("valid display list");
 
         // No offscreen target, no composite, no operations beyond the draws.
@@ -2018,7 +2079,7 @@ mod tests {
         let mut frame = layer_frame(100, 100, 1.0);
 
         frame
-            .record(&list, None, &mut TextBitmapCache::default())
+            .record(&list, &[], &mut TextBitmapCache::default())
             .expect("valid display list");
 
         assert!(matches!(
@@ -2080,7 +2141,7 @@ mod tests {
         let mut frame = layer_frame(100, 100, 1.0);
 
         frame
-            .record(&list, None, &mut TextBitmapCache::default())
+            .record(&list, &[], &mut TextBitmapCache::default())
             .expect("valid display list");
 
         assert!(matches!(
@@ -2141,7 +2202,7 @@ mod tests {
         let mut frame = layer_frame(100, 100, 1.0);
 
         frame
-            .record(&list, None, &mut TextBitmapCache::default())
+            .record(&list, &[], &mut TextBitmapCache::default())
             .expect("valid display list");
 
         assert!(frame.operations.is_empty());
@@ -2158,7 +2219,7 @@ mod tests {
             paint.pop_layer();
         }
         assert!(matches!(
-            frame.record(&list, None, &mut TextBitmapCache::default()),
+            frame.record(&list, &[], &mut TextBitmapCache::default()),
             Err(Error::UnmatchedSave)
         ));
     }
@@ -2171,21 +2232,21 @@ mod tests {
         let mut list = DisplayList::new();
         PaintContext::new(&mut list).pop_layer();
         assert!(matches!(
-            frame.record(&list, None, &mut TextBitmapCache::default()),
+            frame.record(&list, &[], &mut TextBitmapCache::default()),
             Err(Error::UnmatchedLayerPop)
         ));
 
         let mut list = DisplayList::new();
         PaintContext::new(&mut list).push_layer(bounds, 4.0, 0.5);
         assert!(matches!(
-            frame.record(&list, None, &mut TextBitmapCache::default()),
+            frame.record(&list, &[], &mut TextBitmapCache::default()),
             Err(Error::UnmatchedLayerPush)
         ));
 
         let mut list = DisplayList::new();
         PaintContext::new(&mut list).push_layer(bounds, 4.0, f32::NAN);
         assert!(matches!(
-            frame.record(&list, None, &mut TextBitmapCache::default()),
+            frame.record(&list, &[], &mut TextBitmapCache::default()),
             Err(Error::NonFiniteGeometry)
         ));
 
@@ -2193,7 +2254,7 @@ mod tests {
         PaintContext::new(&mut list).with_layer(bounds, 4.0, 0.5, |_| {});
         frame.max_texture_dimension_2d = 4;
         assert!(matches!(
-            frame.record(&list, None, &mut TextBitmapCache::default()),
+            frame.record(&list, &[], &mut TextBitmapCache::default()),
             Err(Error::LayerTooLarge)
         ));
     }
@@ -2222,7 +2283,7 @@ mod tests {
         let mut frame = layer_frame(100, 100, 1.0);
 
         frame
-            .record(&list, None, &mut TextBitmapCache::default())
+            .record(&list, &[], &mut TextBitmapCache::default())
             .expect("valid display list");
 
         // The inner opacity push applies inside the layer's restarted stack.
@@ -2253,7 +2314,7 @@ mod tests {
         );
 
         frame
-            .record(&list, Some(damage), &mut TextBitmapCache::default())
+            .record(&list, &[damage], &mut TextBitmapCache::default())
             .expect("valid display list");
 
         // The layer target starts cleared, so its content records in full.
@@ -2292,7 +2353,7 @@ mod tests {
         let mut frame = layer_frame(200, 200, 2.0);
 
         frame
-            .record(&list, None, &mut TextBitmapCache::default())
+            .record(&list, &[], &mut TextBitmapCache::default())
             .expect("valid display list");
 
         let layer = &frame.layers[0];
@@ -2346,7 +2407,7 @@ mod tests {
         let mut frame = PreparedFrame::new();
         frame.reset(16, 16, 1.0);
         frame
-            .record(&list, None, &mut TextBitmapCache::default())
+            .record(&list, &[], &mut TextBitmapCache::default())
             .expect("valid display list");
 
         assert_eq!(frame.backdrops.len(), 1);
@@ -2380,7 +2441,7 @@ mod tests {
         let mut frame = PreparedFrame::new();
         frame.reset(16, 16, 1.0);
         assert!(matches!(
-            frame.record(&invalid, None, &mut TextBitmapCache::default()),
+            frame.record(&invalid, &[], &mut TextBitmapCache::default()),
             Err(Error::NonFiniteGeometry)
         ));
 
@@ -2396,7 +2457,7 @@ mod tests {
         let mut frame = PreparedFrame::new();
         frame.reset(16, 16, 1.0);
         frame
-            .record(&faded, None, &mut TextBitmapCache::default())
+            .record(&faded, &[], &mut TextBitmapCache::default())
             .expect("valid display list");
         assert!(frame.backdrops[0].culled);
         assert!(
@@ -2417,7 +2478,7 @@ mod tests {
         let mut frame = PreparedFrame::new();
         frame.reset(16, 16, 1.0);
         frame
-            .record(&nested, None, &mut TextBitmapCache::default())
+            .record(&nested, &[], &mut TextBitmapCache::default())
             .expect("valid display list");
         assert!(frame.backdrops[0].culled);
         assert!(
@@ -2435,7 +2496,7 @@ mod tests {
         let mut frame = PreparedFrame::new();
         frame.reset(16, 16, 1.0);
         frame
-            .record(&list, None, &mut TextBitmapCache::default())
+            .record(&list, &[], &mut TextBitmapCache::default())
             .expect("valid display list");
         let quads = frame.backdrops[0].quads.clone();
 
@@ -2491,7 +2552,7 @@ mod tests {
         let mut frame = PreparedFrame::new();
         frame.reset(200, 200, 1.0);
         frame
-            .record(&line_list, None, &mut TextBitmapCache::default())
+            .record(&line_list, &[], &mut TextBitmapCache::default())
             .expect("valid display list");
         assert_eq!(frame.shape_instances.len(), 1);
         let points = instance_corners(&frame.shape_instances[0]);
@@ -2520,7 +2581,7 @@ mod tests {
         let mut frame = PreparedFrame::new();
         frame.reset(200, 200, 1.0);
         frame
-            .record(&arc_list, None, &mut TextBitmapCache::default())
+            .record(&arc_list, &[], &mut TextBitmapCache::default())
             .expect("valid display list");
         assert!(!frame.shape_instances.is_empty());
         for instance in &frame.shape_instances {
@@ -2548,7 +2609,7 @@ mod tests {
         let mut frame = PreparedFrame::new();
         frame.reset(200, 200, 1.0);
         frame
-            .record(&path_list, None, &mut TextBitmapCache::default())
+            .record(&path_list, &[], &mut TextBitmapCache::default())
             .expect("valid display list");
         assert_eq!(frame.shape_instances.len(), 1);
         for p in instance_corners(&frame.shape_instances[0]) {

@@ -55,6 +55,7 @@ pub struct Swapchain {
     framebuffers: Vec<vk::Framebuffer>,
     present_semaphores: Vec<vk::Semaphore>,
     render_pass: vk::RenderPass,
+    load_render_pass: vk::RenderPass,
     frames: [FrameResources; FRAMES_IN_FLIGHT],
     current: usize,
     desired: vk::Extent2D,
@@ -139,6 +140,7 @@ impl Swapchain {
             framebuffers: Vec::new(),
             present_semaphores: Vec::new(),
             render_pass: vk::RenderPass::null(),
+            load_render_pass: vk::RenderPass::null(),
             frames: [FrameResources::default(); FRAMES_IN_FLIGHT],
             current: 0,
             desired: vk::Extent2D { width, height },
@@ -297,7 +299,8 @@ impl Swapchain {
         )?;
         self.format = format;
         self.color_space = color_space;
-        self.render_pass = create_render_pass(self.context.device(), format)?;
+        self.render_pass = create_render_pass(self.context.device(), format, false)?;
+        self.load_render_pass = create_render_pass(self.context.device(), format, true)?;
 
         let device = self.context.device();
         for frame in &mut self.frames {
@@ -355,10 +358,22 @@ impl Swapchain {
             self.surface,
         )?;
         if format != self.format {
-            let render_pass = create_render_pass(device, format)?;
-            // SAFETY: the old pass is idle after the wait above.
-            unsafe { device.destroy_render_pass(self.render_pass, None) };
+            let render_pass = create_render_pass(device, format, false)?;
+            let load_render_pass = match create_render_pass(device, format, true) {
+                Ok(pass) => pass,
+                Err(error) => {
+                    // SAFETY: the newly created pass is idle.
+                    unsafe { device.destroy_render_pass(render_pass, None) };
+                    return Err(error);
+                }
+            };
+            // SAFETY: the old passes are idle after the wait above.
+            unsafe {
+                device.destroy_render_pass(self.render_pass, None);
+                device.destroy_render_pass(self.load_render_pass, None);
+            }
             self.render_pass = render_pass;
+            self.load_render_pass = load_render_pass;
             self.format = format;
         }
         self.color_space = color_space;
@@ -486,6 +501,9 @@ impl Drop for Swapchain {
             if !self.render_pass.is_null() {
                 device.destroy_render_pass(self.render_pass, None);
             }
+            if !self.load_render_pass.is_null() {
+                device.destroy_render_pass(self.load_render_pass, None);
+            }
             if !self.handle.is_null() {
                 self.loader.destroy_swapchain(self.handle, None);
             }
@@ -548,6 +566,29 @@ impl Frame<'_> {
     #[must_use]
     pub fn image_view(&self) -> vk::ImageView {
         self.swapchain.views[self.image_index as usize]
+    }
+
+    /// Raw escape hatch: the framebuffer wrapping this frame's swapchain image,
+    /// compatible with [`Self::clear_render_pass`] and
+    /// [`Self::load_render_pass`].
+    #[must_use]
+    pub fn framebuffer(&self) -> vk::Framebuffer {
+        self.swapchain.framebuffers[self.image_index as usize]
+    }
+
+    /// Raw escape hatch: a single-attachment clear render pass transitioning
+    /// the swapchain image from `UNDEFINED` to `PRESENT_SRC_KHR`.
+    #[must_use]
+    pub fn clear_render_pass(&self) -> vk::RenderPass {
+        self.swapchain.render_pass
+    }
+
+    /// Raw escape hatch: a single-attachment load render pass preserving the
+    /// swapchain image's contents (`PRESENT_SRC_KHR` → `PRESENT_SRC_KHR`),
+    /// useful when resuming direct rendering after an offscreen layer pass.
+    #[must_use]
+    pub fn load_render_pass(&self) -> vk::RenderPass {
+        self.swapchain.load_render_pass
     }
 
     /// The frame-in-flight slot index (`0..FRAMES_IN_FLIGHT`) owning this
@@ -812,18 +853,30 @@ fn create_surface(
     Ok((ash::khr::surface::Instance::new(entry, instance), surface))
 }
 
-/// One clear-only render pass: color attachment, `UNDEFINED` →
-/// `PRESENT_SRC_KHR`, with the acquire semaphore's wait covering the layout
-/// transition.
-fn create_render_pass(device: &ash::Device, format: vk::Format) -> Result<vk::RenderPass> {
+/// One color-attachment render pass ending in `PRESENT_SRC_KHR`. `load == false`
+/// clears from `UNDEFINED` (covered by the acquire semaphore wait); `load == true`
+/// resumes from `PRESENT_SRC_KHR` with pixels intact.
+fn create_render_pass(
+    device: &ash::Device,
+    format: vk::Format,
+    load: bool,
+) -> Result<vk::RenderPass> {
     let attachment = vk::AttachmentDescription::default()
         .format(format)
         .samples(vk::SampleCountFlags::TYPE_1)
-        .load_op(vk::AttachmentLoadOp::CLEAR)
+        .load_op(if load {
+            vk::AttachmentLoadOp::LOAD
+        } else {
+            vk::AttachmentLoadOp::CLEAR
+        })
         .store_op(vk::AttachmentStoreOp::STORE)
         .stencil_load_op(vk::AttachmentLoadOp::DONT_CARE)
         .stencil_store_op(vk::AttachmentStoreOp::DONT_CARE)
-        .initial_layout(vk::ImageLayout::UNDEFINED)
+        .initial_layout(if load {
+            vk::ImageLayout::PRESENT_SRC_KHR
+        } else {
+            vk::ImageLayout::UNDEFINED
+        })
         .final_layout(vk::ImageLayout::PRESENT_SRC_KHR);
     let color_reference = vk::AttachmentReference::default()
         .attachment(0)
@@ -835,9 +888,17 @@ fn create_render_pass(device: &ash::Device, format: vk::Format) -> Result<vk::Re
         .src_subpass(vk::SUBPASS_EXTERNAL)
         .dst_subpass(0)
         .src_stage_mask(vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT)
-        .src_access_mask(vk::AccessFlags::empty())
+        .src_access_mask(if load {
+            vk::AccessFlags::COLOR_ATTACHMENT_WRITE
+        } else {
+            vk::AccessFlags::empty()
+        })
         .dst_stage_mask(vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT)
-        .dst_access_mask(vk::AccessFlags::COLOR_ATTACHMENT_WRITE);
+        .dst_access_mask(if load {
+            vk::AccessFlags::COLOR_ATTACHMENT_READ | vk::AccessFlags::COLOR_ATTACHMENT_WRITE
+        } else {
+            vk::AccessFlags::COLOR_ATTACHMENT_WRITE
+        });
     let attachments = [attachment];
     let subpasses = [subpass];
     let dependencies = [dependency];
