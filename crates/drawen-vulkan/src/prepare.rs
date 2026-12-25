@@ -94,6 +94,8 @@ pub(crate) struct LayerVertex {
     pub squircle: f32,
     /// Layer opacity times the opacity in effect at the push.
     pub opacity: f32,
+    /// Liquid-glass parameters in logical pixels: `[refraction, chromatic]`.
+    pub glass: [f32; 2],
 }
 
 /// One full-screen quad of a backdrop blur chain: the capture blit or a
@@ -535,7 +537,9 @@ impl PreparedFrame {
                     bounds,
                     corners,
                     radius,
-                } => self.backdrop_blur(*bounds, *corners, *radius)?,
+                    refraction,
+                    chromatic,
+                } => self.backdrop_blur(*bounds, *corners, *radius, *refraction, *chromatic)?,
                 DisplayCommand::Transform { transform } => {
                     if !transform.is_finite() {
                         return Err(Error::NonFiniteGeometry);
@@ -911,7 +915,14 @@ impl PreparedFrame {
             return Ok(());
         }
         let composite_vertices =
-            self.push_composite_quad(bounds, corners, origin, (layer_width, layer_height), fade)?;
+            self.push_composite_quad(
+                bounds,
+                corners,
+                origin,
+                (layer_width, layer_height),
+                fade,
+                [0.0, 0.0],
+            )?;
         let scissor = self.scissor();
         let layer = &mut self.layers[index];
         layer.composite_vertices = composite_vertices;
@@ -931,6 +942,7 @@ impl PreparedFrame {
         origin: (u32, u32),
         dims: (u32, u32),
         fade: f32,
+        glass: [f32; 2],
     ) -> Result<Range<u32>> {
         let start =
             u32::try_from(self.layer_vertices.len()).map_err(|_| Error::NonFiniteGeometry)?;
@@ -971,6 +983,7 @@ impl PreparedFrame {
                 radii,
                 squircle: corners.squircle,
                 opacity: fade,
+                glass,
             });
         }
         let end = start.checked_add(6).ok_or(Error::NonFiniteGeometry)?;
@@ -980,10 +993,17 @@ impl PreparedFrame {
     /// Records a Kawase backdrop blur: the capture blit, the down/up chain,
     /// and the composite quad, all baked against the current target. The
     /// effect isolates no state, so nothing is saved or restored.
-    fn backdrop_blur(&mut self, bounds: Rect, corners: ShapeCorners, radius: f32) -> Result<()> {
+    fn backdrop_blur(
+        &mut self,
+        bounds: Rect,
+        corners: ShapeCorners,
+        radius: f32,
+        refraction: f32,
+        chromatic: f32,
+    ) -> Result<()> {
         validate_rect(bounds)?;
         validate_corners(corners)?;
-        if !radius.is_finite() {
+        if !radius.is_finite() || !refraction.is_finite() || !chromatic.is_finite() {
             return Err(Error::NonFiniteGeometry);
         }
         let parent_culled = self
@@ -1070,6 +1090,7 @@ impl PreparedFrame {
             (bbox.x, bbox.y),
             (bbox.width, bbox.height),
             self.state.opacity,
+            [refraction.max(0.0), chromatic.max(0.0)],
         )?;
         backdrop.composite_scissor = self.scissor();
         self.backdrops.push(backdrop);

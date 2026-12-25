@@ -33,18 +33,25 @@ use super::{
 /// blur is a no-op, and a partial opacity cross-fades the blurred pixels
 /// with the content beneath, which is how an entering scrim fades its blur
 /// in with the rest of the overlay.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn apply(
     target: &mut PixelBuffer,
     state: &RenderState,
     bounds: Rect,
     corners: ShapeCorners,
     radius: f32,
+    refraction: f32,
+    chromatic: f32,
     scale_factor: f32,
     scratch: &mut Scratch,
 ) -> Result<(), RenderError> {
     validate_rect(bounds)?;
     validate_corners(corners)?;
-    if !radius.is_finite() || !state.transform.is_finite() {
+    if !radius.is_finite()
+        || !refraction.is_finite()
+        || !chromatic.is_finite()
+        || !state.transform.is_finite()
+    {
         return Err(RenderError::NonFiniteGeometry);
     }
     let (start_x, start_y, end_x, end_y) =
@@ -82,6 +89,13 @@ pub(super) fn apply(
     for index in (1..=passes).rev() {
         let (head, tail) = buffers.split_at_mut(index);
         upsample(linear, &tail[0], &mut head[index - 1]);
+    }
+    // Software fallback for liquid-glass refraction / chromatic dispersion:
+    // add a soft top-edge Fresnel highlight to the blurred capture before
+    // `layer::composite` clips it through `corners`. Plain blurs (`0.0, 0.0`)
+    // skip this pass completely.
+    if refraction > 0.0 || chromatic > 0.0 {
+        apply_software_rim_fallback(linear, &mut buffers[0], refraction);
     }
     layer::composite(
         target,
@@ -234,4 +248,49 @@ fn store(linear: &Tables, dest: &mut PixelBuffer, x: u32, y: u32, sum: [f32; 4],
         linear.encode(sum[2] / divisor),
         alpha,
     );
+}
+
+/// Software fallback for liquid-glass refraction/chromatic dispersion: adds a
+/// subtle edge Fresnel highlight (brighter near the top rim) to the blurred
+/// capture before `layer::composite` clips it through `ShapeCorners`.
+fn apply_software_rim_fallback(linear: &Tables, buffer: &mut PixelBuffer, refraction: f32) {
+    let width = buffer.width();
+    let height = buffer.height();
+    if width == 0 || height == 0 {
+        return;
+    }
+    let w = as_logical_coordinate(width);
+    let h = as_logical_coordinate(height);
+    let rim = (w.min(h) * 0.22).clamp(6.0, 32.0);
+    let gain = (refraction / 8.0).clamp(0.25, 1.0);
+    let pixels = buffer.pixels_mut();
+    for y in 0..height {
+        let fy = as_logical_coordinate(y) + 0.5;
+        let dy = fy.min(h - fy);
+        let top_bias = if fy < h * 0.5 { 1.0 } else { 0.35 };
+        for x in 0..width {
+            let fx = as_logical_coordinate(x) + 0.5;
+            let dx = fx.min(w - fx);
+            let dist = dx.min(dy);
+            if dist >= rim {
+                continue;
+            }
+            let edge = 1.0 - dist / rim;
+            let fresnel = edge * edge * edge;
+            let sheen = (0.06 + 0.14 * top_bias) * fresnel * gain;
+            let index = (y * width + x) as usize;
+            let pixel = pixels[index];
+            let alpha = f32::from(pixel.alpha) / 255.0;
+            if alpha <= 0.0 {
+                continue;
+            }
+            let add_lin = sheen * alpha;
+            pixels[index] = Pixel::rgba(
+                linear.encode((linear.decode_byte(pixel.red) + add_lin).min(alpha)),
+                linear.encode((linear.decode_byte(pixel.green) + add_lin).min(alpha)),
+                linear.encode((linear.decode_byte(pixel.blue) + add_lin).min(alpha)),
+                pixel.alpha,
+            );
+        }
+    }
 }

@@ -326,6 +326,71 @@ rectangle — both are what this set exists to replace. For a glyph inline in a
 sentence, register a `TextIcon` image at a U+FFFC placeholder instead. Recipe
 43 has the full example.
 
+## Glass surfaces, backdrop blur, and window translucency
+
+Frosted and liquid glass effects are strictly opt-in: `DarkTheme`, `LightTheme`,
+and `SystemTheme` remain opaque and record zero `BackdropBlur` commands by
+default.
+
+### In-window backdrop blur (DSS, `SurfaceStyle`, `GlassSpec`, `GlassTheme`)
+
+- **DSS**: `backdrop-blur: <px> | none` and `backdrop-filter: blur(<px>) | none`
+  (clamped to `0..=256px`, never inherited) record `DisplayCommand::BackdropBlur`
+  before the node's own paint, following its `border-radius`. On `:root`, they
+  also feed `DssTheme::backdrop_blur()` for modal scrim frosting. A zero or
+  absent value records nothing.
+- **Local surface style**: `SurfaceStyle::backdrop_blur` (and
+  `with_backdrop_blur(radius)` on `Box`, `Card`, `Dialog`, `Button`) opts a
+  single surface into Kawase backdrop blur without a stylesheet.
+- **Theme tokens & helper**: `Theme::surface_alpha()` (default `1.0`) and
+  `Theme::glass_material()` (default `GlassSpec::SOLID`) configure glass
+  materials. `GlassSpec` carries `blur_radius`, `tint_alpha`, `border_highlight`,
+  `specular_alpha`, `squircle`, `elevation`, `refraction`, and `chromatic`, with
+  presets `SOLID`, `SUBTLE`, `FROSTED`, and `CRYSTAL`.
+  `paint_glass_surface` / `paint_glass_surface_with_tint` paint the full stack
+  in order: elevation shadow → backdrop blur (or liquid-glass blur) →
+  elevation-tinted translucent fill → optional top-down specular sheen → thin
+  inner rim highlight.
+- **`GlassTheme<T>`**: wraps any `Theme` (`GlassTheme::subtle`,
+  `GlassTheme::frosted`, `GlassTheme::liquid`, `GlassTheme::with_spec`, plus
+  `with_background_alpha` and `with_corner_radius`). Built-in floating and panel
+  widgets (`Card`, `Dialog`, `ToastHost`, `Menu`, `DropdownPopup`,
+  `CommandPalette`, `Tooltip`, `Sidebar`, `NavigationRail`) automatically switch
+  to `paint_glass_surface_with_tint` when `theme.glass_material().is_glass()`.
+
+### Liquid-glass refraction & dispersion
+
+`PaintContext::backdrop_glass(bounds, corners, radius, refraction, chromatic)`
+extends `DisplayCommand::BackdropBlur` with edge lens refraction and micro
+chromatic aberration (in logical pixels; `0.0` keeps the single-sample plain
+Kawase path):
+
+- **GPU (`drawen-wgpu`, `drawen-vulkan`)**: the existing `layer` composite pass
+  computes the `ShapeCorners` SDF gradient at the rim, displaces UV inward for
+  lens refraction, optionally separates R/G/B along the rim normal, and adds a
+  soft Fresnel/specular rim highlight — with zero extra texture allocations or
+  render passes.
+- **CPU (`drawen-software`)**: explicit fallback to the exact Kawase blur chain
+  plus a lightweight rim highlight before `ShapeCorners` clipping.
+
+### Transparent windows and OS-level backdrop (behind the window)
+
+In-window `BackdropBlur` blurs content painted *inside* the Drawen window. To
+blur the desktop wallpaper or underlying windows *behind* the native window:
+
+- Enable `WindowOptions::with_transparent(true)` (configures `PreMultiplied` /
+  `PostMultiplied` surface alpha in `drawen-wgpu` and `drawen-vulkan` with safe
+  `Opaque` fallback).
+- Return a translucent color from `WindowApplication::clear_color()` (default
+  `Color::TRANSPARENT`) or paint a translucent `Theme::background()` (for
+  example `GlassTheme::frosted(DarkTheme).with_background_alpha(0.65)`). Both
+  GPU backends preserve real `alpha < 1.0` in premultiplied linear light.
+- Optionally request an OS-level desktop blur via
+  `WindowOptions::with_backdrop(WindowBackdrop::Blur | Mica | TabbedMica | Acrylic)`
+  (best-effort: CoreGraphics blur on macOS, DWM Mica/Acrylic on Windows 11,
+  `KWin` blur protocol on Wayland; on compositors such as Hyprland/Omarchy,
+  `transparent: true` lets compositor blur rules take effect).
+
 ## The review rubric
 
 Before a new widget is considered finished, all of these should hold:

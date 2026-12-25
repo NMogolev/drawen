@@ -12129,9 +12129,13 @@ mod tests {
                 bounds,
                 corners,
                 radius,
+                refraction,
+                chromatic,
             }) if *bounds == Rect::new(Point::new(0.0, 0.0), size(20.0, 20.0))
                 && corners.radii == CornerRadii::all(6.0)
                 && (*radius - 12.0).abs() <= f32::EPSILON
+                && *refraction == 0.0
+                && *chromatic == 0.0
         ));
         assert!(matches!(
             commands.get(1),

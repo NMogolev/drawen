@@ -621,6 +621,8 @@ impl SoftwareRenderer {
                     bounds,
                     corners,
                     radius,
+                    refraction,
+                    chromatic,
                 } => {
                     backdrop::apply(
                         target,
@@ -628,6 +630,8 @@ impl SoftwareRenderer {
                         *bounds,
                         *corners,
                         *radius,
+                        *refraction,
+                        *chromatic,
                         scale_factor,
                         &mut scratch,
                     )?;

@@ -676,6 +676,11 @@ pub struct GlassSpec {
     pub squircle: f32,
     /// Drop-shadow elevation in logical pixels. Zero disables the shadow.
     pub elevation: f32,
+    /// Edge lens refraction displacement in logical pixels (`0.0` = plain
+    /// Kawase blur).
+    pub refraction: f32,
+    /// Edge chromatic aberration offset in logical pixels (`0.0` = disabled).
+    pub chromatic: f32,
 }
 
 impl GlassSpec {
@@ -687,6 +692,8 @@ impl GlassSpec {
         specular_alpha: 0.0,
         squircle: 2.0,
         elevation: 0.0,
+        refraction: 0.0,
+        chromatic: 0.0,
     };
 
     /// Lightly frosted panel material (toolbars, sidebars, subtle cards).
@@ -697,6 +704,8 @@ impl GlassSpec {
         specular_alpha: 0.06,
         squircle: 3.0,
         elevation: 4.0,
+        refraction: 0.0,
+        chromatic: 0.0,
     };
 
     /// Standard frosted glass material (cards, popovers, floating panels).
@@ -707,9 +716,12 @@ impl GlassSpec {
         specular_alpha: 0.10,
         squircle: 3.4,
         elevation: 10.0,
+        refraction: 0.0,
+        chromatic: 0.0,
     };
 
-    /// High-clarity liquid glass material (dialogs, hero overlays, docks).
+    /// High-clarity liquid glass material (dialogs, hero overlays, docks) with
+    /// subtle edge lens refraction and micro chromatic dispersion.
     pub const CRYSTAL: Self = Self {
         blur_radius: 26.0,
         tint_alpha: 0.48,
@@ -717,6 +729,8 @@ impl GlassSpec {
         specular_alpha: 0.16,
         squircle: 4.0,
         elevation: 16.0,
+        refraction: 6.0,
+        chromatic: 1.25,
     };
 
     /// Creates a glass spec from `blur_radius` and `tint_alpha`, leaving rim,
@@ -782,6 +796,30 @@ impl GlassSpec {
     pub const fn with_elevation(mut self, elevation: f32) -> Self {
         self.elevation = if elevation.is_finite() && elevation > 0.0 {
             elevation
+        } else {
+            0.0
+        };
+        self
+    }
+
+    /// Returns this spec with edge lens refraction displacement in logical
+    /// pixels (`0.0` disables refraction).
+    #[must_use]
+    pub const fn with_refraction(mut self, refraction: f32) -> Self {
+        self.refraction = if refraction.is_finite() && refraction > 0.0 {
+            refraction
+        } else {
+            0.0
+        };
+        self
+    }
+
+    /// Returns this spec with edge chromatic aberration offset in logical
+    /// pixels (`0.0` disables chromatic dispersion).
+    #[must_use]
+    pub const fn with_chromatic(mut self, chromatic: f32) -> Self {
+        self.chromatic = if chromatic.is_finite() && chromatic > 0.0 {
+            chromatic
         } else {
             0.0
         };
@@ -888,7 +926,17 @@ pub fn paint_glass_surface_with_tint(
         0.0
     };
     if blur_radius > 0.0 {
-        context.backdrop_blur(rect, corners, blur_radius);
+        let refraction = if spec.refraction.is_finite() && spec.refraction > 0.0 {
+            spec.refraction
+        } else {
+            0.0
+        };
+        let chromatic = if spec.chromatic.is_finite() && spec.chromatic > 0.0 {
+            spec.chromatic
+        } else {
+            0.0
+        };
+        context.backdrop_glass(rect, corners, blur_radius, refraction, chromatic);
     }
 
     let tint_alpha = if spec.tint_alpha.is_finite() {
@@ -2293,10 +2341,14 @@ mod tests {
         }
         assert!(matches!(
             commands[3],
-            drawen_render::DisplayCommand::BackdropBlur { bounds, corners, radius }
-                if bounds == rect
-                    && (corners.squircle - spec.squircle).abs() <= f32::EPSILON
-                    && (radius - spec.blur_radius).abs() <= f32::EPSILON
+            drawen_render::DisplayCommand::BackdropBlur {
+                bounds,
+                corners,
+                radius,
+                ..
+            } if bounds == rect
+                && (corners.squircle - spec.squircle).abs() <= f32::EPSILON
+                && (radius - spec.blur_radius).abs() <= f32::EPSILON
         ));
         let expected_fill = super::tint_surface(
             DarkTheme.raised_surface(),

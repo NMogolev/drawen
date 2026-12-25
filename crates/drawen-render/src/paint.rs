@@ -621,13 +621,49 @@ impl<'a> PaintContext<'a> {
     /// sampled pixels are fresh. A radius of zero or less records nothing; a
     /// non-finite radius is recorded and reported by the backend as an error.
     pub fn backdrop_blur(&mut self, bounds: Rect, corners: impl Into<ShapeCorners>, radius: f32) {
+        self.backdrop_glass(bounds, corners, radius, 0.0, 0.0);
+    }
+
+    /// Blurs the content painted so far beneath `bounds`, with optional liquid-glass
+    /// edge refraction, microscopic chromatic aberration, and Fresnel rim sheen.
+    ///
+    /// - `radius` is the Kawase blur radius in logical pixels (`<= 0.0` records nothing).
+    /// - `refraction` is the SDF-gradient lens UV displacement at the rim in logical
+    ///   pixels (`0.0` disables refraction).
+    /// - `chromatic` is the R/G/B channel separation along the rim normal in logical
+    ///   pixels (`0.0` disables chromatic aberration).
+    ///
+    /// GPU backends (`drawen-wgpu`, `drawen-vulkan`) apply refraction, chromatic
+    /// dispersion, and Fresnel sheen in the existing backdrop composite pass with
+    /// zero extra texture allocations. The software reference (`drawen-software`)
+    /// falls back to the Kawase blur plus a subtle rim highlight.
+    pub fn backdrop_glass(
+        &mut self,
+        bounds: Rect,
+        corners: impl Into<ShapeCorners>,
+        radius: f32,
+        refraction: f32,
+        chromatic: f32,
+    ) {
         if radius <= 0.0 {
             return;
         }
+        let refraction = if refraction.is_finite() {
+            refraction.max(0.0)
+        } else {
+            refraction
+        };
+        let chromatic = if chromatic.is_finite() {
+            chromatic.max(0.0)
+        } else {
+            chromatic
+        };
         self.display_list.push(DisplayCommand::BackdropBlur {
             bounds,
             corners: corners.into(),
             radius,
+            refraction,
+            chromatic,
         });
     }
 

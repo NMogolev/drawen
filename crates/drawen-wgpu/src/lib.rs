@@ -200,6 +200,9 @@ struct VertexInput {
     @location(4) radii: vec4<f32>,
     @location(5) squircle: f32,
     @location(6) opacity: f32,
+    // Liquid-glass parameters in logical pixels: (refraction, chromatic).
+    // Both zero keeps the single-sample plain composite path.
+    @location(7) glass: vec2<f32>,
 };
 
 struct VertexOutput {
@@ -210,6 +213,7 @@ struct VertexOutput {
     @location(3) radii: vec4<f32>,
     @location(4) squircle: f32,
     @location(5) opacity: f32,
+    @location(6) glass: vec2<f32>,
 };
 
 @vertex
@@ -222,6 +226,7 @@ fn vertex(input: VertexInput) -> VertexOutput {
     output.radii = input.radii;
     output.squircle = input.squircle;
     output.opacity = input.opacity;
+    output.glass = input.glass;
     return output;
 }
 
@@ -257,13 +262,45 @@ fn fragment(input: VertexOutput) -> @location(0) vec4<f32> {
         input.radii,
         input.squircle,
     );
+    let grad_raw = vec2(dpdx(distance), dpdy(distance));
     let antialias_width = max(fwidth(distance), 0.001);
     let coverage = 1.0 - smoothstep(-antialias_width, antialias_width, distance);
     if (coverage <= 0.0) {
         discard;
     }
-    let sample = textureSample(layer_texture, layer_sampler, input.uv);
-    return sample * (coverage * input.opacity);
+    let refraction = max(input.glass.x, 0.0);
+    let chromatic = max(input.glass.y, 0.0);
+    if (refraction <= 0.0 && chromatic <= 0.0) {
+        let sample = textureSampleLevel(layer_texture, layer_sampler, input.uv, 0.0);
+        return sample * (coverage * input.opacity);
+    }
+
+    let rim_width = clamp(min(input.size.x, input.size.y) * 0.22, 6.0, 32.0);
+    let edge = clamp(1.0 + distance / rim_width, 0.0, 1.0);
+    let lens = edge * edge;
+    let normal = grad_raw / max(length(grad_raw), 0.0001);
+    let uv_per_px = vec2(1.0) / max(input.size, vec2(1.0));
+    let refract_uv = -normal * (refraction * lens) * uv_per_px;
+    let base_uv = clamp(input.uv + refract_uv, vec2(0.001), vec2(0.999));
+    let sample_g = textureSampleLevel(layer_texture, layer_sampler, base_uv, 0.0);
+
+    var rgb = sample_g.rgb;
+    if (chromatic > 0.0) {
+        let chroma_uv = -normal * (chromatic * lens) * uv_per_px;
+        let uv_r = clamp(input.uv + refract_uv + chroma_uv, vec2(0.001), vec2(0.999));
+        let uv_b = clamp(input.uv + refract_uv - chroma_uv, vec2(0.001), vec2(0.999));
+        let sample_r = textureSampleLevel(layer_texture, layer_sampler, uv_r, 0.0);
+        let sample_b = textureSampleLevel(layer_texture, layer_sampler, uv_b, 0.0);
+        rgb = vec3(sample_r.r, sample_g.g, sample_b.b);
+    }
+
+    let fresnel = edge * edge * edge;
+    let light_dir = normalize(vec2(-0.35, -0.94));
+    let specular = max(dot(normal, light_dir), 0.0) * fresnel;
+    let gain = clamp(refraction / 8.0, 0.25, 1.0);
+    let sheen = (fresnel * 0.08 + specular * 0.22) * gain;
+    rgb = min(rgb + vec3(sheen) * sample_g.a, vec3(sample_g.a));
+    return vec4(rgb, sample_g.a) * (coverage * input.opacity);
 }
 ";
 
@@ -3471,6 +3508,8 @@ struct LayerVertex {
     squircle: f32,
     /// Layer opacity times the opacity in effect at the push.
     opacity: f32,
+    /// Liquid-glass parameters in logical pixels: `[refraction, chromatic]`.
+    glass: [f32; 2],
 }
 
 /// One full-screen quad of a backdrop blur chain: the capture blit or a
@@ -5364,7 +5403,9 @@ impl PreparedFrame {
                     bounds,
                     corners,
                     radius,
-                } => self.backdrop_blur(*bounds, *corners, *radius)?,
+                    refraction,
+                    chromatic,
+                } => self.backdrop_blur(*bounds, *corners, *radius, *refraction, *chromatic)?,
                 DisplayCommand::Transform { transform } => {
                     if !transform.is_finite() {
                         return Err(GpuRendererError::NonFiniteGeometry);
@@ -5776,7 +5817,14 @@ impl PreparedFrame {
             return Ok(());
         }
         let composite_vertices =
-            self.push_composite_quad(bounds, corners, origin, (layer_width, layer_height), fade)?;
+            self.push_composite_quad(
+                bounds,
+                corners,
+                origin,
+                (layer_width, layer_height),
+                fade,
+                [0.0, 0.0],
+            )?;
         let scissor = self.scissor();
         let layer = &mut self.layers[index];
         layer.composite_vertices = composite_vertices;
@@ -5796,6 +5844,7 @@ impl PreparedFrame {
         origin: (u32, u32),
         dims: (u32, u32),
         fade: f32,
+        glass: [f32; 2],
     ) -> Result<Range<u32>, GpuRendererError> {
         let start = u32::try_from(self.layer_vertices.len()).unwrap_or(u32::MAX);
         if start == u32::MAX {
@@ -5838,6 +5887,7 @@ impl PreparedFrame {
                 radii,
                 squircle: corners.squircle,
                 opacity: fade,
+                glass,
             });
         }
         let end = start
@@ -5854,10 +5904,12 @@ impl PreparedFrame {
         bounds: Rect,
         corners: ShapeCorners,
         radius: f32,
+        refraction: f32,
+        chromatic: f32,
     ) -> Result<(), GpuRendererError> {
         validate_rect(bounds)?;
         validate_corners(corners)?;
-        if !radius.is_finite() {
+        if !radius.is_finite() || !refraction.is_finite() || !chromatic.is_finite() {
             return Err(GpuRendererError::NonFiniteGeometry);
         }
         let parent_culled = self
@@ -5944,6 +5996,7 @@ impl PreparedFrame {
             (bbox.x, bbox.y),
             (bbox.width, bbox.height),
             self.state.opacity,
+            [refraction.max(0.0), chromatic.max(0.0)],
         )?;
         backdrop.composite_scissor = self.scissor();
         self.backdrops.push(backdrop);
@@ -6785,6 +6838,7 @@ fn create_layer_pipeline(
                     4 => Float32x4,
                     5 => Float32,
                     6 => Float32,
+                    7 => Float32x2,
                 ],
             })],
         },

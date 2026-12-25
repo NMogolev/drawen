@@ -650,6 +650,11 @@ fn create_layer_pipeline(
             vk::Format::R32_SFLOAT,
             core::mem::offset_of!(LayerVertex, opacity),
         ),
+        attribute(
+            7,
+            vk::Format::R32G32_SFLOAT,
+            core::mem::offset_of!(LayerVertex, glass),
+        ),
     ];
     create_pipeline(
         device,

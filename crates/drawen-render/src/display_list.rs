@@ -1035,6 +1035,12 @@ pub enum DisplayCommand {
         corners: ShapeCorners,
         /// Blur radius in logical pixels; the pass count derives from it.
         radius: f32,
+        /// Edge lens refraction displacement in logical pixels (`0.0` keeps a
+        /// plain Kawase blur with zero extra work).
+        refraction: f32,
+        /// Edge chromatic aberration offset in logical pixels (`0.0` disables
+        /// R/G/B channel splitting).
+        chromatic: f32,
     },
     /// Draws pre-laid-out text at the supplied top-left origin.
     DrawText {
@@ -1601,6 +1607,8 @@ mod tests {
             bounds,
             corners: 0.0.into(),
             radius,
+            refraction: 0.0,
+            chromatic: 0.0,
         }
     }
 

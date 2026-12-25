@@ -2011,6 +2011,40 @@ fn backdrop_blur_reports_non_finite_geometry() {
 }
 
 #[test]
+fn backdrop_glass_falls_back_to_kawase_blur_plus_rim_sheen() {
+    let bounds = rect(0.0, 0.0, 24.0, 24.0);
+    let mut plain = DisplayList::new();
+    {
+        let mut paint = PaintContext::new(&mut plain);
+        paint.fill_rect(bounds, Color::rgba8(40, 60, 80, 255));
+        paint.backdrop_blur(bounds, 4.0, 4.0);
+    }
+    let mut glass = DisplayList::new();
+    {
+        let mut paint = PaintContext::new(&mut glass);
+        paint.fill_rect(bounds, Color::rgba8(40, 60, 80, 255));
+        paint.backdrop_glass(bounds, 4.0, 4.0, 6.0, 1.25);
+    }
+    let plain_out = render(&plain, 24, 24);
+    let glass_out = render(&glass, 24, 24);
+
+    // The top rim receives a subtle Fresnel highlight while the center stays
+    // untouched.
+    let plain_top = plain_out.get(12, 1).expect("top pixel");
+    let glass_top = glass_out.get(12, 1).expect("top pixel");
+    assert!(glass_top.red > plain_top.red);
+    assert_eq!(plain_out.get(12, 12), glass_out.get(12, 12));
+
+    let mut bad = DisplayList::new();
+    PaintContext::new(&mut bad).backdrop_glass(bounds, 0.0, 4.0, f32::NAN, 0.0);
+    let mut pixels = PixelBuffer::new(24, 24).expect("test buffer");
+    assert_eq!(
+        SoftwareRenderer.render(&bad, &mut pixels),
+        Err(RenderError::NonFiniteGeometry)
+    );
+}
+
+#[test]
 fn backdrop_pool_reuses_buffers_across_frames() {
     let list = split_scene(8.0, 16.0, 16.0, Some(rect(0.0, 0.0, 16.0, 16.0)));
     let before = SoftwareRenderer::layer_cache_stats();
