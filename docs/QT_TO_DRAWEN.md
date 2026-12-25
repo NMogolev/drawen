@@ -1013,6 +1013,10 @@ Do not look for these things — their absence is part of the model:
   diagnostics, retention.
 - [`docs/STRATAGEM.md`](STRATAGEM.md) — reusable compositions, slots, gem/fork,
   and outputs.
+- [`docs/CUSTOM_WIDGET.md`](CUSTOM_WIDGET.md) — safe `CustomWidget` trait,
+  `CustomWidgetHost`, `PressTracker`, and typed stratagem components with
+  automatic `BindingBag` lifetimes (`drawen-custom-widget` /
+  `drawen::custom_widget`).
 
 **Cookbook**
 

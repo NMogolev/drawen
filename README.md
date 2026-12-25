@@ -343,6 +343,7 @@ remain available for headless tests, custom backends, and smaller binaries.
 | [`drawen-signals`](https://crates.io/crates/drawen-signals) | UI-thread signals, subscriptions, and `Property<T>` value cells |
 | [`drawen-ui`](https://crates.io/crates/drawen-ui) | Retained tree, layout lifecycle, event routing, themes, DSS |
 | [`drawen-widgets`](https://crates.io/crates/drawen-widgets) | Standard layout and control widgets |
+| [`drawen-custom-widget`](https://crates.io/crates/drawen-custom-widget) | Safe custom-widget abstractions, `PressTracker`, and typed stratagem components (`drawen::custom_widget`) |
 | [`drawen-software`](https://crates.io/crates/drawen-software) | Deterministic software renderer and test support |
 | [`drawen-tasks`](https://crates.io/crates/drawen-tasks) | Worker pool, cancellation, progress, and the UI-thread dispatcher |
 | [`drawen-sql`](https://crates.io/crates/drawen-sql) | Driver-neutral SQL values, records, queries, and table snapshots |
@@ -569,6 +570,9 @@ file import controls.
 - [Stratagems: reusable widget recipes](https://github.com/NMogolev/drawen/blob/main/docs/STRATAGEM.md)
   for copyable patterns: buttons, forms, state, stylesheets, lists, docking, and
   media.
+- [Custom widgets and typed stratagem components](https://github.com/NMogolev/drawen/blob/main/docs/CUSTOM_WIDGET.md)
+  (`drawen-custom-widget` / `drawen::custom_widget`): safe `CustomWidget` trait,
+  `PressTracker`, and `ComponentBuilder`/`BindingBag` lifetime management.
 - [Tutorial: build, lay out, paint, and test a Drawen UI](https://github.com/NMogolev/drawen/blob/main/docs/TUTORIAL.md)
 - [From Qt thinking to Drawen thinking](https://github.com/NMogolev/drawen/blob/main/docs/QT_TO_DRAWEN.md)
 - [Fonts and text shaping](https://github.com/NMogolev/drawen/blob/main/docs/FONTS.md)

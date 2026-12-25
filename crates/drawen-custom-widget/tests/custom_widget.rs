@@ -61,7 +61,7 @@ impl ClickableBadge {
     fn new(initial: u32) -> Self {
         Self {
             value: Property::new(initial),
-            press: PressTracker::new(),
+            press: PressTracker::new().with_focusable(true),
             clicked: Signal::new(),
             enabled: true,
         }
@@ -384,4 +384,339 @@ fn component_stratagem_keeps_bindings_alive_and_exposes_typed_output() {
     // Live instance stays connected.
     source_b.set(77);
     assert_eq!(placed_b.output().value.get(), 77);
+}
+
+struct FullHookWidget {
+    floating_rect: Rect,
+    ime_rect: Rect,
+    floating_painted: Rc<Cell<bool>>,
+    above_bg: Rc<Cell<Option<Color>>>,
+    child_action_index: Rc<Cell<Option<usize>>>,
+}
+
+impl CustomWidget for FullHookWidget {
+    fn style_target(&self) -> StyleTarget {
+        StyleTarget::new("full-hook")
+    }
+
+    fn layout(&mut self, _ctx: &mut LayoutCtx<'_, '_>, constraints: Constraints) -> LayoutResult {
+        LayoutResult::new(constrain_size(constraints, 100.0, 40.0))
+    }
+
+    fn paint_above(&self, ctx: &mut PaintCtx<'_, '_>) {
+        self.above_bg.set(ctx.style().background);
+    }
+
+    fn paint_floating(&self, ctx: &mut PaintCtx<'_, '_>) {
+        self.floating_painted.set(true);
+        ctx.paint().fill_rect(self.floating_rect, Color::WHITE);
+    }
+
+    fn paints_floating(&self) -> bool {
+        true
+    }
+
+    fn hit_test_floating(&self, position: Point) -> bool {
+        self.floating_rect.contains(position)
+    }
+
+    fn ime_cursor_area(&self) -> Option<Rect> {
+        Some(self.ime_rect)
+    }
+
+    fn accepts_focus(&self) -> bool {
+        true
+    }
+
+    fn accessibility_children(&self) -> Vec<Accessibility> {
+        vec![
+            Accessibility::new(AccessibilityRole::ListItem).with_label("Row 0"),
+            Accessibility::new(AccessibilityRole::ListItem).with_label("Row 1"),
+        ]
+    }
+
+    fn accessibility_child_action(&mut self, index: usize, action: &AccessibilityAction) -> bool {
+        if matches!(action, AccessibilityAction::Click) && index < 2 {
+            self.child_action_index.set(Some(index));
+            true
+        } else {
+            false
+        }
+    }
+}
+
+#[test]
+fn host_forwards_floating_ime_a11y_children_and_styled_paint_above() {
+    let floating_rect = Rect::new(
+        Point::new(120.0, 10.0),
+        Size::new(40.0, 20.0).expect("valid size"),
+    );
+    let ime_rect = Rect::new(
+        Point::new(8.0, 6.0),
+        Size::new(2.0, 18.0).expect("valid size"),
+    );
+    let floating_painted = Rc::new(Cell::new(false));
+    let above_bg = Rc::new(Cell::new(None));
+    let child_action_index = Rc::new(Cell::new(None));
+
+    let widget = FullHookWidget {
+        floating_rect,
+        ime_rect,
+        floating_painted: Rc::clone(&floating_painted),
+        above_bg: Rc::clone(&above_bg),
+        child_action_index: Rc::clone(&child_action_index),
+    };
+    let mut runtime = UiRuntime::new(drawen_ui::Styled::new(widget.into_widget()));
+    let sheet = StyleSheet::parse("full-hook { background: #224466; }").expect("valid DSS");
+    runtime.environment_mut().set_stylesheet(Some(sheet));
+    let root = runtime.root();
+    runtime
+        .layout(Constraints::UNBOUNDED)
+        .expect("layout succeeds");
+
+    // Host forwards paints_floating, hit_test_floating, and ime_cursor_area.
+    assert!(
+        runtime
+            .widget_as::<CustomWidgetHost<FullHookWidget>>(root)
+            .expect("host")
+            .paints_floating()
+    );
+    assert!(
+        runtime
+            .widget_as::<CustomWidgetHost<FullHookWidget>>(root)
+            .expect("host")
+            .hit_test_floating(Point::new(130.0, 15.0))
+    );
+    assert!(
+        !runtime
+            .widget_as::<CustomWidgetHost<FullHookWidget>>(root)
+            .expect("host")
+            .hit_test_floating(Point::new(5.0, 5.0))
+    );
+    runtime.focus_widget(root).expect("focus root");
+    assert_eq!(runtime.ime_cursor_area(), Some(ime_rect));
+
+    // Paint invokes both styled paint_above (through Styled!) and paint_floating.
+    let mut list = DisplayList::new();
+    runtime
+        .paint(&mut PaintContext::new(&mut list))
+        .expect("paint succeeds");
+    assert!(floating_painted.get());
+    assert_eq!(above_bg.get(), Some(Color::rgba8(0x22, 0x44, 0x66, 255)));
+
+    // Synthetic accessibility children and child actions forward cleanly.
+    let children = runtime
+        .widget_as::<CustomWidgetHost<FullHookWidget>>(root)
+        .expect("host")
+        .accessibility_children();
+    assert_eq!(children.len(), 2);
+    assert!(
+        runtime
+            .widget_mut_as::<CustomWidgetHost<FullHookWidget>>(root)
+            .expect("host")
+            .accessibility_child_action(1, &AccessibilityAction::Click)
+    );
+    assert_eq!(child_action_index.get(), Some(1));
+}
+
+#[test]
+fn host_releases_forgotten_pointer_captures_on_pointer_up() {
+    let mut runtime = UiRuntime::new(LeakyCapture.into_widget());
+    runtime
+        .layout(Constraints::UNBOUNDED)
+        .expect("layout succeeds");
+
+    let pos = Point::new(10.0, 10.0);
+    let _ = runtime.dispatch_event(&pointer(InputEvent::PointerDown, pos, true));
+    assert_eq!(
+        runtime
+            .widget_as::<CustomWidgetHost<LeakyCapture>>(runtime.root())
+            .expect("host mounted")
+            .captured_pointers(),
+        &[PointerId(1)]
+    );
+    let _ = runtime.dispatch_event(&pointer(InputEvent::PointerUp, pos, false));
+    assert_eq!(
+        runtime
+            .widget_as::<CustomWidgetHost<LeakyCapture>>(runtime.root())
+            .expect("host mounted")
+            .captured_pointers(),
+        &[]
+    );
+}
+
+struct NonFocusableTile {
+    press: PressTracker,
+    reset_on_key: bool,
+}
+
+impl CustomWidget for NonFocusableTile {
+    fn layout(&mut self, _ctx: &mut LayoutCtx<'_, '_>, constraints: Constraints) -> LayoutResult {
+        LayoutResult::new(constrain_size(constraints, 60.0, 30.0))
+    }
+
+    fn accepts_focus(&self) -> bool {
+        self.reset_on_key
+    }
+
+    fn event(&mut self, ctx: &mut EventCtx<'_, '_>, event: &InputEvent) -> EventStatus {
+        if self.reset_on_key && matches!(event, InputEvent::KeyDown(_)) {
+            self.press.reset_with(ctx);
+            return EventStatus::Handled;
+        }
+        if self.press.handle(ctx, event, true) == PressOutcome::None {
+            EventStatus::Ignored
+        } else {
+            EventStatus::Handled
+        }
+    }
+}
+
+struct FocusSink;
+
+impl CustomWidget for FocusSink {
+    fn layout(&mut self, _ctx: &mut LayoutCtx<'_, '_>, constraints: Constraints) -> LayoutResult {
+        LayoutResult::new(constrain_size(constraints, 60.0, 30.0))
+    }
+
+    fn accepts_focus(&self) -> bool {
+        true
+    }
+}
+
+fn pointer_id(
+    kind: fn(PointerEvent) -> InputEvent,
+    id: u64,
+    position: Point,
+    down: bool,
+) -> InputEvent {
+    let buttons = if down {
+        drawen_core::PointerButtons::PRIMARY
+    } else {
+        drawen_core::PointerButtons::NONE
+    };
+    kind(PointerEvent {
+        pointer_id: PointerId(id),
+        position,
+        button: Some(PointerButton::Primary),
+        buttons,
+        modifiers: drawen_core::Modifiers::NONE,
+        pointer_type: drawen_core::PointerType::Touch,
+        pressure: 1.0,
+        click_count: 1,
+    })
+}
+
+#[test]
+fn press_tracker_preserves_focus_guards_multitouch_and_tracks_move() {
+    let mut runtime = UiRuntime::new(Column::new());
+    let root = runtime.root();
+    let input = runtime
+        .append_child(root, FocusSink.into_widget())
+        .expect("append input");
+    let tile = runtime
+        .append_child(
+            root,
+            NonFocusableTile {
+                press: PressTracker::new(),
+                reset_on_key: false,
+            }
+            .into_widget(),
+        )
+        .expect("append tile");
+    runtime
+        .layout(Constraints::UNBOUNDED)
+        .expect("layout succeeds");
+
+    // Clicking a non-focusable tile must NOT clear focus from `input`.
+    runtime.focus_widget(input).expect("focus input");
+    assert_eq!(runtime.focused_widget(), Some(input));
+
+    let tile_pos = runtime
+        .bounds(tile)
+        .expect("tile bounds")
+        .origin;
+    let inside = Point::new(tile_pos.x + 10.0, tile_pos.y + 10.0);
+    let outside = Point::new(tile_pos.x + 200.0, tile_pos.y + 200.0);
+
+    let _ = runtime.dispatch_event(&pointer_id(InputEvent::PointerDown, 1, inside, true));
+    assert_eq!(runtime.focused_widget(), Some(input));
+
+    // A second pointer down while captured is ignored and does not leak.
+    let _ = runtime.dispatch_event(&pointer_id(InputEvent::PointerDown, 2, inside, true));
+    assert_eq!(
+        runtime
+            .widget_as::<CustomWidgetHost<NonFocusableTile>>(tile)
+            .expect("tile host")
+            .captured_pointers(),
+        &[PointerId(1)]
+    );
+
+    // Dragging outside drops hover/pressed while keeping capture; dragging back restores both.
+    let _ = runtime.dispatch_event(&pointer_id(InputEvent::PointerMove, 1, outside, true));
+    let state = custom_widget_as::<NonFocusableTile>(&runtime, tile).expect("tile");
+    assert!(!state.press.is_hovered());
+    assert!(!state.press.is_pressed());
+    assert!(state.press.is_captured());
+
+    let _ = runtime.dispatch_event(&pointer_id(InputEvent::PointerMove, 1, inside, true));
+    let state = custom_widget_as::<NonFocusableTile>(&runtime, tile).expect("tile");
+    assert!(state.press.is_hovered());
+    assert!(state.press.is_pressed());
+
+    let _ = runtime.dispatch_event(&pointer_id(InputEvent::PointerUp, 1, inside, false));
+    assert_eq!(
+        runtime
+            .widget_as::<CustomWidgetHost<NonFocusableTile>>(tile)
+            .expect("tile host")
+            .captured_pointers(),
+        &[]
+    );
+}
+
+#[test]
+fn press_tracker_reset_with_releases_runtime_capture() {
+    let mut runtime = UiRuntime::new(
+        NonFocusableTile {
+            press: PressTracker::new(),
+            reset_on_key: true,
+        }
+        .into_widget(),
+    );
+    let root = runtime.root();
+    runtime
+        .layout(Constraints::UNBOUNDED)
+        .expect("layout succeeds");
+
+    let pos = Point::new(10.0, 10.0);
+    runtime.focus_widget(root).expect("focus root");
+    let _ = runtime.dispatch_event(&pointer_id(InputEvent::PointerDown, 7, pos, true));
+    assert_eq!(
+        runtime
+            .widget_as::<CustomWidgetHost<NonFocusableTile>>(root)
+            .expect("host")
+            .captured_pointers(),
+        &[PointerId(7)]
+    );
+
+    let key = InputEvent::KeyDown(drawen_core::KeyEvent {
+        key: drawen_core::Key::Named(NamedKey::Escape),
+        code: drawen_core::KeyCode::Unidentified,
+        modifiers: drawen_core::Modifiers::NONE,
+        repeat: false,
+    });
+    let _ = runtime.dispatch_event(&key);
+    assert_eq!(
+        runtime
+            .widget_as::<CustomWidgetHost<NonFocusableTile>>(root)
+            .expect("host")
+            .captured_pointers(),
+        &[]
+    );
+    assert!(
+        !custom_widget_as::<NonFocusableTile>(&runtime, root)
+            .expect("tile")
+            .press
+            .is_captured()
+    );
 }

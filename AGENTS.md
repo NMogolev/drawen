@@ -29,6 +29,19 @@ Non-negotiables:
   placeholders with `TextIcon` images (shaping reserves the advance, the label
   blits the image). Selection is drivable programmatically
   via `select`/`clear_selection`/`selected_text`. See `docs/FONTS.md`.
+- Custom widgets and typed stratagem components live in `drawen-custom-widget`
+  (re-exported as `drawen::custom_widget`). Implement `CustomWidget` and mount
+  with `into_widget()` (`CustomWidgetHost<W>`) to enforce safe layout sizing,
+  property registration, balanced `PointerUp`/`PointerCancel` capture cleanup,
+  `AnimationCtx::defer` -> `deliver_deferred` signal flushing, complete hook
+  forwarding (`paint_floating`, `paints_floating`, `hit_test_floating`,
+  `ime_cursor_area`, `accessibility_children`, `accessibility_child_action`),
+  and resolved DSS style in `paint_above` (`paint_above_children_styled`).
+  `PressTracker` keeps focus opt-in (`with_focusable(true)` only when
+  `accepts_focus()` is true), guards multitouch captures, tracks `PointerMove`
+  while captured, and releases capture in `reset_with(ctx)`. Use
+  `ComponentBuilder`/`Component`/`PlacedComponent`/`BindingBag` over `Stratagem`
+  so bindings stay alive with each placed instance. See `docs/CUSTOM_WIDGET.md`.
 - Repeated compositions are `Stratagem` recipes over `Slots`: `Slots::add`
   returns a typed `SlotKey<T>`, so recipe reads and `gem.fork(&key, value)`
   are compile-time checked (string names stay a dynamic escape hatch
@@ -288,6 +301,7 @@ Canonical files:
 - `docs/RECIPES.md`
 - `docs/VISUAL_SYSTEM.md`
 - `docs/STRATAGEM.md`
+- `docs/CUSTOM_WIDGET.md`
 - `docs/MEDIA.md`
 - `docs/CUBEX.md`
 - `docs/SQL.md`

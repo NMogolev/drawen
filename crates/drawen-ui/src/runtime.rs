@@ -4577,7 +4577,7 @@ impl UiRuntime {
         node.widget
             .as_ref()
             .expect("widget is present outside layout call")
-            .paint_above_children(context, &self.environment, node.bounds);
+            .paint_above_children_styled(context, &self.environment, node.bounds, &node.style);
     }
 
     /// Paints the in-tree children, skipping overlay roots (they paint in the

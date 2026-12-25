@@ -125,6 +125,47 @@ where
         self.inner.paint_styled(context, environment, bounds, style);
     }
 
+    fn paint_above_children(
+        &self,
+        context: &mut PaintContext<'_>,
+        environment: &UiEnvironment,
+        bounds: Rect,
+    ) {
+        self.inner.paint_above_children(context, environment, bounds);
+    }
+
+    fn paint_above_children_styled(
+        &self,
+        context: &mut PaintContext<'_>,
+        environment: &UiEnvironment,
+        bounds: Rect,
+        style: &DssStyle,
+    ) {
+        self.inner
+            .paint_above_children_styled(context, environment, bounds, style);
+    }
+
+    fn paint_floating(
+        &self,
+        context: &mut PaintContext<'_>,
+        environment: &UiEnvironment,
+        bounds: Rect,
+    ) {
+        self.inner.paint_floating(context, environment, bounds);
+    }
+
+    fn paints_floating(&self) -> bool {
+        self.inner.paints_floating()
+    }
+
+    fn hit_test_floating(&self, position: drawen_core::Point) -> bool {
+        self.inner.hit_test_floating(position)
+    }
+
+    fn ime_cursor_area(&self) -> Option<Rect> {
+        self.inner.ime_cursor_area()
+    }
+
     fn advance_animation(&mut self, delta: Duration, settle: bool) -> bool {
         self.inner.advance_animation(delta, settle)
     }

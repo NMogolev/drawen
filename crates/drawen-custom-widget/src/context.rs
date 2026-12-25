@@ -156,7 +156,12 @@ impl<'a, 'b> PaintCtx<'a, 'b> {
         self.environment.theme()
     }
 
-    /// Returns the resolved DSS style for this node.
+    /// Returns the DSS style for this paint pass.
+    ///
+    /// [`crate::CustomWidget::paint`] and [`crate::CustomWidget::paint_above`]
+    /// receive the node's resolved DSS style.
+    /// [`crate::CustomWidget::paint_floating`] has no styled runtime hook and
+    /// therefore receives `DssStyle::default()`.
     #[must_use]
     pub const fn style(&self) -> &DssStyle {
         self.style

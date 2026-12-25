@@ -122,6 +122,7 @@ both passes; that class of bug needs a correct cache key, not a runtime check.
 | --- | --- |
 | `Button::new("Save")` | `Button::new()` then append a `Text` child |
 | Hand-copying a composed widget for every button | A `Stratagem` recipe with typed `Slots`/`SlotKey`; place cheap `Gem` values, `fork` overrides a slot per instance — see [STRATAGEM.md](STRATAGEM.md) |
+| Implementing all of `drawen_ui::Widget` for a custom control | Implement `CustomWidget` from `drawen::custom_widget` (`drawen-custom-widget`) and mount with `into_widget()`; use `ComponentBuilder`/`BindingBag` for typed stratagem components — see [CUSTOM_WIDGET.md](CUSTOM_WIDGET.md) |
 | `button.on_click(...)` | `button.activated().subscribe(...)`, keep the `Subscription` |
 | `Text::new("hello")` | `Text::styled("hello", TextStyle::new(px, color))`, or `Text::new(prepared_layout)` |
 | `use drawen::TextStyle` | `TextStyle` is in `drawen::render`; `TextLayout` and shapers are there too |

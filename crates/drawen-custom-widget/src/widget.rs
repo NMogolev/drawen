@@ -1,6 +1,6 @@
 use std::{any::Any, time::Duration};
 
-use drawen_core::{Affine, Constraints, InputEvent, PointerId, Rect, Size};
+use drawen_core::{Affine, Constraints, InputEvent, Point, PointerId, Rect, Size};
 use drawen_render::PaintContext;
 use drawen_ui::{
     Accessibility, AccessibilityAction, AccessibilityRole, DragEnd, DragEvent, DragPayload,
@@ -48,7 +48,33 @@ pub trait CustomWidget: 'static {
     fn paint(&self, _ctx: &mut PaintCtx<'_, '_>) {}
 
     /// Paints overlays above this widget's children, inside the same clip.
+    ///
+    /// Receives the node's resolved DSS style in [`PaintCtx::style`].
     fn paint_above(&self, _ctx: &mut PaintCtx<'_, '_>) {}
+
+    /// Paints content above the entire widget tree and floating overlays.
+    ///
+    /// Override [`Self::paints_floating`] to return `true` alongside this hook
+    /// so the runtime registers this widget in its floating paint pass. Note
+    /// that `Widget::paint_floating` has no styled runtime hook, so
+    /// [`PaintCtx::style`] is `DssStyle::default()` during this pass.
+    fn paint_floating(&self, _ctx: &mut PaintCtx<'_, '_>) {}
+
+    /// Returns whether this widget records anything in [`Self::paint_floating`].
+    fn paints_floating(&self) -> bool {
+        false
+    }
+
+    /// Returns whether this widget's floating paint covers window-space
+    /// `position`.
+    fn hit_test_floating(&self, _position: Point) -> bool {
+        false
+    }
+
+    /// Returns the caret area for input-method composition in local coordinates.
+    fn ime_cursor_area(&self) -> Option<Rect> {
+        None
+    }
 
     /// Handles an input event during capture, target, or bubble propagation.
     fn event(&mut self, _ctx: &mut EventCtx<'_, '_>, _event: &InputEvent) -> EventStatus {
@@ -165,6 +191,17 @@ pub trait CustomWidget: 'static {
 
     /// Performs an assistive-technology action on this widget.
     fn accessibility_action(&mut self, _action: &AccessibilityAction) -> bool {
+        false
+    }
+
+    /// Describes virtual items this widget paints itself as semantic child nodes.
+    fn accessibility_children(&self) -> Vec<Accessibility> {
+        Vec::new()
+    }
+
+    /// Performs an assistive-technology action on a synthetic child returned by
+    /// [`Self::accessibility_children`].
+    fn accessibility_child_action(&mut self, _index: usize, _action: &AccessibilityAction) -> bool {
         false
     }
 
@@ -309,7 +346,7 @@ where
         self.widget.paint(&mut ctx);
     }
 
-    fn paint_above_children(
+    fn paint_floating(
         &self,
         context: &mut PaintContext<'_>,
         environment: &UiEnvironment,
@@ -317,7 +354,39 @@ where
     ) {
         let default_style = DssStyle::default();
         let mut ctx = PaintCtx::new(context, environment, bounds, &default_style);
+        self.widget.paint_floating(&mut ctx);
+    }
+
+    fn paints_floating(&self) -> bool {
+        self.widget.paints_floating()
+    }
+
+    fn hit_test_floating(&self, position: Point) -> bool {
+        self.widget.hit_test_floating(position)
+    }
+
+    fn paint_above_children(
+        &self,
+        context: &mut PaintContext<'_>,
+        environment: &UiEnvironment,
+        bounds: Rect,
+    ) {
+        self.paint_above_children_styled(context, environment, bounds, &DssStyle::default());
+    }
+
+    fn paint_above_children_styled(
+        &self,
+        context: &mut PaintContext<'_>,
+        environment: &UiEnvironment,
+        bounds: Rect,
+        style: &DssStyle,
+    ) {
+        let mut ctx = PaintCtx::new(context, environment, bounds, style);
         self.widget.paint_above(&mut ctx);
+    }
+
+    fn ime_cursor_area(&self) -> Option<Rect> {
+        self.widget.ime_cursor_area()
     }
 
     fn advance_animation(&mut self, delta: Duration, settle: bool) -> bool {
@@ -378,9 +447,10 @@ where
             let mut ctx = EventCtx::new(context, self.size, &mut self.captured_pointers);
             self.widget.event(&mut ctx, event)
         };
-        // Safety net: if a cancelled pointer was still tracked as captured,
-        // release it so input routing never gets stuck on this node.
-        if let InputEvent::PointerCancel(pointer) = event
+        // Safety net: the runtime always drops pointer capture on PointerUp and
+        // PointerCancel; mirror that here so `captured_pointers()` never
+        // retains a stale id if a widget forgets to call `release_pointer`.
+        if let InputEvent::PointerUp(pointer) | InputEvent::PointerCancel(pointer) = event
             && let Some(pos) = self
                 .captured_pointers
                 .iter()
@@ -438,6 +508,14 @@ where
 
     fn accessibility_action(&mut self, action: &AccessibilityAction) -> bool {
         self.widget.accessibility_action(action)
+    }
+
+    fn accessibility_children(&self) -> Vec<Accessibility> {
+        self.widget.accessibility_children()
+    }
+
+    fn accessibility_child_action(&mut self, index: usize, action: &AccessibilityAction) -> bool {
+        self.widget.accessibility_child_action(index, action)
     }
 
     fn participates_in_hit_test(&self) -> bool {

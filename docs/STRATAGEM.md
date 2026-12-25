@@ -278,6 +278,15 @@ eagerly, and documented.
 The recipe must return a live strict descendant of the placement parent, so a
 placed gem always owns exactly the subtree it built.
 
+## Typed outputs and automatic binding lifetimes
+
+If a recipe binds `Property` slots or subscribes to signals and you want those
+guards kept alive automatically with each placed instance, use
+`ComponentBuilder<Out>`, `Component<Out>`, `PlacedComponent<Out>`, and
+`BindingBag` from `drawen::custom_widget` (`drawen-custom-widget`). They layer
+directly on top of `Stratagem` with no second widget tree; see
+[`CUSTOM_WIDGET.md`](CUSTOM_WIDGET.md).
+
 ## Canonical example
 
 [`crates/drawen/examples/stratagem_app.rs`](../crates/drawen/examples/stratagem_app.rs)

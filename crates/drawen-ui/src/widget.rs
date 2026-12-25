@@ -149,6 +149,23 @@ pub trait Widget {
     ) {
     }
 
+    /// Records paint operations above this node's children using the style
+    /// resolved for this node.
+    ///
+    /// The default forwards to [`Widget::paint_above_children`], so existing
+    /// widgets stay source-compatible. Styled widgets and wrappers override
+    /// this hook when the above-children pass needs the resolved DSS style.
+    fn paint_above_children_styled(
+        &self,
+        context: &mut PaintContext<'_>,
+        environment: &UiEnvironment,
+        bounds: Rect,
+        style: &DssStyle,
+    ) {
+        let _ = style;
+        self.paint_above_children(context, environment, bounds);
+    }
+
     /// Records paint operations using the style resolved for this node.
     ///
     /// The default forwards to [`Widget::paint`] for widgets that only use the
@@ -506,6 +523,16 @@ where
         bounds: Rect,
     ) {
         (**self).paint_above_children(context, environment, bounds);
+    }
+
+    fn paint_above_children_styled(
+        &self,
+        context: &mut PaintContext<'_>,
+        environment: &UiEnvironment,
+        bounds: Rect,
+        style: &DssStyle,
+    ) {
+        (**self).paint_above_children_styled(context, environment, bounds, style);
     }
 
     fn advance_animation(&mut self, delta: Duration, settle: bool) -> bool {
