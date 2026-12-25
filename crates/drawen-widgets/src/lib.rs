@@ -81,6 +81,7 @@ mod flexible;
 mod floating_host;
 mod form;
 mod gauge;
+mod glass;
 mod glyphs;
 mod gradient_editor;
 mod grid;

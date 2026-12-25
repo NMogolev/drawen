@@ -273,8 +273,15 @@ impl Widget for Calendar {
         small_font.set_size(drawen_render::FontSize::Pixels(theme.font_size_sm()));
 
         // Surface container.
-        context.fill_rounded_rect(bounds, radius, theme.surface());
-        context.stroke_rounded_rect(bounds, radius, 1.0, border);
+        if !crate::glass::try_paint_glass_panel(context, bounds, radius, theme.surface(), theme) {
+            context.fill_rounded_rect(bounds, radius, theme.surface());
+        }
+        context.stroke_rounded_rect(
+            bounds,
+            crate::glass::glass_corners(radius, theme),
+            1.0,
+            border,
+        );
 
         // Header: prev button, month/year title, next button.
         let title = format!("{} {}", MONTHS[(self.month - 1) as usize], self.year);
@@ -288,8 +295,25 @@ impl Widget for Calendar {
         );
         let prev = Self::prev_rect(bounds.origin);
         let next = self.next_rect(bounds.origin);
-        context.fill_rounded_rect(prev, theme.corner_radius_sm(), theme.control_background());
-        context.fill_rounded_rect(next, theme.corner_radius_sm(), theme.control_background());
+        let nav_radius = theme.corner_radius_sm();
+        if !crate::glass::try_paint_glass_control(
+            context,
+            prev,
+            nav_radius,
+            theme.control_background(),
+            theme,
+        ) {
+            context.fill_rounded_rect(prev, nav_radius, theme.control_background());
+        }
+        if !crate::glass::try_paint_glass_control(
+            context,
+            next,
+            nav_radius,
+            theme.control_background(),
+            theme,
+        ) {
+            context.fill_rounded_rect(next, nav_radius, theme.control_background());
+        }
         paint_glyph(
             context,
             IconName::ChevronLeft,

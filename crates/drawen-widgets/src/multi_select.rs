@@ -290,21 +290,25 @@ impl Widget for MultiSelect {
         let header = Rect::new(bounds.origin, size(bounds.size.width(), self.header_height));
         let transition = context.transition();
         let accent = style.accent_or(theme.accent());
-        context.fill_rounded_rect(
-            header,
-            radius,
-            style.background.unwrap_or_else(|| {
-                transition.control_color(
-                    theme.control_background(),
-                    theme.control_hover_background(),
-                    theme.control_pressed_background(),
-                )
-            }),
-        );
+        let header_bg = style.background.unwrap_or_else(|| {
+            transition.control_color(
+                theme.control_background(),
+                theme.control_hover_background(),
+                theme.control_pressed_background(),
+            )
+        });
+        if !crate::glass::try_paint_glass_control(context, header, radius, header_bg, theme) {
+            context.fill_rounded_rect(header, radius, header_bg);
+        }
         let border = style
             .border
             .unwrap_or_else(|| Border::new(1.0, transition.focus_color(theme.border(), accent)));
-        context.stroke_rounded_rect(header, radius, border.width, border.color);
+        context.stroke_rounded_rect(
+            header,
+            crate::glass::glass_corners(radius, theme),
+            border.width,
+            border.color,
+        );
         let header_text = self.header_text();
         if !header_text.is_empty() {
             let text = environment.text_shaper().layout(
@@ -343,7 +347,15 @@ impl Widget for MultiSelect {
                     (bounds.size.height() - self.header_height).max(0.0),
                 ),
             );
-            context.fill_rect(popup, theme.raised_surface());
+            if !crate::glass::try_paint_glass_panel(
+                context,
+                popup,
+                0.0,
+                theme.raised_surface(),
+                theme,
+            ) {
+                context.fill_rect(popup, theme.raised_surface());
+            }
             for (index, option) in self.options.iter().enumerate() {
                 let row = Rect::new(
                     Point::new(

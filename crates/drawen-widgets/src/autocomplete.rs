@@ -638,13 +638,27 @@ impl Widget for Autocomplete {
     fn paint_styled(
         &self,
         context: &mut PaintContext<'_>,
-        _: &UiEnvironment,
+        environment: &UiEnvironment,
         bounds: Rect,
         _: &DssStyle,
     ) {
+        let theme = environment.theme();
         let surface = Rect::new(bounds.origin, self.size);
-        context.fill_rounded_rect(surface, self.radius, self.background);
-        context.stroke_rounded_rect(surface, self.radius, 1.0, self.border);
+        if !crate::glass::try_paint_glass_control(
+            context,
+            surface,
+            self.radius,
+            self.background,
+            theme,
+        ) {
+            context.fill_rounded_rect(surface, self.radius, self.background);
+        }
+        context.stroke_rounded_rect(
+            surface,
+            crate::glass::glass_corners(self.radius, theme),
+            1.0,
+            self.border,
+        );
         let origin = Point::new(
             surface.origin.x + self.text_origin().x,
             surface.origin.y + self.text_origin().y,
@@ -876,14 +890,21 @@ impl Widget for AutocompletePopup {
     fn paint(&self, context: &mut PaintContext<'_>, environment: &UiEnvironment, bounds: Rect) {
         let theme = environment.theme();
         let shared = self.shared.borrow();
-        context.fill_rounded_rect(
-            Rect::new(bounds.origin, self.size),
-            theme.corner_radius(),
+        let surface = Rect::new(bounds.origin, self.size);
+        let radius = theme.corner_radius();
+        if !crate::glass::try_paint_glass_floating(
+            context,
+            surface,
+            radius,
             theme.raised_surface(),
-        );
+            6.0,
+            theme,
+        ) {
+            context.fill_rounded_rect(surface, radius, theme.raised_surface());
+        }
         context.stroke_rounded_rect(
-            Rect::new(bounds.origin, self.size),
-            theme.corner_radius(),
+            surface,
+            crate::glass::glass_corners(radius, theme),
             1.0,
             theme.border(),
         );

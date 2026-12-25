@@ -808,8 +808,17 @@ impl Widget for FloatingHost {
         ordered.sort_by_key(|window| window.z);
         for window in ordered {
             let area = offset_rect(window.bounds, bounds.origin);
-            context.draw_elevation(area, 8.0, 10.0, theme.shadow());
-            context.fill_rounded_rect(area, 8.0, theme.raised_surface());
+            if !crate::glass::try_paint_glass_floating(
+                context,
+                area,
+                8.0,
+                theme.raised_surface(),
+                10.0,
+                theme,
+            ) {
+                context.draw_elevation(area, 8.0, 10.0, theme.shadow());
+                context.fill_rounded_rect(area, 8.0, theme.raised_surface());
+            }
             if !self.items.contains(&window.item) {
                 let tint = theme.dock_missing();
                 let content_area = offset_rect(window.content, bounds.origin);
@@ -846,13 +855,20 @@ impl Widget for FloatingHost {
         for (index, window) in ordered {
             let area = offset_rect(window.bounds, bounds.origin);
             let header = offset_rect(window.header, bounds.origin);
-            context.fill_rounded_rect(header, 8.0, theme.title_bar_background());
+            let header_corners = crate::glass::glass_corners(8.0, theme);
+            let header_bg = if theme.glass_material().is_glass() {
+                let alpha = theme.surface_alpha().min(theme.glass_material().tint_alpha);
+                theme.title_bar_background().with_alpha(alpha)
+            } else {
+                theme.title_bar_background()
+            };
+            context.fill_rounded_rect(header, header_corners, header_bg);
             context.fill_rect(
                 Rect::new(
                     Point::new(header.origin.x, header.bottom() - 8.0),
                     Size::new(header.size.width(), 8.0).expect("header skirt extents"),
                 ),
-                theme.title_bar_background(),
+                header_bg,
             );
             let title = environment.text_shaper().layout(
                 &self.label(&window.item),
@@ -880,7 +896,12 @@ impl Widget for FloatingHost {
                     close.origin.y + (CLOSE_SIZE - cross_size.height()) / 2.0,
                 ),
             );
-            context.stroke_rounded_rect(area, 8.0, 1.0, theme.border());
+            context.stroke_rounded_rect(
+                area,
+                crate::glass::glass_corners(8.0, theme),
+                1.0,
+                theme.border(),
+            );
         }
     }
 
