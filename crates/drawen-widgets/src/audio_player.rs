@@ -732,11 +732,19 @@ impl AudioPlayer {
     ) {
         let theme = environment.theme();
         let background = self.theme.surface(theme);
-        context.fill_rounded_rect(bounds, self.theme.corner_radius, background);
+        if !crate::glass::try_paint_glass_panel(
+            context,
+            bounds,
+            self.theme.corner_radius,
+            background,
+            theme,
+        ) {
+            context.fill_rounded_rect(bounds, self.theme.corner_radius, background);
+        }
         if let Some(border) = style.border {
             context.stroke_rounded_rect(
                 bounds,
-                self.theme.corner_radius,
+                crate::glass::glass_corners(self.theme.corner_radius, theme),
                 border.width,
                 border.color,
             );

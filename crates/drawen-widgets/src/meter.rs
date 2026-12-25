@@ -184,7 +184,15 @@ impl Widget for Meter {
 
         match self.style {
             MeterStyle::Gradient => {
-                context.fill_rounded_rect(bounds, radius, track_color);
+                if !crate::glass::try_paint_glass_control(
+                    context,
+                    bounds,
+                    radius,
+                    track_color,
+                    theme,
+                ) {
+                    context.fill_rounded_rect(bounds, radius, track_color);
+                }
                 let fill_w = bounds.size.width() * value;
                 if fill_w > 0.5 {
                     let clip = Rect::new(bounds.origin, size(fill_w, bounds.size.height()));

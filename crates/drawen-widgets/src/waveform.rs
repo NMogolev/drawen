@@ -271,10 +271,12 @@ impl Widget for Waveform {
         let accent = style.accent_or(theme.accent());
         let radius = style.corner_radius_or(theme.corner_radius());
         let bg = style.background.unwrap_or_else(|| theme.surface());
-        context.fill_rounded_rect(bounds, radius, bg);
+        if !crate::glass::try_paint_glass_panel(context, bounds, radius, bg, theme) {
+            context.fill_rounded_rect(bounds, radius, bg);
+        }
         context.stroke_rounded_rect(
             bounds,
-            radius,
+            crate::glass::glass_corners(radius, theme),
             if self.focused { 1.5 } else { 1.0 },
             if self.focused { accent } else { theme.border() },
         );

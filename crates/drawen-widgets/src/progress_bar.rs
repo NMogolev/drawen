@@ -119,15 +119,19 @@ impl Widget for ProgressBar {
         let radius = style
             .corner_radius_or(bounds.size.height() / 2.0)
             .clamped(bounds.size.height() / 2.0);
-        context.fill_rounded_rect(
-            bounds,
-            radius,
-            style
-                .background
-                .unwrap_or_else(|| theme.control_background()),
-        );
+        let track_bg = style
+            .background
+            .unwrap_or_else(|| theme.control_background());
+        if !crate::glass::try_paint_glass_control(context, bounds, radius, track_bg, theme) {
+            context.fill_rounded_rect(bounds, radius, track_bg);
+        }
         if let Some(border) = style.border {
-            context.stroke_rounded_rect(bounds, radius, border.width, border.color);
+            context.stroke_rounded_rect(
+                bounds,
+                crate::glass::glass_corners(radius, theme),
+                border.width,
+                border.color,
+            );
         }
         let filled_width = bounds.size.width() * self.progress.get();
         if filled_width > 0.0 {

@@ -445,10 +445,13 @@ impl Widget for CalendarHeatmap {
     ) {
         let theme = environment.theme();
         let radius = style.corner_radius_or(theme.corner_radius());
-        context.fill_rounded_rect(bounds, radius, style.background_or(theme.surface()));
+        let bg = style.background_or(theme.surface());
+        if !crate::glass::try_paint_glass_panel(context, bounds, radius, bg, theme) {
+            context.fill_rounded_rect(bounds, radius, bg);
+        }
         context.stroke_rounded_rect(
             bounds,
-            radius,
+            crate::glass::glass_corners(radius, theme),
             1.0,
             style.border.map_or(theme.border(), |border| border.color),
         );

@@ -406,7 +406,9 @@ impl Widget for ImageViewer {
             .background
             .or(style.background)
             .unwrap_or_else(|| theme.control_background());
-        context.fill_rect(bounds, background);
+        if !crate::glass::try_paint_glass_panel(context, bounds, 0.0, background, theme) {
+            context.fill_rect(bounds, background);
+        }
         if self.checkerboard {
             Self::paint_checkerboard(context, bounds, background);
         }

@@ -254,7 +254,9 @@ impl Widget for DropZone {
         } else {
             theme.border()
         };
-        context.fill_rounded_rect(bounds, radius, bg);
+        if !crate::glass::try_paint_glass_panel(context, bounds, radius, bg, theme) {
+            context.fill_rounded_rect(bounds, radius, bg);
+        }
         paint_dashed_border(context, bounds, border, if dragging { 2.0 } else { 1.4 });
 
         let cx = bounds.origin.x + bounds.size.width() / 2.0;

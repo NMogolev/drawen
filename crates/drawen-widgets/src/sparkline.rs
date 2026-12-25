@@ -325,7 +325,15 @@ impl Widget for Sparkline {
         bounds: Rect,
         style: &DssStyle,
     ) {
-        if let Some(background) = style.background {
+        if let Some(background) = style.background
+            && !crate::glass::try_paint_glass_panel(
+                context,
+                bounds,
+                style.corner_radius_or(0.0),
+                background,
+                environment.theme(),
+            )
+        {
             context.fill_rect(bounds, background);
         }
         if self.prepared.is_empty() || bounds.is_empty() {

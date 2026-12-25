@@ -204,7 +204,9 @@ impl Widget for Skeleton {
             .color
             .or(style.background)
             .unwrap_or_else(|| theme.control_background());
-        context.fill_rounded_rect(bounds, radius, base);
+        if !crate::glass::try_paint_glass_control(context, bounds, radius, base, theme) {
+            context.fill_rounded_rect(bounds, radius, base);
+        }
 
         if bounds.size.width() <= 0.0 || bounds.size.height() <= 0.0 {
             return;

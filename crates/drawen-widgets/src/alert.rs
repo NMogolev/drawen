@@ -242,11 +242,18 @@ impl Widget for Alert {
         let background = style
             .background
             .unwrap_or_else(|| blend(theme.raised_surface(), tone, 0.12));
-        context.fill_rounded_rect(bounds, radius, background);
+        if !crate::glass::try_paint_glass_panel(context, bounds, radius, background, theme) {
+            context.fill_rounded_rect(bounds, radius, background);
+        }
         let border = style
             .border
             .unwrap_or_else(|| Border::new(1.0, tone.with_alpha(tone.alpha * 0.55)));
-        context.stroke_rounded_rect(bounds, radius, border.width, border.color);
+        context.stroke_rounded_rect(
+            bounds,
+            crate::glass::glass_corners(radius, theme),
+            border.width,
+            border.color,
+        );
 
         let padding = style.padding_or(self.padding);
         let stripe_height = (bounds.size.height() - 12.0).max(0.0);
