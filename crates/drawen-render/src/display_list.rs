@@ -160,6 +160,172 @@ impl PartialEq for DisplayList {
     }
 }
 
+/// Maximum number of disjoint damage rectangles tracked before coalescing.
+///
+/// Eight rectangles cover simultaneous local updates (a caret in an editor, a
+/// status-bar readout, hover transitions, progress indicators) without heap
+/// allocation. Once full, adding another rectangle merges the pair whose union
+/// adds the least wasted area.
+pub const MAX_DAMAGE_RECTS: usize = 8;
+
+/// A bounded, stack-allocated set of non-empty disjoint damage rectangles.
+///
+/// Kept `Copy` so frame diagnostics and [`FrameDamage`] stay cheap value types
+/// with zero heap allocations. Overlapping or touching rectangles coalesce
+/// automatically so no pixel is cleared or repainted twice; when more than
+/// [`MAX_DAMAGE_RECTS`] disjoint rectangles accumulate, the pair whose union
+/// wastes the least area merges so the set stays bounded.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DamageRegion {
+    rects: [Rect; MAX_DAMAGE_RECTS],
+    len: u8,
+}
+
+impl Default for DamageRegion {
+    fn default() -> Self {
+        Self::EMPTY
+    }
+}
+
+impl DamageRegion {
+    /// An empty damage set containing no rectangles.
+    pub const EMPTY: Self = Self {
+        rects: [Rect::ZERO; MAX_DAMAGE_RECTS],
+        len: 0,
+    };
+
+    /// Creates a damage set containing `rect`, or [`Self::EMPTY`] when `rect`
+    /// is empty.
+    #[must_use]
+    pub fn from_rect(rect: Rect) -> Self {
+        let mut region = Self::EMPTY;
+        region.add(rect);
+        region
+    }
+
+    /// Returns whether no damaged rectangles are recorded.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// Returns the number of disjoint damaged rectangles recorded.
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.len as usize
+    }
+
+    /// Returns the recorded disjoint damaged rectangles.
+    #[must_use]
+    pub fn rects(&self) -> &[Rect] {
+        &self.rects[..self.len as usize]
+    }
+
+    /// Returns the bounding box covering every recorded rectangle, or `None`
+    /// when empty.
+    #[must_use]
+    pub fn bounds(&self) -> Option<Rect> {
+        let mut iter = self.rects().iter().copied();
+        let first = iter.next()?;
+        Some(iter.fold(first, Rect::union))
+    }
+
+    /// Adds `rect` to the set, coalescing any overlapping or touching
+    /// rectangles and merging the least-wasteful pair when full.
+    pub fn add(&mut self, mut rect: Rect) {
+        if rect.is_empty() {
+            return;
+        }
+        // Coalesce with every existing rectangle that overlaps or touches
+        // `rect`, repeating after each union because the enlarged box may now
+        // meet another rectangle.
+        let mut index = 0;
+        while index < self.len as usize {
+            if rects_overlap_or_touch(rect, self.rects[index]) {
+                rect = rect.union(self.rects[index]);
+                self.len -= 1;
+                self.rects[index] = self.rects[self.len as usize];
+                index = 0;
+            } else {
+                index += 1;
+            }
+        }
+        if (self.len as usize) < MAX_DAMAGE_RECTS {
+            self.rects[self.len as usize] = rect;
+            self.len += 1;
+            return;
+        }
+        // At capacity: pick the pair among the `MAX_DAMAGE_RECTS + 1`
+        // candidates whose union wastes the least area.
+        let mut candidates = [Rect::ZERO; MAX_DAMAGE_RECTS + 1];
+        candidates[..MAX_DAMAGE_RECTS].copy_from_slice(&self.rects);
+        candidates[MAX_DAMAGE_RECTS] = rect;
+        let mut best_pair = (0usize, 1usize);
+        let mut best_waste = f32::INFINITY;
+        let mut best_union_area = f32::INFINITY;
+        for i in 0..candidates.len() {
+            let area_i = rect_area(candidates[i]);
+            for j in (i + 1)..candidates.len() {
+                let union = candidates[i].union(candidates[j]);
+                let union_area = rect_area(union);
+                let waste = union_area - area_i - rect_area(candidates[j]);
+                if waste < best_waste
+                    || ((waste - best_waste).abs() <= f32::EPSILON && union_area < best_union_area)
+                {
+                    best_waste = waste;
+                    best_union_area = union_area;
+                    best_pair = (i, j);
+                }
+            }
+        }
+        let merged = candidates[best_pair.0].union(candidates[best_pair.1]);
+        self.len = 0;
+        for (i, &candidate) in candidates.iter().enumerate() {
+            if i != best_pair.0 && i != best_pair.1 {
+                self.rects[self.len as usize] = candidate;
+                self.len += 1;
+            }
+        }
+        // Re-insert `merged` through `add` so any newly created overlap is also
+        // coalesced, preserving strict disjointness.
+        self.add(merged);
+    }
+
+    /// Adds every rectangle from `other` into this set.
+    pub fn extend(&mut self, other: &Self) {
+        for &rect in other.rects() {
+            self.add(rect);
+        }
+    }
+
+    /// Clears every recorded rectangle.
+    pub fn clear(&mut self) {
+        self.len = 0;
+    }
+
+    /// Returns whether `rect` intersects any rectangle in this set.
+    #[must_use]
+    pub fn intersects_rect(&self, rect: Rect) -> bool {
+        if rect.is_empty() {
+            return false;
+        }
+        self.rects()
+            .iter()
+            .any(|&damage| !damage.intersection(rect).is_empty())
+    }
+}
+
+fn rects_overlap_or_touch(a: Rect, b: Rect) -> bool {
+    a.origin.x <= b.right()
+        && b.origin.x <= a.right()
+        && a.origin.y <= b.bottom()
+        && b.origin.y <= a.bottom()
+}
+
+fn rect_area(rect: Rect) -> f32 {
+    rect.size.width() * rect.size.height()
+}
+
 /// The part of a frame that differs from the previously presented frame.
 ///
 /// Retained runtimes report this alongside each display list so backends can
@@ -175,9 +341,25 @@ pub enum FrameDamage {
     /// previous pixels. The region must cover every touched pixel, including
     /// effect overhang and the old placement of anything that moved.
     Region(Rect),
+    /// Multiple disjoint logical-pixel regions changed; pixels outside these
+    /// rectangles keep their previous values.
+    Regions(DamageRegion),
     /// The frame is identical to the previous one; no rasterization is needed.
     /// Backends still present the retained frame so the surface stays valid.
     Unchanged,
+}
+
+impl FrameDamage {
+    /// Returns the bounding box covering all damaged regions, or `None` for
+    /// [`Self::Full`] and [`Self::Unchanged`].
+    #[must_use]
+    pub fn bounds(self) -> Option<Rect> {
+        match self {
+            Self::Region(rect) if !rect.is_empty() => Some(rect),
+            Self::Regions(region) => region.bounds(),
+            _ => None,
+        }
+    }
 }
 
 impl From<Option<Rect>> for FrameDamage {
@@ -185,6 +367,16 @@ impl From<Option<Rect>> for FrameDamage {
         match value {
             Some(rect) if !rect.is_empty() => Self::Region(rect),
             _ => Self::Unchanged,
+        }
+    }
+}
+
+impl From<DamageRegion> for FrameDamage {
+    fn from(region: DamageRegion) -> Self {
+        match region.rects() {
+            [] => Self::Unchanged,
+            [only] => Self::Region(*only),
+            _ => Self::Regions(region),
         }
     }
 }
@@ -1545,5 +1737,47 @@ mod tests {
         assert!(!list.is_unique());
         assert!(!list.patch_range(0..1, &replacement));
         assert_eq!(shared.commands()[0], list.commands()[0]);
+    }
+
+    #[test]
+    fn damage_region_keeps_disjoint_rects_coalesces_overlaps_and_caps_at_limit() {
+        use super::{DamageRegion, FrameDamage, MAX_DAMAGE_RECTS};
+
+        let mut region = DamageRegion::EMPTY;
+        assert!(region.is_empty());
+        assert_eq!(FrameDamage::from(region), FrameDamage::Unchanged);
+
+        let a = Rect::new(Point::new(0.0, 0.0), Size::new(20.0, 20.0).expect("size"));
+        let b = Rect::new(Point::new(1000.0, 800.0), Size::new(20.0, 20.0).expect("size"));
+        region.add(a);
+        assert_eq!(FrameDamage::from(region), FrameDamage::Region(a));
+        region.add(b);
+        assert_eq!(region.len(), 2);
+        assert!(matches!(FrameDamage::from(region), FrameDamage::Regions(_)));
+
+        // Adding a rect overlapping `a` coalesces with `a` without touching `b`.
+        let a_ext = Rect::new(Point::new(15.0, 0.0), Size::new(20.0, 20.0).expect("size"));
+        region.add(a_ext);
+        assert_eq!(region.len(), 2);
+        assert!(region.rects().contains(&a.union(a_ext)));
+        assert!(region.rects().contains(&b));
+
+        // Exceeding `MAX_DAMAGE_RECTS` merges the least-wasteful pair and keeps
+        // the set bounded and strictly disjoint.
+        let mut many = DamageRegion::EMPTY;
+        for i in 0..=(MAX_DAMAGE_RECTS + 2) {
+            #[allow(clippy::cast_precision_loss)]
+            let x = (i as f32) * 50.0;
+            many.add(Rect::new(
+                Point::new(x, 0.0),
+                Size::new(10.0, 10.0).expect("size"),
+            ));
+        }
+        assert!(many.len() <= MAX_DAMAGE_RECTS);
+        for i in 0..many.len() {
+            for j in (i + 1)..many.len() {
+                assert!(many.rects()[i].intersection(many.rects()[j]).is_empty());
+            }
+        }
     }
 }

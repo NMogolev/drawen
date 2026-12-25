@@ -92,9 +92,11 @@ latest frame's counters:
 
 `runtime.frame_damage()` turns the same snapshot into the backend-ready
 `FrameDamage` value: `Unchanged` for a reused list, `Region(rect)` for a
-localized rebuild, and `Full` whenever no region is known. Forward it from
-`WindowApplication::frame_damage` (the canonical examples do) so the adapter
-can pass it to the backend.
+single localized rebuild, `Regions(rects)` for up to 8 disjoint damaged
+rectangles (preventing simultaneous updates in opposite corners from inflating
+to a full-screen union), and `Full` whenever no region is known. Forward it
+from `WindowApplication::frame_damage` (the canonical examples do) so the
+adapter can pass it to the backend.
 
 ## Backends and damage
 

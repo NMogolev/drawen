@@ -1421,6 +1421,7 @@ impl StyleShowcase {
                 rect.origin.x,
                 rect.origin.y
             ),
+            FrameDamage::Regions(regions) => format!("{} disjoint regions", regions.len()),
             FrameDamage::Unchanged => "unchanged (retained frame)".to_owned(),
         };
         let fallback = self

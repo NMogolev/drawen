@@ -3,7 +3,7 @@ use core::fmt;
 use drawen_core::{
     Affine, CornerRadii, Diagnostic, DiagnosticReporter, Point, Rect, ShapeCorners, Size,
 };
-use drawen_render::{DisplayCommand, DisplayList, FrameDamage};
+use drawen_render::{DamageRegion, DisplayCommand, DisplayList, FrameDamage};
 
 use crate::{Pixel, PixelBuffer};
 
@@ -78,43 +78,71 @@ impl SoftwareRenderer {
         if !scale_factor.is_finite() || scale_factor <= 0.0 {
             return Err(RenderError::InvalidScaleFactor);
         }
-        let region = match damage {
+        let mut regions = match damage {
             FrameDamage::Full => {
                 return Self::render_commands(display_list, target, scale_factor, None);
             }
             FrameDamage::Unchanged => return Ok(()),
-            FrameDamage::Region(rect) => match display_list.backdrop_damage_bounds() {
-                // A backdrop blur samples the target beneath its bounds, so
-                // the repaint must cover them: outside the region the target
-                // retains the previous frame's finished blur, and sampling
-                // that would accumulate feedback.
-                Some(backdrop) => rect.union(backdrop),
-                None => rect,
-            },
+            FrameDamage::Region(rect) => DamageRegion::from_rect(rect),
+            FrameDamage::Regions(regions) => regions,
         };
-        if region.is_empty() {
+        if let Some(backdrop) = display_list.backdrop_damage_bounds() {
+            // A backdrop blur samples the target beneath its bounds, so the
+            // repaint must cover them: outside the region the target retains
+            // the previous frame's finished blur, and sampling that would
+            // accumulate feedback.
+            regions.add(backdrop);
+        }
+        if regions.is_empty() {
             return Ok(());
         }
-        let (start_x, start_y, end_x, end_y) =
-            physical_bounds(region, Affine::IDENTITY, target, scale_factor);
-        if start_x == end_x || start_y == end_y {
-            return Ok(());
-        }
-        for y in start_y..end_y {
-            if let Some(row) = target.row_mut(y) {
-                for pixel in &mut row[start_x as usize..end_x as usize] {
-                    *pixel = Pixel::TRANSPARENT;
+        // Map each logical rectangle to physical pixel bounds and coalesce any
+        // pairs whose rounded physical spans overlap, so no pixel is cleared or
+        // composited twice.
+        let mut scissors: Vec<(u32, u32, u32, u32)> = Vec::with_capacity(regions.len());
+        for &rect in regions.rects() {
+            let mut span = physical_bounds(rect, Affine::IDENTITY, target, scale_factor);
+            if span.0 == span.2 || span.1 == span.3 {
+                continue;
+            }
+            let mut index = 0;
+            while index < scissors.len() {
+                let other = scissors[index];
+                if span.0 <= other.2 && other.0 <= span.2 && span.1 <= other.3 && other.1 <= span.3
+                {
+                    span = (
+                        span.0.min(other.0),
+                        span.1.min(other.1),
+                        span.2.max(other.2),
+                        span.3.max(other.3),
+                    );
+                    scissors.swap_remove(index);
+                    index = 0;
+                } else {
+                    index += 1;
                 }
             }
+            scissors.push(span);
         }
-        // The repaint is clipped to the exact pixels that were cleared, so no
-        // translucent content composites a second time over a retained pixel.
-        Self::render_commands(
-            display_list,
-            target,
-            scale_factor,
-            Some(Scissor::exact(start_x, start_y, end_x, end_y)),
-        )
+        for (start_x, start_y, end_x, end_y) in scissors {
+            for y in start_y..end_y {
+                if let Some(row) = target.row_mut(y) {
+                    for pixel in &mut row[start_x as usize..end_x as usize] {
+                        *pixel = Pixel::TRANSPARENT;
+                    }
+                }
+            }
+            // The repaint is clipped to the exact pixels that were cleared, so
+            // no translucent content composites a second time over a retained
+            // pixel.
+            Self::render_commands(
+                display_list,
+                target,
+                scale_factor,
+                Some(Scissor::exact(start_x, start_y, end_x, end_y)),
+            )?;
+        }
+        Ok(())
     }
 
     #[allow(clippy::too_many_lines)]

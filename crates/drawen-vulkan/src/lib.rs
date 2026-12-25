@@ -763,6 +763,27 @@ impl VulkanRenderer {
                     }
                     region = Some((rect, scissor));
                 }
+                FrameDamage::Regions(mut regions) => {
+                    if let Some(backdrop) = display_list.backdrop_damage_bounds() {
+                        regions.add(backdrop);
+                    }
+                    let Some(rect) = regions.bounds() else {
+                        self.stats.skipped_frames += 1;
+                        return Ok(());
+                    };
+                    let scissor = Scissor::from_rect(
+                        rect,
+                        Affine::IDENTITY,
+                        scale_factor,
+                        self.width,
+                        self.height,
+                    );
+                    if scissor.is_empty() {
+                        self.stats.skipped_frames += 1;
+                        return Ok(());
+                    }
+                    region = Some((rect, scissor));
+                }
                 FrameDamage::Full => {}
             }
         }

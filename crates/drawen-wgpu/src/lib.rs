@@ -2045,6 +2045,22 @@ impl GpuRenderer {
                         region = Some((rect, scissor));
                     }
                 }
+                FrameDamage::Regions(mut regions) => {
+                    if let Some(backdrop) = display_list.backdrop_damage_bounds() {
+                        regions.add(backdrop);
+                    }
+                    if let Some(rect) = regions.bounds() {
+                        let scissor =
+                            Scissor::from_rect(rect, Affine::IDENTITY, scale_factor, width, height);
+                        if scissor.is_empty() {
+                            skip_raster = true;
+                        } else {
+                            region = Some((rect, scissor));
+                        }
+                    } else {
+                        skip_raster = true;
+                    }
+                }
                 FrameDamage::Full => {}
             }
         }

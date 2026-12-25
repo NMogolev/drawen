@@ -15,7 +15,7 @@ use drawen_core::{
     Size, WidgetId,
 };
 use drawen_render::{
-    DisplayCommand, DisplayList, DisplayListStats, Easing, FrameDamage, PaintContext,
+    DamageRegion, DisplayCommand, DisplayList, DisplayListStats, Easing, FrameDamage, PaintContext,
     PaintTransition, TextLayoutCacheStats,
 };
 use drawen_signals::{Binding, Property, PropertyDamage};
@@ -54,7 +54,7 @@ const TRANSITION_EPSILON: f32 = 0.000_1;
 struct AnimationDamage {
     changed: bool,
     full: bool,
-    region: Option<Rect>,
+    region: DamageRegion,
     /// Nodes whose subtrees produced local damage and can be patched
     /// incrementally without rebuilding the whole display list.
     nodes: Vec<WidgetId>,
@@ -63,10 +63,7 @@ struct AnimationDamage {
 impl AnimationDamage {
     fn add_node(&mut self, id: WidgetId, rect: Rect) {
         self.changed = true;
-        self.region = Some(match self.region {
-            Some(existing) => existing.union(rect),
-            None => rect,
-        });
+        self.region.add(rect);
         if !self.full {
             self.nodes.push(id);
         }
@@ -100,7 +97,7 @@ pub struct FrameDiagnostics {
     last_paint_reused: bool,
     last_paint_patched: bool,
     last_display_stats: DisplayListStats,
-    last_damage: Option<Rect>,
+    last_damage: DamageRegion,
     last_text_cache: TextLayoutCacheStats,
 }
 
@@ -163,11 +160,21 @@ impl FrameDiagnostics {
         self.last_display_stats
     }
 
-    /// Returns the conservative region requiring repaint in the most recent frame.
+    /// Returns the conservative bounding box requiring repaint in the most
+    /// recent frame.
     ///
     /// `None` means the frame reused retained output and needed no new damage.
+    /// For the individual disjoint damaged rectangles, see
+    /// [`Self::last_damage_region`].
     #[must_use]
-    pub const fn last_damage(self) -> Option<Rect> {
+    pub fn last_damage(self) -> Option<Rect> {
+        self.last_damage.bounds()
+    }
+
+    /// Returns the disjoint logical-pixel rectangles damaged in the most recent
+    /// frame, or [`DamageRegion::EMPTY`] when the frame reused retained output.
+    #[must_use]
+    pub const fn last_damage_region(self) -> DamageRegion {
         self.last_damage
     }
 
@@ -193,7 +200,7 @@ impl FrameDiagnostics {
         reused: bool,
         patched: bool,
         display: DisplayListStats,
-        damage: Option<Rect>,
+        damage: DamageRegion,
         text_cache: TextLayoutCacheStats,
     ) {
         if !reused {
@@ -655,7 +662,7 @@ pub struct UiRuntime {
     viewport: Option<Rect>,
     clipboard: Rc<RefCell<Box<dyn Clipboard>>>,
     stats: FrameDiagnostics,
-    pending_damage: Option<Rect>,
+    pending_damage: DamageRegion,
     last_animation_tick: Instant,
     animating: bool,
     presented: bool,
@@ -992,7 +999,7 @@ impl UiRuntime {
             viewport: None,
             clipboard: Rc::new(RefCell::new(Box::new(drawen_core::MemoryClipboard::new()))),
             stats: RuntimeStats::default(),
-            pending_damage: None,
+            pending_damage: DamageRegion::EMPTY,
             last_animation_tick: Instant::now(),
             animating: false,
             presented: true,
@@ -1036,13 +1043,15 @@ impl UiRuntime {
     /// or [`FrameDamage::Full`] when no region is known (including before the
     /// first paint), which is always safe.
     #[must_use]
-    pub const fn frame_damage(&self) -> FrameDamage {
+    pub fn frame_damage(&self) -> FrameDamage {
         if self.stats.last_paint_reused() && self.stats.paint_passes() > 0 {
             return FrameDamage::Unchanged;
         }
-        match self.stats.last_damage() {
-            Some(rect) => FrameDamage::Region(rect),
-            None => FrameDamage::Full,
+        let regions = self.stats.last_damage_region();
+        match regions.rects() {
+            [] => FrameDamage::Full,
+            [only] => FrameDamage::Region(*only),
+            _ => FrameDamage::Regions(regions),
         }
     }
 
@@ -1242,13 +1251,7 @@ impl UiRuntime {
     }
 
     fn damage_rect(&mut self, rect: Rect) {
-        if rect.is_empty() {
-            return;
-        }
-        self.pending_damage = Some(match self.pending_damage {
-            Some(existing) => existing.union(rect),
-            None => rect,
-        });
+        self.pending_damage.add(rect);
     }
 
     /// Returns the cached union of a node's bounds and its visible descendants'.
@@ -1676,12 +1679,8 @@ impl UiRuntime {
                 self.paint_invalidation = PaintInvalidation::Full;
                 self.has_self_dirty_nodes = false;
             } else {
-                if let Some(rect) = transitions.region {
-                    self.damage_rect(rect);
-                }
-                if let Some(rect) = widgets.region {
-                    self.damage_rect(rect);
-                }
+                self.pending_damage.extend(&transitions.region);
+                self.pending_damage.extend(&widgets.region);
                 if self.cached_display_list.is_some()
                     && self.paint_invalidation != PaintInvalidation::Full
                 {
@@ -3095,7 +3094,7 @@ impl UiRuntime {
                 true,
                 false,
                 display,
-                None,
+                DamageRegion::EMPTY,
                 text_cache,
             );
             return Ok(());
@@ -3151,11 +3150,7 @@ impl UiRuntime {
             .cached_display_list
             .as_ref()
             .map_or_else(DisplayListStats::default, DisplayList::stats);
-        let damage = self.pending_damage.take().or_else(|| {
-            self.cached_display_list
-                .as_ref()
-                .and_then(DisplayList::bounds)
-        });
+        let damage = self.take_frame_damage();
         let text_cache = self.environment.text_shaper().cache_stats();
         self.stats.record_paint(
             started.elapsed(),
@@ -3167,6 +3162,19 @@ impl UiRuntime {
             text_cache,
         );
         result
+    }
+
+    fn take_frame_damage(&mut self) -> DamageRegion {
+        let mut damage = std::mem::take(&mut self.pending_damage);
+        if damage.is_empty()
+            && let Some(bounds) = self
+                .cached_display_list
+                .as_ref()
+                .and_then(DisplayList::bounds)
+        {
+            damage.add(bounds);
+        }
+        damage
     }
 
     fn paint_full(&mut self) -> Result<DisplayList, UiRuntimeError> {
@@ -10017,6 +10025,24 @@ mod tests {
             .paint(&mut PaintContext::new(&mut DisplayList::new()))
             .expect("localized paint succeeds");
         assert_eq!(runtime.frame_damage(), FrameDamage::Region(region));
+
+        // Two disjoint regions stay separate instead of inflating to the whole
+        // bounding box.
+        let top_left = Rect::new(Point::new(0.0, 0.0), size(20.0, 20.0));
+        let bottom_right = Rect::new(Point::new(160.0, 70.0), size(20.0, 20.0));
+        runtime.invalidate_rect(top_left);
+        runtime.invalidate_rect(bottom_right);
+        runtime
+            .paint(&mut PaintContext::new(&mut DisplayList::new()))
+            .expect("multi-region paint succeeds");
+        match runtime.frame_damage() {
+            FrameDamage::Regions(regions) => {
+                assert_eq!(regions.len(), 2);
+                assert!(regions.rects().contains(&top_left));
+                assert!(regions.rects().contains(&bottom_right));
+            }
+            other => panic!("expected FrameDamage::Regions, got {other:?}"),
+        }
 
         runtime
             .paint(&mut PaintContext::new(&mut DisplayList::new()))

@@ -1342,6 +1342,37 @@ fn fractional_damage_edges_leave_no_cleared_pixels_behind() {
 }
 
 #[test]
+fn multiple_disjoint_damage_regions_repaint_only_those_rects() {
+    use drawen_render::DamageRegion;
+
+    let mut before = DisplayList::new();
+    {
+        let mut paint = PaintContext::new(&mut before);
+        paint.fill_rect(rect(0.0, 0.0, 20.0, 20.0), Color::rgba8(10, 20, 30, 255));
+    }
+    let mut after = DisplayList::new();
+    {
+        let mut paint = PaintContext::new(&mut after);
+        paint.fill_rect(rect(0.0, 0.0, 20.0, 20.0), Color::rgba8(10, 20, 30, 255));
+        paint.fill_rect(rect(1.0, 1.0, 4.0, 4.0), Color::rgba8(220, 30, 30, 255));
+        paint.fill_rect(rect(15.0, 15.0, 4.0, 4.0), Color::rgba8(30, 220, 30, 255));
+    }
+    let mut pixels = PixelBuffer::new(20, 20).expect("small test buffer");
+    SoftwareRenderer
+        .render(&before, &mut pixels)
+        .expect("initial render");
+    let mut regions = DamageRegion::EMPTY;
+    regions.add(rect(1.0, 1.0, 4.0, 4.0));
+    regions.add(rect(15.0, 15.0, 4.0, 4.0));
+    SoftwareRenderer
+        .render_with_damage(&after, &mut pixels, 1.0, FrameDamage::Regions(regions))
+        .expect("multi-region render");
+
+    let full = render(&after, 20, 20);
+    assert_eq!(pixels, full);
+}
+
+#[test]
 fn rejects_a_draw_under_a_singular_transform() {
     let mut list = DisplayList::new();
     PaintContext::new(&mut list).with_transform(Affine::scale(0.0, 1.0), |context| {

@@ -23,8 +23,8 @@ mod text;
 mod text_bitmap;
 
 pub use display_list::{
-    BACKDROP_MAX_PASSES, DisplayCommand, DisplayList, DisplayListStats, FrameDamage, TextureId,
-    backdrop_passes,
+    BACKDROP_MAX_PASSES, DamageRegion, DisplayCommand, DisplayList, DisplayListStats, FrameDamage,
+    MAX_DAMAGE_RECTS, TextureId, backdrop_passes,
 };
 pub use easing::{Easing, Progress, Spring, SpringMotion};
 pub use elevation::{ShadowLayer, elevation_layers, elevation_reach};

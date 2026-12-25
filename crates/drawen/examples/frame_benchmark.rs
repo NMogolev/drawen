@@ -126,16 +126,31 @@ fn software_damage_benchmark(width: u32, height: u32) {
             .render_with_damage(&list, &mut pixels, 1.0, FrameDamage::Unchanged)
             .expect("scene renders");
     });
+    // Two disjoint damaged cells in opposite corners (e.g. editor caret + status bar).
+    let mut opposite = drawen::render::DamageRegion::EMPTY;
+    opposite.add(Rect::new(Point::new(0.0, 0.0), fixed_size(88.0, 88.0)));
+    opposite.add(Rect::new(
+        Point::new(u32_to_f32(width) - 88.0, u32_to_f32(height) - 88.0),
+        fixed_size(88.0, 88.0),
+    ));
+    let multi = measure(|| {
+        renderer
+            .render_with_damage(&list, &mut pixels, 1.0, FrameDamage::Regions(opposite))
+            .expect("scene renders");
+    });
 
     println!("software damage {width}x{height} ({} commands)", list.len());
     println!("  full repaint");
     print_timing(&full);
     println!("  one damaged region");
     print_timing(&damaged);
+    println!("  two opposite corners (Regions)");
+    print_timing(&multi);
     println!("  unchanged frame");
     print_timing(&unchanged);
     let speedup = percentile(&full, 50).as_secs_f64() / percentile(&damaged, 50).as_secs_f64();
-    println!("  median region speedup {speedup:.1}x\n");
+    let multi_speedup = percentile(&full, 50).as_secs_f64() / percentile(&multi, 50).as_secs_f64();
+    println!("  median region speedup {speedup:.1}x  two-corner speedup {multi_speedup:.1}x\n");
 }
 
 fn runtime_local_damage_benchmark() {
