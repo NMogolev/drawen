@@ -27,5 +27,5 @@ pub use error::{Error, Result};
 pub use pipeline::{PipelineCache, ShaderModule};
 pub use sampler::{AddressMode, Filter, MipmapMode, SamplerCache, SamplerDesc, SamplerStats};
 pub use staging::{Staged, StagingRing, StagingStats};
-pub use swapchain::{Frame, PresentStatus, Swapchain};
+pub use swapchain::{FRAMES_IN_FLIGHT, Frame, PresentStatus, Swapchain};
 pub use texture::{Format, Texture, TextureUsage};

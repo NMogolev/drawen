@@ -33,8 +33,8 @@ use ash::vk::{self, Handle};
 use drawen_core::Affine;
 use drawen_render::{DisplayList, FrameDamage, TextureId};
 use ember::{
-    AddressMode, Buffer, BufferUsage, Context, Filter, Memory, MipmapMode, PipelineCache,
-    SamplerCache, SamplerDesc, StagingRing, Texture, TextureUsage,
+    AddressMode, Buffer, BufferUsage, Context, FRAMES_IN_FLIGHT, Filter, Memory, MipmapMode,
+    PipelineCache, SamplerCache, SamplerDesc, StagingRing, Texture, TextureUsage,
 };
 
 pub use ember::PresentStatus;
@@ -235,13 +235,13 @@ impl LayerTargetPool {
         }
     }
 
-    /// Frame boundary: every target becomes reusable and cold ones are trimmed.
-    /// The caller must have drained the previous frame first.
-    fn begin_frame(&mut self) {
+    /// Frame boundary: every target becomes reusable and cold ones are trimmed
+    /// into `retired` so an earlier in-flight frame can finish sampling them.
+    fn begin_frame(&mut self, retired: &mut Vec<Target>) {
         for target in &mut self.targets {
             target.used = false;
         }
-        self.trim();
+        self.trim(retired);
     }
 
     /// Takes an idle target of exactly the requested size or creates one.
@@ -291,7 +291,7 @@ impl LayerTargetPool {
         self.bytes = 0;
     }
 
-    fn trim(&mut self) {
+    fn trim(&mut self, retired: &mut Vec<Target>) {
         // Never trim the last target: a layer larger than the budget would
         // then be recreated every frame instead of staying resident.
         while self.bytes > self.budget && self.targets.len() > 1 {
@@ -305,6 +305,7 @@ impl LayerTargetPool {
             };
             let target = self.targets.remove(index);
             self.bytes = self.bytes.saturating_sub(target.byte_count);
+            retired.push(target.target);
         }
     }
 
@@ -323,11 +324,212 @@ struct BackdropParent {
     set: vk::DescriptorSet,
 }
 
+/// Per-slot staging capacity (2 MiB × 2 slots = 4 MiB total when both upload).
+const PER_SLOT_STAGING_CAPACITY: u64 = 2 * 1024 * 1024;
+
+/// Per-frame-in-flight GPU resources: command recorder, headless fence,
+/// dynamic instance buffers, descriptor pool, batched staging ring, and
+/// deferred retirements that stay alive until this slot's GPU work completes.
+struct FrameSlot {
+    context: Context,
+    pool: vk::CommandPool,
+    buffer: vk::CommandBuffer,
+    fence: vk::Fence,
+    fence_pending: bool,
+    last_frame: u64,
+    vertex_buffer: Option<Buffer>,
+    quad_buffer: Option<Buffer>,
+    gradient_buffer: Option<Buffer>,
+    layer_buffer: Option<Buffer>,
+    backdrop_buffer: Option<Buffer>,
+    upload_ring: Option<StagingRing>,
+    descriptor_pool: vk::DescriptorPool,
+    descriptor_pool_capacity: u32,
+    dedicated_staging: Vec<Buffer>,
+    retired_textures: Vec<Texture>,
+    retired_targets: Vec<Target>,
+}
+
+impl FrameSlot {
+    fn new(context: &Context) -> Result<Self> {
+        let device = context.device();
+        let pool_info = vk::CommandPoolCreateInfo::default()
+            .queue_family_index(context.queue_family())
+            .flags(vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER);
+        // SAFETY: the queue family index was advertised by the device.
+        let pool = unsafe { device.create_command_pool(&pool_info, None) }?;
+        let allocate = vk::CommandBufferAllocateInfo::default()
+            .command_pool(pool)
+            .level(vk::CommandBufferLevel::PRIMARY)
+            .command_buffer_count(1);
+        // SAFETY: the pool belongs to this device.
+        let buffer = match unsafe { device.allocate_command_buffers(&allocate) } {
+            Ok(buffers) => buffers[0],
+            Err(error) => {
+                // SAFETY: the pool is idle.
+                unsafe { device.destroy_command_pool(pool, None) };
+                return Err(error.into());
+            }
+        };
+        // SAFETY: a default unsignaled fence is valid.
+        let fence = match unsafe { device.create_fence(&vk::FenceCreateInfo::default(), None) } {
+            Ok(fence) => fence,
+            Err(error) => {
+                // SAFETY: the pool is idle.
+                unsafe { device.destroy_command_pool(pool, None) };
+                return Err(error.into());
+            }
+        };
+        let descriptor_pool = match create_descriptor_pool(device, 64) {
+            Ok(dp) => dp,
+            Err(error) => {
+                // SAFETY: both handles are idle.
+                unsafe {
+                    device.destroy_fence(fence, None);
+                    device.destroy_command_pool(pool, None);
+                }
+                return Err(error);
+            }
+        };
+        Ok(Self {
+            context: context.clone(),
+            pool,
+            buffer,
+            fence,
+            fence_pending: false,
+            last_frame: 0,
+            vertex_buffer: None,
+            quad_buffer: None,
+            gradient_buffer: None,
+            layer_buffer: None,
+            backdrop_buffer: None,
+            upload_ring: None,
+            descriptor_pool,
+            descriptor_pool_capacity: 64,
+            dedicated_staging: Vec::new(),
+            retired_textures: Vec::new(),
+            retired_targets: Vec::new(),
+        })
+    }
+
+    fn wait_fence(&mut self) -> Result<()> {
+        if self.fence_pending {
+            let device = self.context.device();
+            // SAFETY: the fence belongs to this device and was submitted.
+            unsafe {
+                device.wait_for_fences(&[self.fence], true, u64::MAX)?;
+                device.reset_fences(&[self.fence])?;
+            }
+            self.fence_pending = false;
+        }
+        Ok(())
+    }
+
+    /// Drops resources retired on this slot's previous use and resets its
+    /// staging ring cursor. Caller must have waited on this slot's fence first.
+    fn release_completed(&mut self) -> Result<()> {
+        self.dedicated_staging.clear();
+        self.retired_textures.clear();
+        self.retired_targets.clear();
+        if let Some(ring) = &mut self.upload_ring {
+            ring.reset_head()?;
+        }
+        Ok(())
+    }
+
+    /// Lazily creates this slot's batched staging ring.
+    fn upload_ring_mut(&mut self) -> Result<&mut StagingRing> {
+        if self.upload_ring.is_none() {
+            let mut ring = StagingRing::with_capacity(&self.context, PER_SLOT_STAGING_CAPACITY)?;
+            ring.set_batched(true);
+            self.upload_ring = Some(ring);
+        }
+        Ok(self
+            .upload_ring
+            .as_mut()
+            .expect("upload ring was just ensured"))
+    }
+
+    /// Resets this slot's descriptor pool for a new frame, growing it if needed.
+    fn prepare_descriptor_pool(&mut self, needed: u32) -> Result<()> {
+        let device = self.context.device();
+        if needed > self.descriptor_pool_capacity {
+            // SAFETY: this slot's previous frame was waited; no set is in flight.
+            unsafe { device.destroy_descriptor_pool(self.descriptor_pool, None) };
+            let capacity = needed.max(64);
+            self.descriptor_pool = create_descriptor_pool(device, capacity)?;
+            self.descriptor_pool_capacity = capacity;
+        } else {
+            // SAFETY: the pool belongs to this device and its sets are idle.
+            unsafe {
+                device.reset_descriptor_pool(
+                    self.descriptor_pool,
+                    vk::DescriptorPoolResetFlags::empty(),
+                )?;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Drop for FrameSlot {
+    fn drop(&mut self) {
+        let device = self.context.device();
+        // SAFETY: `VulkanRenderer::drop` drains all GPU work before fields drop.
+        unsafe {
+            if !self.fence.is_null() {
+                device.destroy_fence(self.fence, None);
+            }
+            if !self.descriptor_pool.is_null() {
+                device.destroy_descriptor_pool(self.descriptor_pool, None);
+            }
+            if !self.pool.is_null() {
+                device.destroy_command_pool(self.pool, None);
+            }
+        }
+    }
+}
+
+/// Grows a per-slot persistent upload vertex/instance buffer to hold `bytes`,
+/// doubling capacity so a steady UI never reallocates.
+fn ensure_upload_buffer(
+    context: &Context,
+    slot: &mut Option<Buffer>,
+    bytes: usize,
+) -> Result<()> {
+    if bytes == 0 {
+        return Ok(());
+    }
+    let needed = bytes as u64;
+    let previous = slot.as_ref().map_or(0, Buffer::size);
+    if previous >= needed {
+        return Ok(());
+    }
+    let buffer = Buffer::new(
+        context,
+        needed.max(previous * 2),
+        BufferUsage::VERTEX,
+        Memory::Upload,
+    )?;
+    *slot = Some(buffer);
+    Ok(())
+}
+
+/// Resolved damage action for a frame.
+enum DamageResolution {
+    Skip,
+    Full,
+    Region(drawen_core::Rect, Scissor),
+}
+
 /// Executes Drawen display lists on Vulkan through ember.
 ///
 /// Rasterization lands in a retained offscreen frame; [`Self::present`] copies
-/// it into a swapchain image. [`Self::render`] alone is headless-capable, which
-/// is how golden-image tests compare against the software executor.
+/// it into a swapchain image, and [`Self::render_to_swapchain`] records uploads,
+/// rasterization, and the swapchain copy into a single `vkQueueSubmit`.
+/// [`Self::render`] alone is headless-capable, which is how golden-image tests
+/// compare against the software executor. Two frame slots keep CPU preparation
+/// overlapping GPU execution.
 // The lifecycle flags are independent one-bit states; an enum would obscure
 // them without saving anything.
 #[allow(clippy::struct_excessive_bools)]
@@ -341,17 +543,12 @@ pub struct VulkanRenderer {
     desired: (u32, u32),
     dirty: bool,
     suspended: bool,
-    pool: vk::CommandPool,
-    buffer: vk::CommandBuffer,
-    fence: vk::Fence,
-    fence_pending: bool,
-    vertex_buffer: Option<Buffer>,
-    quad_buffer: Option<Buffer>,
-    gradient_buffer: Option<Buffer>,
-    layer_buffer: Option<Buffer>,
-    backdrop_buffer: Option<Buffer>,
+    slots: [FrameSlot; FRAMES_IN_FLIGHT],
+    next_slot: usize,
+    frame_counter: u64,
+    completed_frame: u64,
+    swapchain_submit_pending: bool,
     readback_buffer: Option<Buffer>,
-    upload_ring: Option<StagingRing>,
     images: ImageCache,
     layer_targets: LayerTargetPool,
     text_atlas: TextAtlasCache,
@@ -363,8 +560,6 @@ pub struct VulkanRenderer {
     samplers: SamplerCache,
     image_sampler: vk::Sampler,
     text_sampler: vk::Sampler,
-    descriptor_pool: vk::DescriptorPool,
-    descriptor_pool_capacity: u32,
     prepared: PreparedFrame,
     clear_color: drawen_core::Color,
     retained: bool,
@@ -449,20 +644,7 @@ impl VulkanRenderer {
         }
         let target = Target::new(context, format, width, height)?;
         let pipelines = Pipelines::new(context, target.clear_pass, pipeline_cache.handle())?;
-        let device = context.device();
-        let pool_info = vk::CommandPoolCreateInfo::default()
-            .queue_family_index(context.queue_family())
-            .flags(vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER);
-        // SAFETY: the queue family index was advertised by the device.
-        let pool = unsafe { device.create_command_pool(&pool_info, None) }?;
-        let allocate = vk::CommandBufferAllocateInfo::default()
-            .command_pool(pool)
-            .level(vk::CommandBufferLevel::PRIMARY)
-            .command_buffer_count(1);
-        // SAFETY: the pool belongs to this device.
-        let buffer = unsafe { device.allocate_command_buffers(&allocate) }?[0];
-        // SAFETY: a default unsignaled fence is valid.
-        let fence = unsafe { device.create_fence(&vk::FenceCreateInfo::default(), None) }?;
+        let slots = [FrameSlot::new(context)?, FrameSlot::new(context)?];
         // SAFETY: the physical device belongs to this instance.
         let max_dim = unsafe {
             context
@@ -486,7 +668,6 @@ impl VulkanRenderer {
             address: AddressMode::ClampToEdge,
             mipmap: MipmapMode::None,
         })?;
-        let descriptor_pool = create_descriptor_pool(device, 64)?;
         let mut prepared = PreparedFrame::new();
         prepared.max_texture_dimension_2d = max_dim;
         Ok(Self {
@@ -499,17 +680,12 @@ impl VulkanRenderer {
             desired: (width, height),
             dirty: false,
             suspended: false,
-            pool,
-            buffer,
-            fence,
-            fence_pending: false,
-            vertex_buffer: None,
-            quad_buffer: None,
-            gradient_buffer: None,
-            layer_buffer: None,
-            backdrop_buffer: None,
+            slots,
+            next_slot: 0,
+            frame_counter: 0,
+            completed_frame: 0,
+            swapchain_submit_pending: false,
             readback_buffer: None,
-            upload_ring: None,
             images,
             layer_targets: LayerTargetPool::new(LAYER_TARGET_BUDGET_BYTES),
             text_atlas,
@@ -518,8 +694,6 @@ impl VulkanRenderer {
             samplers,
             image_sampler,
             text_sampler,
-            descriptor_pool,
-            descriptor_pool_capacity: 64,
             prepared,
             clear_color: drawen_core::Color::TRANSPARENT,
             retained: false,
@@ -616,11 +790,31 @@ impl VulkanRenderer {
     #[must_use]
     pub fn stats(&self) -> RendererStats {
         let mut stats = self.stats;
-        stats.vertex_buffer_bytes = self.vertex_buffer.as_ref().map_or(0, Buffer::size);
+        stats.vertex_buffer_bytes = self
+            .slots
+            .iter()
+            .map(|slot| slot.vertex_buffer.as_ref().map_or(0, Buffer::size))
+            .max()
+            .unwrap_or(0);
         stats.readback_buffer_bytes = self.readback_buffer.as_ref().map_or(0, Buffer::size);
-        stats.quad_buffer_bytes = self.quad_buffer.as_ref().map_or(0, Buffer::size);
-        stats.gradient_buffer_bytes = self.gradient_buffer.as_ref().map_or(0, Buffer::size);
-        stats.layer_buffer_bytes = self.layer_buffer.as_ref().map_or(0, Buffer::size);
+        stats.quad_buffer_bytes = self
+            .slots
+            .iter()
+            .map(|slot| slot.quad_buffer.as_ref().map_or(0, Buffer::size))
+            .max()
+            .unwrap_or(0);
+        stats.gradient_buffer_bytes = self
+            .slots
+            .iter()
+            .map(|slot| slot.gradient_buffer.as_ref().map_or(0, Buffer::size))
+            .max()
+            .unwrap_or(0);
+        stats.layer_buffer_bytes = self
+            .slots
+            .iter()
+            .map(|slot| slot.layer_buffer.as_ref().map_or(0, Buffer::size))
+            .max()
+            .unwrap_or(0);
         stats.layer_target_bytes = self.layer_targets.bytes();
         stats.gradient_ramp_entries = self.prepared.gradient_ramps.entries();
         stats.gradient_ramp_bytes = self.prepared.gradient_ramps.bytes();
@@ -671,7 +865,7 @@ impl VulkanRenderer {
         if !self.retained {
             return Err(Error::NoRetainedFrame);
         }
-        self.drain()?;
+        self.drain_all()?;
         let bytes = u64::from(self.width) * u64::from(self.height) * 4;
         let previous = self.readback_buffer.as_ref().map_or(0, Buffer::size);
         if previous < bytes {
@@ -720,12 +914,73 @@ impl VulkanRenderer {
         Ok(pixels)
     }
 
+    fn resolve_damage(
+        &self,
+        display_list: &DisplayList,
+        scale_factor: f32,
+        damage: FrameDamage,
+    ) -> DamageResolution {
+        // Partial damage is only meaningful once a complete frame is retained.
+        if !self.retained {
+            return DamageResolution::Full;
+        }
+        match damage {
+            FrameDamage::Unchanged => DamageResolution::Skip,
+            FrameDamage::Region(rect) => {
+                // A backdrop blur samples the target beneath its bounds,
+                // so the repaint must cover them: outside the region the
+                // retained target holds the previous frame's finished
+                // blur, and sampling that would accumulate feedback.
+                let rect = match display_list.backdrop_damage_bounds() {
+                    Some(backdrop) => rect.union(backdrop),
+                    None => rect,
+                };
+                let scissor = Scissor::from_rect(
+                    rect,
+                    Affine::IDENTITY,
+                    scale_factor,
+                    self.width,
+                    self.height,
+                );
+                if scissor.is_empty() {
+                    DamageResolution::Skip
+                } else {
+                    DamageResolution::Region(rect, scissor)
+                }
+            }
+            FrameDamage::Regions(mut regions) => {
+                if let Some(backdrop) = display_list.backdrop_damage_bounds() {
+                    regions.add(backdrop);
+                }
+                let Some(rect) = regions.bounds() else {
+                    return DamageResolution::Skip;
+                };
+                let scissor = Scissor::from_rect(
+                    rect,
+                    Affine::IDENTITY,
+                    scale_factor,
+                    self.width,
+                    self.height,
+                );
+                if scissor.is_empty() {
+                    DamageResolution::Skip
+                } else {
+                    DamageResolution::Region(rect, scissor)
+                }
+            }
+            FrameDamage::Full => DamageResolution::Full,
+        }
+    }
+
     /// Rasterizes `display_list` into the retained offscreen frame.
     ///
     /// [`FrameDamage::Region`] repaints only the supplied logical rectangle
     /// over the previous frame; [`FrameDamage::Unchanged`] skips rasterization
     /// entirely. The first frame after creation or [`Self::resize`] is always
     /// rasterized in full regardless of `damage`.
+    ///
+    /// Uses a 2-slot frame ring so CPU preparation of frame N+1 overlaps GPU
+    /// execution of frame N.
     ///
     /// # Errors
     ///
@@ -735,9 +990,7 @@ impl VulkanRenderer {
     ///
     /// # Panics
     ///
-    /// Panics if the vertex buffer is missing, which cannot happen because it
-    /// is ensured directly above.
-    #[allow(clippy::too_many_lines)]
+    /// Panics if a slot's instance buffer is missing after being ensured.
     pub fn render(
         &mut self,
         display_list: &DisplayList,
@@ -754,64 +1007,83 @@ impl VulkanRenderer {
             self.stats.skipped_frames += 1;
             return Ok(());
         }
-        // Partial damage is only meaningful once a complete frame is retained.
-        let mut region = None;
-        if self.retained {
-            match damage {
-                FrameDamage::Unchanged => {
-                    self.stats.skipped_frames += 1;
-                    return Ok(());
-                }
-                FrameDamage::Region(rect) => {
-                    // A backdrop blur samples the target beneath its bounds,
-                    // so the repaint must cover them: outside the region the
-                    // retained target holds the previous frame's finished
-                    // blur, and sampling that would accumulate feedback.
-                    let rect = match display_list.backdrop_damage_bounds() {
-                        Some(backdrop) => rect.union(backdrop),
-                        None => rect,
-                    };
-                    let scissor = Scissor::from_rect(
-                        rect,
-                        Affine::IDENTITY,
-                        scale_factor,
-                        self.width,
-                        self.height,
-                    );
-                    if scissor.is_empty() {
-                        self.stats.skipped_frames += 1;
-                        return Ok(());
-                    }
-                    region = Some((rect, scissor));
-                }
-                FrameDamage::Regions(mut regions) => {
-                    if let Some(backdrop) = display_list.backdrop_damage_bounds() {
-                        regions.add(backdrop);
-                    }
-                    let Some(rect) = regions.bounds() else {
-                        self.stats.skipped_frames += 1;
-                        return Ok(());
-                    };
-                    let scissor = Scissor::from_rect(
-                        rect,
-                        Affine::IDENTITY,
-                        scale_factor,
-                        self.width,
-                        self.height,
-                    );
-                    if scissor.is_empty() {
-                        self.stats.skipped_frames += 1;
-                        return Ok(());
-                    }
-                    region = Some((rect, scissor));
-                }
-                FrameDamage::Full => {}
+        let region = match self.resolve_damage(display_list, scale_factor, damage) {
+            DamageResolution::Skip => {
+                self.stats.skipped_frames += 1;
+                return Ok(());
             }
+            DamageResolution::Full => None,
+            DamageResolution::Region(rect, scissor) => Some((rect, scissor)),
+        };
+        if self.swapchain_submit_pending {
+            // A previous combined swapchain submit owns its own fence; drain
+            // once before switching back to headless slot fences.
+            // SAFETY: the queue belongs to this device.
+            unsafe { self.context.device().queue_wait_idle(self.context.queue()) }?;
+            self.swapchain_submit_pending = false;
+            self.completed_frame = self.frame_counter;
         }
-        // The previous raster must be complete before its vertex buffer,
-        // recorder, and cached textures are reused.
-        self.drain()?;
-        self.images.begin_frame();
+        let slot_index = self.next_slot;
+        self.next_slot = (self.next_slot + 1) % FRAMES_IN_FLIGHT;
+        // Wait only on THIS slot's previous submit; the other slot may still
+        // be executing on the GPU while we prepare this frame.
+        self.slots[slot_index].wait_fence()?;
+        self.completed_frame = self.completed_frame.max(self.slots[slot_index].last_frame);
+        let commands = self.slots[slot_index].buffer;
+        // SAFETY: `wait_fence` above made this slot's command buffer idle.
+        unsafe {
+            let device = self.context.device();
+            device.reset_command_buffer(commands, vk::CommandBufferResetFlags::empty())?;
+            device.begin_command_buffer(
+                commands,
+                &vk::CommandBufferBeginInfo::default()
+                    .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
+            )?;
+        }
+        if let Err(error) =
+            self.record_frame_into(slot_index, commands, display_list, scale_factor, region)
+        {
+            // SAFETY: aborting a failed recording before submit leaves the
+            // recorder reset for the next frame.
+            let _ = unsafe { self.context.device().end_command_buffer(commands) };
+            return Err(error);
+        }
+        let fence = self.slots[slot_index].fence;
+        // SAFETY: `record_frame_into` ended all render passes on `commands`,
+        // and `fence` was reset in `wait_fence`.
+        unsafe {
+            let device = self.context.device();
+            device.end_command_buffer(commands)?;
+            let command_buffers = [commands];
+            let submits = [vk::SubmitInfo::default().command_buffers(&command_buffers)];
+            device.queue_submit(self.context.queue(), &submits, fence)?;
+        }
+        self.slots[slot_index].fence_pending = true;
+        Ok(())
+    }
+
+    /// Prepares the frame, stages uploads into `slot_index`'s batched ring,
+    /// and records all uploads plus render passes into the already-begun
+    /// `commands` buffer. Leaves `commands` open (outside any render pass) so
+    /// callers can either submit directly or append a swapchain present copy
+    /// in the same submit.
+    #[allow(clippy::too_many_lines)]
+    fn record_frame_into(
+        &mut self,
+        slot_index: usize,
+        commands: vk::CommandBuffer,
+        display_list: &DisplayList,
+        scale_factor: f32,
+        region: Option<(drawen_core::Rect, Scissor)>,
+    ) -> Result<()> {
+        self.frame_counter = self.frame_counter.wrapping_add(1);
+        let current_frame = self.frame_counter;
+        self.slots[slot_index].release_completed()?;
+
+        let mut retired_textures: Vec<Texture> = Vec::new();
+        let mut retired_targets: Vec<Target> = Vec::new();
+        self.images
+            .begin_frame(current_frame, self.completed_frame, &mut retired_textures);
         self.prepared.reset(self.width, self.height, scale_factor);
         self.prepared.record(
             display_list,
@@ -840,11 +1112,9 @@ impl VulkanRenderer {
         if let Some((_, damage)) = region {
             self.prepared.restrict_to_damage(damage);
         }
-        // Acquire offscreen targets in record order. The previous frame was
-        // drained above, so trimming cold targets is safe. Layers and
-        // backdrop chains share the pool; nested effects never share one
-        // target because every acquire marks its target used.
-        self.layer_targets.begin_frame();
+        // Acquire offscreen targets in record order. Trimmed cold targets park
+        // in `retired_targets` until this slot's GPU work completes.
+        self.layer_targets.begin_frame(&mut retired_targets);
         for layer in &mut self.prepared.layers {
             if layer.offscreen && !layer.culled {
                 layer.target = self.layer_targets.acquire(
@@ -867,40 +1137,53 @@ impl VulkanRenderer {
                 }
             }
         }
-        // Upload shape instances.
+        // Upload shape, layer, and backdrop instances into this slot's buffers.
         let shape_bytes =
             self.prepared.shape_instances.len() * core::mem::size_of::<ShapeInstance>();
-        self.ensure_vertex_buffer(shape_bytes)?;
+        ensure_upload_buffer(
+            &self.context,
+            &mut self.slots[slot_index].vertex_buffer,
+            shape_bytes,
+        )?;
         if shape_bytes != 0 {
-            self.vertex_buffer
+            self.slots[slot_index]
+                .vertex_buffer
                 .as_mut()
                 .expect("vertex buffer was just ensured")
                 .write(0, bytemuck::cast_slice(&self.prepared.shape_instances))?;
         }
-        // Upload layer composite instances into their own persistent buffer.
         let layer_bytes =
             self.prepared.layer_instances.len() * core::mem::size_of::<LayerInstance>();
-        self.ensure_layer_buffer(layer_bytes)?;
+        ensure_upload_buffer(
+            &self.context,
+            &mut self.slots[slot_index].layer_buffer,
+            layer_bytes,
+        )?;
         if layer_bytes != 0 {
-            self.layer_buffer
+            self.slots[slot_index]
+                .layer_buffer
                 .as_mut()
                 .expect("layer buffer was just ensured")
                 .write(0, bytemuck::cast_slice(&self.prepared.layer_instances))?;
         }
-        // Upload the backdrop chain's full-screen pass instances.
         let backdrop_bytes =
             self.prepared.backdrop_instances.len() * core::mem::size_of::<BackdropInstance>();
-        self.ensure_backdrop_buffer(backdrop_bytes)?;
+        ensure_upload_buffer(
+            &self.context,
+            &mut self.slots[slot_index].backdrop_buffer,
+            backdrop_bytes,
+        )?;
         if backdrop_bytes != 0 {
-            self.backdrop_buffer
+            self.slots[slot_index]
+                .backdrop_buffer
                 .as_mut()
                 .expect("backdrop buffer was just ensured")
                 .write(0, bytemuck::cast_slice(&self.prepared.backdrop_instances))?;
         }
         // Ensure every drawn image has a GPU texture and every text run has an
-        // atlas placement, then assemble the shared quad vertex buffer and one
-        // descriptor set per distinct image, one for the glyph atlas, and one
-        // per registered external texture drawn this frame.
+        // atlas placement (staging all copies into this slot's batched ring),
+        // then assemble the shared quad/gradient instance buffers and allocate
+        // descriptor sets from this slot's pool.
         let has_text = !self.prepared.texts.is_empty();
         let has_external = !self.prepared.textures.is_empty();
         let has_gradients = !self.prepared.gradients.is_empty();
@@ -917,9 +1200,6 @@ impl VulkanRenderer {
             .filter(|backdrop| !backdrop.culled)
             .map(|backdrop| backdrop.sizes.len())
             .sum();
-        // A frame-level backdrop captures the retained target itself, which
-        // needs its own descriptor set; one inside a layer reuses the
-        // layer's set.
         let mut depth = 0_usize;
         let mut needs_frame_set = false;
         for operation in &self.prepared.operations {
@@ -933,7 +1213,6 @@ impl VulkanRenderer {
         let mut set_by_key: HashMap<usize, vk::DescriptorSet> = HashMap::new();
         let mut texture_sets: HashMap<TextureId, vk::DescriptorSet> = HashMap::new();
         let mut layer_sets: HashMap<usize, vk::DescriptorSet> = HashMap::new();
-        // Pool index → set, shared by layer composites and backdrop chains.
         let mut pool_sets: HashMap<usize, vk::DescriptorSet> = HashMap::new();
         let mut frame_set = vk::DescriptorSet::null();
         let mut atlas_set = vk::DescriptorSet::null();
@@ -947,42 +1226,39 @@ impl VulkanRenderer {
             let mut views: Vec<(usize, vk::ImageView)> = Vec::new();
             let mut placements = Vec::new();
             if !self.prepared.images.is_empty() || has_text || has_gradients {
-                if self.upload_ring.is_none() {
-                    self.upload_ring = Some(StagingRing::new(&self.context)?);
-                }
-                let ring = self
-                    .upload_ring
-                    .as_mut()
-                    .expect("upload ring was just ensured");
+                let ring = self.slots[slot_index].upload_ring_mut()?;
                 for image in &self.prepared.images {
                     let key = Arc::as_ptr(&image.image) as usize;
                     if views.iter().any(|(k, _)| *k == key) {
                         continue;
                     }
-                    if let Some(view) = self.images.texture_for(&image.image, ring)? {
+                    if let Some(view) =
+                        self.images
+                            .texture_for(&image.image, ring, &mut retired_textures)?
+                    {
                         views.push((key, view));
                     }
                 }
-                // Gradient ramps share the image LRU and texture pool; they are
-                // 256x1, so they always fit the device texture limit.
                 for gradient in &self.prepared.gradients {
                     let key = Arc::as_ptr(&gradient.ramp) as usize;
                     if views.iter().any(|(k, _)| *k == key) {
                         continue;
                     }
-                    if let Some(view) = self.images.texture_for(&gradient.ramp, ring)? {
+                    if let Some(view) =
+                        self.images
+                            .texture_for(&gradient.ramp, ring, &mut retired_textures)?
+                    {
                         views.push((key, view));
                     }
                 }
-                // Placing text may grow or compact the atlas, re-uploading the
-                // whole frame; the returned origins index the final atlas.
                 if has_text {
-                    placements = self
-                        .text_atlas
-                        .place_and_upload(&self.prepared.texts, ring)?;
+                    placements = self.text_atlas.place_and_upload(
+                        &self.prepared.texts,
+                        ring,
+                        &mut retired_textures,
+                    )?;
                 }
             }
-            // External textures were validated above; one set per distinct id.
             let mut external_views: Vec<(TextureId, vk::ImageView)> = Vec::new();
             for texture in &self.prepared.textures {
                 if external_views.iter().any(|(id, _)| *id == texture.texture) {
@@ -995,10 +1271,6 @@ impl VulkanRenderer {
                     .expect("external textures were validated before encoding");
                 external_views.push((texture.texture, view));
             }
-            // Images and external textures keep their unit UVs; text UVs map
-            // into the atlas. The quad buffer lists images first, then text,
-            // then external textures, and each draw references an explicit
-            // instance range so buffer order need not match draw order.
             self.prepared.quad_instances.clear();
             for image in &self.prepared.images {
                 self.prepared.quad_instances.push(image.instance);
@@ -1018,24 +1290,32 @@ impl VulkanRenderer {
             }
             let quad_bytes =
                 self.prepared.quad_instances.len() * core::mem::size_of::<QuadInstance>();
-            self.ensure_quad_buffer(quad_bytes)?;
+            ensure_upload_buffer(
+                &self.context,
+                &mut self.slots[slot_index].quad_buffer,
+                quad_bytes,
+            )?;
             if quad_bytes != 0 {
-                self.quad_buffer
+                self.slots[slot_index]
+                    .quad_buffer
                     .as_mut()
                     .expect("quad buffer was just ensured")
                     .write(0, bytemuck::cast_slice(&self.prepared.quad_instances))?;
             }
-            // Gradient quads carry their own eight-attribute instance layout,
-            // so they upload into a separate persistent buffer.
             self.prepared.gradient_instances.clear();
             for gradient in &self.prepared.gradients {
                 self.prepared.gradient_instances.push(gradient.instance);
             }
             let gradient_bytes =
                 self.prepared.gradient_instances.len() * core::mem::size_of::<GradientInstance>();
-            self.ensure_gradient_buffer(gradient_bytes)?;
+            ensure_upload_buffer(
+                &self.context,
+                &mut self.slots[slot_index].gradient_buffer,
+                gradient_bytes,
+            )?;
             if gradient_bytes != 0 {
-                self.gradient_buffer
+                self.slots[slot_index]
+                    .gradient_buffer
                     .as_mut()
                     .expect("gradient buffer was just ensured")
                     .write(0, bytemuck::cast_slice(&self.prepared.gradient_instances))?;
@@ -1046,10 +1326,11 @@ impl VulkanRenderer {
                 + layer_count
                 + backdrop_target_count
                 + usize::from(needs_frame_set);
-            self.prepare_descriptor_pool(u32::try_from(total_sets).unwrap_or(u32::MAX))?;
+            self.slots[slot_index]
+                .prepare_descriptor_pool(u32::try_from(total_sets).unwrap_or(u32::MAX))?;
             let sets = allocate_descriptor_sets(
                 self.context.device(),
-                self.descriptor_pool,
+                self.slots[slot_index].descriptor_pool,
                 self.pipelines.descriptor_set_layout,
                 total_sets,
             )?;
@@ -1071,8 +1352,6 @@ impl VulkanRenderer {
                 write_descriptor_set(self.context.device(), *set, *view, self.image_sampler);
                 texture_sets.insert(*id, *set);
             }
-            // One set per active layer, sampling its finished offscreen target
-            // with the bilinear image sampler, matching the wgpu executor.
             let mut next_set = external_start + external_views.len();
             for (index, layer) in self.prepared.layers.iter().enumerate() {
                 if layer.offscreen && !layer.culled {
@@ -1087,8 +1366,6 @@ impl VulkanRenderer {
                     pool_sets.insert(layer.target, set);
                 }
             }
-            // One set per backdrop chain target: the Kawase passes sample
-            // each finished buffer with the same bilinear clamp sampler.
             for backdrop in &self.prepared.backdrops {
                 if backdrop.culled {
                     continue;
@@ -1110,36 +1387,46 @@ impl VulkanRenderer {
                 write_descriptor_set(self.context.device(), frame_set, view, self.image_sampler);
             }
         }
-        let device = self.context.device();
-        let vertex_buffer = self
+        // Record all queued image/gradient/glyph uploads directly into the
+        // frame's command buffer before the render pass begins — zero extra
+        // queue submits.
+        let dedicated_staging = if let Some(ring) = &mut self.slots[slot_index].upload_ring {
+            // SAFETY: `commands` is recording outside any render pass and
+            // `ring` is only reset after this slot's fence completes.
+            unsafe { ring.record_batch_into(commands) }
+        } else {
+            Vec::new()
+        };
+        let slot = &mut self.slots[slot_index];
+        slot.dedicated_staging = dedicated_staging;
+        slot.retired_textures = retired_textures;
+        slot.retired_targets = retired_targets;
+        slot.last_frame = current_frame;
+
+        let vertex_buffer = slot
             .vertex_buffer
             .as_ref()
             .map_or(vk::Buffer::null(), Buffer::handle);
-        let quad_buffer = self
+        let quad_buffer = slot
             .quad_buffer
             .as_ref()
             .map_or(vk::Buffer::null(), Buffer::handle);
-        let gradient_buffer = self
+        let gradient_buffer = slot
             .gradient_buffer
             .as_ref()
             .map_or(vk::Buffer::null(), Buffer::handle);
-        let layer_buffer = self
+        let layer_buffer = slot
             .layer_buffer
             .as_ref()
             .map_or(vk::Buffer::null(), Buffer::handle);
-        let backdrop_buffer = self
+        let backdrop_buffer = slot
             .backdrop_buffer
             .as_ref()
             .map_or(vk::Buffer::null(), Buffer::handle);
-        // SAFETY: the fence wait above made the recorder idle; every handle
+        let device = self.context.device();
+        // SAFETY: `commands` is recording outside any render pass; every handle
         // belongs to this device and the framebuffer matches the pass.
         unsafe {
-            device.reset_command_buffer(self.buffer, vk::CommandBufferResetFlags::empty())?;
-            device.begin_command_buffer(
-                self.buffer,
-                &vk::CommandBufferBeginInfo::default()
-                    .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
-            )?;
             let clear_values = [vk::ClearValue {
                 color: vk::ClearColorValue {
                     float32: premultiplied_linear_clear(self.clear_color),
@@ -1160,7 +1447,7 @@ impl VulkanRenderer {
                     },
                 })
                 .clear_values(&clear_values);
-            device.cmd_begin_render_pass(self.buffer, &begin, vk::SubpassContents::INLINE);
+            device.cmd_begin_render_pass(commands, &begin, vk::SubpassContents::INLINE);
             let viewport = vk::Viewport {
                 x: 0.0,
                 y: 0.0,
@@ -1169,7 +1456,7 @@ impl VulkanRenderer {
                 min_depth: 0.0,
                 max_depth: 1.0,
             };
-            device.cmd_set_viewport(self.buffer, 0, &[viewport]);
+            device.cmd_set_viewport(commands, 0, &[viewport]);
             let full_scissor = vk::Rect2D {
                 offset: vk::Offset2D::default(),
                 extent: vk::Extent2D {
@@ -1177,10 +1464,10 @@ impl VulkanRenderer {
                     height: self.height,
                 },
             };
-            device.cmd_set_scissor(self.buffer, 0, &[full_scissor]);
+            device.cmd_set_scissor(commands, 0, &[full_scissor]);
             push_inv_target_size(
                 device,
-                self.buffer,
+                commands,
                 self.pipelines.shape_layout,
                 self.width,
                 self.height,
@@ -1188,25 +1475,20 @@ impl VulkanRenderer {
             let mut current_pipeline = vk::Pipeline::null();
             let mut current_buffer = vk::Buffer::null();
             let mut current_set = vk::DescriptorSet::null();
-            // Pool indices of the open layer targets, innermost last; the
-            // frame's retained target is the parent when this stack is empty.
             let mut open_layers: Vec<usize> = Vec::new();
             if let (Some(range), Some((_, scissor))) = (clear_range, region) {
-                // Reset the damaged region to transparency before repainting
-                // it, so translucent content composites over a clean
-                // background instead of accumulating over retained pixels.
                 device.cmd_bind_pipeline(
-                    self.buffer,
+                    commands,
                     vk::PipelineBindPoint::GRAPHICS,
                     self.pipelines.clear,
                 );
                 current_pipeline = self.pipelines.clear;
                 let bindings = [vertex_buffer];
                 let offsets = [0u64];
-                device.cmd_bind_vertex_buffers(self.buffer, 0, &bindings, &offsets);
+                device.cmd_bind_vertex_buffers(commands, 0, &bindings, &offsets);
                 current_buffer = vertex_buffer;
-                device.cmd_set_scissor(self.buffer, 0, &[scissor_rect(scissor)]);
-                device.cmd_draw(self.buffer, 4, range.end - range.start, 0, range.start);
+                device.cmd_set_scissor(commands, 0, &[scissor_rect(scissor)]);
+                device.cmd_draw(commands, 4, range.end - range.start, 0, range.start);
             }
             let image_count = self.prepared.images.len();
             let text_count = self.prepared.texts.len();
@@ -1218,9 +1500,7 @@ impl VulkanRenderer {
                         op_index += 1;
                         let layer = &self.prepared.layers[*index];
                         let pooled = &self.layer_targets.targets[layer.target];
-                        // Ending the pass transitions the parent to
-                        // shader-readable; the layer pass clears its own grid.
-                        device.cmd_end_render_pass(self.buffer);
+                        device.cmd_end_render_pass(commands);
                         let begin = vk::RenderPassBeginInfo::default()
                             .render_pass(pooled.target.clear_pass)
                             .framebuffer(pooled.target.framebuffer)
@@ -1232,11 +1512,7 @@ impl VulkanRenderer {
                                 },
                             })
                             .clear_values(&clear_values);
-                        device.cmd_begin_render_pass(
-                            self.buffer,
-                            &begin,
-                            vk::SubpassContents::INLINE,
-                        );
+                        device.cmd_begin_render_pass(commands, &begin, vk::SubpassContents::INLINE);
                         let viewport = vk::Viewport {
                             x: 0.0,
                             y: 0.0,
@@ -1245,15 +1521,15 @@ impl VulkanRenderer {
                             min_depth: 0.0,
                             max_depth: 1.0,
                         };
-                        device.cmd_set_viewport(self.buffer, 0, &[viewport]);
+                        device.cmd_set_viewport(commands, 0, &[viewport]);
                         device.cmd_set_scissor(
-                            self.buffer,
+                            commands,
                             0,
                             &[scissor_rect(Scissor::full(layer.width, layer.height))],
                         );
                         push_inv_target_size(
                             device,
-                            self.buffer,
+                            commands,
                             self.pipelines.shape_layout,
                             layer.width,
                             layer.height,
@@ -1273,11 +1549,7 @@ impl VulkanRenderer {
                             .copied()
                             .expect("active layer has a descriptor set");
                         open_layers.pop();
-                        // The layer pass ended shader-readable, so the
-                        // composite samples it without an explicit barrier.
-                        device.cmd_end_render_pass(self.buffer);
-                        // Resume the parent target with its pixels intact,
-                        // then composite the finished layer over them once.
+                        device.cmd_end_render_pass(commands);
                         let (framebuffer, load_pass, width, height) = match open_layers.last() {
                             Some(&parent) => {
                                 let pooled = &self.layer_targets.targets[parent];
@@ -1303,11 +1575,7 @@ impl VulkanRenderer {
                                 extent: vk::Extent2D { width, height },
                             })
                             .clear_values(&clear_values);
-                        device.cmd_begin_render_pass(
-                            self.buffer,
-                            &begin,
-                            vk::SubpassContents::INLINE,
-                        );
+                        device.cmd_begin_render_pass(commands, &begin, vk::SubpassContents::INLINE);
                         let viewport = vk::Viewport {
                             x: 0.0,
                             y: 0.0,
@@ -1316,32 +1584,32 @@ impl VulkanRenderer {
                             min_depth: 0.0,
                             max_depth: 1.0,
                         };
-                        device.cmd_set_viewport(self.buffer, 0, &[viewport]);
+                        device.cmd_set_viewport(commands, 0, &[viewport]);
                         device.cmd_set_scissor(
-                            self.buffer,
+                            commands,
                             0,
                             &[scissor_rect(Scissor::full(width, height))],
                         );
                         push_inv_target_size(
                             device,
-                            self.buffer,
+                            commands,
                             self.pipelines.quad_layout,
                             width,
                             height,
                         );
                         device.cmd_bind_pipeline(
-                            self.buffer,
+                            commands,
                             vk::PipelineBindPoint::GRAPHICS,
                             self.pipelines.layer,
                         );
                         current_pipeline = self.pipelines.layer;
                         let bindings = [layer_buffer];
                         let offsets = [0u64];
-                        device.cmd_bind_vertex_buffers(self.buffer, 0, &bindings, &offsets);
+                        device.cmd_bind_vertex_buffers(commands, 0, &bindings, &offsets);
                         current_buffer = layer_buffer;
                         let sets = [set];
                         device.cmd_bind_descriptor_sets(
-                            self.buffer,
+                            commands,
                             vk::PipelineBindPoint::GRAPHICS,
                             self.pipelines.quad_layout,
                             0,
@@ -1349,8 +1617,8 @@ impl VulkanRenderer {
                             &[],
                         );
                         current_set = set;
-                        device.cmd_set_scissor(self.buffer, 0, &[scissor_rect(composite_scissor)]);
-                        device.cmd_draw(self.buffer, 4, 1, 0, composite_instances.start);
+                        device.cmd_set_scissor(commands, 0, &[scissor_rect(composite_scissor)]);
+                        device.cmd_draw(commands, 4, 1, 0, composite_instances.start);
                     }
                     PreparedOperation::Backdrop(index) => {
                         op_index += 1;
@@ -1377,18 +1645,15 @@ impl VulkanRenderer {
                                 set: frame_set,
                             },
                         };
-                        // Ending the pass transitions the parent to
-                        // shader-readable for the capture blit.
-                        device.cmd_end_render_pass(self.buffer);
+                        device.cmd_end_render_pass(commands);
                         self.encode_backdrop(
+                            commands,
                             backdrop,
                             &parent,
                             backdrop_buffer,
                             layer_buffer,
                             &pool_sets,
                         );
-                        // The composite rode the layer pipeline into the
-                        // parent; the pass stays open for the next draws.
                         current_pipeline = self.pipelines.layer;
                         current_buffer = layer_buffer;
                         current_set = pool_sets
@@ -1403,7 +1668,7 @@ impl VulkanRenderer {
                         }
                         if current_pipeline != self.pipelines.shape {
                             device.cmd_bind_pipeline(
-                                self.buffer,
+                                commands,
                                 vk::PipelineBindPoint::GRAPHICS,
                                 self.pipelines.shape,
                             );
@@ -1412,12 +1677,12 @@ impl VulkanRenderer {
                         if current_buffer != vertex_buffer {
                             let bindings = [vertex_buffer];
                             let offsets = [0u64];
-                            device.cmd_bind_vertex_buffers(self.buffer, 0, &bindings, &offsets);
+                            device.cmd_bind_vertex_buffers(commands, 0, &bindings, &offsets);
                             current_buffer = vertex_buffer;
                         }
-                        device.cmd_set_scissor(self.buffer, 0, &[scissor_rect(draw.scissor)]);
+                        device.cmd_set_scissor(commands, 0, &[scissor_rect(draw.scissor)]);
                         device.cmd_draw(
-                            self.buffer,
+                            commands,
                             4,
                             draw.instances.end - draw.instances.start,
                             0,
@@ -1432,12 +1697,11 @@ impl VulkanRenderer {
                         }
                         let key = Arc::as_ptr(&image.image) as usize;
                         let Some(&set) = set_by_key.get(&key) else {
-                            // Exceeds the device texture limit; nothing to draw.
                             continue;
                         };
                         if current_pipeline != self.pipelines.quad {
                             device.cmd_bind_pipeline(
-                                self.buffer,
+                                commands,
                                 vk::PipelineBindPoint::GRAPHICS,
                                 self.pipelines.quad,
                             );
@@ -1446,13 +1710,13 @@ impl VulkanRenderer {
                         if current_buffer != quad_buffer {
                             let bindings = [quad_buffer];
                             let offsets = [0u64];
-                            device.cmd_bind_vertex_buffers(self.buffer, 0, &bindings, &offsets);
+                            device.cmd_bind_vertex_buffers(commands, 0, &bindings, &offsets);
                             current_buffer = quad_buffer;
                         }
                         if current_set != set {
                             let sets = [set];
                             device.cmd_bind_descriptor_sets(
-                                self.buffer,
+                                commands,
                                 vk::PipelineBindPoint::GRAPHICS,
                                 self.pipelines.quad_layout,
                                 0,
@@ -1461,9 +1725,9 @@ impl VulkanRenderer {
                             );
                             current_set = set;
                         }
-                        device.cmd_set_scissor(self.buffer, 0, &[scissor_rect(image.scissor)]);
+                        device.cmd_set_scissor(commands, 0, &[scissor_rect(image.scissor)]);
                         let start = u32::try_from(*index).unwrap_or(u32::MAX);
-                        device.cmd_draw(self.buffer, 4, 1, 0, start);
+                        device.cmd_draw(commands, 4, 1, 0, start);
                     }
                     PreparedOperation::Gradient(index) => {
                         op_index += 1;
@@ -1477,7 +1741,7 @@ impl VulkanRenderer {
                         };
                         if current_pipeline != self.pipelines.gradient {
                             device.cmd_bind_pipeline(
-                                self.buffer,
+                                commands,
                                 vk::PipelineBindPoint::GRAPHICS,
                                 self.pipelines.gradient,
                             );
@@ -1486,13 +1750,13 @@ impl VulkanRenderer {
                         if current_buffer != gradient_buffer {
                             let bindings = [gradient_buffer];
                             let offsets = [0u64];
-                            device.cmd_bind_vertex_buffers(self.buffer, 0, &bindings, &offsets);
+                            device.cmd_bind_vertex_buffers(commands, 0, &bindings, &offsets);
                             current_buffer = gradient_buffer;
                         }
                         if current_set != set {
                             let sets = [set];
                             device.cmd_bind_descriptor_sets(
-                                self.buffer,
+                                commands,
                                 vk::PipelineBindPoint::GRAPHICS,
                                 self.pipelines.quad_layout,
                                 0,
@@ -1501,9 +1765,9 @@ impl VulkanRenderer {
                             );
                             current_set = set;
                         }
-                        device.cmd_set_scissor(self.buffer, 0, &[scissor_rect(gradient.scissor)]);
+                        device.cmd_set_scissor(commands, 0, &[scissor_rect(gradient.scissor)]);
                         let start = u32::try_from(*index).unwrap_or(u32::MAX);
-                        device.cmd_draw(self.buffer, 4, 1, 0, start);
+                        device.cmd_draw(commands, 4, 1, 0, start);
                     }
                     PreparedOperation::Text(first) => {
                         let scissor = self.prepared.texts[*first].scissor;
@@ -1511,8 +1775,6 @@ impl VulkanRenderer {
                             op_index += 1;
                             continue;
                         }
-                        // Coalesce adjacent text operations sharing this scissor
-                        // into one draw, matching the wgpu text batch merge.
                         let mut last = *first;
                         let mut next = op_index + 1;
                         while next < operations.len() {
@@ -1529,7 +1791,7 @@ impl VulkanRenderer {
                         op_index = next;
                         if current_pipeline != self.pipelines.quad {
                             device.cmd_bind_pipeline(
-                                self.buffer,
+                                commands,
                                 vk::PipelineBindPoint::GRAPHICS,
                                 self.pipelines.quad,
                             );
@@ -1538,13 +1800,13 @@ impl VulkanRenderer {
                         if current_buffer != quad_buffer {
                             let bindings = [quad_buffer];
                             let offsets = [0u64];
-                            device.cmd_bind_vertex_buffers(self.buffer, 0, &bindings, &offsets);
+                            device.cmd_bind_vertex_buffers(commands, 0, &bindings, &offsets);
                             current_buffer = quad_buffer;
                         }
                         if current_set != atlas_set {
                             let sets = [atlas_set];
                             device.cmd_bind_descriptor_sets(
-                                self.buffer,
+                                commands,
                                 vk::PipelineBindPoint::GRAPHICS,
                                 self.pipelines.quad_layout,
                                 0,
@@ -1553,10 +1815,10 @@ impl VulkanRenderer {
                             );
                             current_set = atlas_set;
                         }
-                        device.cmd_set_scissor(self.buffer, 0, &[scissor_rect(scissor)]);
+                        device.cmd_set_scissor(commands, 0, &[scissor_rect(scissor)]);
                         let start = u32::try_from(image_count + first).unwrap_or(u32::MAX);
                         let count = u32::try_from(last - first + 1).unwrap_or(u32::MAX);
-                        device.cmd_draw(self.buffer, 4, count, 0, start);
+                        device.cmd_draw(commands, 4, count, 0, start);
                     }
                     PreparedOperation::Texture(index) => {
                         op_index += 1;
@@ -1570,7 +1832,7 @@ impl VulkanRenderer {
                             .expect("external textures were validated before encoding");
                         if current_pipeline != self.pipelines.external {
                             device.cmd_bind_pipeline(
-                                self.buffer,
+                                commands,
                                 vk::PipelineBindPoint::GRAPHICS,
                                 self.pipelines.external,
                             );
@@ -1579,13 +1841,13 @@ impl VulkanRenderer {
                         if current_buffer != quad_buffer {
                             let bindings = [quad_buffer];
                             let offsets = [0u64];
-                            device.cmd_bind_vertex_buffers(self.buffer, 0, &bindings, &offsets);
+                            device.cmd_bind_vertex_buffers(commands, 0, &bindings, &offsets);
                             current_buffer = quad_buffer;
                         }
                         if current_set != set {
                             let sets = [set];
                             device.cmd_bind_descriptor_sets(
-                                self.buffer,
+                                commands,
                                 vk::PipelineBindPoint::GRAPHICS,
                                 self.pipelines.quad_layout,
                                 0,
@@ -1594,20 +1856,15 @@ impl VulkanRenderer {
                             );
                             current_set = set;
                         }
-                        device.cmd_set_scissor(self.buffer, 0, &[scissor_rect(texture.scissor)]);
+                        device.cmd_set_scissor(commands, 0, &[scissor_rect(texture.scissor)]);
                         let start =
                             u32::try_from(image_count + text_count + index).unwrap_or(u32::MAX);
-                        device.cmd_draw(self.buffer, 4, 1, 0, start);
+                        device.cmd_draw(commands, 4, 1, 0, start);
                     }
                 }
             }
-            device.cmd_end_render_pass(self.buffer);
-            device.end_command_buffer(self.buffer)?;
-            let command_buffers = [self.buffer];
-            let submits = [vk::SubmitInfo::default().command_buffers(&command_buffers)];
-            device.queue_submit(self.context.queue(), &submits, self.fence)?;
+            device.cmd_end_render_pass(commands);
         }
-        self.fence_pending = true;
         self.retained = true;
         self.stats.rasterized_frames += 1;
         self.stats.last_vertices = (self.prepared.shape_instances.len()
@@ -1658,83 +1915,29 @@ impl VulkanRenderer {
         let copy_width = self.width.min(frame.width());
         let copy_height = self.height.min(frame.height());
         let device = self.context.device();
-        let commands = frame.commands();
-        let subresource = vk::ImageSubresourceLayers::default()
-            .aspect_mask(vk::ImageAspectFlags::COLOR)
-            .mip_level(0)
-            .base_array_layer(0)
-            .layer_count(1);
-        let region = vk::ImageCopy::default()
-            .src_subresource(subresource)
-            .dst_subresource(subresource)
-            .extent(vk::Extent3D {
-                width: copy_width,
-                height: copy_height,
-                depth: 1,
-            });
-        // SAFETY: the render submit precedes this frame on the same queue; the
-        // barriers below transition both images for the copy and presentation.
+        // SAFETY: any prior render submit precedes this frame on the same
+        // queue; the barriers transition both images for the copy and present.
         unsafe {
-            image_barrier(
+            record_present_copy(
                 device,
-                commands,
+                frame.commands(),
                 self.target.texture.handle(),
-                vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
-                vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
-                vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
-                vk::PipelineStageFlags::TRANSFER,
-                vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
-                vk::AccessFlags::TRANSFER_READ,
-            );
-            image_barrier(
-                device,
-                commands,
                 frame.image(),
-                vk::ImageLayout::UNDEFINED,
-                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-                vk::PipelineStageFlags::TOP_OF_PIPE,
-                vk::PipelineStageFlags::TRANSFER,
-                vk::AccessFlags::empty(),
-                vk::AccessFlags::TRANSFER_WRITE,
-            );
-            let regions = [region];
-            device.cmd_copy_image(
-                commands,
-                self.target.texture.handle(),
-                vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
-                frame.image(),
-                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-                &regions,
-            );
-            // Return the target to shader-readable so the next damage render
-            // (load pass) and any readback find it in the layout they expect.
-            image_barrier(
-                device,
-                commands,
-                self.target.texture.handle(),
-                vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
-                vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
-                vk::PipelineStageFlags::TRANSFER,
-                vk::PipelineStageFlags::FRAGMENT_SHADER,
-                vk::AccessFlags::TRANSFER_READ,
-                vk::AccessFlags::SHADER_READ,
-            );
-            image_barrier(
-                device,
-                commands,
-                frame.image(),
-                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-                vk::ImageLayout::PRESENT_SRC_KHR,
-                vk::PipelineStageFlags::TRANSFER,
-                vk::PipelineStageFlags::BOTTOM_OF_PIPE,
-                vk::AccessFlags::TRANSFER_WRITE,
-                vk::AccessFlags::empty(),
+                copy_width,
+                copy_height,
             );
         }
-        Ok(frame.present()?)
+        let status = frame.present()?;
+        self.swapchain_submit_pending = true;
+        Ok(status)
     }
 
-    /// Renders and presents in one call, the shape of a window redraw.
+    /// Renders and presents in one call — and a single `vkQueueSubmit`.
+    ///
+    /// Uploads, rasterization into the retained offscreen target, and the copy
+    /// into the acquired swapchain image are all recorded into the swapchain
+    /// frame's command buffer and submitted together, locked 1:1 to the
+    /// swapchain's 2-slot frame-in-flight ring.
     ///
     /// # Errors
     ///
@@ -1746,17 +1949,59 @@ impl VulkanRenderer {
         damage: FrameDamage,
         swapchain: &mut ember::Swapchain,
     ) -> Result<PresentStatus> {
+        if !scale_factor.is_finite() || scale_factor <= 0.0 {
+            return Err(Error::InvalidScaleFactor);
+        }
         if self.dirty {
             self.rebuild()?;
         }
-        if !self.suspended && swapchain.format() != self.target.format {
-            self.retarget(swapchain.format())?;
-        }
-        self.render(display_list, scale_factor, damage)?;
         if self.suspended {
+            self.stats.skipped_frames += 1;
             return Ok(PresentStatus::Skipped);
         }
-        self.present(swapchain)
+        if swapchain.format() != self.target.format {
+            self.retarget(swapchain.format())?;
+        }
+        let resolution = self.resolve_damage(display_list, scale_factor, damage);
+        let Some(frame) = swapchain.acquire()? else {
+            return Ok(PresentStatus::Skipped);
+        };
+        let commands = frame.commands();
+        let copy_width = self.width.min(frame.width());
+        let copy_height = self.height.min(frame.height());
+        let swapchain_image = frame.image();
+        match resolution {
+            DamageResolution::Skip => {
+                self.stats.skipped_frames += 1;
+            }
+            DamageResolution::Full | DamageResolution::Region(_, _) => {
+                let region = match resolution {
+                    DamageResolution::Region(rect, scissor) => Some((rect, scissor)),
+                    _ => None,
+                };
+                // `swapchain.acquire()` already waited on the swapchain fence
+                // for `slot_index`; wait on any earlier headless fence too.
+                let slot_index = frame.slot();
+                self.slots[slot_index].wait_fence()?;
+                self.completed_frame = self.completed_frame.max(self.slots[slot_index].last_frame);
+                self.record_frame_into(slot_index, commands, display_list, scale_factor, region)?;
+            }
+        }
+        // SAFETY: `commands` is open outside any render pass and `self.target`
+        // ended in `SHADER_READ_ONLY_OPTIMAL`.
+        unsafe {
+            record_present_copy(
+                self.context.device(),
+                commands,
+                self.target.texture.handle(),
+                swapchain_image,
+                copy_width,
+                copy_height,
+            );
+        }
+        let status = frame.present()?;
+        self.swapchain_submit_pending = true;
+        Ok(status)
     }
 
     /// Rebuilds the target at the desired size, keeping the pipelines (the
@@ -1769,7 +2014,7 @@ impl VulkanRenderer {
             self.retained = false;
             return Ok(());
         }
-        self.drain()?;
+        self.drain_all()?;
         let device = self.context.device();
         // SAFETY: readback copies submitted by other owners may still reference
         // the old target; waiting drains them before it is freed.
@@ -1786,7 +2031,7 @@ impl VulkanRenderer {
     /// Rebuilds the target in a different format and clears it, so a present
     /// immediately afterwards copies defined (transparent) pixels.
     fn retarget(&mut self, format: vk::Format) -> Result<()> {
-        self.drain()?;
+        self.drain_all()?;
         let device = self.context.device();
         // SAFETY: same drain contract as `rebuild`.
         unsafe { device.device_wait_idle() }?;
@@ -1801,12 +2046,17 @@ impl VulkanRenderer {
 
     /// Records and submits a clear-only pass over the whole target.
     fn clear_target(&mut self) -> Result<()> {
+        let slot_index = self.next_slot;
+        self.next_slot = (self.next_slot + 1) % FRAMES_IN_FLIGHT;
+        self.slots[slot_index].wait_fence()?;
+        let commands = self.slots[slot_index].buffer;
+        let fence = self.slots[slot_index].fence;
         let device = self.context.device();
-        // SAFETY: `drain` made the recorder idle; the framebuffer matches.
+        // SAFETY: `wait_fence` made the recorder idle; the framebuffer matches.
         unsafe {
-            device.reset_command_buffer(self.buffer, vk::CommandBufferResetFlags::empty())?;
+            device.reset_command_buffer(commands, vk::CommandBufferResetFlags::empty())?;
             device.begin_command_buffer(
-                self.buffer,
+                commands,
                 &vk::CommandBufferBeginInfo::default()
                     .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
             )?;
@@ -1826,120 +2076,14 @@ impl VulkanRenderer {
                     },
                 })
                 .clear_values(&clear_values);
-            device.cmd_begin_render_pass(self.buffer, &begin, vk::SubpassContents::INLINE);
-            device.cmd_end_render_pass(self.buffer);
-            device.end_command_buffer(self.buffer)?;
-            let command_buffers = [self.buffer];
+            device.cmd_begin_render_pass(commands, &begin, vk::SubpassContents::INLINE);
+            device.cmd_end_render_pass(commands);
+            device.end_command_buffer(commands)?;
+            let command_buffers = [commands];
             let submits = [vk::SubmitInfo::default().command_buffers(&command_buffers)];
-            device.queue_submit(self.context.queue(), &submits, self.fence)?;
+            device.queue_submit(self.context.queue(), &submits, fence)?;
         }
-        self.fence_pending = true;
-        Ok(())
-    }
-
-    /// Grows the persistent vertex buffer to hold `bytes`, doubling capacity
-    /// so a steady UI never reallocates. Called after the previous frame's
-    /// fence was waited, so replacing the old buffer is safe.
-    fn ensure_vertex_buffer(&mut self, bytes: usize) -> Result<()> {
-        if bytes == 0 {
-            return Ok(());
-        }
-        let needed = bytes as u64;
-        let previous = self.vertex_buffer.as_ref().map_or(0, Buffer::size);
-        if previous >= needed {
-            return Ok(());
-        }
-        let buffer = Buffer::new(
-            &self.context,
-            needed.max(previous * 2),
-            BufferUsage::VERTEX,
-            Memory::Upload,
-        )?;
-        self.vertex_buffer = Some(buffer);
-        Ok(())
-    }
-
-    /// Grows the persistent textured-quad vertex buffer to hold `bytes`,
-    /// doubling capacity so a steady UI never reallocates.
-    fn ensure_quad_buffer(&mut self, bytes: usize) -> Result<()> {
-        if bytes == 0 {
-            return Ok(());
-        }
-        let needed = bytes as u64;
-        let previous = self.quad_buffer.as_ref().map_or(0, Buffer::size);
-        if previous >= needed {
-            return Ok(());
-        }
-        let buffer = Buffer::new(
-            &self.context,
-            needed.max(previous * 2),
-            BufferUsage::VERTEX,
-            Memory::Upload,
-        )?;
-        self.quad_buffer = Some(buffer);
-        Ok(())
-    }
-
-    /// Grows the persistent gradient vertex buffer to hold `bytes`, doubling
-    /// capacity so a steady UI never reallocates.
-    fn ensure_gradient_buffer(&mut self, bytes: usize) -> Result<()> {
-        if bytes == 0 {
-            return Ok(());
-        }
-        let needed = bytes as u64;
-        let previous = self.gradient_buffer.as_ref().map_or(0, Buffer::size);
-        if previous >= needed {
-            return Ok(());
-        }
-        let buffer = Buffer::new(
-            &self.context,
-            needed.max(previous * 2),
-            BufferUsage::VERTEX,
-            Memory::Upload,
-        )?;
-        self.gradient_buffer = Some(buffer);
-        Ok(())
-    }
-
-    /// Grows the persistent layer-composite vertex buffer to hold `bytes`,
-    /// doubling capacity so a steady UI never reallocates.
-    fn ensure_layer_buffer(&mut self, bytes: usize) -> Result<()> {
-        if bytes == 0 {
-            return Ok(());
-        }
-        let needed = bytes as u64;
-        let previous = self.layer_buffer.as_ref().map_or(0, Buffer::size);
-        if previous >= needed {
-            return Ok(());
-        }
-        let buffer = Buffer::new(
-            &self.context,
-            needed.max(previous * 2),
-            BufferUsage::VERTEX,
-            Memory::Upload,
-        )?;
-        self.layer_buffer = Some(buffer);
-        Ok(())
-    }
-
-    /// Grows the persistent backdrop-chain vertex buffer to hold `bytes`,
-    /// doubling capacity so a steady UI never reallocates.
-    fn ensure_backdrop_buffer(&mut self, bytes: usize) -> Result<()> {
-        if bytes == 0 {
-            return Ok(());
-        }
-        let needed = bytes as u64;
-        let previous = self.backdrop_buffer.as_ref().map_or(0, Buffer::size);
-        if previous >= needed {
-            return Ok(());
-        }
-        let buffer = Buffer::new(
-            &self.context,
-            needed.max(previous * 2),
-            BufferUsage::VERTEX,
-            Memory::Upload,
-        )?;
-        self.backdrop_buffer = Some(buffer);
+        self.slots[slot_index].fence_pending = true;
         Ok(())
     }
 
@@ -1947,8 +2091,10 @@ impl VulkanRenderer {
     /// bounds, run the Kawase down/up chain through pooled targets, and
     /// composite the result back through the layer pipeline. Leaves the
     /// parent pass open with its pixels intact.
+    #[allow(clippy::too_many_arguments)]
     fn encode_backdrop(
         &self,
+        commands: vk::CommandBuffer,
         backdrop: &PreparedBackdrop,
         parent: &BackdropParent,
         backdrop_buffer: vk::Buffer,
@@ -1962,11 +2108,8 @@ impl VulkanRenderer {
                 .copied()
                 .expect("backdrop target has a descriptor set")
         };
-        // The capture samples the parent one-to-one. Capture and downsample
-        // are each target's first write, so they clear from an undefined
-        // layout like a layer push; the quad overwrites every texel anyway.
-        // Each pass ends shader-readable so the next samples it barrier-free.
         self.backdrop_pass(
+            commands,
             &targets[backdrop.targets[0]],
             self.pipelines.backdrop_blit,
             backdrop_buffer,
@@ -1976,6 +2119,7 @@ impl VulkanRenderer {
         );
         for step in 0..backdrop.passes {
             self.backdrop_pass(
+                commands,
                 &targets[backdrop.targets[step + 1]],
                 self.pipelines.backdrop_down,
                 backdrop_buffer,
@@ -1984,11 +2128,9 @@ impl VulkanRenderer {
                 true,
             );
         }
-        // The up chain overwrites the down chain's targets: step `step`
-        // samples `targets[step]` and renders into `targets[step - 1]`,
-        // which the down chain left shader-readable.
         for (index, step) in (1..=backdrop.passes).rev().enumerate() {
             self.backdrop_pass(
+                commands,
                 &targets[backdrop.targets[step - 1]],
                 self.pipelines.backdrop_up,
                 backdrop_buffer,
@@ -2003,9 +2145,8 @@ impl VulkanRenderer {
                 float32: [0.0, 0.0, 0.0, 0.0],
             },
         }];
-        // SAFETY: the recorder is idle between frames; every handle belongs
-        // to this device and the framebuffer matches the pass. The composite
-        // loads the parent so its pixels survive beneath the blurred result.
+        // SAFETY: `commands` is recording outside any render pass; every handle
+        // belongs to this device and the framebuffer matches the pass.
         unsafe {
             let begin = vk::RenderPassBeginInfo::default()
                 .render_pass(parent.load_pass)
@@ -2018,7 +2159,7 @@ impl VulkanRenderer {
                     },
                 })
                 .clear_values(&clear_values);
-            device.cmd_begin_render_pass(self.buffer, &begin, vk::SubpassContents::INLINE);
+            device.cmd_begin_render_pass(commands, &begin, vk::SubpassContents::INLINE);
             let viewport = vk::Viewport {
                 x: 0.0,
                 y: 0.0,
@@ -2027,47 +2168,47 @@ impl VulkanRenderer {
                 min_depth: 0.0,
                 max_depth: 1.0,
             };
-            device.cmd_set_viewport(self.buffer, 0, &[viewport]);
+            device.cmd_set_viewport(commands, 0, &[viewport]);
             device.cmd_set_scissor(
-                self.buffer,
+                commands,
                 0,
                 &[scissor_rect(Scissor::full(parent.width, parent.height))],
             );
             push_inv_target_size(
                 device,
-                self.buffer,
+                commands,
                 self.pipelines.quad_layout,
                 parent.width,
                 parent.height,
             );
             device.cmd_bind_pipeline(
-                self.buffer,
+                commands,
                 vk::PipelineBindPoint::GRAPHICS,
                 self.pipelines.layer,
             );
             let bindings = [layer_buffer];
             let offsets = [0u64];
-            device.cmd_bind_vertex_buffers(self.buffer, 0, &bindings, &offsets);
+            device.cmd_bind_vertex_buffers(commands, 0, &bindings, &offsets);
             let sets = [set_of(backdrop.targets[0])];
             device.cmd_bind_descriptor_sets(
-                self.buffer,
+                commands,
                 vk::PipelineBindPoint::GRAPHICS,
                 self.pipelines.quad_layout,
                 0,
                 &sets,
                 &[],
             );
-            device.cmd_set_scissor(self.buffer, 0, &[scissor_rect(backdrop.composite_scissor)]);
-            device.cmd_draw(self.buffer, 4, 1, 0, backdrop.composite_instances.start);
+            device.cmd_set_scissor(commands, 0, &[scissor_rect(backdrop.composite_scissor)]);
+            device.cmd_draw(commands, 4, 1, 0, backdrop.composite_instances.start);
         }
     }
 
     /// One full-screen backdrop pass: bind the pass pipeline and source set,
-    /// draw the quad over every texel, and end shader-readable. `clear`
-    /// selects the pass for a target's first write (its layout may be
-    /// undefined); an overwrite of a finished buffer loads instead.
+    /// draw the quad over every texel, and end shader-readable.
+    #[allow(clippy::too_many_arguments)]
     fn backdrop_pass(
         &self,
+        commands: vk::CommandBuffer,
         pooled: &PooledLayerTarget,
         pipeline: vk::Pipeline,
         vertex_buffer: vk::Buffer,
@@ -2081,8 +2222,8 @@ impl VulkanRenderer {
                 float32: [0.0, 0.0, 0.0, 0.0],
             },
         }];
-        // SAFETY: the recorder is idle between frames; every handle belongs
-        // to this device and the framebuffer matches the pass.
+        // SAFETY: `commands` is recording outside any render pass; every handle
+        // belongs to this device and the framebuffer matches the pass.
         unsafe {
             let begin = vk::RenderPassBeginInfo::default()
                 .render_pass(if clear {
@@ -2099,7 +2240,7 @@ impl VulkanRenderer {
                     },
                 })
                 .clear_values(&clear_values);
-            device.cmd_begin_render_pass(self.buffer, &begin, vk::SubpassContents::INLINE);
+            device.cmd_begin_render_pass(commands, &begin, vk::SubpassContents::INLINE);
             let viewport = vk::Viewport {
                 x: 0.0,
                 y: 0.0,
@@ -2108,63 +2249,44 @@ impl VulkanRenderer {
                 min_depth: 0.0,
                 max_depth: 1.0,
             };
-            device.cmd_set_viewport(self.buffer, 0, &[viewport]);
+            device.cmd_set_viewport(commands, 0, &[viewport]);
             device.cmd_set_scissor(
-                self.buffer,
+                commands,
                 0,
                 &[scissor_rect(Scissor::full(pooled.width, pooled.height))],
             );
-            device.cmd_bind_pipeline(self.buffer, vk::PipelineBindPoint::GRAPHICS, pipeline);
+            device.cmd_bind_pipeline(commands, vk::PipelineBindPoint::GRAPHICS, pipeline);
             let bindings = [vertex_buffer];
             let offsets = [0u64];
-            device.cmd_bind_vertex_buffers(self.buffer, 0, &bindings, &offsets);
+            device.cmd_bind_vertex_buffers(commands, 0, &bindings, &offsets);
             let sets = [set];
             device.cmd_bind_descriptor_sets(
-                self.buffer,
+                commands,
                 vk::PipelineBindPoint::GRAPHICS,
                 self.pipelines.quad_layout,
                 0,
                 &sets,
                 &[],
             );
-            device.cmd_draw(self.buffer, 4, quad.end - quad.start, 0, quad.start);
-            device.cmd_end_render_pass(self.buffer);
+            device.cmd_draw(commands, 4, quad.end - quad.start, 0, quad.start);
+            device.cmd_end_render_pass(commands);
         }
     }
 
-    /// Resets the descriptor pool for a new frame, growing it first if the frame
-    /// needs more sets than it holds. The previous frame was drained, so freeing
-    /// its sets is safe.
-    fn prepare_descriptor_pool(&mut self, needed: u32) -> Result<()> {
-        let device = self.context.device();
-        if needed > self.descriptor_pool_capacity {
-            // SAFETY: the previous frame was drained; no set is in flight.
-            unsafe { device.destroy_descriptor_pool(self.descriptor_pool, None) };
-            let capacity = needed.max(64);
-            self.descriptor_pool = create_descriptor_pool(device, capacity)?;
-            self.descriptor_pool_capacity = capacity;
-        } else {
-            // SAFETY: the pool belongs to this device and its sets are idle.
-            unsafe {
-                device.reset_descriptor_pool(
-                    self.descriptor_pool,
-                    vk::DescriptorPoolResetFlags::empty(),
-                )?;
-            }
+    /// Waits for every in-flight frame slot and releases all deferred
+    /// retirements. Used before readback, resize, retarget, and teardown.
+    fn drain_all(&mut self) -> Result<()> {
+        for slot in &mut self.slots {
+            slot.wait_fence()?;
         }
-        Ok(())
-    }
-
-    /// Waits for the previous raster submit, if any.
-    fn drain(&mut self) -> Result<()> {
-        if self.fence_pending {
-            let device = self.context.device();
-            // SAFETY: the fence belongs to this device and was submitted.
-            unsafe {
-                device.wait_for_fences(&[self.fence], true, u64::MAX)?;
-                device.reset_fences(&[self.fence])?;
-            }
-            self.fence_pending = false;
+        if self.swapchain_submit_pending {
+            // SAFETY: the queue belongs to this device.
+            unsafe { self.context.device().queue_wait_idle(self.context.queue()) }?;
+            self.swapchain_submit_pending = false;
+        }
+        self.completed_frame = self.frame_counter;
+        for slot in &mut self.slots {
+            slot.release_completed()?;
         }
         Ok(())
     }
@@ -2172,22 +2294,98 @@ impl VulkanRenderer {
 
 impl Drop for VulkanRenderer {
     fn drop(&mut self) {
-        let _ = self.drain();
-        let device = self.context.device();
-        // SAFETY: draining plus the idle wait makes every handle below safe to
-        // destroy; the target and pipelines drop afterwards via their Drops.
+        let _ = self.drain_all();
+        // SAFETY: draining plus the idle wait makes every slot, target, and
+        // pipeline safe to destroy when their own `Drop` impls run.
         unsafe {
-            let _ = device.device_wait_idle();
-            if !self.fence.is_null() {
-                device.destroy_fence(self.fence, None);
-            }
-            if !self.descriptor_pool.is_null() {
-                device.destroy_descriptor_pool(self.descriptor_pool, None);
-            }
-            if !self.pool.is_null() {
-                device.destroy_command_pool(self.pool, None);
-            }
+            let _ = self.context.device().device_wait_idle();
         }
+    }
+}
+
+/// Records the layout transitions and image copy from the retained offscreen
+/// target into a swapchain image, returning the retained target to
+/// `SHADER_READ_ONLY_OPTIMAL` and transitioning the swapchain image to
+/// `PRESENT_SRC_KHR`.
+unsafe fn record_present_copy(
+    device: &ash::Device,
+    commands: vk::CommandBuffer,
+    src_target: vk::Image,
+    dst_swapchain: vk::Image,
+    copy_width: u32,
+    copy_height: u32,
+) {
+    let subresource = vk::ImageSubresourceLayers::default()
+        .aspect_mask(vk::ImageAspectFlags::COLOR)
+        .mip_level(0)
+        .base_array_layer(0)
+        .layer_count(1);
+    let region = vk::ImageCopy::default()
+        .src_subresource(subresource)
+        .dst_subresource(subresource)
+        .extent(vk::Extent3D {
+            width: copy_width,
+            height: copy_height,
+            depth: 1,
+        });
+    // SAFETY: caller guarantees `commands` is recording outside a render pass
+    // and both images belong to `device`.
+    unsafe {
+        image_barrier(
+            device,
+            commands,
+            src_target,
+            vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+            vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+            vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+            vk::PipelineStageFlags::TRANSFER,
+            vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
+            vk::AccessFlags::TRANSFER_READ,
+        );
+        image_barrier(
+            device,
+            commands,
+            dst_swapchain,
+            vk::ImageLayout::UNDEFINED,
+            vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+            vk::PipelineStageFlags::TOP_OF_PIPE,
+            vk::PipelineStageFlags::TRANSFER,
+            vk::AccessFlags::empty(),
+            vk::AccessFlags::TRANSFER_WRITE,
+        );
+        let regions = [region];
+        device.cmd_copy_image(
+            commands,
+            src_target,
+            vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+            dst_swapchain,
+            vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+            &regions,
+        );
+        // Return the target to shader-readable so the next damage render
+        // (load pass) and any readback find it in the layout they expect.
+        image_barrier(
+            device,
+            commands,
+            src_target,
+            vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+            vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+            vk::PipelineStageFlags::TRANSFER,
+            vk::PipelineStageFlags::FRAGMENT_SHADER,
+            vk::AccessFlags::TRANSFER_READ,
+            vk::AccessFlags::SHADER_READ,
+        );
+        image_barrier(
+            device,
+            commands,
+            dst_swapchain,
+            vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+            vk::ImageLayout::PRESENT_SRC_KHR,
+            vk::PipelineStageFlags::TRANSFER,
+            vk::PipelineStageFlags::BOTTOM_OF_PIPE,
+            vk::AccessFlags::TRANSFER_WRITE,
+            vk::AccessFlags::empty(),
+        );
     }
 }
 

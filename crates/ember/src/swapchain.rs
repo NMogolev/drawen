@@ -16,7 +16,7 @@ use crate::error::{Error, Result};
 
 /// Frames recorded ahead of the GPU. Two keeps the pipeline fed without
 /// letting a stalled frame queue unbounded work.
-const FRAMES_IN_FLIGHT: usize = 2;
+pub const FRAMES_IN_FLIGHT: usize = 2;
 
 /// What happened to a presented frame.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -548,6 +548,16 @@ impl Frame<'_> {
     #[must_use]
     pub fn image_view(&self) -> vk::ImageView {
         self.swapchain.views[self.image_index as usize]
+    }
+
+    /// The frame-in-flight slot index (`0..FRAMES_IN_FLIGHT`) owning this
+    /// frame's synchronization objects and command buffer.
+    ///
+    /// Executors with per-slot dynamic buffers can index their ring by this
+    /// value to stay in lockstep with the swapchain's fence waits.
+    #[must_use]
+    pub fn slot(&self) -> usize {
+        self.slot
     }
 
     /// Raw escape hatch: the frame's command buffer, already begun.

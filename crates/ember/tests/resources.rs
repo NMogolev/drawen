@@ -129,6 +129,54 @@ fn texture_region_upload_preserves_surroundings() {
 }
 
 #[test]
+fn batched_region_uploads_submit_once() {
+    let Some(context) = context() else { return };
+    let mut ring = StagingRing::new(&context).expect("ring");
+    let mut texture = Texture::new(
+        &context,
+        4,
+        4,
+        Format::Rgba8Unorm,
+        TextureUsage::SAMPLED | TextureUsage::TRANSFER_SRC | TextureUsage::TRANSFER_DST,
+    )
+    .expect("texture");
+    let pixels = vec![0u8; 64];
+    ring.set_batched(true);
+    texture.upload(&mut ring, &pixels).expect("full upload");
+    // Four 1x1 corner patches queued in the same batch.
+    texture
+        .upload_region(&mut ring, 0, 0, 1, 1, &[10, 20, 30, 255])
+        .expect("tl");
+    texture
+        .upload_region(&mut ring, 3, 0, 1, 1, &[40, 50, 60, 255])
+        .expect("tr");
+    texture
+        .upload_region(&mut ring, 0, 3, 1, 1, &[70, 80, 90, 255])
+        .expect("bl");
+    texture
+        .upload_region(&mut ring, 3, 3, 1, 1, &[100, 110, 120, 255])
+        .expect("br");
+    assert!(ring.has_queued());
+    assert_eq!(ring.stats().uploads, 0);
+    ring.flush_batch().expect("flush");
+    assert!(!ring.has_queued());
+    assert_eq!(ring.stats().uploads, 1);
+    ring.set_batched(false);
+
+    let readback =
+        Buffer::new(&context, 64, BufferUsage::TRANSFER_DST, Memory::Readback).expect("readback");
+    ring.copy_image_to_buffer(texture.handle(), 4, 4, readback.handle())
+        .expect("readback copy");
+    ring.wait_idle().expect("wait");
+    let mut out = [0u8; 64];
+    readback.read(0, &mut out).expect("read");
+    assert_eq!(&out[0..4], &[10, 20, 30, 255]);
+    assert_eq!(&out[12..16], &[40, 50, 60, 255]);
+    assert_eq!(&out[48..52], &[70, 80, 90, 255]);
+    assert_eq!(&out[60..64], &[100, 110, 120, 255]);
+}
+
+#[test]
 fn ring_wraps_and_recycles() {
     let Some(context) = context() else { return };
     let mut ring = StagingRing::with_capacity(&context, 1024).expect("ring");

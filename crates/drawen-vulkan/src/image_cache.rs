@@ -34,11 +34,13 @@ struct PooledTexture {
     width: u32,
     height: u32,
     byte_count: u64,
+    retire_frame: u64,
     texture: Texture,
 }
 
-/// Recycled textures, held pending until the frame boundary so same-frame draws
-/// that still sample an evicted texture stay valid.
+/// Recycled textures, held pending until the frame that retired them has
+/// completed on the GPU so in-flight draws that still sample an evicted
+/// texture stay valid.
 pub(crate) struct TexturePool {
     available: VecDeque<PooledTexture>,
     pending: VecDeque<PooledTexture>,
@@ -56,24 +58,33 @@ impl TexturePool {
         }
     }
 
-    /// Retires a texture; it becomes reusable only after [`Self::recycle`].
-    fn give(&mut self, texture: Texture) {
+    /// Retires a texture during `frame`; it becomes reusable only after
+    /// `frame` has completed on the GPU. Textures trimmed over budget are
+    /// deferred into `retired` rather than destroyed immediately.
+    fn give(&mut self, texture: Texture, frame: u64, retired: &mut Vec<Texture>) {
         let byte_count = u64::from(texture.width()) * u64::from(texture.height()) * 4;
         self.bytes += byte_count;
         self.pending.push_back(PooledTexture {
             width: texture.width(),
             height: texture.height(),
             byte_count,
+            retire_frame: frame,
             texture,
         });
-        self.trim();
+        self.trim(retired);
     }
 
-    /// Moves retired textures into the reusable set. Call once per frame, after
-    /// the previous frame's draws have completed.
-    fn recycle(&mut self) {
-        self.available.append(&mut self.pending);
-        self.trim();
+    /// Moves retired textures whose retiring frame has completed on the GPU
+    /// into the reusable set.
+    fn recycle(&mut self, completed_frame: u64, retired: &mut Vec<Texture>) {
+        while let Some(front) = self.pending.front() {
+            if front.retire_frame > completed_frame {
+                break;
+            }
+            let entry = self.pending.pop_front().expect("front was just inspected");
+            self.available.push_back(entry);
+        }
+        self.trim(retired);
     }
 
     /// Takes a texture of exactly the requested dimensions, if one is idle.
@@ -87,8 +98,9 @@ impl TexturePool {
         Some(entry.texture)
     }
 
-    /// Drops the oldest idle textures while over budget.
-    fn trim(&mut self) {
+    /// Moves the oldest textures out of the pool while over budget, parking
+    /// them in `retired` so in-flight frames never lose a sampled image.
+    fn trim(&mut self, retired: &mut Vec<Texture>) {
         while self.bytes > self.budget {
             let entry = self
                 .available
@@ -96,6 +108,7 @@ impl TexturePool {
                 .or_else(|| self.pending.pop_front());
             let Some(entry) = entry else { break };
             self.bytes -= entry.byte_count;
+            retired.push(entry.texture);
         }
     }
 
@@ -110,6 +123,7 @@ pub(crate) struct ImageCache {
     entries: HashMap<usize, CachedImage>,
     recency: BTreeSet<(u64, usize)>,
     next_access: u64,
+    current_frame: u64,
     bytes: u64,
     budget: u64,
     oversized: Option<CachedImage>,
@@ -127,6 +141,7 @@ impl ImageCache {
             entries: HashMap::new(),
             recency: BTreeSet::new(),
             next_access: 0,
+            current_frame: 0,
             bytes: 0,
             budget: RASTER_IMAGE_CACHE_BYTES,
             oversized: None,
@@ -138,10 +153,16 @@ impl ImageCache {
         }
     }
 
-    /// Frame boundary: retired textures become reusable. The caller must have
-    /// drained the previous frame first.
-    pub fn begin_frame(&mut self) {
-        self.pool.recycle();
+    /// Frame boundary: textures retired on or before `completed_frame` become
+    /// reusable; trimmed textures park in `retired` until this frame finishes.
+    pub fn begin_frame(
+        &mut self,
+        current_frame: u64,
+        completed_frame: u64,
+        retired: &mut Vec<Texture>,
+    ) {
+        self.current_frame = current_frame;
+        self.pool.recycle(completed_frame, retired);
     }
 
     /// Returns the shader-readable view of the image's GPU texture, uploading
@@ -151,6 +172,7 @@ impl ImageCache {
         &mut self,
         image: &Arc<RasterImage>,
         ring: &mut StagingRing,
+        retired: &mut Vec<Texture>,
     ) -> Result<Option<vk::ImageView>> {
         let width = image.width();
         let height = image.height();
@@ -179,7 +201,7 @@ impl ImageCache {
             }
             let texture = self.acquire_texture(width, height, ring, image)?;
             if let Some(old) = self.oversized.take() {
-                self.pool.give(old.texture);
+                self.pool.give(old.texture, self.current_frame, retired);
             }
             let view = texture.view();
             self.oversized = Some(CachedImage {
@@ -192,7 +214,7 @@ impl ImageCache {
         }
 
         while self.bytes + byte_count > self.budget {
-            if !self.evict_coldest() {
+            if !self.evict_coldest(retired) {
                 break;
             }
         }
@@ -240,14 +262,14 @@ impl ImageCache {
     }
 
     /// Evicts the least-recently-used entry, retiring its texture to the pool.
-    fn evict_coldest(&mut self) -> bool {
+    fn evict_coldest(&mut self, retired: &mut Vec<Texture>) -> bool {
         let Some(&(last_used, key)) = self.recency.iter().next() else {
             return false;
         };
         self.recency.remove(&(last_used, key));
         if let Some(entry) = self.entries.remove(&key) {
             self.bytes -= entry.byte_count;
-            self.pool.give(entry.texture);
+            self.pool.give(entry.texture, self.current_frame, retired);
             self.evictions += 1;
         }
         true

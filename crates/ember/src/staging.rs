@@ -53,19 +53,45 @@ pub struct Staged {
     size: u64,
 }
 
-/// An in-flight copy: its recorder, its fence, and any dedicated staging
-/// buffer that must be freed once the GPU is done with it.
+/// An in-flight copy batch: its recorder, its fence, and any dedicated staging
+/// buffers that must stay alive until the GPU finishes reading them.
 struct Batch {
     buffer: vk::CommandBuffer,
     fence: vk::Fence,
-    dedicated: Option<(vk::Buffer, Allocation)>,
+    dedicated: Vec<Buffer>,
+}
+
+/// One deferred copy queued while batched mode is active.
+enum QueuedCopy {
+    Buffer {
+        staged: Staged,
+        dst: vk::Buffer,
+        dst_offset: u64,
+    },
+    Image {
+        staged: Staged,
+        dst: vk::Image,
+        width: u32,
+        height: u32,
+    },
+    ImageRegion {
+        staged: Staged,
+        dst: vk::Image,
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+    },
 }
 
 /// Asynchronous upload machinery shared by buffers and textures.
 ///
 /// The ring submits on the context's queue, so copies issued before a frame
 /// submit are guaranteed to complete before that frame's draws sample the
-/// destination. Keep the ring on the same thread as the context.
+/// destination. Call [`Self::set_batched`] to accumulate multiple uploads and
+/// either submit them in one [`Self::flush_batch`] or record them directly into
+/// a frame's command buffer via [`Self::record_batch_into`]. Keep the ring on
+/// the same thread as the context.
 pub struct StagingRing {
     context: Context,
     buffer: vk::Buffer,
@@ -76,6 +102,10 @@ pub struct StagingRing {
     idle_buffers: Vec<vk::CommandBuffer>,
     idle_fences: Vec<vk::Fence>,
     pending: VecDeque<Batch>,
+    batched: bool,
+    queued: Vec<QueuedCopy>,
+    queued_dedicated: Vec<Buffer>,
+    queued_bytes: u64,
     stats: StagingStats,
 }
 
@@ -110,6 +140,10 @@ impl StagingRing {
             idle_buffers: Vec::new(),
             idle_fences: Vec::new(),
             pending: VecDeque::new(),
+            batched: false,
+            queued: Vec::new(),
+            queued_dedicated: Vec::new(),
+            queued_bytes: 0,
             stats: StagingStats {
                 capacity,
                 ..StagingStats::default()
@@ -172,6 +206,108 @@ impl StagingRing {
         stats
     }
 
+    /// Enables or disables deferred batch recording.
+    ///
+    /// While enabled, upload calls stage bytes and queue their copy commands
+    /// instead of submitting a command buffer per call. Flush the accumulated
+    /// batch with [`Self::flush_batch`] or record it straight into a frame
+    /// command buffer with [`Self::record_batch_into`].
+    pub fn set_batched(&mut self, batched: bool) {
+        self.batched = batched;
+    }
+
+    /// Returns whether deferred copies are queued and waiting to be recorded
+    /// or flushed.
+    #[must_use]
+    pub fn has_queued(&self) -> bool {
+        !self.queued.is_empty()
+    }
+
+    /// Resets the ring's bump cursor to the start of the buffer.
+    ///
+    /// Use this for a per-frame-slot ring after waiting on that slot's fence,
+    /// so every frame reuses the ring from offset 0 without wrapping. Any
+    /// internally submitted batches are drained first.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when waiting for an internally submitted batch fails.
+    pub fn reset_head(&mut self) -> Result<()> {
+        if !self.pending.is_empty() {
+            self.drain()?;
+        }
+        self.head = 0;
+        Ok(())
+    }
+
+    /// Submits all queued deferred copies in a single command buffer.
+    ///
+    /// No-op when no copies are queued.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when recording or submission fails.
+    pub fn flush_batch(&mut self) -> Result<()> {
+        if self.queued.is_empty() {
+            return Ok(());
+        }
+        let (command_buffer, fence) = self.begin_batch()?;
+        let device = self.context.device();
+        // SAFETY: the command buffer is idle and belongs to this device.
+        let begin_result = unsafe {
+            device.begin_command_buffer(
+                command_buffer,
+                &vk::CommandBufferBeginInfo::default()
+                    .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
+            )
+        };
+        if let Err(error) = begin_result {
+            self.idle_buffers.push(command_buffer);
+            self.idle_fences.push(fence);
+            return Err(error.into());
+        }
+        let bytes = self.queued_bytes;
+        let dedicated = core::mem::take(&mut self.queued_dedicated);
+        // SAFETY: `command_buffer` was just begun above.
+        unsafe { self.emit_queued(command_buffer) };
+        self.queued.clear();
+        self.queued_bytes = 0;
+        // SAFETY: `command_buffer` is recording and no render pass is open.
+        if let Err(error) = unsafe { device.end_command_buffer(command_buffer) } {
+            self.abort_batch(command_buffer, fence, dedicated);
+            return Err(error.into());
+        }
+        self.submit(command_buffer, fence, dedicated, bytes)
+    }
+
+    /// Records all queued deferred copies directly into an already-begun
+    /// `command_buffer` (outside any render pass), avoiding an extra queue
+    /// submit.
+    ///
+    /// Returns any dedicated staging buffers created for oversized uploads in
+    /// this batch; the caller must keep them alive until `command_buffer` has
+    /// finished executing on the GPU.
+    ///
+    /// # Safety
+    ///
+    /// `command_buffer` must belong to this ring's device, be in the recording
+    /// state outside any render pass, and execute on the context's queue before
+    /// the ring's staged bytes are overwritten (for example, by resetting the
+    /// ring only after the command buffer's fence completes).
+    pub unsafe fn record_batch_into(&mut self, command_buffer: vk::CommandBuffer) -> Vec<Buffer> {
+        if self.queued.is_empty() {
+            return Vec::new();
+        }
+        // SAFETY: caller guarantees `command_buffer` is recording outside a
+        // render pass and belongs to this device.
+        unsafe { self.emit_queued(command_buffer) };
+        self.stats.uploads += 1;
+        self.stats.bytes_uploaded += self.queued_bytes;
+        self.queued.clear();
+        self.queued_bytes = 0;
+        core::mem::take(&mut self.queued_dedicated)
+    }
+
     /// Copies `data` into the ring and returns the staged region.
     ///
     /// Use [`StagingRing::upload_buffer`] or [`StagingRing::upload_image`]
@@ -194,8 +330,12 @@ impl StagingRing {
         self.prune();
         let mut start = self.head.next_multiple_of(ALIGNMENT);
         if start + size > self.capacity {
-            // Bump allocation never overlaps within one pass, so waiting for
-            // every pending copy makes the whole ring reusable.
+            // Bump allocation never overlaps within one pass: flush any queued
+            // deferred copies and wait for every pending copy so the whole
+            // ring is reusable.
+            if !self.queued.is_empty() {
+                self.flush_batch()?;
+            }
             self.drain()?;
             self.stats.wraps += 1;
             self.stats.stalls += 1;
@@ -230,9 +370,18 @@ impl StagingRing {
         dst: vk::Buffer,
         dst_offset: u64,
     ) -> Result<()> {
+        if self.batched {
+            self.queued.push(QueuedCopy::Buffer {
+                staged,
+                dst,
+                dst_offset,
+            });
+            self.queued_bytes += staged.size;
+            return Ok(());
+        }
         let (command_buffer, fence) = self.begin_batch()?;
         self.record_copy_to_buffer(command_buffer, staged, dst, dst_offset)?;
-        self.submit(command_buffer, fence, None, staged.size)
+        self.submit(command_buffer, fence, Vec::new(), staged.size)
     }
 
     /// Copies a staged region into a 2D image, leaving it shader-readable.
@@ -249,9 +398,19 @@ impl StagingRing {
         width: u32,
         height: u32,
     ) -> Result<()> {
+        if self.batched {
+            self.queued.push(QueuedCopy::Image {
+                staged,
+                dst,
+                width,
+                height,
+            });
+            self.queued_bytes += staged.size;
+            return Ok(());
+        }
         let (command_buffer, fence) = self.begin_batch()?;
         self.record_copy_to_image(command_buffer, staged, dst, width, height)?;
-        self.submit(command_buffer, fence, None, staged.size)
+        self.submit(command_buffer, fence, Vec::new(), staged.size)
     }
 
     /// Uploads `data` into `dst` at `dst_offset`, asynchronously.
@@ -267,18 +426,23 @@ impl StagingRing {
             let staged = self.stage(data)?;
             return self.copy_to_buffer(staged, dst, dst_offset);
         }
-        let (buffer, allocation, staged) = self.stage_dedicated(data)?;
+        let (buffer, staged) = self.stage_dedicated(data)?;
+        if self.batched {
+            self.queued_dedicated.push(buffer);
+            self.queued.push(QueuedCopy::Buffer {
+                staged,
+                dst,
+                dst_offset,
+            });
+            self.queued_bytes += staged.size;
+            return Ok(());
+        }
         let (command_buffer, fence) = self.begin_batch()?;
         if let Err(error) = self.record_copy_to_buffer(command_buffer, staged, dst, dst_offset) {
-            self.abort_batch(command_buffer, fence, buffer, allocation);
+            self.abort_batch(command_buffer, fence, vec![buffer]);
             return Err(error);
         }
-        self.submit(
-            command_buffer,
-            fence,
-            Some((buffer, allocation)),
-            staged.size,
-        )
+        self.submit(command_buffer, fence, vec![buffer], staged.size)
     }
 
     /// Uploads a full 2D image from tightly packed rows, leaving it
@@ -298,18 +462,24 @@ impl StagingRing {
             let staged = self.stage(data)?;
             return self.copy_to_image(staged, dst, width, height);
         }
-        let (buffer, allocation, staged) = self.stage_dedicated(data)?;
+        let (buffer, staged) = self.stage_dedicated(data)?;
+        if self.batched {
+            self.queued_dedicated.push(buffer);
+            self.queued.push(QueuedCopy::Image {
+                staged,
+                dst,
+                width,
+                height,
+            });
+            self.queued_bytes += staged.size;
+            return Ok(());
+        }
         let (command_buffer, fence) = self.begin_batch()?;
         if let Err(error) = self.record_copy_to_image(command_buffer, staged, dst, width, height) {
-            self.abort_batch(command_buffer, fence, buffer, allocation);
+            self.abort_batch(command_buffer, fence, vec![buffer]);
             return Err(error);
         }
-        self.submit(
-            command_buffer,
-            fence,
-            Some((buffer, allocation)),
-            staged.size,
-        )
+        self.submit(command_buffer, fence, vec![buffer], staged.size)
     }
 
     /// Uploads tightly packed rows into a sub-rectangle of a 2D image, leaving
@@ -335,20 +505,28 @@ impl StagingRing {
             let staged = self.stage(data)?;
             return self.copy_to_image_region(staged, dst, x, y, width, height);
         }
-        let (buffer, allocation, staged) = self.stage_dedicated(data)?;
+        let (buffer, staged) = self.stage_dedicated(data)?;
+        if self.batched {
+            self.queued_dedicated.push(buffer);
+            self.queued.push(QueuedCopy::ImageRegion {
+                staged,
+                dst,
+                x,
+                y,
+                width,
+                height,
+            });
+            self.queued_bytes += staged.size;
+            return Ok(());
+        }
         let (command_buffer, fence) = self.begin_batch()?;
         if let Err(error) =
             self.record_copy_to_image_region(command_buffer, staged, dst, x, y, width, height)
         {
-            self.abort_batch(command_buffer, fence, buffer, allocation);
+            self.abort_batch(command_buffer, fence, vec![buffer]);
             return Err(error);
         }
-        self.submit(
-            command_buffer,
-            fence,
-            Some((buffer, allocation)),
-            staged.size,
-        )
+        self.submit(command_buffer, fence, vec![buffer], staged.size)
     }
 
     /// Copies a staged region into a sub-rectangle of a shader-readable 2D
@@ -366,9 +544,21 @@ impl StagingRing {
         width: u32,
         height: u32,
     ) -> Result<()> {
+        if self.batched {
+            self.queued.push(QueuedCopy::ImageRegion {
+                staged,
+                dst,
+                x,
+                y,
+                width,
+                height,
+            });
+            self.queued_bytes += staged.size;
+            return Ok(());
+        }
         let (command_buffer, fence) = self.begin_batch()?;
         self.record_copy_to_image_region(command_buffer, staged, dst, x, y, width, height)?;
-        self.submit(command_buffer, fence, None, staged.size)
+        self.submit(command_buffer, fence, Vec::new(), staged.size)
     }
 
     /// Copies a shader-readable 2D image into `dst` for CPU readback.
@@ -439,7 +629,7 @@ impl StagingRing {
             );
             device.end_command_buffer(command_buffer)?;
         }
-        self.submit(command_buffer, fence, None, 0)
+        self.submit(command_buffer, fence, Vec::new(), 0)
     }
 
     /// Copies between two buffers asynchronously (e.g. device → readback).
@@ -478,20 +668,26 @@ impl StagingRing {
             device.cmd_copy_buffer(command_buffer, src, dst, &[region]);
             device.end_command_buffer(command_buffer)?;
         }
-        self.submit(command_buffer, fence, None, 0)
+        self.submit(command_buffer, fence, Vec::new(), 0)
     }
 
     /// Waits for every in-flight copy and recycles its resources.
     ///
+    /// Any queued deferred copies are flushed first so callers never observe
+    /// unsubmitted work after waiting.
+    ///
     /// # Errors
     ///
-    /// Returns an error when waiting for a copy's fence fails.
+    /// Returns an error when flushing or waiting for a copy's fence fails.
     pub fn wait_idle(&mut self) -> Result<()> {
+        if !self.queued.is_empty() {
+            self.flush_batch()?;
+        }
         self.drain()
     }
 
     /// Stages oversized data into a dedicated host-visible buffer.
-    fn stage_dedicated(&mut self, data: &[u8]) -> Result<(vk::Buffer, Allocation, Staged)> {
+    fn stage_dedicated(&mut self, data: &[u8]) -> Result<(Buffer, Staged)> {
         let mut buffer = Buffer::new(
             &self.context,
             data.len() as u64,
@@ -500,16 +696,154 @@ impl StagingRing {
         )?;
         buffer.write(0, data)?;
         let size = data.len() as u64;
-        let (handle, allocation) = buffer.into_parts();
+        let handle = buffer.handle();
         Ok((
-            handle,
-            allocation,
+            buffer,
             Staged {
                 buffer: handle,
                 offset: 0,
                 size,
             },
         ))
+    }
+
+    /// Emits all queued copies into an already-begun command buffer, coalescing
+    /// consecutive region uploads targeting the same image and source buffer.
+    #[allow(clippy::too_many_lines)]
+    unsafe fn emit_queued(&self, command_buffer: vk::CommandBuffer) {
+        let device = self.context.device();
+        let mut regions: Vec<vk::BufferImageCopy> = Vec::new();
+        let mut index = 0;
+        while index < self.queued.len() {
+            match self.queued[index] {
+                QueuedCopy::Buffer {
+                    staged,
+                    dst,
+                    dst_offset,
+                } => {
+                    let region = vk::BufferCopy::default()
+                        .src_offset(staged.offset)
+                        .dst_offset(dst_offset)
+                        .size(staged.size);
+                    // SAFETY: `command_buffer` is recording and both buffers
+                    // belong to this device.
+                    unsafe { device.cmd_copy_buffer(command_buffer, staged.buffer, dst, &[region]) };
+                    index += 1;
+                }
+                QueuedCopy::Image {
+                    staged,
+                    dst,
+                    width,
+                    height,
+                } => {
+                    // SAFETY: `command_buffer` is recording and `dst` belongs
+                    // to this device.
+                    unsafe {
+                        image_barrier(
+                            device,
+                            command_buffer,
+                            dst,
+                            vk::ImageLayout::UNDEFINED,
+                            vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                            vk::PipelineStageFlags::TOP_OF_PIPE,
+                            vk::PipelineStageFlags::TRANSFER,
+                            vk::AccessFlags::empty(),
+                            vk::AccessFlags::TRANSFER_WRITE,
+                        );
+                        let region = vk::BufferImageCopy::default()
+                            .buffer_offset(staged.offset)
+                            .image_subresource(color_subresource())
+                            .image_extent(vk::Extent3D {
+                                width,
+                                height,
+                                depth: 1,
+                            });
+                        device.cmd_copy_buffer_to_image(
+                            command_buffer,
+                            staged.buffer,
+                            dst,
+                            vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                            &[region],
+                        );
+                        image_barrier(
+                            device,
+                            command_buffer,
+                            dst,
+                            vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                            vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                            vk::PipelineStageFlags::TRANSFER,
+                            vk::PipelineStageFlags::FRAGMENT_SHADER,
+                            vk::AccessFlags::TRANSFER_WRITE,
+                            vk::AccessFlags::SHADER_READ,
+                        );
+                    }
+                    index += 1;
+                }
+                QueuedCopy::ImageRegion {
+                    staged,
+                    dst,
+                    x,
+                    y,
+                    width,
+                    height,
+                } => {
+                    regions.clear();
+                    regions.push(buffer_image_copy(staged.offset, x, y, width, height));
+                    let src_buffer = staged.buffer;
+                    index += 1;
+                    // Coalesce consecutive region uploads to the same image and
+                    // source buffer into one barrier pair and one copy command.
+                    while let Some(&QueuedCopy::ImageRegion {
+                        staged: next_staged,
+                        dst: next_dst,
+                        x: nx,
+                        y: ny,
+                        width: nw,
+                        height: nh,
+                    }) = self.queued.get(index)
+                    {
+                        if next_dst != dst || next_staged.buffer != src_buffer {
+                            break;
+                        }
+                        regions.push(buffer_image_copy(next_staged.offset, nx, ny, nw, nh));
+                        index += 1;
+                    }
+                    // SAFETY: `command_buffer` is recording and `dst` is
+                    // shader-readable per the region-upload contract.
+                    unsafe {
+                        image_barrier(
+                            device,
+                            command_buffer,
+                            dst,
+                            vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                            vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                            vk::PipelineStageFlags::FRAGMENT_SHADER,
+                            vk::PipelineStageFlags::TRANSFER,
+                            vk::AccessFlags::SHADER_READ,
+                            vk::AccessFlags::TRANSFER_WRITE,
+                        );
+                        device.cmd_copy_buffer_to_image(
+                            command_buffer,
+                            src_buffer,
+                            dst,
+                            vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                            &regions,
+                        );
+                        image_barrier(
+                            device,
+                            command_buffer,
+                            dst,
+                            vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                            vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                            vk::PipelineStageFlags::TRANSFER,
+                            vk::PipelineStageFlags::FRAGMENT_SHADER,
+                            vk::AccessFlags::TRANSFER_WRITE,
+                            vk::AccessFlags::SHADER_READ,
+                        );
+                    }
+                }
+            }
+        }
     }
 
     fn record_copy_to_buffer(
@@ -691,7 +1025,7 @@ impl StagingRing {
         &mut self,
         command_buffer: vk::CommandBuffer,
         fence: vk::Fence,
-        dedicated: Option<(vk::Buffer, Allocation)>,
+        dedicated: Vec<Buffer>,
         bytes: u64,
     ) -> Result<()> {
         let command_buffers = [command_buffer];
@@ -713,24 +1047,21 @@ impl StagingRing {
         Ok(())
     }
 
-    /// Frees a dedicated staging buffer when recording failed before submit.
+    /// Releases dedicated staging buffers when recording failed before submit.
     fn abort_batch(
         &mut self,
         command_buffer: vk::CommandBuffer,
         fence: vk::Fence,
-        buffer: vk::Buffer,
-        allocation: Allocation,
+        dedicated: Vec<Buffer>,
     ) {
         // SAFETY: nothing was submitted; the recorder and fence are idle.
         unsafe {
-            let device = self.context.device();
-            let _ =
-                device.reset_command_buffer(command_buffer, vk::CommandBufferResetFlags::empty());
-            device.destroy_buffer(buffer, None);
+            let _ = self
+                .context
+                .device()
+                .reset_command_buffer(command_buffer, vk::CommandBufferResetFlags::empty());
         }
-        let _ = self
-            .context
-            .with_allocator(|allocator| allocator.free(allocation).map_err(Error::Allocation));
+        drop(dedicated);
         self.idle_buffers.push(command_buffer);
         self.idle_fences.push(fence);
     }
@@ -774,18 +1105,13 @@ impl StagingRing {
 
     fn recycle(&mut self, batch: Batch) {
         // SAFETY: the batch's copy completed, so its recorder and fence are
-        // idle and any dedicated staging buffer is no longer read by the GPU.
+        // idle and any dedicated staging buffers are no longer read by the GPU.
         unsafe {
             let device = self.context.device();
             let _ = device.reset_fences(&[batch.fence]);
             let _ = device.reset_command_buffer(batch.buffer, vk::CommandBufferResetFlags::empty());
-            if let Some((buffer, allocation)) = batch.dedicated {
-                device.destroy_buffer(buffer, None);
-                let _ = self.context.with_allocator(|allocator| {
-                    allocator.free(allocation).map_err(Error::Allocation)
-                });
-            }
         }
+        drop(batch.dedicated);
         self.idle_buffers.push(batch.buffer);
         self.idle_fences.push(batch.fence);
     }
@@ -794,6 +1120,8 @@ impl StagingRing {
 impl Drop for StagingRing {
     fn drop(&mut self) {
         let _ = self.drain();
+        self.queued.clear();
+        self.queued_dedicated.clear();
         // SAFETY: every handle below belongs to this device (or is null);
         // draining first made all recorders and fences idle.
         unsafe {
@@ -823,6 +1151,28 @@ fn color_subresource() -> vk::ImageSubresourceLayers {
         .mip_level(0)
         .base_array_layer(0)
         .layer_count(1)
+}
+
+fn buffer_image_copy(
+    buffer_offset: u64,
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+) -> vk::BufferImageCopy {
+    vk::BufferImageCopy::default()
+        .buffer_offset(buffer_offset)
+        .image_subresource(color_subresource())
+        .image_offset(vk::Offset3D {
+            x: i32::try_from(x).unwrap_or(i32::MAX),
+            y: i32::try_from(y).unwrap_or(i32::MAX),
+            z: 0,
+        })
+        .image_extent(vk::Extent3D {
+            width,
+            height,
+            depth: 1,
+        })
 }
 
 /// Records one image layout transition for a single-mip, single-layer image.

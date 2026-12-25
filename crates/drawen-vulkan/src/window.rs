@@ -234,8 +234,8 @@ impl WindowRenderer {
         scale_factor: f32,
         damage: FrameDamage,
     ) -> Result<PresentStatus> {
-        self.renderer.render(display_list, scale_factor, damage)?;
-        self.renderer.present(&mut self.swapchain)
+        self.renderer
+            .render_to_swapchain(display_list, scale_factor, damage, &mut self.swapchain)
     }
 
     /// Rebuilds every device-owned object after `VK_ERROR_DEVICE_LOST` and

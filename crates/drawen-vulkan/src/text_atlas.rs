@@ -327,10 +327,13 @@ impl TextAtlasCache {
     /// Places every text bitmap, uploading new placements and growing or
     /// compacting the atlas on overflow. Returns each text's atlas origin in
     /// input order. Mirrors drawen-wgpu's `create_text_batch` retry loop.
+    /// Replaced atlas textures park in `retired` so an earlier in-flight frame
+    /// can finish sampling them.
     pub fn place_and_upload(
         &mut self,
         texts: &[PreparedText],
         ring: &mut StagingRing,
+        retired: &mut Vec<Texture>,
     ) -> Result<Vec<(u32, u32)>> {
         self.ensure_texture(ring)?;
         let mut compacted = false;
@@ -341,7 +344,7 @@ impl TextAtlasCache {
                 let Some((x, y, upload)) = self.atlas.place(text.key, text.width, text.height)
                 else {
                     if self.atlas.size < TEXT_ATLAS_MAX_SIZE {
-                        self.grow(ring)?;
+                        self.grow(ring, retired)?;
                         continue 'frame;
                     }
                     if !compacted && self.atlas.can_compact() {
@@ -388,7 +391,7 @@ impl TextAtlasCache {
     /// Doubles the atlas texture and restarts placement bookkeeping. Every
     /// existing placement is invalidated, so the caller re-places and re-uploads
     /// the whole frame. Growth happens at most twice over a renderer's lifetime.
-    fn grow(&mut self, ring: &mut StagingRing) -> Result<()> {
+    fn grow(&mut self, ring: &mut StagingRing, retired: &mut Vec<Texture>) -> Result<()> {
         let size = self.atlas.size * 2;
         let mut texture = Texture::new(
             &self.context,
@@ -399,7 +402,9 @@ impl TextAtlasCache {
         )?;
         self.zero_scratch.resize((size * size * 4) as usize, 0);
         texture.upload(ring, &self.zero_scratch)?;
-        self.texture = Some(texture);
+        if let Some(old) = self.texture.replace(texture) {
+            retired.push(old);
+        }
         self.atlas.reset(size);
         Ok(())
     }

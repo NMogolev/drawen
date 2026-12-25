@@ -196,15 +196,6 @@ impl Buffer {
         let offset = usize::try_from(offset).map_err(|_| Error::OutOfBounds)?;
         Ok(unsafe { base.add(offset) })
     }
-
-    /// Surrenders the handle and memory to another owner (the staging ring's
-    /// dedicated-upload path), skipping this buffer's destructor.
-    pub(crate) fn into_parts(mut self) -> (vk::Buffer, Allocation) {
-        let allocation = self.allocation.take().expect("buffer owns its allocation");
-        let handle = self.handle;
-        core::mem::forget(self);
-        (handle, allocation)
-    }
 }
 
 impl Drop for Buffer {
