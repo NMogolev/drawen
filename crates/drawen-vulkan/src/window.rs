@@ -43,6 +43,7 @@ pub struct WindowRenderer {
     /// The last size passed to creation or [`Self::resize`]; recovery rebuilds
     /// at this size, including the suspended zero size.
     desired: (u32, u32),
+    transparent: bool,
     cache_path: Option<PathBuf>,
     device_recoveries: u64,
 }
@@ -68,8 +69,25 @@ impl WindowRenderer {
         width: u32,
         height: u32,
     ) -> Result<Self> {
+        Self::new_with_transparency(display, window, width, height, false)
+    }
+
+    /// Creates a window renderer, requesting a translucent swapchain composite
+    /// alpha mode (`PRE_MULTIPLIED` / `POST_MULTIPLIED`, falling back to
+    /// `OPAQUE`) when `transparent` is `true`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same errors as [`Self::new`].
+    pub fn new_with_transparency(
+        display: &impl HasDisplayHandle,
+        window: &impl HasWindowHandle,
+        width: u32,
+        height: u32,
+        transparent: bool,
+    ) -> Result<Self> {
         let cache_path = std::env::var_os("EMBER_PIPELINE_CACHE").map(PathBuf::from);
-        Self::build(display, window, width, height, cache_path)
+        Self::build(display, window, width, height, transparent, cache_path)
     }
 
     /// Creates a window renderer that persists its pipeline cache at `path`.
@@ -90,7 +108,7 @@ impl WindowRenderer {
         height: u32,
         path: impl Into<PathBuf>,
     ) -> Result<Self> {
-        Self::build(display, window, width, height, Some(path.into()))
+        Self::build(display, window, width, height, false, Some(path.into()))
     }
 
     fn build(
@@ -98,6 +116,7 @@ impl WindowRenderer {
         window: &impl HasWindowHandle,
         width: u32,
         height: u32,
+        transparent: bool,
         cache_path: Option<PathBuf>,
     ) -> Result<Self> {
         let handles = StoredHandles {
@@ -108,7 +127,8 @@ impl WindowRenderer {
             window: window.window_handle().map_err(ember::Error::from)?.as_raw(),
         };
         let context = Context::new()?;
-        let swapchain = Swapchain::new(&context, &handles, &handles, width, height)?;
+        let swapchain =
+            Swapchain::new_with_transparency(&context, &handles, &handles, width, height, transparent)?;
         let renderer = build_renderer(
             &context,
             width,
@@ -124,9 +144,27 @@ impl WindowRenderer {
             renderer,
             handles,
             desired: (width, height),
+            transparent,
             cache_path,
             device_recoveries: 0,
         })
+    }
+
+    /// Sets the background color used to clear the framebuffer before painting.
+    pub fn set_clear_color(&mut self, color: drawen_core::Color) {
+        self.renderer.set_clear_color(color);
+    }
+
+    /// Returns the background color used to clear the framebuffer.
+    #[must_use]
+    pub const fn clear_color(&self) -> drawen_core::Color {
+        self.renderer.clear_color()
+    }
+
+    /// Returns the composite alpha mode negotiated with the windowing system.
+    #[must_use]
+    pub const fn composite_alpha(&self) -> ash::vk::CompositeAlphaFlagsKHR {
+        self.swapchain.composite_alpha()
     }
 
     /// Records a new physical size for both the swapchain and the retained
@@ -207,14 +245,23 @@ impl WindowRenderer {
     fn recover(&mut self, display_list: &DisplayList, scale_factor: f32) -> Result<PresentStatus> {
         let context = Context::new()?;
         let (width, height) = self.desired;
-        let swapchain = Swapchain::new(&context, &self.handles, &self.handles, width, height)?;
-        let renderer = build_renderer(
+        let clear_color = self.renderer.clear_color();
+        let swapchain = Swapchain::new_with_transparency(
+            &context,
+            &self.handles,
+            &self.handles,
+            width,
+            height,
+            self.transparent,
+        )?;
+        let mut renderer = build_renderer(
             &context,
             width,
             height,
             swapchain.format(),
             self.cache_path.as_deref(),
         )?;
+        renderer.set_clear_color(clear_color);
         self.swapchain = swapchain;
         self.renderer = renderer;
         self.device_recoveries += 1;

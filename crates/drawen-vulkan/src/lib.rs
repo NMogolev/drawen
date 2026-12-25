@@ -366,6 +366,7 @@ pub struct VulkanRenderer {
     descriptor_pool: vk::DescriptorPool,
     descriptor_pool_capacity: u32,
     prepared: PreparedFrame,
+    clear_color: drawen_core::Color,
     retained: bool,
     stats: RendererStats,
 }
@@ -520,9 +521,29 @@ impl VulkanRenderer {
             descriptor_pool,
             descriptor_pool_capacity: 64,
             prepared,
+            clear_color: drawen_core::Color::TRANSPARENT,
             retained: false,
             stats: RendererStats::default(),
         })
+    }
+
+    /// Sets the background color used to clear the framebuffer before painting
+    /// a display list.
+    ///
+    /// Defaults to [`drawen_core::Color::TRANSPARENT`]. Colors with
+    /// `alpha < 1.0` preserve their real alpha (premultiplied in linear light)
+    /// so translucent windows let the OS backdrop show through.
+    pub fn set_clear_color(&mut self, color: drawen_core::Color) {
+        if self.clear_color != color {
+            self.clear_color = color;
+            self.retained = false;
+        }
+    }
+
+    /// Returns the background color used to clear the framebuffer.
+    #[must_use]
+    pub const fn clear_color(&self) -> drawen_core::Color {
+        self.clear_color
     }
 
     /// Records a new physical size; the target is rebuilt lazily on the next
@@ -805,7 +826,15 @@ impl VulkanRenderer {
             }
         }
         let clear_range = match region {
-            Some((_, scissor)) => Some(self.prepared.push_damage_clear(scissor)?),
+            Some((_, scissor)) => Some(self.prepared.push_damage_clear(
+                scissor,
+                [
+                    self.clear_color.red,
+                    self.clear_color.green,
+                    self.clear_color.blue,
+                    self.clear_color.alpha,
+                ],
+            )?),
             None => None,
         };
         if let Some((_, damage)) = region {
@@ -1128,7 +1157,7 @@ impl VulkanRenderer {
             )?;
             let clear_values = [vk::ClearValue {
                 color: vk::ClearColorValue {
-                    float32: [0.0, 0.0, 0.0, 0.0],
+                    float32: premultiplied_linear_clear(self.clear_color),
                 },
             }];
             let begin = vk::RenderPassBeginInfo::default()
@@ -2360,6 +2389,19 @@ fn u32_to_f32(value: u32) -> f32 {
     }
 }
 
+fn premultiplied_linear_clear(color: drawen_core::Color) -> [f32; 4] {
+    let alpha = color.alpha.clamp(0.0, 1.0);
+    if alpha <= 0.0 {
+        return [0.0, 0.0, 0.0, 0.0];
+    }
+    [
+        srgb_to_linear(color.red.clamp(0.0, 1.0)) * alpha,
+        srgb_to_linear(color.green.clamp(0.0, 1.0)) * alpha,
+        srgb_to_linear(color.blue.clamp(0.0, 1.0)) * alpha,
+        alpha,
+    ]
+}
+
 fn srgb_to_linear(value: f32) -> f32 {
     if value <= 0.04045 {
         value / 12.92
@@ -2380,5 +2422,22 @@ fn float_to_byte(value: f32) -> u8 {
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     {
         (value.clamp(0.0, 1.0) * 255.0).round() as u8
+    }
+}
+
+#[cfg(test)]
+mod clear_tests {
+    use drawen_core::Color;
+
+    use super::premultiplied_linear_clear;
+
+    #[test]
+    fn premultiplied_linear_clear_preserves_real_alpha() {
+        assert_eq!(premultiplied_linear_clear(Color::TRANSPARENT), [0.0; 4]);
+        let half_white = premultiplied_linear_clear(Color::rgba(1.0, 1.0, 1.0, 0.5));
+        assert!((half_white[0] - 0.5).abs() <= 1e-6);
+        assert!((half_white[1] - 0.5).abs() <= 1e-6);
+        assert!((half_white[2] - 0.5).abs() <= 1e-6);
+        assert!((half_white[3] - 0.5).abs() <= 1e-6);
     }
 }

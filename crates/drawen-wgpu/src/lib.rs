@@ -1450,6 +1450,7 @@ pub struct GpuRenderer {
     // frame out and putting it back keeps every Vec's capacity across frames,
     // so a steady UI never reallocates its vertex and operation lists.
     prepared: PreparedFrame,
+    clear_color: Color,
 }
 
 /// A GPU vertex buffer kept alive across frames and grown on demand.
@@ -1475,11 +1476,27 @@ impl GpuRenderer {
     ///
     /// Returns an error when a surface, adapter, device, or initial surface
     /// configuration cannot be created.
-    #[allow(clippy::too_many_lines)]
     pub fn new(
         target: impl Into<wgpu::SurfaceTarget<'static>>,
         width: u32,
         height: u32,
+    ) -> Result<Self, GpuError> {
+        Self::new_with_transparency(target, width, height, false)
+    }
+
+    /// Creates a renderer for `target` at the supplied physical size,
+    /// requesting a translucent surface alpha mode (`PreMultiplied` /
+    /// `PostMultiplied`, falling back to `Opaque`) when `transparent` is `true`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same errors as [`Self::new`].
+    #[allow(clippy::too_many_lines)]
+    pub fn new_with_transparency(
+        target: impl Into<wgpu::SurfaceTarget<'static>>,
+        width: u32,
+        height: u32,
+        transparent: bool,
     ) -> Result<Self, GpuError> {
         if width == 0 || height == 0 {
             return Err(GpuError::InvalidSurfaceSize);
@@ -1519,9 +1536,11 @@ impl GpuRenderer {
         } else {
             1
         };
-        let config = surface
+        let mut config = surface
             .get_default_config(&adapter, width, height)
             .ok_or(GpuError::UnsupportedSurface)?;
+        let capabilities = surface.get_capabilities(&adapter);
+        config.alpha_mode = select_alpha_mode(&capabilities.alpha_modes, transparent);
         surface.configure(&device, &config);
 
         let shape_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -1816,7 +1835,34 @@ impl GpuRenderer {
             scene_vertex_buffer: None,
             damage_clear_buffer: None,
             prepared: PreparedFrame::default(),
+            clear_color: Color::TRANSPARENT,
         })
+    }
+
+    /// Returns the surface composite alpha mode negotiated with the windowing
+    /// system.
+    #[must_use]
+    pub const fn alpha_mode(&self) -> wgpu::CompositeAlphaMode {
+        self.config.alpha_mode
+    }
+
+    /// Sets the background color used to clear the framebuffer before painting
+    /// a display list.
+    ///
+    /// Defaults to [`Color::TRANSPARENT`]. Colors with `alpha < 1.0` preserve
+    /// their real alpha (premultiplied in linear light) so translucent windows
+    /// let the desktop or compositor backdrop show through.
+    pub fn set_clear_color(&mut self, color: Color) {
+        if self.clear_color != color {
+            self.clear_color = color;
+            self.retained_frame = None;
+        }
+    }
+
+    /// Returns the background color used to clear the framebuffer.
+    #[must_use]
+    pub const fn clear_color(&self) -> Color {
+        self.clear_color
     }
 
     /// Returns the `wgpu` device used by this renderer.
@@ -2153,8 +2199,9 @@ impl GpuRenderer {
                 }
             }
         }
-        let clear_vertices =
-            region.map(|(_, damage_scissor)| clear_quad_vertices(damage_scissor, width, height));
+        let clear_vertices = region.map(|(_, damage_scissor)| {
+            clear_quad_vertices(damage_scissor, width, height, self.clear_color)
+        });
         // Upload into persistent buffers instead of allocating a fresh GPU
         // buffer per batch per frame; the buffers grow only when a frame needs
         // more vertices than any previous one.
@@ -2297,7 +2344,7 @@ impl GpuRenderer {
                         load: if region.is_some() {
                             wgpu::LoadOp::Load
                         } else {
-                            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+                            wgpu::LoadOp::Clear(wgpu_clear_color(self.clear_color))
                         },
                         store: wgpu::StoreOp::Store,
                     },
@@ -6535,9 +6582,72 @@ fn restrict_to_damage(
     }
 }
 
-/// Builds a transparent solid quad covering `scissor` for the unblended clear
-/// pipeline, which resets the damaged region before it is repainted.
-fn clear_quad_vertices(scissor: Scissor, width: u32, height: u32) -> [ShapeVertex; 6] {
+/// Selects the surface composite alpha mode from `supported`.
+///
+/// When `transparent` is `true`, prefers `PreMultiplied` (matching Drawen's
+/// premultiplied linear offscreen targets), then `PostMultiplied`, `Inherit`,
+/// and finally `Opaque` as a safe fallback. When `transparent` is `false`,
+/// prefers `Opaque`.
+fn select_alpha_mode(
+    supported: &[wgpu::CompositeAlphaMode],
+    transparent: bool,
+) -> wgpu::CompositeAlphaMode {
+    let preferred: &[wgpu::CompositeAlphaMode] = if transparent {
+        &[
+            wgpu::CompositeAlphaMode::PreMultiplied,
+            wgpu::CompositeAlphaMode::PostMultiplied,
+            wgpu::CompositeAlphaMode::Inherit,
+            wgpu::CompositeAlphaMode::Opaque,
+        ]
+    } else {
+        &[
+            wgpu::CompositeAlphaMode::Opaque,
+            wgpu::CompositeAlphaMode::Auto,
+            wgpu::CompositeAlphaMode::PreMultiplied,
+            wgpu::CompositeAlphaMode::PostMultiplied,
+            wgpu::CompositeAlphaMode::Inherit,
+        ]
+    };
+    preferred
+        .iter()
+        .copied()
+        .find(|mode| supported.contains(mode))
+        .or_else(|| supported.first().copied())
+        .unwrap_or(wgpu::CompositeAlphaMode::Opaque)
+}
+
+/// Converts an sRGBA [`Color`] into a premultiplied linear [`wgpu::Color`]
+/// suitable for clearing an sRGB render target while preserving `alpha < 1.0`.
+fn wgpu_clear_color(color: Color) -> wgpu::Color {
+    let alpha = color.alpha.clamp(0.0, 1.0);
+    if alpha <= 0.0 {
+        return wgpu::Color::TRANSPARENT;
+    }
+    let to_linear = |channel: f32| -> f64 {
+        let c = channel.clamp(0.0, 1.0);
+        let linear = if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        };
+        f64::from(linear * alpha)
+    };
+    wgpu::Color {
+        r: to_linear(color.red),
+        g: to_linear(color.green),
+        b: to_linear(color.blue),
+        a: f64::from(alpha),
+    }
+}
+
+/// Builds a solid quad covering `scissor` with sRGB `color` for the unblended
+/// clear pipeline, which resets the damaged region before it is repainted.
+fn clear_quad_vertices(
+    scissor: Scissor,
+    width: u32,
+    height: u32,
+    color: Color,
+) -> [ShapeVertex; 6] {
     let width = u32_to_f32(width);
     let height = u32_to_f32(height);
     let left = u32_to_f32(scissor.x);
@@ -6553,7 +6663,7 @@ fn clear_quad_vertices(scissor: Scissor, width: u32, height: u32) -> [ShapeVerte
         radii: [0.0; 4],
         squircle: 2.0,
         stroke_width: 0.0,
-        color: [0.0; 4],
+        color: [color.red, color.green, color.blue, color.alpha],
         blur: 0.0,
     }; 6];
     for (vertex, (x, y, local)) in vertices.iter_mut().zip([
@@ -7827,6 +7937,50 @@ mod tests {
         quantize_subpixel, raster_image_fits_device, restrict_to_damage, source_over_alpha,
         vertex_buffer_capacity,
     };
+
+    #[test]
+    fn select_alpha_mode_prefers_premultiplied_when_transparent_with_safe_fallback() {
+        let all = [
+            wgpu::CompositeAlphaMode::Opaque,
+            wgpu::CompositeAlphaMode::PreMultiplied,
+            wgpu::CompositeAlphaMode::PostMultiplied,
+        ];
+        assert_eq!(
+            super::select_alpha_mode(&all, true),
+            wgpu::CompositeAlphaMode::PreMultiplied
+        );
+        assert_eq!(
+            super::select_alpha_mode(&all, false),
+            wgpu::CompositeAlphaMode::Opaque
+        );
+
+        let post_only = [
+            wgpu::CompositeAlphaMode::Opaque,
+            wgpu::CompositeAlphaMode::PostMultiplied,
+        ];
+        assert_eq!(
+            super::select_alpha_mode(&post_only, true),
+            wgpu::CompositeAlphaMode::PostMultiplied
+        );
+
+        let opaque_only = [wgpu::CompositeAlphaMode::Opaque];
+        assert_eq!(
+            super::select_alpha_mode(&opaque_only, true),
+            wgpu::CompositeAlphaMode::Opaque
+        );
+    }
+
+    #[test]
+    fn wgpu_clear_color_preserves_translucent_alpha_in_premultiplied_linear_light() {
+        let transparent = super::wgpu_clear_color(Color::TRANSPARENT);
+        assert_eq!(transparent, wgpu::Color::TRANSPARENT);
+
+        let translucent = super::wgpu_clear_color(Color::rgba(1.0, 1.0, 1.0, 0.5));
+        assert!((translucent.a - 0.5).abs() <= 1e-6);
+        assert!((translucent.r - 0.5).abs() <= 1e-6);
+        assert!((translucent.g - 0.5).abs() <= 1e-6);
+        assert!((translucent.b - 0.5).abs() <= 1e-6);
+    }
 
     #[test]
     fn texture_pool_reuses_retired_textures_only_after_recycle() {

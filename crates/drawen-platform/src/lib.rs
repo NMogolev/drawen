@@ -785,6 +785,18 @@ pub trait WindowApplication {
         FrameDamage::Full
     }
 
+    /// Background color used to clear the native framebuffer before painting
+    /// the frame's display list.
+    ///
+    /// Defaults to [`drawen_core::Color::TRANSPARENT`] so translucent windows
+    /// let the desktop or compositor backdrop show through while opaque
+    /// applications continue painting their own background fill. Returning a
+    /// color with `alpha < 1.0` clears the buffer with that real alpha
+    /// (premultiplied in linear light) without forcing opacity to `1.0`.
+    fn clear_color(&self) -> drawen_core::Color {
+        drawen_core::Color::TRANSPARENT
+    }
+
     /// Returns the current accessibility tree for this window, if any.
     ///
     /// Platform adapters publish the returned tree through the native

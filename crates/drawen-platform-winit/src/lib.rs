@@ -317,17 +317,34 @@ impl Renderer {
         window: &Arc<Window>,
         width: u32,
         height: u32,
+        transparent: bool,
     ) -> Result<Self, RunError> {
         match backend {
             #[cfg(feature = "gpu")]
             GpuBackend::Wgpu => Ok(Self::Wgpu(
-                GpuRenderer::new(Arc::clone(window), width, height).map_err(RunError::Gpu)?,
+                GpuRenderer::new_with_transparency(Arc::clone(window), width, height, transparent)
+                    .map_err(RunError::Gpu)?,
             )),
             #[cfg(feature = "gpu-vulkan")]
             GpuBackend::Ember => Ok(Self::Ember(
-                WindowRenderer::new(window.as_ref(), window.as_ref(), width, height)
-                    .map_err(RunError::Ember)?,
+                WindowRenderer::new_with_transparency(
+                    window.as_ref(),
+                    window.as_ref(),
+                    width,
+                    height,
+                    transparent,
+                )
+                .map_err(RunError::Ember)?,
             )),
+        }
+    }
+
+    fn set_clear_color(&mut self, color: drawen_core::Color) {
+        match self {
+            #[cfg(feature = "gpu")]
+            Self::Wgpu(renderer) => renderer.set_clear_color(color),
+            #[cfg(feature = "gpu-vulkan")]
+            Self::Ember(renderer) => renderer.set_clear_color(color),
         }
     }
 
@@ -700,6 +717,7 @@ impl ManagedWindow {
             &window,
             physical_size.width,
             physical_size.height,
+            self.options.transparent,
         )?);
         self.logical_size = Some(logical_size);
         Ok(())
@@ -946,11 +964,14 @@ impl ManagedWindow {
         let scale_factor = to_scale_factor(window.scale_factor())?;
         let display_list = self.application.redraw();
         let damage = self.application.frame_damage();
+        let clear_color = self.application.clear_color();
         self.sync_ime_cursor_area(&window, scale_factor);
-        self.renderer
+        let renderer = self
+            .renderer
             .as_mut()
-            .expect("surface exists while rendering")
-            .render_with_damage(&display_list, scale_factor, damage)
+            .expect("surface exists while rendering");
+        renderer.set_clear_color(clear_color);
+        renderer.render_with_damage(&display_list, scale_factor, damage)
     }
 
     /// Positions the IME candidate window at the focused caret, if reported.

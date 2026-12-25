@@ -38,6 +38,9 @@ pub enum PresentStatus {
 /// Create it once per window, feed it new sizes with [`Swapchain::resize`],
 /// and drive frames with [`Swapchain::acquire`] and [`Frame::present`]. Like
 /// the context, a swapchain belongs to one thread.
+// Independent lifecycle flags (transparent, suspended, dirty, suboptimal) are
+// clearer as named booleans than as an artificial state machine.
+#[allow(clippy::struct_excessive_bools)]
 pub struct Swapchain {
     context: Context,
     surface_loader: ash::khr::surface::Instance,
@@ -55,6 +58,8 @@ pub struct Swapchain {
     frames: [FrameResources; FRAMES_IN_FLIGHT],
     current: usize,
     desired: vk::Extent2D,
+    transparent: bool,
+    composite_alpha: vk::CompositeAlphaFlagsKHR,
     suspended: bool,
     dirty: bool,
     suboptimal: bool,
@@ -101,6 +106,24 @@ impl Swapchain {
         width: u32,
         height: u32,
     ) -> Result<Self> {
+        Self::new_with_transparency(context, display, window, width, height, false)
+    }
+
+    /// Creates a swapchain for a native window, requesting a translucent
+    /// composite alpha mode (`PRE_MULTIPLIED` / `POST_MULTIPLIED` / `INHERIT`,
+    /// falling back to `OPAQUE`) when `transparent` is `true`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same errors as [`Self::new`].
+    pub fn new_with_transparency(
+        context: &Context,
+        display: &impl HasDisplayHandle,
+        window: &impl HasWindowHandle,
+        width: u32,
+        height: u32,
+        transparent: bool,
+    ) -> Result<Self> {
         let (surface_loader, surface) = create_surface(context, display, window)?;
         let mut swapchain = Self {
             context: context.clone(),
@@ -119,6 +142,8 @@ impl Swapchain {
             frames: [FrameResources::default(); FRAMES_IN_FLIGHT],
             current: 0,
             desired: vk::Extent2D { width, height },
+            transparent,
+            composite_alpha: vk::CompositeAlphaFlagsKHR::OPAQUE,
             suspended: true,
             dirty: false,
             suboptimal: false,
@@ -126,6 +151,19 @@ impl Swapchain {
         // From here on, `Drop` cleans up any partially built state on error.
         swapchain.init()?;
         Ok(swapchain)
+    }
+
+    /// The composite alpha mode negotiated with the windowing system.
+    #[must_use]
+    pub const fn composite_alpha(&self) -> vk::CompositeAlphaFlagsKHR {
+        self.composite_alpha
+    }
+
+    /// Whether this swapchain was created requesting a transparent composite
+    /// alpha mode.
+    #[must_use]
+    pub const fn is_transparent(&self) -> bool {
+        self.transparent
     }
 
     /// Records a new desired physical size.
@@ -337,15 +375,9 @@ impl Swapchain {
         } else {
             capabilities.current_transform
         };
-        let composite_alpha = [
-            vk::CompositeAlphaFlagsKHR::OPAQUE,
-            vk::CompositeAlphaFlagsKHR::PRE_MULTIPLIED,
-            vk::CompositeAlphaFlagsKHR::POST_MULTIPLIED,
-            vk::CompositeAlphaFlagsKHR::INHERIT,
-        ]
-        .into_iter()
-        .find(|mode| capabilities.supported_composite_alpha.contains(*mode))
-        .unwrap_or(vk::CompositeAlphaFlagsKHR::OPAQUE);
+        let composite_alpha =
+            select_composite_alpha(capabilities.supported_composite_alpha, self.transparent);
+        self.composite_alpha = composite_alpha;
         let create_info = vk::SwapchainCreateInfoKHR::default()
             .surface(self.surface)
             .min_image_count(image_count)
@@ -823,5 +855,71 @@ fn choose_extent(capabilities: &vk::SurfaceCapabilitiesKHR, desired: vk::Extent2
             capabilities.min_image_extent.height,
             capabilities.max_image_extent.height,
         ),
+    }
+}
+
+/// Selects the swapchain composite alpha mode from `supported`.
+///
+/// When `transparent` is `true`, prefers `PRE_MULTIPLIED` (matching Drawen's
+/// premultiplied linear offscreen targets), then `POST_MULTIPLIED`, `INHERIT`,
+/// and finally `OPAQUE` as a safe fallback. When `transparent` is `false`,
+/// prefers `OPAQUE`.
+fn select_composite_alpha(
+    supported: vk::CompositeAlphaFlagsKHR,
+    transparent: bool,
+) -> vk::CompositeAlphaFlagsKHR {
+    let preferred = if transparent {
+        [
+            vk::CompositeAlphaFlagsKHR::PRE_MULTIPLIED,
+            vk::CompositeAlphaFlagsKHR::POST_MULTIPLIED,
+            vk::CompositeAlphaFlagsKHR::INHERIT,
+            vk::CompositeAlphaFlagsKHR::OPAQUE,
+        ]
+    } else {
+        [
+            vk::CompositeAlphaFlagsKHR::OPAQUE,
+            vk::CompositeAlphaFlagsKHR::PRE_MULTIPLIED,
+            vk::CompositeAlphaFlagsKHR::POST_MULTIPLIED,
+            vk::CompositeAlphaFlagsKHR::INHERIT,
+        ]
+    };
+    preferred
+        .into_iter()
+        .find(|mode| supported.contains(*mode))
+        .unwrap_or(vk::CompositeAlphaFlagsKHR::OPAQUE)
+}
+
+#[cfg(test)]
+mod tests {
+    use ash::vk;
+
+    use super::select_composite_alpha;
+
+    #[test]
+    fn select_composite_alpha_prefers_premultiplied_when_transparent_with_safe_fallback() {
+        let all = vk::CompositeAlphaFlagsKHR::OPAQUE
+            | vk::CompositeAlphaFlagsKHR::PRE_MULTIPLIED
+            | vk::CompositeAlphaFlagsKHR::POST_MULTIPLIED;
+        assert_eq!(
+            select_composite_alpha(all, true),
+            vk::CompositeAlphaFlagsKHR::PRE_MULTIPLIED
+        );
+        assert_eq!(
+            select_composite_alpha(all, false),
+            vk::CompositeAlphaFlagsKHR::OPAQUE
+        );
+
+        let post_only =
+            vk::CompositeAlphaFlagsKHR::OPAQUE | vk::CompositeAlphaFlagsKHR::POST_MULTIPLIED;
+        assert_eq!(
+            select_composite_alpha(post_only, true),
+            vk::CompositeAlphaFlagsKHR::POST_MULTIPLIED
+        );
+
+        let opaque_only = vk::CompositeAlphaFlagsKHR::OPAQUE;
+        assert_eq!(
+            select_composite_alpha(opaque_only, true),
+            vk::CompositeAlphaFlagsKHR::OPAQUE
+        );
     }
 }

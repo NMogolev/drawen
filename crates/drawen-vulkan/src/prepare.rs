@@ -1502,9 +1502,9 @@ impl PreparedFrame {
         Ok(())
     }
 
-    /// Appends a transparent solid quad covering `scissor`, drawn without
+    /// Appends a solid quad covering `scissor` with sRGB `color`, drawn without
     /// blending to reset the damaged region before it is repainted.
-    pub fn push_damage_clear(&mut self, scissor: Scissor) -> Result<Range<u32>> {
+    pub fn push_damage_clear(&mut self, scissor: Scissor, color: [f32; 4]) -> Result<Range<u32>> {
         let start =
             u32::try_from(self.shape_vertices.len()).map_err(|_| Error::NonFiniteGeometry)?;
         let width = u32_to_f32(self.width);
@@ -1530,7 +1530,7 @@ impl PreparedFrame {
                 radii: [0.0; 4],
                 squircle: 2.0,
                 stroke_width: 0.0,
-                color: [0.0; 4],
+                color,
                 blur: 0.0,
             });
         }

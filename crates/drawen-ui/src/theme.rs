@@ -1602,6 +1602,7 @@ impl Theme for SystemTheme {
 pub struct GlassTheme<T> {
     inner: T,
     spec: GlassSpec,
+    background_alpha: f32,
     surface_alpha: f32,
     min_corner_radius: f32,
     corner_radius: Option<f32>,
@@ -1615,6 +1616,7 @@ impl<T> GlassTheme<T> {
         Self {
             inner,
             spec: GlassSpec::FROSTED,
+            background_alpha: 1.0,
             surface_alpha: 0.70,
             min_corner_radius: 12.0,
             corner_radius: None,
@@ -1628,6 +1630,7 @@ impl<T> GlassTheme<T> {
         Self {
             inner,
             spec: GlassSpec::CRYSTAL,
+            background_alpha: 1.0,
             surface_alpha: 0.54,
             min_corner_radius: 16.0,
             corner_radius: None,
@@ -1641,6 +1644,7 @@ impl<T> GlassTheme<T> {
         Self {
             inner,
             spec: GlassSpec::SUBTLE,
+            background_alpha: 1.0,
             surface_alpha: 0.80,
             min_corner_radius: 10.0,
             corner_radius: None,
@@ -1653,6 +1657,7 @@ impl<T> GlassTheme<T> {
         Self {
             inner,
             spec,
+            background_alpha: 1.0,
             surface_alpha: clamp_unit(spec.tint_alpha + 0.08),
             min_corner_radius: 0.0,
             corner_radius: None,
@@ -1663,6 +1668,16 @@ impl<T> GlassTheme<T> {
     #[must_use]
     pub const fn with_material(mut self, spec: GlassSpec) -> Self {
         self.spec = spec;
+        self
+    }
+
+    /// Overrides the alpha applied to [`Theme::background`] for transparent
+    /// windows (`WindowOptions::with_transparent(true)`).
+    ///
+    /// Defaults to `1.0` so opaque windows stay solid unless opted in.
+    #[must_use]
+    pub const fn with_background_alpha(mut self, alpha: f32) -> Self {
+        self.background_alpha = clamp_unit(alpha);
         self
     }
 
@@ -1704,7 +1719,8 @@ impl<T> GlassTheme<T> {
 
 impl<T: Theme> Theme for GlassTheme<T> {
     fn background(&self) -> Color {
-        self.inner.background()
+        let base = self.inner.background();
+        base.with_alpha(base.alpha * self.background_alpha)
     }
 
     fn foreground(&self) -> Color {
