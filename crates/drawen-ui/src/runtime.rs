@@ -836,10 +836,9 @@ fn transition_curve(style: &DssStyle, theme: &dyn Theme) -> Easing {
 /// The node's own DSS `transition` duration wins; every other node follows
 /// the theme's [`Theme::animation_duration`].
 fn transition_duration(style: &DssStyle, theme_duration: Duration) -> Duration {
-    style.transition.map_or_else(
-        || theme_duration,
-        |transition| Duration::from_secs_f32(transition.duration / 1000.0),
-    )
+    style.transition.map_or(theme_duration, |transition| {
+        Duration::from_secs_f32(transition.duration / 1000.0)
+    })
 }
 
 /// Returns the linear progress a transition of `duration` covers in `delta`.
@@ -4368,13 +4367,11 @@ impl UiRuntime {
                 .expect("widget is present outside layout call");
             let opacity = widget.subtree_opacity() * node.style.opacity.unwrap_or(1.0);
             let transform = widget.subtree_transform(node.bounds);
-            let has_overlay_child = if opacity < 1.0 || transform != Affine::IDENTITY {
-                node.children
+            let has_overlay_child = (opacity < 1.0 || transform != Affine::IDENTITY)
+                && node
+                    .children
                     .iter()
-                    .any(|child| self.is_overlay_root(*child))
-            } else {
-                false
-            };
+                    .any(|child| self.is_overlay_root(*child));
             (opacity, transform, node.bounds, has_overlay_child)
         };
         if (opacity >= 1.0 && transform == Affine::IDENTITY) || has_overlay_child {
@@ -4528,13 +4525,11 @@ impl UiRuntime {
                 .expect("widget is present outside layout call");
             let opacity = widget.subtree_opacity() * node.style.opacity.unwrap_or(1.0);
             let transform = widget.subtree_transform(node.bounds);
-            let has_overlay_child = if opacity < 1.0 || transform != Affine::IDENTITY {
-                node.children
+            let has_overlay_child = (opacity < 1.0 || transform != Affine::IDENTITY)
+                && node
+                    .children
                     .iter()
-                    .any(|child| self.is_overlay_root(*child))
-            } else {
-                false
-            };
+                    .any(|child| self.is_overlay_root(*child));
             (opacity, transform, node.bounds, has_overlay_child)
         };
         if (opacity >= 1.0 && transform == Affine::IDENTITY) || has_overlay_child {

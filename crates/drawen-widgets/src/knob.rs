@@ -146,7 +146,7 @@ impl Knob {
     }
 
     fn effective_step(&self, fine: bool) -> f32 {
-        let base = self.step.unwrap_or_else(|| (self.max - self.min) / 100.0);
+        let base = self.step.unwrap_or((self.max - self.min) / 100.0);
         if fine { base * 0.25 } else { base }
     }
 

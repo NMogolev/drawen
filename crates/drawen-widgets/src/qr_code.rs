@@ -81,11 +81,7 @@ impl QrMatrix {
     /// Returns whether the module at `(x, y)` is dark.
     #[must_use]
     pub fn get(&self, x: usize, y: usize) -> bool {
-        if x < self.size && y < self.size {
-            self.modules[y * self.size + x]
-        } else {
-            false
-        }
+        x < self.size && y < self.size && self.modules[y * self.size + x]
     }
 }
 
