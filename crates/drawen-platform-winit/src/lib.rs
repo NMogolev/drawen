@@ -985,6 +985,7 @@ impl ManagedWindow {
             .with_decorations(self.options.decorations)
             .with_resizable(self.options.resizable)
             .with_maximized(self.options.maximized)
+            .with_transparent(self.options.transparent)
             .with_visible(false)
             .with_fullscreen(
                 self.options

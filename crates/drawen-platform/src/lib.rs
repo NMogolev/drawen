@@ -390,6 +390,13 @@ pub struct WindowOptions {
     pub maximized: bool,
     /// Whether the window starts in borderless fullscreen mode.
     pub fullscreen: bool,
+    /// Whether the window surface allows per-pixel transparency so the desktop
+    /// or compositor backdrop can show through translucent pixels.
+    ///
+    /// Defaults to `false` (opaque window). Enabling transparency is opt-in and
+    /// works alongside transparent clear colors and compositor/OS backdrop
+    /// materials.
+    pub transparent: bool,
     /// Optional minimum content size in logical pixels.
     pub min_size: Option<Size>,
 }
@@ -406,6 +413,7 @@ impl WindowOptions {
             resizable: true,
             maximized: false,
             fullscreen: false,
+            transparent: false,
             min_size: None,
         }
     }
@@ -435,6 +443,14 @@ impl WindowOptions {
     #[must_use]
     pub fn with_fullscreen(mut self, fullscreen: bool) -> Self {
         self.fullscreen = fullscreen;
+        self
+    }
+
+    /// Returns these options with per-pixel window transparency enabled or
+    /// disabled.
+    #[must_use]
+    pub fn with_transparent(mut self, transparent: bool) -> Self {
+        self.transparent = transparent;
         self
     }
 
@@ -932,18 +948,23 @@ mod tests {
     #[test]
     fn builders_configure_custom_chrome() {
         let minimum = Size::new(320.0, 240.0).expect("valid test size");
-        let options =
-            WindowOptions::new("Drawen", Size::new(640.0, 480.0).expect("valid test size"))
-                .with_decorations(false)
-                .with_resizable(false)
-                .with_maximized(true)
-                .with_fullscreen(true)
-                .with_min_size(minimum);
+        let defaults =
+            WindowOptions::new("Drawen", Size::new(640.0, 480.0).expect("valid test size"));
+        assert!(!defaults.transparent);
+
+        let options = defaults
+            .with_decorations(false)
+            .with_resizable(false)
+            .with_maximized(true)
+            .with_fullscreen(true)
+            .with_transparent(true)
+            .with_min_size(minimum);
 
         assert!(!options.decorations);
         assert!(!options.resizable);
         assert!(options.maximized);
         assert!(options.fullscreen);
+        assert!(options.transparent);
         assert_eq!(options.min_size, Some(minimum));
     }
 
