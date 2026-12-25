@@ -604,6 +604,9 @@ pub struct UiRuntime {
     cached_tree_command_end: usize,
     /// Freshness of `cached_display_list`.
     paint_invalidation: PaintInvalidation,
+    /// Whether an environment-wide change requires every node to recompute its
+    /// resolved DSS style on the next style pass.
+    all_styles_dirty: bool,
     /// Whether any node currently has `PaintDirty::self_dirty` (from
     /// `invalidate_rect`), which disables the whole-subtree in-place fast path.
     has_self_dirty_nodes: bool,
@@ -682,6 +685,7 @@ struct ArenaSlot {
     node: Option<Node>,
 }
 
+#[allow(clippy::struct_excessive_bools)]
 struct Node {
     widget: Option<Box<dyn Widget>>,
     parent: Option<WidgetId>,
@@ -712,6 +716,11 @@ struct Node {
     focus_style: Option<FocusStyle>,
     style_target: StyleTarget,
     style: Arc<DssStyle>,
+    /// This node's resolved `style_target` and `style` must be recomputed on
+    /// the next style pass.
+    style_dirty: bool,
+    /// At least one descendant has `style_dirty == true`.
+    subtree_style_dirty: bool,
     transition: NodeTransition,
     overlay: Option<OverlayRecord>,
     /// Application-set style metadata, merged over the widget's own target.
@@ -958,6 +967,7 @@ impl UiRuntime {
             cached_display_list: None,
             cached_tree_command_end: 0,
             paint_invalidation: PaintInvalidation::Full,
+            all_styles_dirty: true,
             has_self_dirty_nodes: false,
             diagnostics: Vec::new(),
             reporter: None,
@@ -1041,6 +1051,7 @@ impl UiRuntime {
     /// Theme and scale changes can affect a widget's intrinsic size, so the
     /// retained layout is cleared before the environment is exposed.
     pub fn environment_mut(&mut self) -> &mut UiEnvironment {
+        self.mark_all_styles_dirty();
         self.invalidate_layout();
         &mut self.environment
     }
@@ -1373,6 +1384,11 @@ impl UiRuntime {
     fn drain_property_damage(&mut self) {
         let layout = self.property_damage.take_layout();
         let paint = self.property_damage.take_paint();
+        if (layout || paint) && self.environment.stylesheet().is_some() {
+            // Bound properties can toggle widget accessibility states
+            // (`:disabled`, `:checked`, `:selected`) that feed DSS selectors.
+            self.mark_all_styles_dirty();
+        }
         if layout {
             self.invalidate_layout();
         } else if paint {
@@ -1919,6 +1935,7 @@ impl UiRuntime {
             .ok_or(UiRuntimeError::InvalidWidgetId)?
             .children
             .push(id);
+        self.mark_children_style_dirty(parent);
         self.invalidate_layout();
         Ok(id)
     }
@@ -1949,6 +1966,7 @@ impl UiRuntime {
         let index = index.min(parent_node.children.len());
         parent_node.children.insert(index, id);
         self.refresh_child_indices(parent);
+        self.mark_children_style_dirty(parent);
         self.invalidate_layout();
         Ok(id)
     }
@@ -2022,6 +2040,7 @@ impl UiRuntime {
         // resolution keeps reading the correct child index.
         self.refresh_child_indices(parent);
         self.deallocate_subtree(node);
+        self.mark_children_style_dirty(parent);
         self.invalidate_layout();
         Ok(())
     }
@@ -2096,6 +2115,10 @@ impl UiRuntime {
             moved.parent = Some(new_parent);
         }
         self.refresh_child_indices(new_parent);
+        self.mark_children_style_dirty(old_parent);
+        if new_parent != old_parent {
+            self.mark_children_style_dirty(new_parent);
+        }
         self.invalidate_layout();
         Ok(())
     }
@@ -2193,6 +2216,7 @@ impl UiRuntime {
                 .classes = next;
         }
         Self::prune_style_overrides(retained);
+        self.mark_style_dirty(node);
         self.invalidate_layout();
         Ok(true)
     }
@@ -2217,6 +2241,7 @@ impl UiRuntime {
             return Ok(false);
         }
         overrides.classes.push(class);
+        self.mark_style_dirty(node);
         self.invalidate_layout();
         Ok(true)
     }
@@ -2240,6 +2265,7 @@ impl UiRuntime {
             return Ok(false);
         }
         Self::prune_style_overrides(retained);
+        self.mark_style_dirty(node);
         self.invalidate_layout();
         Ok(true)
     }
@@ -2275,6 +2301,7 @@ impl UiRuntime {
             retained.style_overrides.get_or_insert_with(Box::default).id = id;
         }
         Self::prune_style_overrides(retained);
+        self.mark_style_dirty(node);
         self.invalidate_layout();
         Ok(true)
     }
@@ -2315,6 +2342,7 @@ impl UiRuntime {
             }
         }
         Self::prune_style_overrides(retained);
+        self.mark_style_dirty(node);
         self.invalidate_layout();
         Ok(true)
     }
@@ -2352,6 +2380,7 @@ impl UiRuntime {
         } else {
             Some(Box::new(next))
         };
+        self.mark_style_dirty(node);
         self.invalidate_layout();
         Ok(true)
     }
@@ -2428,6 +2457,7 @@ impl UiRuntime {
 
     /// Returns mutable access to a widget and invalidates the retained layout.
     pub fn widget_mut(&mut self, node: WidgetId) -> Option<&mut (dyn Widget + 'static)> {
+        self.mark_style_dirty(node);
         self.invalidate_layout();
         self.node_mut(node)?.widget.as_deref_mut()
     }
@@ -2453,6 +2483,7 @@ impl UiRuntime {
     /// the widget is not a `T`; wrappers forward the downcast to the inner
     /// widget.
     pub fn widget_mut_as<T: Widget + 'static>(&mut self, node: WidgetId) -> Option<&mut T> {
+        self.mark_style_dirty(node);
         self.invalidate_layout();
         self.node_mut(node)?
             .widget
@@ -3175,7 +3206,7 @@ impl UiRuntime {
         let root = self.root;
         if can_patch_in_place {
             match catch_unwind(AssertUnwindSafe(|| {
-                self.style_dirty_tree(root, None);
+                self.style_tree();
                 self.try_patch_in_place(root, &mut previous)
             })) {
                 Ok(true) => {
@@ -3195,7 +3226,7 @@ impl UiRuntime {
         let mut next = DisplayList::with_capacity(previous.len());
         match catch_unwind(AssertUnwindSafe(|| {
             if !can_patch_in_place {
-                self.style_dirty_tree(root, None);
+                self.style_tree();
             }
             let prev_commands = previous.commands();
             let mut paint = PaintContext::new(&mut next);
@@ -3215,53 +3246,6 @@ impl UiRuntime {
             Err(payload) => {
                 self.report_panic("paint", payload);
                 Err(UiRuntimeError::WidgetPanicked)
-            }
-        }
-    }
-
-    /// Re-styles only nodes marked dirty, skipping clean subtrees completely.
-    fn style_dirty_tree(&mut self, id: WidgetId, parent: Option<WidgetId>) {
-        let Some(dirty) = self.node(id).map(|node| node.paint_dirty) else {
-            return;
-        };
-        if !dirty.any() {
-            return;
-        }
-        if dirty.subtree_full {
-            self.compute_style_node(id, parent);
-            return;
-        }
-        if dirty.self_dirty {
-            let mut target = self.style_target_for(id);
-            let style = if let Some(parent_node) = parent.and_then(|parent| self.node(parent)) {
-                target = target.with_parent(&parent_node.style_target);
-                Self::inherit_style(self.environment.style_for(&target), &parent_node.style)
-            } else {
-                let inherited = self.environment.root_style();
-                Self::inherit_style(self.environment.style_for(&target), &inherited)
-            };
-            let mut moved_shadow = None;
-            if let Some(node) = self.node_mut(id) {
-                if node.style.elevation != style.elevation && !node.bounds.is_empty() {
-                    let elevation = node
-                        .style
-                        .elevation
-                        .unwrap_or(0.0)
-                        .max(style.elevation.unwrap_or(0.0));
-                    moved_shadow = Some(inflate_rect(node.bounds, shadow_reach(elevation)));
-                }
-                node.style_target = target;
-                node.style = style;
-            }
-            if let Some(rect) = moved_shadow {
-                self.damage_rect(rect);
-            }
-        }
-        if dirty.has_dirty_descendant {
-            let child_count = self.node(id).map_or(0, |node| node.children.len());
-            for index in 0..child_count {
-                let child = self.node(id).expect("node is live").children[index];
-                self.style_dirty_tree(child, Some(id));
             }
         }
     }
@@ -3663,6 +3647,11 @@ impl UiRuntime {
                 }
             }
         }
+        if handled.is_handled() && self.environment.stylesheet().is_some() {
+            for &id in &route {
+                self.mark_style_dirty(id);
+            }
+        }
         self.route_buffer = route;
         let tab_consumed = effects.propagation_stopped;
         self.finish_event(event, effects);
@@ -3708,6 +3697,9 @@ impl UiRuntime {
             .chain(hovered.iter().map(|(_, target)| *target))
         {
             self.wake_transition(target);
+        }
+        for &(_, target) in &hovered {
+            self.mark_style_dirty(target);
         }
         for (pointer_id, target) in hovered {
             let event = InputEvent::PointerLeave(drawen_core::PointerEvent {
@@ -3912,52 +3904,120 @@ impl UiRuntime {
         };
         self.refresh_hovered_nodes();
         self.wake_transition(target);
+        self.mark_style_dirty(target);
         self.invalidate_paint_for(target);
         self.dispatch_synthetic_pointer(target, &InputEvent::PointerLeave(pointer.clone()))
     }
 
-    fn style_tree(&mut self) {
-        let root = self.root;
-        self.compute_style_node(root, None);
+    fn mark_style_dirty(&mut self, id: WidgetId) {
+        if self.all_styles_dirty {
+            return;
+        }
+        let Some(node) = self.node_mut(id) else {
+            return;
+        };
+        node.style_dirty = true;
+        let mut current = id;
+        while let Some(parent) = self.node(current).and_then(|node| node.parent) {
+            let Some(parent_node) = self.node_mut(parent) else {
+                break;
+            };
+            if parent_node.subtree_style_dirty {
+                break;
+            }
+            parent_node.subtree_style_dirty = true;
+            current = parent;
+        }
     }
 
-    fn compute_style_node(&mut self, id: WidgetId, parent: Option<WidgetId>) {
-        let mut target = self.style_target_for(id);
-        // Read the parent's resolved style and target in place; the root
-        // inherits from the environment. Borrowing the parent node here avoids
-        // cloning its target for every child.
-        let style = if let Some(parent_node) = parent.and_then(|parent| self.node(parent)) {
-            target = target.with_parent(&parent_node.style_target);
-            Self::inherit_style(self.environment.style_for(&target), &parent_node.style)
-        } else {
-            let inherited = self.environment.root_style();
-            Self::inherit_style(self.environment.style_for(&target), &inherited)
-        };
-        let child_count = self.node(id).map_or(0, |node| node.children.len());
-        let mut moved_shadow = None;
-        if let Some(node) = self.node_mut(id) {
-            // A changed DSS `elevation` moves the node's drop shadow, which
-            // reaches past the node's bounds: repaint where the old and the
-            // new shadow were, or pixels of the larger one would stay behind.
-            if node.style.elevation != style.elevation && !node.bounds.is_empty() {
-                let elevation = node
-                    .style
-                    .elevation
-                    .unwrap_or(0.0)
-                    .max(style.elevation.unwrap_or(0.0));
-                moved_shadow = Some(inflate_rect(node.bounds, shadow_reach(elevation)));
-            }
-            node.style_target = target;
-            node.style = style;
+    fn mark_children_style_dirty(&mut self, parent: WidgetId) {
+        if self.all_styles_dirty {
+            return;
         }
-        if let Some(rect) = moved_shadow {
-            self.damage_rect(rect);
+        let child_count = self.node(parent).map_or(0, |node| node.children.len());
+        for index in 0..child_count {
+            let child = self.node(parent).expect("node is live").children[index];
+            self.mark_style_dirty(child);
+        }
+    }
+
+    fn mark_all_styles_dirty(&mut self) {
+        self.all_styles_dirty = true;
+    }
+
+    fn style_tree(&mut self) {
+        let root = self.root;
+        let force_all = std::mem::take(&mut self.all_styles_dirty);
+        if !force_all {
+            let Some(root_node) = self.node(root) else {
+                return;
+            };
+            if !root_node.style_dirty && !root_node.subtree_style_dirty {
+                return;
+            }
+        }
+        self.compute_style_node(root, None, force_all);
+    }
+
+    fn compute_style_node(&mut self, id: WidgetId, parent: Option<WidgetId>, force: bool) {
+        let Some((self_dirty, subtree_dirty, child_count)) = self
+            .node(id)
+            .map(|node| (node.style_dirty, node.subtree_style_dirty, node.children.len()))
+        else {
+            return;
+        };
+        if !force && !self_dirty && !subtree_dirty {
+            return;
+        }
+        let mut force_children = force;
+        if force || self_dirty {
+            let mut target = self.style_target_for(id);
+            // Read the parent's resolved style and target in place; the root
+            // inherits from the environment. Borrowing the parent node here
+            // avoids cloning its target for every child.
+            let style = if let Some(parent_node) = parent.and_then(|parent| self.node(parent)) {
+                target = target.with_parent(&parent_node.style_target);
+                Self::inherit_style(self.environment.style_for(&target), &parent_node.style)
+            } else {
+                let inherited = self.environment.root_style();
+                Self::inherit_style(self.environment.style_for(&target), &inherited)
+            };
+            let mut moved_shadow = None;
+            if let Some(node) = self.node_mut(id) {
+                let target_changed = node.style_target != target;
+                let style_changed = !Arc::ptr_eq(&node.style, &style) && *node.style != *style;
+                if target_changed || style_changed {
+                    force_children = true;
+                }
+                // A changed DSS `elevation` moves the node's drop shadow, which
+                // reaches past the node's bounds: repaint where the old and the
+                // new shadow were, or pixels of the larger one would stay behind.
+                if node.style.elevation != style.elevation && !node.bounds.is_empty() {
+                    let elevation = node
+                        .style
+                        .elevation
+                        .unwrap_or(0.0)
+                        .max(style.elevation.unwrap_or(0.0));
+                    moved_shadow = Some(inflate_rect(node.bounds, shadow_reach(elevation)));
+                }
+                node.style_target = target;
+                node.style = style;
+                node.style_dirty = false;
+                node.subtree_style_dirty = false;
+            }
+            if let Some(rect) = moved_shadow {
+                self.damage_rect(rect);
+            }
+        } else if let Some(node) = self.node_mut(id) {
+            node.subtree_style_dirty = false;
         }
         // The child list is stable during the style pass, so walk it by index
         // and let each child re-read this node's stored target and style.
-        for index in 0..child_count {
-            let child = self.node(id).expect("node is live").children[index];
-            self.compute_style_node(child, Some(id));
+        if force_children || subtree_dirty {
+            for index in 0..child_count {
+                let child = self.node(id).expect("node is live").children[index];
+                self.compute_style_node(child, Some(id), force_children);
+            }
         }
     }
 
@@ -5124,9 +5184,11 @@ impl UiRuntime {
         // themselves, so the runtime always invalidates the affected subtrees
         // and schedules the next frame.
         if let Some(previous) = previous {
+            self.mark_style_dirty(previous);
             self.invalidate_paint_for(previous);
         }
         if let Some(next) = next {
+            self.mark_style_dirty(next);
             self.invalidate_paint_for(next);
         }
         if let Some(previous) = previous.filter(|id| self.is_visible(*id)) {
@@ -5845,6 +5907,7 @@ impl UiRuntime {
         } else {
             for target in previous.into_iter().chain(requested) {
                 self.wake_transition(target);
+                self.mark_style_dirty(target);
                 self.invalidate_paint_for(target);
             }
         }
@@ -5928,6 +5991,8 @@ impl UiRuntime {
             focus_style: None,
             style_target: StyleTarget::empty(),
             style: Arc::default(),
+            style_dirty: true,
+            subtree_style_dirty: false,
             transition: NodeTransition::default(),
             overlay: None,
             style_overrides: None,
@@ -6059,6 +6124,7 @@ impl UiRuntime {
         let hovered: Vec<WidgetId> = self.hovered.values().copied().collect();
         for target in hovered.into_iter().chain(self.focused) {
             self.wake_transition(target);
+            self.mark_style_dirty(target);
         }
         self.hovered.clear();
         self.refresh_hovered_nodes();
@@ -9643,6 +9709,244 @@ mod tests {
         assert_eq!(first_paints.get(), 2);
         assert_eq!(second_paints.get(), 1);
         assert!(runtime.stats().last_paint_patched());
+    }
+
+    #[test]
+    fn paint_invalidation_skips_style_resolution_when_styles_are_clean() {
+        let env = UiEnvironment::from_dss(
+            crate::LightTheme,
+            "panel { background: #102030; } .accent { color: #ff0000; }",
+        )
+        .expect("valid DSS");
+        let mut runtime = UiRuntime::with_environment(Row::new(), env);
+        runtime.set_layout_audit(false);
+        let root = runtime.root();
+        let mut children = Vec::new();
+        for _ in 0..8 {
+            let child = runtime
+                .append_child(
+                    root,
+                    SizedPaintCounter {
+                        size: size(20.0, 20.0),
+                        paints: Rc::new(Cell::new(0)),
+                        handles_moves: false,
+                        redraw_on_key: false,
+                    },
+                )
+                .expect("child");
+            children.push(child);
+        }
+        runtime
+            .layout(Constraints::tight(size(200.0, 40.0)).expect("valid constraints"))
+            .expect("layout succeeds");
+        runtime
+            .paint(&mut PaintContext::new(&mut DisplayList::new()))
+            .expect("initial paint succeeds");
+
+        let stats_before = runtime.environment().style_cache_stats();
+        let lookups_before = stats_before.hits + stats_before.misses;
+
+        runtime.invalidate_paint();
+        runtime
+            .paint(&mut PaintContext::new(&mut DisplayList::new()))
+            .expect("full paint succeeds");
+        let stats_after_full = runtime.environment().style_cache_stats();
+        assert_eq!(
+            stats_after_full.hits + stats_after_full.misses,
+            lookups_before,
+            "paint-only full invalidation must not re-resolve clean styles"
+        );
+
+        runtime.invalidate_paint_for(children[0]);
+        runtime
+            .paint(&mut PaintContext::new(&mut DisplayList::new()))
+            .expect("local paint succeeds");
+        let stats_after_local = runtime.environment().style_cache_stats();
+        assert_eq!(
+            stats_after_local.hits + stats_after_local.misses,
+            lookups_before,
+            "local paint invalidation must not re-resolve clean styles"
+        );
+    }
+
+    #[test]
+    fn state_and_class_changes_restyle_only_the_dirty_branch() {
+        let env = UiEnvironment::from_dss(
+            crate::LightTheme,
+            ".accent { color: #ff0000; } *:hover { background: #112233; }",
+        )
+        .expect("valid DSS");
+        let mut runtime = UiRuntime::with_environment(Row::new(), env);
+        runtime.set_layout_audit(false);
+        let root = runtime.root();
+        let mut children = Vec::new();
+        for _ in 0..16 {
+            let child = runtime
+                .append_child(
+                    root,
+                    SizedPaintCounter {
+                        size: size(10.0, 20.0),
+                        paints: Rc::new(Cell::new(0)),
+                        handles_moves: false,
+                        redraw_on_key: false,
+                    },
+                )
+                .expect("child");
+            children.push(child);
+        }
+        runtime
+            .layout(Constraints::tight(size(200.0, 40.0)).expect("valid constraints"))
+            .expect("layout succeeds");
+        runtime
+            .paint(&mut PaintContext::new(&mut DisplayList::new()))
+            .expect("initial paint succeeds");
+
+        let before_hover = {
+            let s = runtime.environment().style_cache_stats();
+            s.hits + s.misses
+        };
+        let _ = runtime.dispatch_event(&pointer_move(Point::new(5.0, 5.0)));
+        runtime
+            .paint(&mut PaintContext::new(&mut DisplayList::new()))
+            .expect("hover paint succeeds");
+        let after_hover = {
+            let s = runtime.environment().style_cache_stats();
+            s.hits + s.misses
+        };
+        assert_eq!(
+            after_hover - before_hover,
+            1,
+            "hovering one leaf must re-resolve only that leaf, not all siblings"
+        );
+
+        let target = children[10];
+        runtime.add_class(target, "accent").expect("live node");
+        runtime
+            .layout(Constraints::tight(size(200.0, 40.0)).expect("valid constraints"))
+            .expect("relayout succeeds");
+        let after_class = {
+            let s = runtime.environment().style_cache_stats();
+            s.hits + s.misses
+        };
+        assert_eq!(
+            after_class - after_hover,
+            1,
+            "adding a class to one leaf must re-resolve only that leaf"
+        );
+        assert_eq!(
+            runtime.computed_style(target).expect("live").foreground,
+            Some(Color::rgba8(255, 0, 0, 255))
+        );
+    }
+
+    #[test]
+    fn parent_style_change_cascades_to_descendants_while_skipping_clean_siblings() {
+        let env = UiEnvironment::from_dss(
+            crate::LightTheme,
+            ".parent-accent { color: #123456; }",
+        )
+        .expect("valid DSS");
+        let mut runtime = UiRuntime::with_environment(Row::new(), env);
+        runtime.set_layout_audit(false);
+        let root = runtime.root();
+        let left = runtime.append_child(root, Row::new()).expect("left row");
+        let left_a = runtime
+            .append_child(
+                left,
+                SizedPaintCounter {
+                    size: size(10.0, 10.0),
+                    paints: Rc::new(Cell::new(0)),
+                    handles_moves: false,
+                    redraw_on_key: false,
+                },
+            )
+            .expect("left_a");
+        let left_b = runtime
+            .append_child(
+                left,
+                SizedPaintCounter {
+                    size: size(10.0, 10.0),
+                    paints: Rc::new(Cell::new(0)),
+                    handles_moves: false,
+                    redraw_on_key: false,
+                },
+            )
+            .expect("left_b");
+        let right = runtime.append_child(root, Row::new()).expect("right row");
+        for _ in 0..10 {
+            runtime
+                .append_child(
+                    right,
+                    SizedPaintCounter {
+                        size: size(10.0, 10.0),
+                        paints: Rc::new(Cell::new(0)),
+                        handles_moves: false,
+                        redraw_on_key: false,
+                    },
+                )
+                .expect("right child");
+        }
+        runtime
+            .layout(Constraints::tight(size(200.0, 40.0)).expect("valid constraints"))
+            .expect("layout succeeds");
+        runtime
+            .paint(&mut PaintContext::new(&mut DisplayList::new()))
+            .expect("initial paint succeeds");
+
+        let before = {
+            let s = runtime.environment().style_cache_stats();
+            s.hits + s.misses
+        };
+        runtime
+            .add_class(left, "parent-accent")
+            .expect("live node");
+        runtime
+            .layout(Constraints::tight(size(200.0, 40.0)).expect("valid constraints"))
+            .expect("relayout succeeds");
+        let after = {
+            let s = runtime.environment().style_cache_stats();
+            s.hits + s.misses
+        };
+        // Only `left`, `left_a`, and `left_b` are re-resolved (3 nodes); `right`
+        // and its 10 children stay untouched.
+        assert_eq!(after - before, 3);
+        let expected = Some(Color::rgba8(0x12, 0x34, 0x56, 255));
+        assert_eq!(runtime.computed_style(left).expect("live").foreground, expected);
+        assert_eq!(runtime.computed_style(left_a).expect("live").foreground, expected);
+        assert_eq!(runtime.computed_style(left_b).expect("live").foreground, expected);
+        assert_eq!(runtime.computed_style(right).expect("live").foreground, None);
+    }
+
+    #[test]
+    fn environment_mut_recomputes_styles_for_the_whole_tree() {
+        let mut runtime = UiRuntime::new(Row::new());
+        runtime.set_layout_audit(false);
+        let root = runtime.root();
+        let child = runtime
+            .append_child(
+                root,
+                SizedPaintCounter {
+                    size: size(20.0, 20.0),
+                    paints: Rc::new(Cell::new(0)),
+                    handles_moves: false,
+                    redraw_on_key: false,
+                },
+            )
+            .expect("child");
+        runtime
+            .layout(Constraints::tight(size(100.0, 40.0)).expect("valid constraints"))
+            .expect("layout succeeds");
+        assert_eq!(runtime.computed_style(child).expect("live").foreground, None);
+
+        let sheet = crate::StyleSheet::parse("* { color: #abcdef; }").expect("valid DSS");
+        runtime.environment_mut().set_stylesheet(Some(sheet));
+        runtime
+            .layout(Constraints::tight(size(100.0, 40.0)).expect("valid constraints"))
+            .expect("relayout succeeds");
+        assert_eq!(
+            runtime.computed_style(child).expect("live").foreground,
+            Some(Color::rgba8(0xab, 0xcd, 0xef, 255))
+        );
     }
 
     #[test]

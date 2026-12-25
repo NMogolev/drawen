@@ -40,6 +40,12 @@ backend rasterizes only the damage
   only for animating nodes. A static widget costs a single `is_animating`
   check, so a large tree with a few live animations does not pay a clip walk
   per node each frame.
+- Style resolution is dirty-tracked per subtree (`style_dirty` /
+  `subtree_style_dirty`): pure paint invalidations (`invalidate_paint`,
+  `invalidate_paint_for`, `invalidate_rect`, and animation ticks) skip DSS
+  cascade resolution completely, while hover, focus, class/state, and tree
+  edits re-resolve only the affected branch and propagate to descendants only
+  when a node's resolved target or inherited style actually changes.
 - Equal property writes record no damage, and state changes within one event
   turn coalesce into a single repaint.
 
