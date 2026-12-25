@@ -27,7 +27,9 @@ mod text_atlas;
 mod text_bitmap;
 mod window;
 
+use core::ffi::CStr;
 use std::collections::HashMap;
+use std::time::Instant;
 
 use ash::vk::{self, Handle};
 use drawen_core::Affine;
@@ -35,9 +37,10 @@ use drawen_render::{DisplayList, FrameDamage, TextureId};
 use ember::{
     AddressMode, Buffer, BufferUsage, Context, FRAMES_IN_FLIGHT, Filter, Memory, MipmapMode,
     PipelineCache, SamplerCache, SamplerDesc, StagingRing, Texture, TextureUsage,
+    TimestampQueryPool,
 };
 
-pub use ember::PresentStatus;
+pub use ember::{PresentMode, PresentStatus};
 pub use error::{Error, Result};
 pub use window::WindowRenderer;
 
@@ -110,6 +113,46 @@ pub struct RendererStats {
     pub text_atlas_evictions: u64,
     /// External texture identifiers currently registered.
     pub registered_textures: usize,
+    /// CPU time spent preparing instances, damage, and staged uploads for the
+    /// most recent rasterized frame, in nanoseconds.
+    pub last_cpu_prepare_ns: u64,
+    /// CPU time spent recording Vulkan commands for the most recent rasterized
+    /// frame, in nanoseconds.
+    pub last_cpu_encode_ns: u64,
+    /// GPU execution time measured via `VkQueryPool` timestamps for the most
+    /// recently completed frame slot, in nanoseconds (0 if unsupported or not
+    /// yet completed).
+    pub last_gpu_ns: u64,
+}
+
+impl RendererStats {
+    /// CPU prepare time of the most recent rasterized frame in microseconds.
+    #[must_use]
+    pub fn cpu_prepare_us(&self) -> f64 {
+        #[allow(clippy::cast_precision_loss)]
+        {
+            self.last_cpu_prepare_ns as f64 / 1_000.0
+        }
+    }
+
+    /// CPU command-encoding time of the most recent rasterized frame in
+    /// microseconds.
+    #[must_use]
+    pub fn cpu_encode_us(&self) -> f64 {
+        #[allow(clippy::cast_precision_loss)]
+        {
+            self.last_cpu_encode_ns as f64 / 1_000.0
+        }
+    }
+
+    /// GPU execution time of the most recently completed frame in microseconds.
+    #[must_use]
+    pub fn gpu_us(&self) -> f64 {
+        #[allow(clippy::cast_precision_loss)]
+        {
+            self.last_gpu_ns as f64 / 1_000.0
+        }
+    }
 }
 
 /// The retained offscreen frame (or a pooled layer target): texture,
@@ -133,7 +176,7 @@ impl Target {
         height: u32,
         descriptor_set: vk::DescriptorSet,
     ) -> Result<Self> {
-        Self::with_usage(
+        let target = Self::with_usage(
             context,
             format,
             width,
@@ -142,7 +185,10 @@ impl Target {
             // TRANSFER_SRC feeds readback and presentation copies.
             TextureUsage::RENDER_TARGET | TextureUsage::SAMPLED | TextureUsage::TRANSFER_SRC,
             descriptor_set,
-        )
+        )?;
+        context.set_object_name(target.texture.handle(), c"ember retained target");
+        context.set_object_name(target.framebuffer, c"ember retained framebuffer");
+        Ok(target)
     }
 
     fn with_usage(
@@ -288,6 +334,8 @@ impl LayerTargetPool {
             vk::DescriptorSet::null(),
         )?;
         target.descriptor_set = descriptors.allocate(target.texture.view(), sampler)?;
+        context.set_object_name(target.texture.handle(), c"ember layer target");
+        context.set_object_name(target.framebuffer, c"ember layer framebuffer");
         let byte_count = u64::from(width) * u64::from(height) * 4;
         self.bytes = self.bytes.saturating_add(byte_count);
         self.targets.push(PooledLayerTarget {
@@ -356,6 +404,7 @@ struct FrameSlot {
     buffer: vk::CommandBuffer,
     fence: vk::Fence,
     fence_pending: bool,
+    timestamps_written: bool,
     last_frame: u64,
     vertex_buffer: Option<Buffer>,
     quad_buffer: Option<Buffer>,
@@ -405,6 +454,7 @@ impl FrameSlot {
             buffer,
             fence,
             fence_pending: false,
+            timestamps_written: false,
             last_frame: 0,
             vertex_buffer: None,
             quad_buffer: None,
@@ -490,7 +540,12 @@ struct ExternalTexture {
 
 /// Grows a per-slot persistent upload vertex/instance buffer to hold `bytes`,
 /// doubling capacity so a steady UI never reallocates.
-fn ensure_upload_buffer(context: &Context, slot: &mut Option<Buffer>, bytes: usize) -> Result<()> {
+fn ensure_upload_buffer(
+    context: &Context,
+    slot: &mut Option<Buffer>,
+    bytes: usize,
+    debug_name: &CStr,
+) -> Result<()> {
     if bytes == 0 {
         return Ok(());
     }
@@ -505,6 +560,7 @@ fn ensure_upload_buffer(context: &Context, slot: &mut Option<Buffer>, bytes: usi
         BufferUsage::VERTEX,
         Memory::Upload,
     )?;
+    context.set_object_name(buffer.handle(), debug_name);
     *slot = Some(buffer);
     Ok(())
 }
@@ -551,6 +607,7 @@ pub struct VulkanRenderer {
     dirty: bool,
     suspended: bool,
     slots: [FrameSlot; FRAMES_IN_FLIGHT],
+    timestamp_pool: Option<TimestampQueryPool>,
     next_slot: usize,
     frame_counter: u64,
     completed_frame: u64,
@@ -664,6 +721,7 @@ impl VulkanRenderer {
         let pipelines = Pipelines::new(context, target.clear_pass, pipeline_cache.handle())?;
         let mut descriptors = DescriptorAllocator::new(context, pipelines.descriptor_set_layout);
         let slots = [FrameSlot::new(context)?, FrameSlot::new(context)?];
+        let timestamp_pool = TimestampQueryPool::new(context, FRAMES_IN_FLIGHT)?;
         // SAFETY: the physical device belongs to this instance.
         let max_dim = unsafe {
             context
@@ -701,6 +759,7 @@ impl VulkanRenderer {
             dirty: false,
             suspended: false,
             slots,
+            timestamp_pool,
             next_slot: 0,
             frame_counter: 0,
             completed_frame: 0,
@@ -1103,6 +1162,7 @@ impl VulkanRenderer {
         // Wait only on THIS slot's previous submit; the other slot may still
         // be executing on the GPU while we prepare this frame.
         self.slots[slot_index].wait_fence()?;
+        self.collect_slot_gpu_timestamp(slot_index);
         self.completed_frame = self.completed_frame.max(self.slots[slot_index].last_frame);
         let commands = self.slots[slot_index].buffer;
         // SAFETY: `wait_fence` above made this slot's command buffer idle.
@@ -1145,6 +1205,17 @@ impl VulkanRenderer {
         Ok(())
     }
 
+    fn collect_slot_gpu_timestamp(&mut self, slot_index: usize) {
+        if self.slots[slot_index].timestamps_written {
+            self.slots[slot_index].timestamps_written = false;
+            if let Some(pool) = &self.timestamp_pool
+                && let Some(ns) = pool.read_slot_ns(slot_index)
+            {
+                self.stats.last_gpu_ns = ns;
+            }
+        }
+    }
+
     /// Prepares the frame, stages uploads into `slot_index`'s batched ring,
     /// and records all uploads plus render passes into the already-begun
     /// `commands` buffer targeting `primary`. Leaves `commands` open (outside
@@ -1160,6 +1231,7 @@ impl VulkanRenderer {
         scale_factor: f32,
         partial: bool,
     ) -> Result<()> {
+        let prepare_start = Instant::now();
         self.frame_counter = self.frame_counter.wrapping_add(1);
         let current_frame = self.frame_counter;
         self.slots[slot_index].release_completed(&mut self.descriptors)?;
@@ -1241,6 +1313,7 @@ impl VulkanRenderer {
             &self.context,
             &mut self.slots[slot_index].vertex_buffer,
             shape_bytes,
+            c"ember shape instances",
         )?;
         if shape_bytes != 0 {
             self.slots[slot_index]
@@ -1255,6 +1328,7 @@ impl VulkanRenderer {
             &self.context,
             &mut self.slots[slot_index].layer_buffer,
             layer_bytes,
+            c"ember layer instances",
         )?;
         if layer_bytes != 0 {
             self.slots[slot_index]
@@ -1269,6 +1343,7 @@ impl VulkanRenderer {
             &self.context,
             &mut self.slots[slot_index].backdrop_buffer,
             backdrop_bytes,
+            c"ember backdrop instances",
         )?;
         if backdrop_bytes != 0 {
             self.slots[slot_index]
@@ -1374,6 +1449,7 @@ impl VulkanRenderer {
                 &self.context,
                 &mut self.slots[slot_index].quad_buffer,
                 quad_bytes,
+                c"ember quad instances",
             )?;
             if quad_bytes != 0 {
                 self.slots[slot_index]
@@ -1394,6 +1470,7 @@ impl VulkanRenderer {
                 &self.context,
                 &mut self.slots[slot_index].gradient_buffer,
                 gradient_bytes,
+                c"ember gradient instances",
             )?;
             if gradient_bytes != 0 {
                 self.slots[slot_index]
@@ -1401,6 +1478,18 @@ impl VulkanRenderer {
                     .as_mut()
                     .expect("gradient buffer was just ensured")
                     .write(0, bytemuck::cast_slice(&self.prepared.gradient_instances))?;
+            }
+        }
+        let encode_start = Instant::now();
+        self.stats.last_cpu_prepare_ns =
+            u64::try_from(encode_start.duration_since(prepare_start).as_nanos()).unwrap_or(u64::MAX);
+        // Reset and write the start GPU timestamp for this frame slot.
+        if let Some(pool) = &self.timestamp_pool {
+            // SAFETY: `commands` is recording outside any render pass and
+            // `slot_index` was waited before entering `record_frame_into`.
+            unsafe {
+                pool.reset_slot(commands, slot_index);
+                pool.write_start(commands, slot_index);
             }
         }
         // Record all queued image/gradient/glyph uploads directly into the
@@ -1411,11 +1500,17 @@ impl VulkanRenderer {
         {
             // SAFETY: `commands` is recording outside any render pass and
             // `ring` is only reset after this slot's fence completes.
-            let dedicated = unsafe { ring.record_batch_into(commands) };
-            self.slots[slot_index].dedicated_staging = dedicated;
+            unsafe {
+                self.context
+                    .begin_debug_label(commands, c"staged uploads", [0.2, 0.7, 0.9, 1.0]);
+                let dedicated = ring.record_batch_into(commands);
+                self.context.end_debug_label(commands);
+                self.slots[slot_index].dedicated_staging = dedicated;
+            }
         }
         let slot = &mut self.slots[slot_index];
         slot.last_frame = current_frame;
+        slot.timestamps_written = self.timestamp_pool.is_some();
 
         let atlas_set = self.text_atlas.descriptor_set();
         let vertex_buffer = slot
@@ -1468,6 +1563,8 @@ impl VulkanRenderer {
                     },
                 })
                 .clear_values(&clear_values);
+            self.context
+                .begin_debug_label(commands, c"main pass", [0.25, 0.55, 0.95, 1.0]);
             device.cmd_begin_render_pass(commands, &begin, vk::SubpassContents::INLINE);
             let viewport = vk::Viewport {
                 x: 0.0,
@@ -1935,7 +2032,13 @@ impl VulkanRenderer {
                 }
             }
             device.cmd_end_render_pass(commands);
+            self.context.end_debug_label(commands);
+            if let Some(pool) = &self.timestamp_pool {
+                pool.write_end(commands, slot_index);
+            }
         }
+        self.stats.last_cpu_encode_ns =
+            u64::try_from(encode_start.elapsed().as_nanos()).unwrap_or(u64::MAX);
         self.stats.rasterized_frames += 1;
         self.stats.last_vertices = (self.prepared.shape_instances.len()
             + self.prepared.quad_instances.len()
@@ -2055,6 +2158,7 @@ impl VulkanRenderer {
             DamageResolution::Full if can_direct => {
                 let slot_index = frame.slot();
                 self.slots[slot_index].wait_fence()?;
+                self.collect_slot_gpu_timestamp(slot_index);
                 self.completed_frame = self.completed_frame.max(self.slots[slot_index].last_frame);
                 let direct_target = PrimaryTarget {
                     framebuffer: frame.framebuffer(),
@@ -2080,6 +2184,7 @@ impl VulkanRenderer {
             DamageResolution::Full | DamageResolution::Partial => {
                 let slot_index = frame.slot();
                 self.slots[slot_index].wait_fence()?;
+                self.collect_slot_gpu_timestamp(slot_index);
                 self.completed_frame = self.completed_frame.max(self.slots[slot_index].last_frame);
                 let primary = self.retained_primary_target();
                 self.record_frame_into(
@@ -2101,6 +2206,8 @@ impl VulkanRenderer {
         // SAFETY: `commands` is open outside any render pass and `self.target`
         // ended in `SHADER_READ_ONLY_OPTIMAL`.
         unsafe {
+            self.context
+                .begin_debug_label(commands, c"present copy", [0.9, 0.6, 0.2, 1.0]);
             record_present_copy(
                 self.context.device(),
                 commands,
@@ -2109,6 +2216,7 @@ impl VulkanRenderer {
                 copy_width,
                 copy_height,
             );
+            self.context.end_debug_label(commands);
         }
         let status = frame.present()?;
         self.swapchain_submit_pending = true;
@@ -2419,6 +2527,9 @@ impl VulkanRenderer {
             self.swapchain_submit_pending = false;
         }
         self.completed_frame = self.frame_counter;
+        for slot_index in 0..FRAMES_IN_FLIGHT {
+            self.collect_slot_gpu_timestamp(slot_index);
+        }
         for set in self.pending_retired_sets.drain(..) {
             self.descriptors.recycle(set);
         }

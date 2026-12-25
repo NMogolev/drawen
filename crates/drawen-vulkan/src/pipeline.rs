@@ -344,6 +344,15 @@ impl Pipelines {
                     return Err(error);
                 }
             };
+        context.set_object_name(shape, c"ember pipeline: shape");
+        context.set_object_name(clear, c"ember pipeline: clear");
+        context.set_object_name(quad, c"ember pipeline: quad");
+        context.set_object_name(external, c"ember pipeline: external");
+        context.set_object_name(gradient, c"ember pipeline: gradient");
+        context.set_object_name(layer, c"ember pipeline: layer");
+        context.set_object_name(backdrop_blit, c"ember pipeline: backdrop blit");
+        context.set_object_name(backdrop_down, c"ember pipeline: backdrop down");
+        context.set_object_name(backdrop_up, c"ember pipeline: backdrop up");
         Ok(Self {
             context: context.clone(),
             shape_module,

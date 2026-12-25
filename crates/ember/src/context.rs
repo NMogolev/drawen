@@ -23,6 +23,9 @@ const OPTIONAL_INSTANCE_EXTENSIONS: &[&CStr] = &[
     ash::khr::xcb_surface::NAME,
     ash::khr::xlib_surface::NAME,
     ash::khr::wayland_surface::NAME,
+    // Zero-cost when no debugger/RenderDoc is attached; enables object names
+    // and command-buffer labels in both debug and release builds.
+    ash::ext::debug_utils::NAME,
 ];
 
 const VALIDATION_LAYER: &CStr = c"VK_LAYER_KHRONOS_validation";
@@ -68,12 +71,14 @@ impl ContextBuilder {
         }
 
         let available_extensions = unsafe { entry.enumerate_instance_extension_properties(None) }?;
-        let mut extensions: Vec<*const i8> = OPTIONAL_INSTANCE_EXTENSIONS
+        let extensions: Vec<*const i8> = OPTIONAL_INSTANCE_EXTENSIONS
             .iter()
             .filter(|name| has_extension(&available_extensions, name))
             .map(|name| name.as_ptr())
             .collect();
         let surface_supported = has_extension(&available_extensions, ash::khr::surface::NAME);
+        let debug_utils_supported =
+            has_extension(&available_extensions, ash::ext::debug_utils::NAME);
 
         let mut layers: Vec<*const i8> = Vec::new();
         if requested {
@@ -83,9 +88,6 @@ impl ContextBuilder {
             );
             if installed {
                 layers.push(VALIDATION_LAYER.as_ptr());
-                if has_extension(&available_extensions, ash::ext::debug_utils::NAME) {
-                    extensions.push(ash::ext::debug_utils::NAME.as_ptr());
-                }
             } else if self.validation == Some(true) {
                 return Err(Error::ValidationUnavailable);
             }
@@ -103,7 +105,7 @@ impl ContextBuilder {
         // pointers above are valid for the duration of the call.
         let instance = unsafe { entry.create_instance(&create_info, None) }?;
 
-        let debug_messenger = if layers.is_empty() {
+        let debug_messenger = if layers.is_empty() || !debug_utils_supported {
             None
         } else {
             let loader = ash::ext::debug_utils::Instance::new(&entry, &instance);
@@ -152,6 +154,22 @@ impl ContextBuilder {
         };
         // SAFETY: the queue family and index were advertised by the device.
         let queue = unsafe { device.get_device_queue(queue_family, 0) };
+        let debug_utils =
+            debug_utils_supported.then(|| ash::ext::debug_utils::Device::new(&instance, &device));
+        // SAFETY: the physical device belongs to this instance.
+        let timestamp_period_ns = unsafe {
+            instance
+                .get_physical_device_properties(physical_device)
+                .limits
+                .timestamp_period
+        };
+        // SAFETY: the physical device belongs to this instance.
+        let queue_families =
+            unsafe { instance.get_physical_device_queue_family_properties(physical_device) };
+        let timestamps_supported = timestamp_period_ns > 0.0
+            && queue_families
+                .get(queue_family as usize)
+                .is_some_and(|props| props.timestamp_valid_bits > 0);
 
         Ok(Context {
             // The allocator's RefCell makes the context intentionally
@@ -161,12 +179,15 @@ impl ContextBuilder {
                 entry,
                 instance,
                 debug_messenger,
+                debug_utils,
                 physical_device,
                 device,
                 queue,
                 queue_family,
                 device_name,
                 surface_supported,
+                timestamp_period_ns,
+                timestamps_supported,
                 allocator: RefCell::new(None),
             }),
         })
@@ -189,12 +210,15 @@ struct Inner {
     entry: Entry,
     instance: ash::Instance,
     debug_messenger: Option<(ash::ext::debug_utils::Instance, vk::DebugUtilsMessengerEXT)>,
+    debug_utils: Option<ash::ext::debug_utils::Device>,
     physical_device: vk::PhysicalDevice,
     device: ash::Device,
     queue: vk::Queue,
     queue_family: u32,
     device_name: String,
     surface_supported: bool,
+    timestamp_period_ns: f32,
+    timestamps_supported: bool,
     /// Created on the first allocation; small blocks that grow on demand keep
     /// a quiet application from reserving hundreds of megabytes up front.
     allocator: RefCell<Option<Allocator>>,
@@ -250,6 +274,99 @@ impl Context {
     /// Whether the instance could enable `VK_KHR_surface`.
     pub(crate) fn surface_supported(&self) -> bool {
         self.inner.surface_supported
+    }
+
+    /// Whether `VK_EXT_debug_utils` is enabled for object names and command
+    /// buffer labels (visible in `RenderDoc` and validation messages).
+    #[must_use]
+    pub fn debug_utils_supported(&self) -> bool {
+        self.inner.debug_utils.is_some()
+    }
+
+    /// Whether the graphics queue supports GPU timestamp queries.
+    #[must_use]
+    pub fn timestamps_supported(&self) -> bool {
+        self.inner.timestamps_supported
+    }
+
+    /// Nanoseconds per GPU timestamp tick advertised by the physical device.
+    #[must_use]
+    pub fn timestamp_period_ns(&self) -> f32 {
+        self.inner.timestamp_period_ns
+    }
+
+    /// Assigns a debug name to a Vulkan object when `VK_EXT_debug_utils` is
+    /// enabled; silent no-op otherwise.
+    pub fn set_object_name<H: vk::Handle + Copy>(&self, handle: H, name: &CStr) {
+        let Some(debug_utils) = &self.inner.debug_utils else {
+            return;
+        };
+        if handle.is_null() {
+            return;
+        }
+        let info = vk::DebugUtilsObjectNameInfoEXT::default()
+            .object_handle(handle)
+            .object_name(name);
+        // SAFETY: `handle` belongs to this device and `name` is alive for the call.
+        let _ = unsafe { debug_utils.set_debug_utils_object_name(&info) };
+    }
+
+    /// Opens a debug label region in a recording command buffer (visible in
+    /// `RenderDoc`); no-op when `VK_EXT_debug_utils` is unavailable.
+    ///
+    /// # Safety
+    ///
+    /// `commands` must belong to this context's device and be in the recording
+    /// state. Every call must be balanced with [`Self::end_debug_label`].
+    pub unsafe fn begin_debug_label(
+        &self,
+        commands: vk::CommandBuffer,
+        name: &CStr,
+        color: [f32; 4],
+    ) {
+        let Some(debug_utils) = &self.inner.debug_utils else {
+            return;
+        };
+        let label = vk::DebugUtilsLabelEXT::default()
+            .label_name(name)
+            .color(color);
+        // SAFETY: caller guarantees `commands` is recording on this device.
+        unsafe { debug_utils.cmd_begin_debug_utils_label(commands, &label) };
+    }
+
+    /// Closes the most recently opened debug label region in `commands`.
+    ///
+    /// # Safety
+    ///
+    /// `commands` must belong to this context's device, be recording, and have
+    /// an open label from [`Self::begin_debug_label`].
+    pub unsafe fn end_debug_label(&self, commands: vk::CommandBuffer) {
+        let Some(debug_utils) = &self.inner.debug_utils else {
+            return;
+        };
+        // SAFETY: caller guarantees `commands` has an open debug label.
+        unsafe { debug_utils.cmd_end_debug_utils_label(commands) };
+    }
+
+    /// Inserts an instantaneous debug marker in a recording command buffer.
+    ///
+    /// # Safety
+    ///
+    /// `commands` must belong to this context's device and be recording.
+    pub unsafe fn insert_debug_label(
+        &self,
+        commands: vk::CommandBuffer,
+        name: &CStr,
+        color: [f32; 4],
+    ) {
+        let Some(debug_utils) = &self.inner.debug_utils else {
+            return;
+        };
+        let label = vk::DebugUtilsLabelEXT::default()
+            .label_name(name)
+            .color(color);
+        // SAFETY: caller guarantees `commands` is recording on this device.
+        unsafe { debug_utils.cmd_insert_debug_utils_label(commands, &label) };
     }
 
     /// The loader entry, for constructing instance-level extension wrappers.

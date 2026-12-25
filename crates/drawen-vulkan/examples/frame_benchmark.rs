@@ -92,15 +92,15 @@ fn gpu_fill_benchmark(context: &Context, width: u32, height: u32) {
     renderer
         .render(&list, 1.0, FrameDamage::Full)
         .expect("fill renders");
-    let samples = measure(|| {
+    let samples = measure_with_stats(&mut renderer, |renderer| {
         renderer
             .render(&list, 1.0, FrameDamage::Full)
             .expect("fill renders");
     });
-    let median = percentile(&samples, 50);
+    let median = percentile(&samples.total, 50);
     let pixels_per_second = f64::from(width) * f64::from(height) / median.as_secs_f64();
     println!("ember fill {width}x{height}");
-    print_timing(&samples);
+    print_breakdown(&samples);
     println!(
         "  median fill rate {:.2} Gpixel/s\n",
         pixels_per_second / 1e9
@@ -115,14 +115,14 @@ fn gpu_damage_benchmark(context: &Context, width: u32, height: u32) {
         .render(&list, 1.0, FrameDamage::Full)
         .expect("scene renders");
 
-    let full = measure(|| {
+    let full = measure_with_stats(&mut renderer, |renderer| {
         renderer
             .render(&list, 1.0, FrameDamage::Full)
             .expect("scene renders");
     });
     // A single damaged cell, grown by the effect margin the runtime uses.
     let region = Rect::new(Point::new(400.0, 300.0), fixed_size(88.0, 88.0));
-    let damaged = measure(|| {
+    let damaged = measure_with_stats(&mut renderer, |renderer| {
         renderer
             .render(&list, 1.0, FrameDamage::Region(region))
             .expect("scene renders");
@@ -135,14 +135,15 @@ fn gpu_damage_benchmark(context: &Context, width: u32, height: u32) {
 
     println!("ember damage {width}x{height} ({} commands)", list.len());
     println!("  full repaint");
-    print_timing(&full);
+    print_breakdown(&full);
     println!("  one damaged region");
-    print_timing(&damaged);
+    print_breakdown(&damaged);
     println!("  unchanged frame");
     print_timing(&unchanged);
-    let speedup = percentile(&full, 50).as_secs_f64() / percentile(&damaged, 50).as_secs_f64();
+    let speedup =
+        percentile(&full.total, 50).as_secs_f64() / percentile(&damaged.total, 50).as_secs_f64();
     println!("  median region speedup {speedup:.1}x");
-    println!("  note: each call waits the previous submit (sustained frame cost)\n");
+    println!("  note: 2-slot frame ring overlaps CPU prepare/encode with GPU execution\n");
 }
 
 /// The same dense grid the software benchmark uses: rounded fills plus
@@ -166,6 +167,51 @@ fn grid_scene(width: u32, height: u32) -> DisplayList {
         y += cell;
     }
     list
+}
+
+struct FrameSamples {
+    total: Vec<Duration>,
+    cpu_prepare: Vec<Duration>,
+    cpu_encode: Vec<Duration>,
+    gpu: Vec<Duration>,
+}
+
+fn measure_with_stats(
+    renderer: &mut VulkanRenderer,
+    mut frame: impl FnMut(&mut VulkanRenderer),
+) -> FrameSamples {
+    for _ in 0..16 {
+        frame(renderer);
+    }
+    let mut total = Vec::with_capacity(SAMPLES);
+    let mut cpu_prepare = Vec::with_capacity(SAMPLES);
+    let mut cpu_encode = Vec::with_capacity(SAMPLES);
+    let mut gpu = Vec::with_capacity(SAMPLES);
+    for _ in 0..SAMPLES {
+        let started = Instant::now();
+        frame(renderer);
+        total.push(started.elapsed());
+        let stats = renderer.stats();
+        cpu_prepare.push(Duration::from_nanos(stats.last_cpu_prepare_ns));
+        cpu_encode.push(Duration::from_nanos(stats.last_cpu_encode_ns));
+        gpu.push(Duration::from_nanos(stats.last_gpu_ns));
+    }
+    FrameSamples {
+        total,
+        cpu_prepare,
+        cpu_encode,
+        gpu,
+    }
+}
+
+fn print_breakdown(samples: &FrameSamples) {
+    print_timing(&samples.total);
+    println!(
+        "  breakdown (median): cpu_prepare {:>7.2} us  cpu_encode {:>7.2} us  gpu {:>7.2} us",
+        microseconds(percentile(&samples.cpu_prepare, 50)),
+        microseconds(percentile(&samples.cpu_encode, 50)),
+        microseconds(percentile(&samples.gpu, 50)),
+    );
 }
 
 fn measure(mut frame: impl FnMut()) -> Vec<Duration> {

@@ -22,7 +22,7 @@
 use std::path::{Path, PathBuf};
 
 use drawen_render::{DisplayList, FrameDamage};
-use ember::{Context, PipelineCache, Swapchain};
+use ember::{Context, PipelineCache, PresentMode, Swapchain};
 use raw_window_handle::{
     DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, RawDisplayHandle,
     RawWindowHandle, WindowHandle,
@@ -44,6 +44,7 @@ pub struct WindowRenderer {
     /// at this size, including the suspended zero size.
     desired: (u32, u32),
     transparent: bool,
+    desired_present_mode: PresentMode,
     cache_path: Option<PathBuf>,
     device_recoveries: u64,
 }
@@ -127,7 +128,8 @@ impl WindowRenderer {
             window: window.window_handle().map_err(ember::Error::from)?.as_raw(),
         };
         let context = Context::new()?;
-        let swapchain = Swapchain::new_with_transparency(
+        let desired_present_mode = present_mode_from_env();
+        let mut swapchain = Swapchain::new_with_transparency(
             &context,
             &handles,
             &handles,
@@ -135,6 +137,7 @@ impl WindowRenderer {
             height,
             transparent,
         )?;
+        swapchain.set_present_mode(desired_present_mode);
         let renderer = build_renderer(
             &context,
             width,
@@ -151,9 +154,23 @@ impl WindowRenderer {
             handles,
             desired: (width, height),
             transparent,
+            desired_present_mode,
             cache_path,
             device_recoveries: 0,
         })
+    }
+
+    /// Requests a swapchain presentation pacing mode (`Fifo`, `Mailbox`, or
+    /// `Immediate`). Takes effect on the next presented frame.
+    pub fn set_present_mode(&mut self, mode: PresentMode) {
+        self.desired_present_mode = mode;
+        self.swapchain.set_present_mode(mode);
+    }
+
+    /// The active presentation pacing mode negotiated with the surface.
+    #[must_use]
+    pub const fn present_mode(&self) -> PresentMode {
+        self.swapchain.present_mode()
     }
 
     /// Sets the background color used to clear the framebuffer before painting.
@@ -252,7 +269,7 @@ impl WindowRenderer {
         let context = Context::new()?;
         let (width, height) = self.desired;
         let clear_color = self.renderer.clear_color();
-        let swapchain = Swapchain::new_with_transparency(
+        let mut swapchain = Swapchain::new_with_transparency(
             &context,
             &self.handles,
             &self.handles,
@@ -260,6 +277,7 @@ impl WindowRenderer {
             height,
             self.transparent,
         )?;
+        swapchain.set_present_mode(self.desired_present_mode);
         let mut renderer = build_renderer(
             &context,
             width,
@@ -277,6 +295,21 @@ impl WindowRenderer {
         // The retained frame died with the device; only a full repaint is
         // meaningful on the fresh target.
         self.render_once(display_list, scale_factor, FrameDamage::Full)
+    }
+}
+
+/// Parses `EMBER_PRESENT_MODE` (`fifo`, `mailbox`, `immediate`), defaulting to
+/// [`PresentMode::Fifo`].
+fn present_mode_from_env() -> PresentMode {
+    match std::env::var("EMBER_PRESENT_MODE")
+        .ok()
+        .as_deref()
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("mailbox") => PresentMode::Mailbox,
+        Some("immediate") => PresentMode::Immediate,
+        _ => PresentMode::Fifo,
     }
 }
 

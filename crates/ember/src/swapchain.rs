@@ -18,6 +18,35 @@ use crate::error::{Error, Result};
 /// letting a stalled frame queue unbounded work.
 pub const FRAMES_IN_FLIGHT: usize = 2;
 
+/// Swapchain presentation pacing mode.
+///
+/// [`PresentMode::Fifo`] is guaranteed by Vulkan on every surface. Requesting
+/// [`PresentMode::Mailbox`] or [`PresentMode::Immediate`] selects that mode
+/// when the surface advertises it, falling back cleanly otherwise.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum PresentMode {
+    /// Strict `VSync` (`VK_PRESENT_MODE_FIFO_KHR`). No tearing, lowest power.
+    #[default]
+    Fifo,
+    /// Low-latency triple-buffered `VSync` (`VK_PRESENT_MODE_MAILBOX_KHR`). No
+    /// tearing; newest frame replaces queued frames. Falls back to `Fifo`.
+    Mailbox,
+    /// Uncapped lowest-latency presentation (`VK_PRESENT_MODE_IMMEDIATE_KHR`).
+    /// May tear; ideal for latency benchmarks. Falls back to `Mailbox`, then
+    /// `Fifo`.
+    Immediate,
+}
+
+impl PresentMode {
+    const fn to_vk(self) -> vk::PresentModeKHR {
+        match self {
+            Self::Fifo => vk::PresentModeKHR::FIFO,
+            Self::Mailbox => vk::PresentModeKHR::MAILBOX,
+            Self::Immediate => vk::PresentModeKHR::IMMEDIATE,
+        }
+    }
+}
+
 /// What happened to a presented frame.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PresentStatus {
@@ -59,6 +88,8 @@ pub struct Swapchain {
     frames: [FrameResources; FRAMES_IN_FLIGHT],
     current: usize,
     desired: vk::Extent2D,
+    desired_present_mode: PresentMode,
+    present_mode: PresentMode,
     transparent: bool,
     composite_alpha: vk::CompositeAlphaFlagsKHR,
     suspended: bool,
@@ -144,6 +175,8 @@ impl Swapchain {
             frames: [FrameResources::default(); FRAMES_IN_FLIGHT],
             current: 0,
             desired: vk::Extent2D { width, height },
+            desired_present_mode: PresentMode::Fifo,
+            present_mode: PresentMode::Fifo,
             transparent,
             composite_alpha: vk::CompositeAlphaFlagsKHR::OPAQUE,
             suspended: true,
@@ -166,6 +199,22 @@ impl Swapchain {
     #[must_use]
     pub const fn is_transparent(&self) -> bool {
         self.transparent
+    }
+
+    /// Requests a new presentation pacing mode (`Fifo`, `Mailbox`, or
+    /// `Immediate`). The swapchain recreates lazily on the next acquire when
+    /// the mode changes.
+    pub fn set_present_mode(&mut self, mode: PresentMode) {
+        if self.desired_present_mode != mode {
+            self.desired_present_mode = mode;
+            self.dirty = true;
+        }
+    }
+
+    /// The active presentation pacing mode negotiated with the surface.
+    #[must_use]
+    pub const fn present_mode(&self) -> PresentMode {
+        self.present_mode
     }
 
     /// Records a new desired physical size.
@@ -393,6 +442,13 @@ impl Swapchain {
         let composite_alpha =
             select_composite_alpha(capabilities.supported_composite_alpha, self.transparent);
         self.composite_alpha = composite_alpha;
+        // SAFETY: the physical device and surface belong to this context.
+        let supported_modes = unsafe {
+            self.surface_loader
+                .get_physical_device_surface_present_modes(physical, self.surface)
+        }?;
+        let present_mode = select_present_mode(&supported_modes, self.desired_present_mode);
+        self.present_mode = present_mode;
         let create_info = vk::SwapchainCreateInfoKHR::default()
             .surface(self.surface)
             .min_image_count(image_count)
@@ -406,9 +462,7 @@ impl Swapchain {
             .image_sharing_mode(vk::SharingMode::EXCLUSIVE)
             .pre_transform(pre_transform)
             .composite_alpha(composite_alpha)
-            // FIFO is the only present mode every surface must support; it
-            // also keeps a quiet UI from burning frames ahead of the display.
-            .present_mode(vk::PresentModeKHR::FIFO)
+            .present_mode(present_mode.to_vk())
             .clipped(true)
             .old_swapchain(self.handle);
         // SAFETY: the surface, format, and capabilities were queried above.
@@ -960,11 +1014,64 @@ fn select_composite_alpha(
         .unwrap_or(vk::CompositeAlphaFlagsKHR::OPAQUE)
 }
 
+/// Selects the best supported [`PresentMode`] for `desired`, falling back to
+/// `Fifo` (guaranteed by Vulkan on every surface).
+fn select_present_mode(supported: &[vk::PresentModeKHR], desired: PresentMode) -> PresentMode {
+    let preference: &[PresentMode] = match desired {
+        PresentMode::Fifo => &[PresentMode::Fifo],
+        PresentMode::Mailbox => &[PresentMode::Mailbox, PresentMode::Fifo],
+        PresentMode::Immediate => &[
+            PresentMode::Immediate,
+            PresentMode::Mailbox,
+            PresentMode::Fifo,
+        ],
+    };
+    preference
+        .iter()
+        .copied()
+        .find(|mode| supported.contains(&mode.to_vk()))
+        .unwrap_or(PresentMode::Fifo)
+}
+
 #[cfg(test)]
 mod tests {
     use ash::vk;
 
-    use super::select_composite_alpha;
+    use super::{PresentMode, select_composite_alpha, select_present_mode};
+
+    #[test]
+    fn select_present_mode_honors_preference_with_safe_fallback() {
+        let all = [
+            vk::PresentModeKHR::FIFO,
+            vk::PresentModeKHR::MAILBOX,
+            vk::PresentModeKHR::IMMEDIATE,
+        ];
+        assert_eq!(select_present_mode(&all, PresentMode::Fifo), PresentMode::Fifo);
+        assert_eq!(
+            select_present_mode(&all, PresentMode::Mailbox),
+            PresentMode::Mailbox
+        );
+        assert_eq!(
+            select_present_mode(&all, PresentMode::Immediate),
+            PresentMode::Immediate
+        );
+
+        let no_immediate = [vk::PresentModeKHR::FIFO, vk::PresentModeKHR::MAILBOX];
+        assert_eq!(
+            select_present_mode(&no_immediate, PresentMode::Immediate),
+            PresentMode::Mailbox
+        );
+
+        let fifo_only = [vk::PresentModeKHR::FIFO];
+        assert_eq!(
+            select_present_mode(&fifo_only, PresentMode::Mailbox),
+            PresentMode::Fifo
+        );
+        assert_eq!(
+            select_present_mode(&fifo_only, PresentMode::Immediate),
+            PresentMode::Fifo
+        );
+    }
 
     #[test]
     fn select_composite_alpha_prefers_premultiplied_when_transparent_with_safe_fallback() {

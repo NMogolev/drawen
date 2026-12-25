@@ -396,6 +396,8 @@ impl TextAtlasCache {
         )?;
         self.zero_scratch.resize((size * size * 4) as usize, 0);
         texture.upload(ring, &self.zero_scratch)?;
+        self.context
+            .set_object_name(texture.handle(), c"ember glyph atlas");
         let set = descriptors.allocate(texture.view(), sampler)?;
         self.texture = Some(texture);
         self.set = set;
@@ -422,6 +424,8 @@ impl TextAtlasCache {
         )?;
         self.zero_scratch.resize((size * size * 4) as usize, 0);
         texture.upload(ring, &self.zero_scratch)?;
+        self.context
+            .set_object_name(texture.handle(), c"ember glyph atlas");
         let set = descriptors.allocate(texture.view(), sampler)?;
         let old_set = core::mem::replace(&mut self.set, set);
         if let Some(old_texture) = self.texture.replace(texture) {
