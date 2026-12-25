@@ -14,6 +14,7 @@ use ash::vk;
 use drawen_render::RasterImage;
 use ember::{Context, Format, StagingRing, Texture, TextureUsage};
 
+use crate::descriptors::DescriptorAllocator;
 use crate::error::Result;
 
 /// Live raster-image texture budget.
@@ -21,21 +22,25 @@ const RASTER_IMAGE_CACHE_BYTES: u64 = 64 * 1024 * 1024;
 /// Retired-texture pool budget.
 const IMAGE_TEXTURE_POOL_BYTES: u64 = 32 * 1024 * 1024;
 
-/// One cached image texture. The `Arc` keeps the pointer key alive.
+/// One cached image texture plus its persistent descriptor set. The `Arc`
+/// keeps the pointer key alive.
 struct CachedImage {
     image: Arc<RasterImage>,
     texture: Texture,
+    set: vk::DescriptorSet,
     byte_count: u64,
     last_used: u64,
 }
 
-/// A texture retired from the cache, awaiting reuse or trimming.
+/// A texture retired from the cache, awaiting reuse or trimming. Keeps its
+/// descriptor set so a pooled reuse needs zero `vkUpdateDescriptorSets`.
 struct PooledTexture {
     width: u32,
     height: u32,
     byte_count: u64,
     retire_frame: u64,
     texture: Texture,
+    set: vk::DescriptorSet,
 }
 
 /// Recycled textures, held pending until the frame that retired them has
@@ -61,7 +66,13 @@ impl TexturePool {
     /// Retires a texture during `frame`; it becomes reusable only after
     /// `frame` has completed on the GPU. Textures trimmed over budget are
     /// deferred into `retired` rather than destroyed immediately.
-    fn give(&mut self, texture: Texture, frame: u64, retired: &mut Vec<Texture>) {
+    fn give(
+        &mut self,
+        texture: Texture,
+        set: vk::DescriptorSet,
+        frame: u64,
+        retired: &mut Vec<(Texture, vk::DescriptorSet)>,
+    ) {
         let byte_count = u64::from(texture.width()) * u64::from(texture.height()) * 4;
         self.bytes += byte_count;
         self.pending.push_back(PooledTexture {
@@ -70,13 +81,14 @@ impl TexturePool {
             byte_count,
             retire_frame: frame,
             texture,
+            set,
         });
         self.trim(retired);
     }
 
     /// Moves retired textures whose retiring frame has completed on the GPU
     /// into the reusable set.
-    fn recycle(&mut self, completed_frame: u64, retired: &mut Vec<Texture>) {
+    fn recycle(&mut self, completed_frame: u64, retired: &mut Vec<(Texture, vk::DescriptorSet)>) {
         while let Some(front) = self.pending.front() {
             if front.retire_frame > completed_frame {
                 break;
@@ -87,20 +99,21 @@ impl TexturePool {
         self.trim(retired);
     }
 
-    /// Takes a texture of exactly the requested dimensions, if one is idle.
-    fn take(&mut self, width: u32, height: u32) -> Option<Texture> {
+    /// Takes a texture and its persistent descriptor set of exactly the
+    /// requested dimensions, if one is idle.
+    fn take(&mut self, width: u32, height: u32) -> Option<(Texture, vk::DescriptorSet)> {
         let index = self
             .available
             .iter()
             .position(|entry| entry.width == width && entry.height == height)?;
         let entry = self.available.remove(index)?;
         self.bytes -= entry.byte_count;
-        Some(entry.texture)
+        Some((entry.texture, entry.set))
     }
 
     /// Moves the oldest textures out of the pool while over budget, parking
     /// them in `retired` so in-flight frames never lose a sampled image.
-    fn trim(&mut self, retired: &mut Vec<Texture>) {
+    fn trim(&mut self, retired: &mut Vec<(Texture, vk::DescriptorSet)>) {
         while self.bytes > self.budget {
             let entry = self
                 .available
@@ -108,7 +121,7 @@ impl TexturePool {
                 .or_else(|| self.pending.pop_front());
             let Some(entry) = entry else { break };
             self.bytes -= entry.byte_count;
-            retired.push(entry.texture);
+            retired.push((entry.texture, entry.set));
         }
     }
 
@@ -159,21 +172,23 @@ impl ImageCache {
         &mut self,
         current_frame: u64,
         completed_frame: u64,
-        retired: &mut Vec<Texture>,
+        retired: &mut Vec<(Texture, vk::DescriptorSet)>,
     ) {
         self.current_frame = current_frame;
         self.pool.recycle(completed_frame, retired);
     }
 
-    /// Returns the shader-readable view of the image's GPU texture, uploading
-    /// and caching it on a miss. Returns `None` when the image exceeds the
-    /// device's texture dimension limit and cannot be drawn.
+    /// Returns the persistent descriptor set for the image's GPU texture,
+    /// uploading and caching it on a miss. Returns `None` when the image
+    /// exceeds the device's texture dimension limit and cannot be drawn.
     pub fn texture_for(
         &mut self,
         image: &Arc<RasterImage>,
         ring: &mut StagingRing,
-        retired: &mut Vec<Texture>,
-    ) -> Result<Option<vk::ImageView>> {
+        descriptors: &mut DescriptorAllocator,
+        sampler: vk::Sampler,
+        retired: &mut Vec<(Texture, vk::DescriptorSet)>,
+    ) -> Result<Option<vk::DescriptorSet>> {
         let width = image.width();
         let height = image.height();
         if width == 0 || height == 0 || width > self.max_dim || height > self.max_dim {
@@ -188,7 +203,7 @@ impl ImageCache {
             self.recency.remove(&(entry.last_used, key));
             entry.last_used = access;
             self.recency.insert((access, key));
-            return Ok(Some(entry.texture.view()));
+            return Ok(Some(entry.set));
         }
 
         // Images larger than the whole budget live in a single reusable slot
@@ -197,20 +212,21 @@ impl ImageCache {
             if let Some(entry) = &self.oversized
                 && Arc::ptr_eq(&entry.image, image)
             {
-                return Ok(Some(entry.texture.view()));
+                return Ok(Some(entry.set));
             }
-            let texture = self.acquire_texture(width, height, ring, image)?;
+            let (texture, set) = self.acquire_texture(width, height, ring, descriptors, sampler, image)?;
             if let Some(old) = self.oversized.take() {
-                self.pool.give(old.texture, self.current_frame, retired);
+                self.pool
+                    .give(old.texture, old.set, self.current_frame, retired);
             }
-            let view = texture.view();
             self.oversized = Some(CachedImage {
                 image: Arc::clone(image),
                 texture,
+                set,
                 byte_count,
                 last_used: access,
             });
-            return Ok(Some(view));
+            return Ok(Some(set));
         }
 
         while self.bytes + byte_count > self.budget {
@@ -218,8 +234,7 @@ impl ImageCache {
                 break;
             }
         }
-        let texture = self.acquire_texture(width, height, ring, image)?;
-        let view = texture.view();
+        let (texture, set) = self.acquire_texture(width, height, ring, descriptors, sampler, image)?;
         self.bytes += byte_count;
         self.recency.insert((access, key));
         self.entries.insert(
@@ -227,49 +242,55 @@ impl ImageCache {
             CachedImage {
                 image: Arc::clone(image),
                 texture,
+                set,
                 byte_count,
                 last_used: access,
             },
         );
-        Ok(Some(view))
+        Ok(Some(set))
     }
 
-    /// Takes a pooled texture of the right size or creates one, then uploads the
-    /// image's straight sRGBA pixels.
+    /// Takes a pooled texture of the right size (reusing its existing
+    /// descriptor set) or creates one with a fresh descriptor set, then
+    /// uploads the image's straight sRGBA pixels.
     fn acquire_texture(
         &mut self,
         width: u32,
         height: u32,
         ring: &mut StagingRing,
+        descriptors: &mut DescriptorAllocator,
+        sampler: vk::Sampler,
         image: &RasterImage,
-    ) -> Result<Texture> {
-        let mut texture = match self.pool.take(width, height) {
-            Some(texture) => {
-                self.pool_reuses += 1;
-                texture
-            }
-            None => Texture::new(
+    ) -> Result<(Texture, vk::DescriptorSet)> {
+        let (mut texture, set) = if let Some((texture, set)) = self.pool.take(width, height) {
+            self.pool_reuses += 1;
+            (texture, set)
+        } else {
+            let texture = Texture::new(
                 &self.context,
                 width,
                 height,
                 Format::Rgba8Unorm,
                 TextureUsage::SAMPLED | TextureUsage::TRANSFER_DST,
-            )?,
+            )?;
+            let set = descriptors.allocate(texture.view(), sampler)?;
+            (texture, set)
         };
         texture.upload(ring, image.pixels())?;
         self.uploads += 1;
-        Ok(texture)
+        Ok((texture, set))
     }
 
     /// Evicts the least-recently-used entry, retiring its texture to the pool.
-    fn evict_coldest(&mut self, retired: &mut Vec<Texture>) -> bool {
+    fn evict_coldest(&mut self, retired: &mut Vec<(Texture, vk::DescriptorSet)>) -> bool {
         let Some(&(last_used, key)) = self.recency.iter().next() else {
             return false;
         };
         self.recency.remove(&(last_used, key));
         if let Some(entry) = self.entries.remove(&key) {
             self.bytes -= entry.byte_count;
-            self.pool.give(entry.texture, self.current_frame, retired);
+            self.pool
+                .give(entry.texture, entry.set, self.current_frame, retired);
             self.evictions += 1;
         }
         true

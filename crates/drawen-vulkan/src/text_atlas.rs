@@ -13,6 +13,7 @@ use std::collections::{BTreeSet, HashMap};
 use ash::vk;
 use ember::{Context, Format, StagingRing, Texture, TextureUsage};
 
+use crate::descriptors::DescriptorAllocator;
 use crate::error::{Error, Result};
 use crate::prepare::PreparedText;
 use crate::text_bitmap::TextBitmapKey;
@@ -306,11 +307,13 @@ fn merge_adjacent(a: AtlasRect, b: AtlasRect) -> Option<AtlasRect> {
     None
 }
 
-/// The glyph atlas allocator plus its lazily created GPU texture.
+/// The glyph atlas allocator plus its lazily created GPU texture and
+/// persistent descriptor set.
 pub(crate) struct TextAtlasCache {
     context: Context,
     atlas: TextAtlas,
     texture: Option<Texture>,
+    set: vk::DescriptorSet,
     zero_scratch: Vec<u8>,
 }
 
@@ -320,31 +323,35 @@ impl TextAtlasCache {
             context: context.clone(),
             atlas: TextAtlas::new(TEXT_ATLAS_INITIAL_SIZE),
             texture: None,
+            set: vk::DescriptorSet::null(),
             zero_scratch: Vec::new(),
         }
     }
 
-    /// Places every text bitmap, uploading new placements and growing or
-    /// compacting the atlas on overflow. Returns each text's atlas origin in
-    /// input order. Mirrors drawen-wgpu's `create_text_batch` retry loop.
-    /// Replaced atlas textures park in `retired` so an earlier in-flight frame
-    /// can finish sampling them.
+    /// Places every text bitmap into `placements`, uploading new placements
+    /// and growing or compacting the atlas on overflow. Replaced atlas
+    /// textures and their descriptor sets park in `retired` so an earlier
+    /// in-flight frame can finish sampling them.
     pub fn place_and_upload(
         &mut self,
         texts: &[PreparedText],
         ring: &mut StagingRing,
-        retired: &mut Vec<Texture>,
-    ) -> Result<Vec<(u32, u32)>> {
-        self.ensure_texture(ring)?;
+        descriptors: &mut DescriptorAllocator,
+        sampler: vk::Sampler,
+        retired: &mut Vec<(Texture, vk::DescriptorSet)>,
+        placements: &mut Vec<(u32, u32)>,
+    ) -> Result<()> {
+        self.ensure_texture(ring, descriptors, sampler)?;
         let mut compacted = false;
         'frame: loop {
             self.atlas.begin_frame();
-            let mut placements = Vec::with_capacity(texts.len());
+            placements.clear();
+            placements.reserve(texts.len());
             for text in texts {
                 let Some((x, y, upload)) = self.atlas.place(text.key, text.width, text.height)
                 else {
                     if self.atlas.size < TEXT_ATLAS_MAX_SIZE {
-                        self.grow(ring, retired)?;
+                        self.grow(ring, descriptors, sampler, retired)?;
                         continue 'frame;
                     }
                     if !compacted && self.atlas.can_compact() {
@@ -365,12 +372,17 @@ impl TextAtlasCache {
                 }
                 placements.push((x, y));
             }
-            return Ok(placements);
+            return Ok(());
         }
     }
 
-    /// Ensures the GPU texture exists, initializing it with a full zeroed upload.
-    fn ensure_texture(&mut self, ring: &mut StagingRing) -> Result<()> {
+    /// Ensures the GPU texture and its persistent descriptor set exist.
+    fn ensure_texture(
+        &mut self,
+        ring: &mut StagingRing,
+        descriptors: &mut DescriptorAllocator,
+        sampler: vk::Sampler,
+    ) -> Result<()> {
         if self.texture.is_some() {
             return Ok(());
         }
@@ -384,14 +396,22 @@ impl TextAtlasCache {
         )?;
         self.zero_scratch.resize((size * size * 4) as usize, 0);
         texture.upload(ring, &self.zero_scratch)?;
+        let set = descriptors.allocate(texture.view(), sampler)?;
         self.texture = Some(texture);
+        self.set = set;
         Ok(())
     }
 
     /// Doubles the atlas texture and restarts placement bookkeeping. Every
     /// existing placement is invalidated, so the caller re-places and re-uploads
     /// the whole frame. Growth happens at most twice over a renderer's lifetime.
-    fn grow(&mut self, ring: &mut StagingRing, retired: &mut Vec<Texture>) -> Result<()> {
+    fn grow(
+        &mut self,
+        ring: &mut StagingRing,
+        descriptors: &mut DescriptorAllocator,
+        sampler: vk::Sampler,
+        retired: &mut Vec<(Texture, vk::DescriptorSet)>,
+    ) -> Result<()> {
         let size = self.atlas.size * 2;
         let mut texture = Texture::new(
             &self.context,
@@ -402,16 +422,18 @@ impl TextAtlasCache {
         )?;
         self.zero_scratch.resize((size * size * 4) as usize, 0);
         texture.upload(ring, &self.zero_scratch)?;
-        if let Some(old) = self.texture.replace(texture) {
-            retired.push(old);
+        let set = descriptors.allocate(texture.view(), sampler)?;
+        let old_set = core::mem::replace(&mut self.set, set);
+        if let Some(old_texture) = self.texture.replace(texture) {
+            retired.push((old_texture, old_set));
         }
         self.atlas.reset(size);
         Ok(())
     }
 
-    /// The shader-readable atlas view, if any text has been drawn yet.
-    pub fn view(&self) -> Option<vk::ImageView> {
-        self.texture.as_ref().map(Texture::view)
+    /// The persistent descriptor set sampling the glyph atlas.
+    pub fn descriptor_set(&self) -> vk::DescriptorSet {
+        self.set
     }
 
     pub fn size(&self) -> u32 {

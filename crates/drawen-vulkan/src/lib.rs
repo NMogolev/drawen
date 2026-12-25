@@ -18,6 +18,7 @@
 //!
 //! Like ember, the renderer is single-threaded: keep it on the UI thread.
 
+mod descriptors;
 mod error;
 mod image_cache;
 mod pipeline;
@@ -27,7 +28,6 @@ mod text_bitmap;
 mod window;
 
 use std::collections::HashMap;
-use std::sync::Arc;
 
 use ash::vk::{self, Handle};
 use drawen_core::Affine;
@@ -45,6 +45,7 @@ pub use window::WindowRenderer;
 /// create textures and samplers on the same device without a direct dependency.
 pub use ember;
 
+use descriptors::DescriptorAllocator;
 use image_cache::ImageCache;
 use pipeline::Pipelines;
 use prepare::{
@@ -111,8 +112,9 @@ pub struct RendererStats {
     pub registered_textures: usize,
 }
 
-/// The retained offscreen frame: texture, framebuffer, and the two render
-/// passes (clear for full repaints, load for damage repaints).
+/// The retained offscreen frame (or a pooled layer target): texture,
+/// framebuffer, persistent descriptor set, and the two render passes (clear
+/// for full repaints, load for damage repaints).
 struct Target {
     context: Context,
     texture: Texture,
@@ -120,10 +122,17 @@ struct Target {
     clear_pass: vk::RenderPass,
     load_pass: vk::RenderPass,
     format: vk::Format,
+    descriptor_set: vk::DescriptorSet,
 }
 
 impl Target {
-    fn new(context: &Context, format: vk::Format, width: u32, height: u32) -> Result<Self> {
+    fn new(
+        context: &Context,
+        format: vk::Format,
+        width: u32,
+        height: u32,
+        descriptor_set: vk::DescriptorSet,
+    ) -> Result<Self> {
         Self::with_usage(
             context,
             format,
@@ -132,6 +141,7 @@ impl Target {
             // SAMPLED lets a backdrop blur capture the retained frame's pixels;
             // TRANSFER_SRC feeds readback and presentation copies.
             TextureUsage::RENDER_TARGET | TextureUsage::SAMPLED | TextureUsage::TRANSFER_SRC,
+            descriptor_set,
         )
     }
 
@@ -141,6 +151,7 @@ impl Target {
         width: u32,
         height: u32,
         usage: TextureUsage,
+        descriptor_set: vk::DescriptorSet,
     ) -> Result<Self> {
         let ember_format = match format {
             vk::Format::B8G8R8A8_SRGB => ember::Format::Bgra8Srgb,
@@ -183,6 +194,7 @@ impl Target {
             clear_pass,
             load_pass,
             format,
+            descriptor_set,
         })
     }
 }
@@ -244,13 +256,16 @@ impl LayerTargetPool {
         self.trim(retired);
     }
 
-    /// Takes an idle target of exactly the requested size or creates one.
+    /// Takes an idle target of exactly the requested size or creates one
+    /// (with a persistent descriptor set written once).
     fn acquire(
         &mut self,
         context: &Context,
         format: vk::Format,
         width: u32,
         height: u32,
+        descriptors: &mut DescriptorAllocator,
+        sampler: vk::Sampler,
     ) -> Result<usize> {
         self.next_access = self.next_access.wrapping_add(1);
         let access = self.next_access;
@@ -264,13 +279,15 @@ impl LayerTargetPool {
             target.last_used = access;
             return Ok(index);
         }
-        let target = Target::with_usage(
+        let mut target = Target::with_usage(
             context,
             format,
             width,
             height,
             TextureUsage::RENDER_TARGET | TextureUsage::SAMPLED,
+            vk::DescriptorSet::null(),
         )?;
+        target.descriptor_set = descriptors.allocate(target.texture.view(), sampler)?;
         let byte_count = u64::from(width) * u64::from(height) * 4;
         self.bytes = self.bytes.saturating_add(byte_count);
         self.targets.push(PooledLayerTarget {
@@ -284,10 +301,13 @@ impl LayerTargetPool {
         Ok(self.targets.len() - 1)
     }
 
-    /// Drops every target; used when the frame format changes and pooled
-    /// targets no longer match the pipelines. The caller drains first.
-    fn clear(&mut self) {
-        self.targets.clear();
+    /// Drops every target and recycles their descriptor sets; used when the
+    /// frame format changes and pooled targets no longer match the pipelines.
+    /// The caller drains first.
+    fn clear(&mut self, descriptors: &mut DescriptorAllocator) {
+        for pooled in self.targets.drain(..) {
+            descriptors.recycle(pooled.target.descriptor_set);
+        }
         self.bytes = 0;
     }
 
@@ -328,8 +348,8 @@ struct BackdropParent {
 const PER_SLOT_STAGING_CAPACITY: u64 = 2 * 1024 * 1024;
 
 /// Per-frame-in-flight GPU resources: command recorder, headless fence,
-/// dynamic instance buffers, descriptor pool, batched staging ring, and
-/// deferred retirements that stay alive until this slot's GPU work completes.
+/// dynamic instance buffers, batched staging ring, and deferred retirements
+/// that stay alive until this slot's GPU work completes.
 struct FrameSlot {
     context: Context,
     pool: vk::CommandPool,
@@ -343,11 +363,10 @@ struct FrameSlot {
     layer_buffer: Option<Buffer>,
     backdrop_buffer: Option<Buffer>,
     upload_ring: Option<StagingRing>,
-    descriptor_pool: vk::DescriptorPool,
-    descriptor_pool_capacity: u32,
     dedicated_staging: Vec<Buffer>,
-    retired_textures: Vec<Texture>,
+    retired_textures: Vec<(Texture, vk::DescriptorSet)>,
     retired_targets: Vec<Target>,
+    retired_sets: Vec<vk::DescriptorSet>,
 }
 
 impl FrameSlot {
@@ -380,17 +399,6 @@ impl FrameSlot {
                 return Err(error.into());
             }
         };
-        let descriptor_pool = match create_descriptor_pool(device, 64) {
-            Ok(dp) => dp,
-            Err(error) => {
-                // SAFETY: both handles are idle.
-                unsafe {
-                    device.destroy_fence(fence, None);
-                    device.destroy_command_pool(pool, None);
-                }
-                return Err(error);
-            }
-        };
         Ok(Self {
             context: context.clone(),
             pool,
@@ -404,11 +412,10 @@ impl FrameSlot {
             layer_buffer: None,
             backdrop_buffer: None,
             upload_ring: None,
-            descriptor_pool,
-            descriptor_pool_capacity: 64,
             dedicated_staging: Vec::new(),
             retired_textures: Vec::new(),
             retired_targets: Vec::new(),
+            retired_sets: Vec::new(),
         })
     }
 
@@ -425,12 +432,20 @@ impl FrameSlot {
         Ok(())
     }
 
-    /// Drops resources retired on this slot's previous use and resets its
-    /// staging ring cursor. Caller must have waited on this slot's fence first.
-    fn release_completed(&mut self) -> Result<()> {
+    /// Drops resources retired on this slot's previous use, recycles their
+    /// descriptor sets, and resets its staging ring cursor. Caller must have
+    /// waited on this slot's fence first.
+    fn release_completed(&mut self, descriptors: &mut DescriptorAllocator) -> Result<()> {
         self.dedicated_staging.clear();
-        self.retired_textures.clear();
-        self.retired_targets.clear();
+        for (_texture, set) in self.retired_textures.drain(..) {
+            descriptors.recycle(set);
+        }
+        for target in self.retired_targets.drain(..) {
+            descriptors.recycle(target.descriptor_set);
+        }
+        for set in self.retired_sets.drain(..) {
+            descriptors.recycle(set);
+        }
         if let Some(ring) = &mut self.upload_ring {
             ring.reset_head()?;
         }
@@ -449,27 +464,6 @@ impl FrameSlot {
             .as_mut()
             .expect("upload ring was just ensured"))
     }
-
-    /// Resets this slot's descriptor pool for a new frame, growing it if needed.
-    fn prepare_descriptor_pool(&mut self, needed: u32) -> Result<()> {
-        let device = self.context.device();
-        if needed > self.descriptor_pool_capacity {
-            // SAFETY: this slot's previous frame was waited; no set is in flight.
-            unsafe { device.destroy_descriptor_pool(self.descriptor_pool, None) };
-            let capacity = needed.max(64);
-            self.descriptor_pool = create_descriptor_pool(device, capacity)?;
-            self.descriptor_pool_capacity = capacity;
-        } else {
-            // SAFETY: the pool belongs to this device and its sets are idle.
-            unsafe {
-                device.reset_descriptor_pool(
-                    self.descriptor_pool,
-                    vk::DescriptorPoolResetFlags::empty(),
-                )?;
-            }
-        }
-        Ok(())
-    }
 }
 
 impl Drop for FrameSlot {
@@ -480,14 +474,18 @@ impl Drop for FrameSlot {
             if !self.fence.is_null() {
                 device.destroy_fence(self.fence, None);
             }
-            if !self.descriptor_pool.is_null() {
-                device.destroy_descriptor_pool(self.descriptor_pool, None);
-            }
             if !self.pool.is_null() {
                 device.destroy_command_pool(self.pool, None);
             }
         }
     }
+}
+
+/// One registered external texture: its image view and lazily allocated
+/// persistent descriptor set.
+struct ExternalTexture {
+    view: vk::ImageView,
+    set: Option<vk::DescriptorSet>,
 }
 
 /// Grows a per-slot persistent upload vertex/instance buffer to hold `bytes`,
@@ -545,11 +543,13 @@ pub struct VulkanRenderer {
     completed_frame: u64,
     swapchain_submit_pending: bool,
     readback_buffer: Option<Buffer>,
+    descriptors: DescriptorAllocator,
+    pending_retired_sets: Vec<vk::DescriptorSet>,
     images: ImageCache,
     layer_targets: LayerTargetPool,
     text_atlas: TextAtlasCache,
     text_bitmaps: TextBitmapCache,
-    external_textures: HashMap<TextureId, vk::ImageView>,
+    external_textures: HashMap<TextureId, ExternalTexture>,
     // Owns the sampler handles the descriptor sets reference; dropping it would
     // destroy them. The handles themselves are cached below.
     #[allow(dead_code)]
@@ -557,6 +557,11 @@ pub struct VulkanRenderer {
     image_sampler: vk::Sampler,
     text_sampler: vk::Sampler,
     prepared: PreparedFrame,
+    // Reusable per-frame scratch buffers so steady frames do zero heap allocs.
+    scratch_image_sets: Vec<vk::DescriptorSet>,
+    scratch_gradient_sets: Vec<vk::DescriptorSet>,
+    scratch_placements: Vec<(u32, u32)>,
+    scratch_open_layers: Vec<usize>,
     clear_color: drawen_core::Color,
     retained: bool,
     stats: RendererStats,
@@ -638,8 +643,9 @@ impl VulkanRenderer {
         if !format_supported(context, format) {
             return Err(Error::UnsupportedFormat);
         }
-        let target = Target::new(context, format, width, height)?;
+        let mut target = Target::new(context, format, width, height, vk::DescriptorSet::null())?;
         let pipelines = Pipelines::new(context, target.clear_pass, pipeline_cache.handle())?;
+        let mut descriptors = DescriptorAllocator::new(context, pipelines.descriptor_set_layout);
         let slots = [FrameSlot::new(context)?, FrameSlot::new(context)?];
         // SAFETY: the physical device belongs to this instance.
         let max_dim = unsafe {
@@ -664,6 +670,7 @@ impl VulkanRenderer {
             address: AddressMode::ClampToEdge,
             mipmap: MipmapMode::None,
         })?;
+        target.descriptor_set = descriptors.allocate(target.texture.view(), image_sampler)?;
         let mut prepared = PreparedFrame::new();
         prepared.max_texture_dimension_2d = max_dim;
         Ok(Self {
@@ -682,6 +689,8 @@ impl VulkanRenderer {
             completed_frame: 0,
             swapchain_submit_pending: false,
             readback_buffer: None,
+            descriptors,
+            pending_retired_sets: Vec::new(),
             images,
             layer_targets: LayerTargetPool::new(LAYER_TARGET_BUDGET_BYTES),
             text_atlas,
@@ -691,6 +700,10 @@ impl VulkanRenderer {
             image_sampler,
             text_sampler,
             prepared,
+            scratch_image_sets: Vec::new(),
+            scratch_gradient_sets: Vec::new(),
+            scratch_placements: Vec::new(),
+            scratch_open_layers: Vec::new(),
             clear_color: drawen_core::Color::TRANSPARENT,
             retained: false,
             stats: RendererStats::default(),
@@ -744,7 +757,7 @@ impl VulkanRenderer {
     /// renderer is dropped. Its pixels are interpreted as premultiplied sRGB,
     /// the browser-compositor contract shared with the wgpu executor.
     pub fn register_texture(&mut self, id: TextureId, texture: &Texture) {
-        self.external_textures.insert(id, texture.view());
+        self.register_view(id, texture.view());
     }
 
     /// Raw escape hatch: registers an externally created image view under `id`.
@@ -761,7 +774,22 @@ impl VulkanRenderer {
     /// and stay alive until the identifier is unregistered or the renderer is
     /// dropped.
     pub unsafe fn register_raw_texture(&mut self, id: TextureId, view: vk::ImageView) {
-        self.external_textures.insert(id, view);
+        self.register_view(id, view);
+    }
+
+    fn register_view(&mut self, id: TextureId, view: vk::ImageView) {
+        if let Some(existing) = self.external_textures.get(&id)
+            && existing.view == view
+        {
+            return;
+        }
+        if let Some(old) = self
+            .external_textures
+            .insert(id, ExternalTexture { view, set: None })
+            && let Some(old_set) = old.set
+        {
+            self.pending_retired_sets.push(old_set);
+        }
     }
 
     /// Removes a texture registration, returning whether `id` was registered.
@@ -769,7 +797,14 @@ impl VulkanRenderer {
     /// Call this before dropping a registered texture whose view may still be
     /// referenced by a later frame.
     pub fn unregister_texture(&mut self, id: TextureId) -> bool {
-        self.external_textures.remove(&id).is_some()
+        if let Some(old) = self.external_textures.remove(&id) {
+            if let Some(old_set) = old.set {
+                self.pending_retired_sets.push(old_set);
+            }
+            true
+        } else {
+            false
+        }
     }
 
     /// The Vulkan context this renderer was created from.
@@ -1074,12 +1109,16 @@ impl VulkanRenderer {
     ) -> Result<()> {
         self.frame_counter = self.frame_counter.wrapping_add(1);
         let current_frame = self.frame_counter;
-        self.slots[slot_index].release_completed()?;
+        self.slots[slot_index].release_completed(&mut self.descriptors)?;
+        self.slots[slot_index]
+            .retired_sets
+            .append(&mut self.pending_retired_sets);
 
-        let mut retired_textures: Vec<Texture> = Vec::new();
-        let mut retired_targets: Vec<Target> = Vec::new();
-        self.images
-            .begin_frame(current_frame, self.completed_frame, &mut retired_textures);
+        self.images.begin_frame(
+            current_frame,
+            self.completed_frame,
+            &mut self.slots[slot_index].retired_textures,
+        );
         self.prepared.reset(self.width, self.height, scale_factor);
         self.prepared.record(
             display_list,
@@ -1109,8 +1148,9 @@ impl VulkanRenderer {
             self.prepared.restrict_to_damage(damage);
         }
         // Acquire offscreen targets in record order. Trimmed cold targets park
-        // in `retired_targets` until this slot's GPU work completes.
-        self.layer_targets.begin_frame(&mut retired_targets);
+        // in `slot.retired_targets` until this slot's GPU work completes.
+        self.layer_targets
+            .begin_frame(&mut self.slots[slot_index].retired_targets);
         for layer in &mut self.prepared.layers {
             if layer.offscreen && !layer.culled {
                 layer.target = self.layer_targets.acquire(
@@ -1118,6 +1158,8 @@ impl VulkanRenderer {
                     self.target.format,
                     layer.width,
                     layer.height,
+                    &mut self.descriptors,
+                    self.image_sampler,
                 )?;
             }
         }
@@ -1129,6 +1171,8 @@ impl VulkanRenderer {
                         self.target.format,
                         width,
                         height,
+                        &mut self.descriptors,
+                        self.image_sampler,
                     )?);
                 }
             }
@@ -1176,103 +1220,86 @@ impl VulkanRenderer {
                 .expect("backdrop buffer was just ensured")
                 .write(0, bytemuck::cast_slice(&self.prepared.backdrop_instances))?;
         }
-        // Ensure every drawn image has a GPU texture and every text run has an
-        // atlas placement (staging all copies into this slot's batched ring),
-        // then assemble the shared quad/gradient instance buffers and allocate
-        // descriptor sets from this slot's pool.
+        // Resolve persistent descriptor sets for images, gradient ramps, text
+        // atlas, and external textures — zero descriptor updates on cache hits,
+        // and zero heap allocations via reusable scratch buffers.
+        let has_images = !self.prepared.images.is_empty();
         let has_text = !self.prepared.texts.is_empty();
         let has_external = !self.prepared.textures.is_empty();
         let has_gradients = !self.prepared.gradients.is_empty();
-        let layer_count = self
-            .prepared
-            .layers
-            .iter()
-            .filter(|layer| layer.offscreen && !layer.culled)
-            .count();
-        let backdrop_target_count: usize = self
-            .prepared
-            .backdrops
-            .iter()
-            .filter(|backdrop| !backdrop.culled)
-            .map(|backdrop| backdrop.sizes.len())
-            .sum();
-        let mut depth = 0_usize;
-        let mut needs_frame_set = false;
-        for operation in &self.prepared.operations {
-            match operation {
-                PreparedOperation::BeginLayer(_) => depth += 1,
-                PreparedOperation::EndLayer(_) => depth -= 1,
-                PreparedOperation::Backdrop(_) if depth == 0 => needs_frame_set = true,
-                _ => {}
+        self.scratch_image_sets.clear();
+        self.scratch_gradient_sets.clear();
+        self.scratch_placements.clear();
+        if has_images || has_text || has_gradients {
+            // Borrow `upload_ring` and `retired_textures` as disjoint fields
+            // of `self.slots[slot_index]`.
+            let _ = self.slots[slot_index].upload_ring_mut()?;
+            let slot = &mut self.slots[slot_index];
+            let ring = slot
+                .upload_ring
+                .as_mut()
+                .expect("upload ring was just ensured");
+            let retired = &mut slot.retired_textures;
+            for image in &self.prepared.images {
+                let set = self
+                    .images
+                    .texture_for(
+                        &image.image,
+                        ring,
+                        &mut self.descriptors,
+                        self.image_sampler,
+                        retired,
+                    )?
+                    .unwrap_or_else(vk::DescriptorSet::null);
+                self.scratch_image_sets.push(set);
+            }
+            for gradient in &self.prepared.gradients {
+                let set = self
+                    .images
+                    .texture_for(
+                        &gradient.ramp,
+                        ring,
+                        &mut self.descriptors,
+                        self.image_sampler,
+                        retired,
+                    )?
+                    .unwrap_or_else(vk::DescriptorSet::null);
+                self.scratch_gradient_sets.push(set);
+            }
+            if has_text {
+                self.text_atlas.place_and_upload(
+                    &self.prepared.texts,
+                    ring,
+                    &mut self.descriptors,
+                    self.text_sampler,
+                    retired,
+                    &mut self.scratch_placements,
+                )?;
             }
         }
-        let mut set_by_key: HashMap<usize, vk::DescriptorSet> = HashMap::new();
-        let mut texture_sets: HashMap<TextureId, vk::DescriptorSet> = HashMap::new();
-        let mut layer_sets: HashMap<usize, vk::DescriptorSet> = HashMap::new();
-        let mut pool_sets: HashMap<usize, vk::DescriptorSet> = HashMap::new();
-        let mut frame_set = vk::DescriptorSet::null();
-        let mut atlas_set = vk::DescriptorSet::null();
-        if !self.prepared.images.is_empty()
-            || has_text
-            || has_external
-            || has_gradients
-            || layer_count != 0
-            || backdrop_target_count != 0
-        {
-            let mut views: Vec<(usize, vk::ImageView)> = Vec::new();
-            let mut placements = Vec::new();
-            if !self.prepared.images.is_empty() || has_text || has_gradients {
-                let ring = self.slots[slot_index].upload_ring_mut()?;
-                for image in &self.prepared.images {
-                    let key = Arc::as_ptr(&image.image) as usize;
-                    if views.iter().any(|(k, _)| *k == key) {
-                        continue;
-                    }
-                    if let Some(view) =
-                        self.images
-                            .texture_for(&image.image, ring, &mut retired_textures)?
-                    {
-                        views.push((key, view));
-                    }
-                }
-                for gradient in &self.prepared.gradients {
-                    let key = Arc::as_ptr(&gradient.ramp) as usize;
-                    if views.iter().any(|(k, _)| *k == key) {
-                        continue;
-                    }
-                    if let Some(view) =
-                        self.images
-                            .texture_for(&gradient.ramp, ring, &mut retired_textures)?
-                    {
-                        views.push((key, view));
-                    }
-                }
-                if has_text {
-                    placements = self.text_atlas.place_and_upload(
-                        &self.prepared.texts,
-                        ring,
-                        &mut retired_textures,
-                    )?;
-                }
-            }
-            let mut external_views: Vec<(TextureId, vk::ImageView)> = Vec::new();
+        if has_external {
             for texture in &self.prepared.textures {
-                if external_views.iter().any(|(id, _)| *id == texture.texture) {
-                    continue;
-                }
-                let view = self
+                let entry = self
                     .external_textures
-                    .get(&texture.texture)
-                    .copied()
+                    .get_mut(&texture.texture)
                     .expect("external textures were validated before encoding");
-                external_views.push((texture.texture, view));
+                if entry.set.is_none() {
+                    entry.set = Some(self.descriptors.allocate(entry.view, self.image_sampler)?);
+                }
             }
+        }
+        if has_images || has_text || has_external {
             self.prepared.quad_instances.clear();
             for image in &self.prepared.images {
                 self.prepared.quad_instances.push(image.instance);
             }
             let atlas_extent = u32_to_f32(self.text_atlas.size());
-            for (text, &(x, y)) in self.prepared.texts.iter().zip(placements.iter()) {
+            for (text, &(x, y)) in self
+                .prepared
+                .texts
+                .iter()
+                .zip(self.scratch_placements.iter())
+            {
                 let u0 = u32_to_f32(x) / atlas_extent;
                 let v0 = u32_to_f32(y) / atlas_extent;
                 let du = u32_to_f32(text.width) / atlas_extent;
@@ -1298,6 +1325,8 @@ impl VulkanRenderer {
                     .expect("quad buffer was just ensured")
                     .write(0, bytemuck::cast_slice(&self.prepared.quad_instances))?;
             }
+        }
+        if has_gradients {
             self.prepared.gradient_instances.clear();
             for gradient in &self.prepared.gradients {
                 self.prepared.gradient_instances.push(gradient.instance);
@@ -1316,89 +1345,22 @@ impl VulkanRenderer {
                     .expect("gradient buffer was just ensured")
                     .write(0, bytemuck::cast_slice(&self.prepared.gradient_instances))?;
             }
-            let total_sets = views.len()
-                + usize::from(has_text)
-                + external_views.len()
-                + layer_count
-                + backdrop_target_count
-                + usize::from(needs_frame_set);
-            self.slots[slot_index]
-                .prepare_descriptor_pool(u32::try_from(total_sets).unwrap_or(u32::MAX))?;
-            let sets = allocate_descriptor_sets(
-                self.context.device(),
-                self.slots[slot_index].descriptor_pool,
-                self.pipelines.descriptor_set_layout,
-                total_sets,
-            )?;
-            for ((key, view), set) in views.iter().zip(sets.iter()) {
-                write_descriptor_set(self.context.device(), *set, *view, self.image_sampler);
-                set_by_key.insert(*key, *set);
-            }
-            if has_text {
-                let set = sets[views.len()];
-                let view = self
-                    .text_atlas
-                    .view()
-                    .expect("atlas texture exists after placement");
-                write_descriptor_set(self.context.device(), set, view, self.text_sampler);
-                atlas_set = set;
-            }
-            let external_start = views.len() + usize::from(has_text);
-            for ((id, view), set) in external_views.iter().zip(sets[external_start..].iter()) {
-                write_descriptor_set(self.context.device(), *set, *view, self.image_sampler);
-                texture_sets.insert(*id, *set);
-            }
-            let mut next_set = external_start + external_views.len();
-            for (index, layer) in self.prepared.layers.iter().enumerate() {
-                if layer.offscreen && !layer.culled {
-                    let set = sets[next_set];
-                    next_set += 1;
-                    let view = self.layer_targets.targets[layer.target]
-                        .target
-                        .texture
-                        .view();
-                    write_descriptor_set(self.context.device(), set, view, self.image_sampler);
-                    layer_sets.insert(index, set);
-                    pool_sets.insert(layer.target, set);
-                }
-            }
-            for backdrop in &self.prepared.backdrops {
-                if backdrop.culled {
-                    continue;
-                }
-                for &target_index in &backdrop.targets {
-                    let set = sets[next_set];
-                    next_set += 1;
-                    let view = self.layer_targets.targets[target_index]
-                        .target
-                        .texture
-                        .view();
-                    write_descriptor_set(self.context.device(), set, view, self.image_sampler);
-                    pool_sets.insert(target_index, set);
-                }
-            }
-            if needs_frame_set {
-                frame_set = sets[next_set];
-                let view = self.target.texture.view();
-                write_descriptor_set(self.context.device(), frame_set, view, self.image_sampler);
-            }
         }
         // Record all queued image/gradient/glyph uploads directly into the
         // frame's command buffer before the render pass begins — zero extra
         // queue submits.
-        let dedicated_staging = if let Some(ring) = &mut self.slots[slot_index].upload_ring {
+        if let Some(ring) = &mut self.slots[slot_index].upload_ring
+            && ring.has_queued()
+        {
             // SAFETY: `commands` is recording outside any render pass and
             // `ring` is only reset after this slot's fence completes.
-            unsafe { ring.record_batch_into(commands) }
-        } else {
-            Vec::new()
-        };
+            let dedicated = unsafe { ring.record_batch_into(commands) };
+            self.slots[slot_index].dedicated_staging = dedicated;
+        }
         let slot = &mut self.slots[slot_index];
-        slot.dedicated_staging = dedicated_staging;
-        slot.retired_textures = retired_textures;
-        slot.retired_targets = retired_targets;
         slot.last_frame = current_frame;
 
+        let atlas_set = self.text_atlas.descriptor_set();
         let vertex_buffer = slot
             .vertex_buffer
             .as_ref()
@@ -1419,6 +1381,7 @@ impl VulkanRenderer {
             .backdrop_buffer
             .as_ref()
             .map_or(vk::Buffer::null(), Buffer::handle);
+        self.scratch_open_layers.clear();
         let device = self.context.device();
         // SAFETY: `commands` is recording outside any render pass; every handle
         // belongs to this device and the framebuffer matches the pass.
@@ -1471,7 +1434,6 @@ impl VulkanRenderer {
             let mut current_pipeline = vk::Pipeline::null();
             let mut current_buffer = vk::Buffer::null();
             let mut current_set = vk::DescriptorSet::null();
-            let mut open_layers: Vec<usize> = Vec::new();
             if let (Some(range), Some((_, scissor))) = (clear_range, region) {
                 device.cmd_bind_pipeline(
                     commands,
@@ -1530,7 +1492,7 @@ impl VulkanRenderer {
                             layer.width,
                             layer.height,
                         );
-                        open_layers.push(layer.target);
+                        self.scratch_open_layers.push(layer.target);
                         current_pipeline = vk::Pipeline::null();
                         current_buffer = vk::Buffer::null();
                         current_set = vk::DescriptorSet::null();
@@ -1540,29 +1502,29 @@ impl VulkanRenderer {
                         let layer = &self.prepared.layers[*index];
                         let composite_instances = layer.composite_instances.clone();
                         let composite_scissor = layer.composite_scissor;
-                        let set = layer_sets
-                            .get(index)
-                            .copied()
-                            .expect("active layer has a descriptor set");
-                        open_layers.pop();
+                        let set = self.layer_targets.targets[layer.target]
+                            .target
+                            .descriptor_set;
+                        self.scratch_open_layers.pop();
                         device.cmd_end_render_pass(commands);
-                        let (framebuffer, load_pass, width, height) = match open_layers.last() {
-                            Some(&parent) => {
-                                let pooled = &self.layer_targets.targets[parent];
-                                (
-                                    pooled.target.framebuffer,
-                                    pooled.target.load_pass,
-                                    pooled.width,
-                                    pooled.height,
-                                )
-                            }
-                            None => (
-                                self.target.framebuffer,
-                                self.target.load_pass,
-                                self.width,
-                                self.height,
-                            ),
-                        };
+                        let (framebuffer, load_pass, width, height) =
+                            match self.scratch_open_layers.last() {
+                                Some(&parent) => {
+                                    let pooled = &self.layer_targets.targets[parent];
+                                    (
+                                        pooled.target.framebuffer,
+                                        pooled.target.load_pass,
+                                        pooled.width,
+                                        pooled.height,
+                                    )
+                                }
+                                None => (
+                                    self.target.framebuffer,
+                                    self.target.load_pass,
+                                    self.width,
+                                    self.height,
+                                ),
+                            };
                         let begin = vk::RenderPassBeginInfo::default()
                             .render_pass(load_pass)
                             .framebuffer(framebuffer)
@@ -1619,7 +1581,7 @@ impl VulkanRenderer {
                     PreparedOperation::Backdrop(index) => {
                         op_index += 1;
                         let backdrop = &self.prepared.backdrops[*index];
-                        let parent = match open_layers.last() {
+                        let parent = match self.scratch_open_layers.last() {
                             Some(&pool_index) => {
                                 let pooled = &self.layer_targets.targets[pool_index];
                                 BackdropParent {
@@ -1627,10 +1589,7 @@ impl VulkanRenderer {
                                     load_pass: pooled.target.load_pass,
                                     width: pooled.width,
                                     height: pooled.height,
-                                    set: pool_sets
-                                        .get(&pool_index)
-                                        .copied()
-                                        .expect("open layer target has a descriptor set"),
+                                    set: pooled.target.descriptor_set,
                                 }
                             }
                             None => BackdropParent {
@@ -1638,7 +1597,7 @@ impl VulkanRenderer {
                                 load_pass: self.target.load_pass,
                                 width: self.width,
                                 height: self.height,
-                                set: frame_set,
+                                set: self.target.descriptor_set,
                             },
                         };
                         device.cmd_end_render_pass(commands);
@@ -1648,14 +1607,12 @@ impl VulkanRenderer {
                             &parent,
                             backdrop_buffer,
                             layer_buffer,
-                            &pool_sets,
                         );
                         current_pipeline = self.pipelines.layer;
                         current_buffer = layer_buffer;
-                        current_set = pool_sets
-                            .get(&backdrop.targets[0])
-                            .copied()
-                            .expect("backdrop capture target has a descriptor set");
+                        current_set = self.layer_targets.targets[backdrop.targets[0]]
+                            .target
+                            .descriptor_set;
                     }
                     PreparedOperation::Shape(draw) => {
                         op_index += 1;
@@ -1691,10 +1648,10 @@ impl VulkanRenderer {
                         if image.scissor.is_empty() {
                             continue;
                         }
-                        let key = Arc::as_ptr(&image.image) as usize;
-                        let Some(&set) = set_by_key.get(&key) else {
+                        let set = self.scratch_image_sets[*index];
+                        if set.is_null() {
                             continue;
-                        };
+                        }
                         if current_pipeline != self.pipelines.quad {
                             device.cmd_bind_pipeline(
                                 commands,
@@ -1731,10 +1688,10 @@ impl VulkanRenderer {
                         if gradient.scissor.is_empty() {
                             continue;
                         }
-                        let key = Arc::as_ptr(&gradient.ramp) as usize;
-                        let Some(&set) = set_by_key.get(&key) else {
+                        let set = self.scratch_gradient_sets[*index];
+                        if set.is_null() {
                             continue;
-                        };
+                        }
                         if current_pipeline != self.pipelines.gradient {
                             device.cmd_bind_pipeline(
                                 commands,
@@ -1822,9 +1779,10 @@ impl VulkanRenderer {
                         if texture.scissor.is_empty() {
                             continue;
                         }
-                        let set = texture_sets
+                        let set = self
+                            .external_textures
                             .get(&texture.texture)
-                            .copied()
+                            .and_then(|entry| entry.set)
                             .expect("external textures were validated before encoding");
                         if current_pipeline != self.pipelines.external {
                             device.cmd_bind_pipeline(
@@ -2015,8 +1973,18 @@ impl VulkanRenderer {
         // SAFETY: readback copies submitted by other owners may still reference
         // the old target; waiting drains them before it is freed.
         unsafe { device.device_wait_idle() }?;
-        let target = Target::new(&self.context, self.target.format, width, height)?;
-        self.target = target;
+        let mut target = Target::new(
+            &self.context,
+            self.target.format,
+            width,
+            height,
+            vk::DescriptorSet::null(),
+        )?;
+        target.descriptor_set = self
+            .descriptors
+            .allocate(target.texture.view(), self.image_sampler)?;
+        let old = core::mem::replace(&mut self.target, target);
+        self.descriptors.recycle(old.descriptor_set);
         self.width = width;
         self.height = height;
         self.suspended = false;
@@ -2031,11 +1999,21 @@ impl VulkanRenderer {
         let device = self.context.device();
         // SAFETY: same drain contract as `rebuild`.
         unsafe { device.device_wait_idle() }?;
-        let target = Target::new(&self.context, format, self.width, self.height)?;
-        self.target = target;
+        let mut target = Target::new(
+            &self.context,
+            format,
+            self.width,
+            self.height,
+            vk::DescriptorSet::null(),
+        )?;
+        target.descriptor_set = self
+            .descriptors
+            .allocate(target.texture.view(), self.image_sampler)?;
+        let old = core::mem::replace(&mut self.target, target);
+        self.descriptors.recycle(old.descriptor_set);
         // Pooled layer targets were created in the old format and no longer
         // match the frame's render passes.
-        self.layer_targets.clear();
+        self.layer_targets.clear(&mut self.descriptors);
         self.retained = false;
         self.clear_target()
     }
@@ -2087,7 +2065,6 @@ impl VulkanRenderer {
     /// bounds, run the Kawase down/up chain through pooled targets, and
     /// composite the result back through the layer pipeline. Leaves the
     /// parent pass open with its pixels intact.
-    #[allow(clippy::too_many_arguments)]
     fn encode_backdrop(
         &self,
         commands: vk::CommandBuffer,
@@ -2095,15 +2072,9 @@ impl VulkanRenderer {
         parent: &BackdropParent,
         backdrop_buffer: vk::Buffer,
         layer_buffer: vk::Buffer,
-        pool_sets: &HashMap<usize, vk::DescriptorSet>,
     ) {
         let targets = &self.layer_targets.targets;
-        let set_of = |index: usize| {
-            pool_sets
-                .get(&index)
-                .copied()
-                .expect("backdrop target has a descriptor set")
-        };
+        let set_of = |index: usize| targets[index].target.descriptor_set;
         self.backdrop_pass(
             commands,
             &targets[backdrop.targets[0]],
@@ -2281,8 +2252,11 @@ impl VulkanRenderer {
             self.swapchain_submit_pending = false;
         }
         self.completed_frame = self.frame_counter;
+        for set in self.pending_retired_sets.drain(..) {
+            self.descriptors.recycle(set);
+        }
         for slot in &mut self.slots {
-            slot.release_completed()?;
+            slot.release_completed(&mut self.descriptors)?;
         }
         Ok(())
     }
@@ -2504,71 +2478,6 @@ fn scissor_rect(scissor: Scissor) -> vk::Rect2D {
             height: scissor.height,
         },
     }
-}
-
-/// Creates a descriptor pool sized for `max_sets` textured-quad sets.
-fn create_descriptor_pool(device: &ash::Device, max_sets: u32) -> Result<vk::DescriptorPool> {
-    // Each set holds one sampled image and one sampler.
-    let pool_sizes = [
-        vk::DescriptorPoolSize::default()
-            .ty(vk::DescriptorType::SAMPLED_IMAGE)
-            .descriptor_count(max_sets),
-        vk::DescriptorPoolSize::default()
-            .ty(vk::DescriptorType::SAMPLER)
-            .descriptor_count(max_sets),
-    ];
-    let info = vk::DescriptorPoolCreateInfo::default()
-        .max_sets(max_sets)
-        .pool_sizes(&pool_sizes);
-    // SAFETY: the pool sizes slice is valid for the duration of the call.
-    Ok(unsafe { device.create_descriptor_pool(&info, None) }?)
-}
-
-/// Allocates `count` descriptor sets from the pool, one per distinct texture.
-fn allocate_descriptor_sets(
-    device: &ash::Device,
-    pool: vk::DescriptorPool,
-    layout: vk::DescriptorSetLayout,
-    count: usize,
-) -> Result<Vec<vk::DescriptorSet>> {
-    if count == 0 {
-        return Ok(Vec::new());
-    }
-    let layouts = vec![layout; count];
-    let info = vk::DescriptorSetAllocateInfo::default()
-        .descriptor_pool(pool)
-        .set_layouts(&layouts);
-    // SAFETY: the pool was reset or recreated for this frame and holds enough
-    // sets; the layouts slice is valid for the duration of the call.
-    Ok(unsafe { device.allocate_descriptor_sets(&info) }?)
-}
-
-/// Points a descriptor set at a shader-readable texture and a sampler.
-fn write_descriptor_set(
-    device: &ash::Device,
-    set: vk::DescriptorSet,
-    view: vk::ImageView,
-    sampler: vk::Sampler,
-) {
-    let image_info = [vk::DescriptorImageInfo::default()
-        .image_view(view)
-        .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)];
-    let sampler_info = [vk::DescriptorImageInfo::default().sampler(sampler)];
-    let writes = [
-        vk::WriteDescriptorSet::default()
-            .dst_set(set)
-            .dst_binding(0)
-            .descriptor_type(vk::DescriptorType::SAMPLED_IMAGE)
-            .image_info(&image_info),
-        vk::WriteDescriptorSet::default()
-            .dst_set(set)
-            .dst_binding(1)
-            .descriptor_type(vk::DescriptorType::SAMPLER)
-            .image_info(&sampler_info),
-    ];
-    // SAFETY: the set was allocated this frame; the view and sampler belong to
-    // this device and outlive the frame's draws.
-    unsafe { device.update_descriptor_sets(&writes, &[]) };
 }
 
 /// Records one image layout transition for a single-mip, single-layer image.
