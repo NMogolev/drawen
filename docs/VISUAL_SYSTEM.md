@@ -353,10 +353,26 @@ default.
   inner rim highlight.
 - **`GlassTheme<T>`**: wraps any `Theme` (`GlassTheme::subtle`,
   `GlassTheme::frosted`, `GlassTheme::liquid`, `GlassTheme::with_spec`, plus
-  `with_background_alpha` and `with_corner_radius`). Built-in floating and panel
-  widgets (`Card`, `Dialog`, `ToastHost`, `Menu`, `DropdownPopup`,
-  `CommandPalette`, `Tooltip`, `Sidebar`, `NavigationRail`) automatically switch
-  to `paint_glass_surface_with_tint` when `theme.glass_material().is_glass()`.
+  `with_background_alpha` and `with_corner_radius`). Every built-in widget
+  that paints a surface — floating overlays (`Card`, `Dialog`, `ToastHost`,
+  `Menu`, `DropdownPopup`, `AutocompletePopup`, `CommandPalette`, `Tooltip`,
+  `FloatingHost`), chrome and containers (`Box` with non-window backgrounds,
+  `TitleBar`, `WindowFrame`, `Toolbar`, `StatusBar`, `MenuBar`, `TabBar`,
+  `Sidebar`, `NavigationRail`, `DockArea`, `Accordion`, `Expander`,
+  `Breadcrumbs`, `Stepper`, `Pagination`), interactive controls (`Button`,
+  `SplitButton`, `CopyButton`, `SegmentedControl`, `Chip`, `Badge`, `Kbd`,
+  `Checkbox`, `RadioButton`, `Switch`, `Slider`, `RangeSlider`, `Knob`,
+  `Dropdown`, `MultiSelect`), inputs (`TextField`, `TextEdit`,
+  `PasswordField`, `SearchField`, `NumberInput`, `PinInput`, `TagInput`,
+  `KeybindInput`, `Autocomplete`), pickers (`Calendar`, `DatePicker`,
+  `DateRangePicker`, `TimePicker`, `ColorPicker`), data and tooling views
+  (`VirtualList`, `VirtualTable`, `TreeView`, `TreeTable`, `PropertyGrid`,
+  `LogView`, `DiffView`, `MarkdownView`, `CodeView`, `JsonView`, `Terminal`,
+  `NodeGraph`, `MiniMap`), and feedback/charts/media (`Alert`, `DropZone`,
+  `ProgressBar`, `Meter`, `Skeleton`, `Plot`, `BarChart`, `Histogram`,
+  `Heatmap`, `CalendarHeatmap`, `PieChart`, `Sparkline`, `Waveform`,
+  `ImageViewer`, `AudioPlayer`) — automatically switches to
+  `paint_glass_surface_with_tint` when `theme.glass_material().is_glass()`.
 
 ### Liquid-glass refraction & dispersion
 

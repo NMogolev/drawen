@@ -155,3 +155,215 @@ pub(crate) fn try_paint_glass_control_with_blur(
     paint_glass_surface_with_tint(context, rect, corners, base_color, spec, theme);
     true
 }
+
+#[cfg(test)]
+mod tests {
+    use drawen_core::{Constraints, Size};
+    use drawen_render::{DisplayCommand, DisplayList, PaintContext};
+    use drawen_ui::{DarkTheme, GlassTheme, ThemeColor, UiEnvironment, UiRuntime, Widget};
+
+    use crate::{
+        Accordion, Alert, Badge, BarChart, Box, Button, Calendar, CalendarHeatmap, Checkbox, Chip,
+        CodeView, ColorPicker, Column, CopyButton, Date, DatePicker, DateRangePicker, DiffView,
+        DropZone, Dropdown, Expander, Heatmap, Histogram, JsonView, Kbd, KeybindInput, Knob,
+        LogView, MarkdownView, MenuBar, Meter, MiniMap, MultiSelect, NodeGraph, NumberInput,
+        PasswordField, PieChart, PinInput, Plot, ProgressBar, PropertyGrid, RadioButton,
+        RadioGroup, RangeSlider, SearchField, SegmentedControl, Skeleton, Slider, StatusBar,
+        StructuredValue, Switch, TabBar, TagInput, Terminal, TextEdit, TextField, TimePicker,
+        TitleBar, Toolbar, TreeTable, TreeView, VirtualDataSource, VirtualList, VirtualTable,
+        Waveform, WindowFrame,
+    };
+
+    struct SimpleRows(Vec<String>);
+
+    impl VirtualDataSource for SimpleRows {
+        fn row_count(&self) -> usize {
+            self.0.len()
+        }
+
+        fn row_key(&self, row: usize) -> u64 {
+            row as u64
+        }
+
+        fn row_text(&self, row: usize, buffer: &mut String) {
+            buffer.push_str(&self.0[row]);
+        }
+    }
+
+    impl crate::VirtualTableSource for SimpleRows {
+        fn row_count(&self) -> usize {
+            self.0.len()
+        }
+
+        fn row_key(&self, row: usize) -> u64 {
+            row as u64
+        }
+
+        fn column_count(&self) -> usize {
+            1
+        }
+
+        fn column_title(&self, _column: usize) -> String {
+            "Name".to_string()
+        }
+
+        fn column_width(&self, _column: usize) -> f32 {
+            120.0
+        }
+
+        fn cell_text(&self, row: usize, _column: usize) -> String {
+            self.0[row].clone()
+        }
+    }
+
+    fn paint_with_theme<W: Widget + 'static>(
+        widget: W,
+        theme: impl drawen_ui::Theme + 'static,
+    ) -> DisplayList {
+        let mut runtime = UiRuntime::with_environment(widget, UiEnvironment::new(theme));
+        let bounds = Constraints::tight(Size::new(260.0, 140.0).expect("valid size"))
+            .expect("valid constraints");
+        runtime.layout(bounds).expect("layout");
+        let mut list = DisplayList::new();
+        runtime
+            .paint(&mut PaintContext::new(&mut list))
+            .expect("paint");
+        list
+    }
+
+    fn has_liquid_glass(list: &DisplayList) -> bool {
+        list.commands().iter().any(|cmd| {
+            matches!(
+                cmd,
+                DisplayCommand::BackdropBlur {
+                    radius,
+                    refraction,
+                    chromatic,
+                    ..
+                } if *radius > 0.0 && *refraction > 0.0 && *chromatic > 0.0
+            )
+        })
+    }
+
+    fn has_backdrop_blur(list: &DisplayList) -> bool {
+        list.commands()
+            .iter()
+            .any(|cmd| matches!(cmd, DisplayCommand::BackdropBlur { radius, .. } if *radius > 0.0))
+    }
+
+    fn assert_liquid_glass_widget<W: Widget + 'static>(name: &str, make: impl Fn() -> W) {
+        let solid = paint_with_theme(make(), DarkTheme);
+        assert!(
+            !has_backdrop_blur(&solid),
+            "{name} should emit zero BackdropBlur commands under DarkTheme"
+        );
+        let liquid = paint_with_theme(make(), GlassTheme::liquid(DarkTheme));
+        assert!(
+            has_liquid_glass(&liquid),
+            "{name} should emit liquid-glass BackdropBlur (refraction + chromatic) under GlassTheme::liquid"
+        );
+    }
+
+    #[test]
+    fn widgets_emit_liquid_glass_under_liquid_theme_and_stay_solid_under_dark_theme() {
+        assert_liquid_glass_widget("Button", Button::new);
+        assert_liquid_glass_widget("Checkbox", Checkbox::new);
+        assert_liquid_glass_widget("RadioButton", || RadioButton::new(RadioGroup::new(), 0_u8));
+        assert_liquid_glass_widget("Switch", Switch::new);
+        assert_liquid_glass_widget("Slider", || Slider::new(0.0, 1.0));
+        assert_liquid_glass_widget("RangeSlider", || RangeSlider::new(0.0, 1.0));
+        assert_liquid_glass_widget("Knob", || Knob::new(0.0, 1.0, 0.5));
+        assert_liquid_glass_widget("Chip", || Chip::new("Glass"));
+        assert_liquid_glass_widget("Badge", Badge::new);
+        assert_liquid_glass_widget("Kbd", || Kbd::new("Ctrl+K"));
+        assert_liquid_glass_widget("CopyButton", || CopyButton::new("copy"));
+        assert_liquid_glass_widget("SegmentedControl", || {
+            SegmentedControl::new(["One", "Two"])
+        });
+        assert_liquid_glass_widget("Dropdown", || Dropdown::new(["A", "B"]));
+        assert_liquid_glass_widget("MultiSelect", || MultiSelect::new(["A", "B"]));
+        assert_liquid_glass_widget("TextField", TextField::new);
+        assert_liquid_glass_widget("TextEdit", TextEdit::new);
+        assert_liquid_glass_widget("PasswordField", PasswordField::new);
+        assert_liquid_glass_widget("SearchField", SearchField::new);
+        assert_liquid_glass_widget("NumberInput", NumberInput::new);
+        assert_liquid_glass_widget("PinInput", PinInput::new);
+        assert_liquid_glass_widget("TagInput", TagInput::new);
+        assert_liquid_glass_widget("KeybindInput", KeybindInput::new);
+        assert_liquid_glass_widget("Box(Surface)", || {
+            Box::new().with_theme_background(ThemeColor::Surface)
+        });
+        assert_liquid_glass_widget("TitleBar", || TitleBar::new("Title"));
+        assert_liquid_glass_widget("WindowFrame", WindowFrame::new);
+        assert_liquid_glass_widget("Toolbar", Toolbar::new);
+        assert_liquid_glass_widget("StatusBar", StatusBar::new);
+        assert_liquid_glass_widget("MenuBar", || MenuBar::new(["File", "Edit"]));
+        assert_liquid_glass_widget("TabBar", || TabBar::new(["Tab 1", "Tab 2"]));
+        assert_liquid_glass_widget("Accordion", || Accordion::new(["Section 1"]));
+        assert_liquid_glass_widget("Expander", || Expander::new("Details"));
+        assert_liquid_glass_widget("Alert", Alert::new);
+        assert_liquid_glass_widget("DropZone", DropZone::new);
+        assert_liquid_glass_widget("ProgressBar", || ProgressBar::with_progress(0.5));
+        assert_liquid_glass_widget("Meter", || Meter::new(0.6));
+        assert_liquid_glass_widget("Skeleton", Skeleton::new);
+        assert_liquid_glass_widget("Calendar", || Calendar::new(2026, 12));
+        assert_liquid_glass_widget("DatePicker", DatePicker::new);
+        assert_liquid_glass_widget("DateRangePicker", DateRangePicker::new);
+        assert_liquid_glass_widget("TimePicker", TimePicker::new);
+        assert_liquid_glass_widget("ColorPicker", ColorPicker::new);
+        assert_liquid_glass_widget("VirtualList", || {
+            VirtualList::new(SimpleRows(vec!["row 1".to_string()]), 28.0)
+        });
+        assert_liquid_glass_widget("VirtualTable", || {
+            VirtualTable::new(
+                SimpleRows(vec!["Item".to_string()]),
+                vec![Column::new("Name", 120.0)],
+            )
+        });
+        assert_liquid_glass_widget("TreeView", TreeView::new);
+        assert_liquid_glass_widget("TreeTable", || {
+            TreeTable::new(vec![Column::new("Name", 120.0)], vec![])
+        });
+        assert_liquid_glass_widget("PropertyGrid", || PropertyGrid::new(vec![]));
+        assert_liquid_glass_widget("LogView", LogView::new);
+        assert_liquid_glass_widget("DiffView", || DiffView::new("a\n", "b\n"));
+        assert_liquid_glass_widget("MarkdownView", || MarkdownView::new("# Title"));
+        assert_liquid_glass_widget("CodeView", || CodeView::new("fn main() {}"));
+        assert_liquid_glass_widget("JsonView", || {
+            JsonView::new(StructuredValue::parse_json("{\"a\":1}").expect("valid json"))
+        });
+        assert_liquid_glass_widget("Terminal", Terminal::new);
+        assert_liquid_glass_widget("NodeGraph", || NodeGraph::new(vec![], vec![]));
+        assert_liquid_glass_widget("MiniMap", MiniMap::new);
+        assert_liquid_glass_widget("Plot", Plot::new);
+        assert_liquid_glass_widget("BarChart", || BarChart::new(vec![]));
+        assert_liquid_glass_widget("Histogram", || Histogram::new(vec![1.0, 2.0, 3.0], 3));
+        assert_liquid_glass_widget("Heatmap", || {
+            Heatmap::new(
+                vec!["R1".to_string()],
+                vec!["C1".to_string(), "C2".to_string()],
+                vec![vec![1.0, 2.0]],
+            )
+        });
+        assert_liquid_glass_widget("CalendarHeatmap", || {
+            CalendarHeatmap::new(
+                Date::new(2026, 1, 1).expect("valid date"),
+                Date::new(2026, 1, 14).expect("valid date"),
+            )
+        });
+        assert_liquid_glass_widget("PieChart", || PieChart::new(vec![]));
+        assert_liquid_glass_widget("Waveform", || Waveform::new(vec![0.1, -0.5, 0.8]));
+    }
+
+    #[test]
+    fn root_window_background_box_stays_free_of_backdrop_blur() {
+        let liquid = paint_with_theme(
+            Box::new().with_theme_background(ThemeColor::Background),
+            GlassTheme::liquid(DarkTheme),
+        );
+        assert!(
+            !has_backdrop_blur(&liquid),
+            "Box(ThemeColor::Background) is the window canvas and must not emit BackdropBlur"
+        );
+    }
+}

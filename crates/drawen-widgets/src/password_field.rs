@@ -432,6 +432,7 @@ impl Widget for PasswordField {
         self.paint_styled(context, environment, bounds, &DssStyle::default());
     }
 
+    #[allow(clippy::too_many_lines)]
     fn paint_styled(
         &self,
         context: &mut PaintContext<'_>,

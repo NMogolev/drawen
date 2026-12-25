@@ -466,10 +466,11 @@ impl Widget for Pagination {
                     {
                         context.fill_rounded_rect(rect, radius, accent);
                     }
-                } else if enabled && self.hovered == Some(index) {
-                    if !crate::glass::try_paint_glass_control(context, rect, radius, hover, theme) {
-                        context.fill_rounded_rect(rect, radius, hover);
-                    }
+                } else if enabled
+                    && self.hovered == Some(index)
+                    && !crate::glass::try_paint_glass_control(context, rect, radius, hover, theme)
+                {
+                    context.fill_rounded_rect(rect, radius, hover);
                 }
                 if self.focused && is_current {
                     context.stroke_rounded_rect(
