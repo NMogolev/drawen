@@ -161,9 +161,16 @@ impl Widget for Badge {
             .or(style.corner_radius)
             .unwrap_or(CornerRadii::all(bounds.size.height() / 2.0))
             .clamped(bounds.size.height() / 2.0);
-        context.fill_rounded_rect(bounds, radius, background);
+        if !crate::glass::try_paint_glass_control(context, bounds, radius, background, theme) {
+            context.fill_rounded_rect(bounds, radius, background);
+        }
         if let Some(border) = style.border {
-            context.stroke_rounded_rect(bounds, radius, border.width, border.color);
+            context.stroke_rounded_rect(
+                bounds,
+                crate::glass::glass_corners(radius, theme),
+                border.width,
+                border.color,
+            );
         }
     }
 

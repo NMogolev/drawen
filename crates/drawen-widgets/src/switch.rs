@@ -251,9 +251,16 @@ impl Widget for Switch {
         } else {
             track.mix(theme.disabled_foreground(), 0.5)
         };
-        context.fill_rounded_rect(bounds, radius, track);
+        if !crate::glass::try_paint_glass_control(context, bounds, radius, track, theme) {
+            context.fill_rounded_rect(bounds, radius, track);
+        }
         if let Some(border) = style.border {
-            context.stroke_rounded_rect(bounds, radius, border.width, border.color);
+            context.stroke_rounded_rect(
+                bounds,
+                crate::glass::glass_corners(radius, theme),
+                border.width,
+                border.color,
+            );
         }
 
         let inset = self

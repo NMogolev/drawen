@@ -226,9 +226,16 @@ impl Widget for Kbd {
             let cap_y = bounds.origin.y + (h - cap_h - BOTTOM_LIP) / 2.0;
             let lip_rect = Rect::new(Point::new(x, cap_y + BOTTOM_LIP), size(cap_w, cap_h));
             let cap_rect = Rect::new(Point::new(x, cap_y), size(cap_w, cap_h));
-            context.fill_rounded_rect(lip_rect, radius, lip_color);
-            context.fill_rounded_rect(cap_rect, radius, cap_bg);
-            context.stroke_rounded_rect(cap_rect, radius, 1.0, border);
+            context.fill_rounded_rect(lip_rect, crate::glass::glass_corners(radius, theme), lip_color);
+            if !crate::glass::try_paint_glass_control(context, cap_rect, radius, cap_bg, theme) {
+                context.fill_rounded_rect(cap_rect, radius, cap_bg);
+            }
+            context.stroke_rounded_rect(
+                cap_rect,
+                crate::glass::glass_corners(radius, theme),
+                1.0,
+                border,
+            );
 
             let tx = x + (cap_w - layout.size().width()) / 2.0;
             let ty = cap_y + (cap_h - layout.size().height()) / 2.0;

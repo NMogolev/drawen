@@ -270,7 +270,9 @@ impl Widget for Knob {
         } else {
             theme.raised_surface()
         };
-        context.fill_rounded_rect(cap_rect, knob_radius, cap_bg);
+        if !crate::glass::try_paint_glass_control(context, cap_rect, knob_radius, cap_bg, theme) {
+            context.fill_rounded_rect(cap_rect, knob_radius, cap_bg);
+        }
         context.stroke_rounded_rect(
             cap_rect,
             knob_radius,

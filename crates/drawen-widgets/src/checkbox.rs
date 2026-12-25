@@ -266,8 +266,15 @@ impl Widget for Checkbox {
             let muted = theme.disabled_foreground();
             (background.mix(muted, 0.5), border.color.mix(muted, 0.5))
         };
-        context.fill_rounded_rect(indicator, radius, background);
-        context.stroke_rounded_rect(indicator, radius, border.width, border_color);
+        if !crate::glass::try_paint_glass_control(context, indicator, radius, background, theme) {
+            context.fill_rounded_rect(indicator, radius, background);
+        }
+        context.stroke_rounded_rect(
+            indicator,
+            crate::glass::glass_corners(radius, theme),
+            border.width,
+            border_color,
+        );
         if checked {
             let mark = style
                 .foreground

@@ -528,11 +528,18 @@ impl Widget for Dropdown {
         } else {
             idle.mix(theme.disabled_foreground(), 0.5)
         };
-        context.fill_rounded_rect(header, radius, background);
+        if !crate::glass::try_paint_glass_control(context, header, radius, background, theme) {
+            context.fill_rounded_rect(header, radius, background);
+        }
         let border = style.border.unwrap_or_else(|| {
             drawen_ui::Border::new(1.0, transition.focus_color(theme.border(), accent))
         });
-        context.stroke_rounded_rect(header, radius, border.width, border.color);
+        context.stroke_rounded_rect(
+            header,
+            crate::glass::glass_corners(radius, theme),
+            border.width,
+            border.color,
+        );
         if let Some(option) = self.selected_option() {
             let text = environment.text_shaper().layout(
                 option,

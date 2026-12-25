@@ -272,17 +272,16 @@ impl Widget for RangeSlider {
         let track_radius = style
             .corner_radius_or(TRACK_HEIGHT / 2.0)
             .clamped(track.size.height() / 2.0);
-        context.fill_rounded_rect(
-            track,
-            track_radius,
-            style.background.unwrap_or_else(|| {
-                transition.control_color(
-                    theme.control_background(),
-                    theme.control_hover_background(),
-                    theme.control_pressed_background(),
-                )
-            }),
-        );
+        let track_bg = style.background.unwrap_or_else(|| {
+            transition.control_color(
+                theme.control_background(),
+                theme.control_hover_background(),
+                theme.control_pressed_background(),
+            )
+        });
+        if !crate::glass::try_paint_glass_control(context, track, track_radius, track_bg, theme) {
+            context.fill_rounded_rect(track, track_radius, track_bg);
+        }
         if let Some(border) = style.border {
             context.stroke_rounded_rect(track, track_radius, border.width, border.color);
         }

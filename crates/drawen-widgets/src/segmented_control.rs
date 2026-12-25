@@ -294,13 +294,17 @@ impl Widget for SegmentedControl {
     ) {
         let theme = environment.theme();
         let radius = style.corner_radius_or(theme.corner_radius());
-        context.fill_rounded_rect(
-            bounds,
-            radius,
-            style.background_or(theme.control_background()),
-        );
+        let bg = style.background_or(theme.control_background());
+        if !crate::glass::try_paint_glass_control(context, bounds, radius, bg, theme) {
+            context.fill_rounded_rect(bounds, radius, bg);
+        }
         if let Some(border) = style.border {
-            context.stroke_rounded_rect(bounds, radius, border.width, border.color);
+            context.stroke_rounded_rect(
+                bounds,
+                crate::glass::glass_corners(radius, theme),
+                border.width,
+                border.color,
+            );
         }
 
         let accent = style.accent_or(theme.accent());

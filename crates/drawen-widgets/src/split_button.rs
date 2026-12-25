@@ -251,14 +251,14 @@ impl Widget for SplitButton {
         }
     }
 
-    fn paint(&self, context: &mut PaintContext<'_>, _: &UiEnvironment, bounds: Rect) {
+    fn paint(&self, context: &mut PaintContext<'_>, environment: &UiEnvironment, bounds: Rect) {
         if self.size.width() <= 0.0 || self.size.height() <= 0.0 {
             return;
         }
+        let theme = environment.theme();
         let surface = Rect::new(bounds.origin, self.size);
         let primary = self.segment_color(Segment::Primary);
         let arrow = self.segment_color(Segment::Arrow);
-        context.fill_rounded_rect(surface, self.radius, primary);
         let arrow_rect = Rect::new(
             Point::new(surface.origin.x + self.arrow_x, surface.origin.y),
             size(
@@ -266,20 +266,38 @@ impl Widget for SplitButton {
                 self.size.height(),
             ),
         );
-        context.fill_rounded_rect(arrow_rect, self.radius, arrow);
-        // Square off the arrow segment's leading corners so the two segments
-        // read as one joined control.
-        context.fill_rect(
-            Rect::new(
-                arrow_rect.origin,
-                size(
-                    (arrow_rect.size.width() / 2.0)
-                        .min(self.radius.top_left.max(self.radius.bottom_left)),
-                    arrow_rect.size.height(),
+        if crate::glass::try_paint_glass_control(context, surface, self.radius, primary, theme) {
+            if arrow != primary {
+                let arrow_corners = CornerRadii::new(
+                    0.0,
+                    self.radius.top_right,
+                    self.radius.bottom_right,
+                    0.0,
+                );
+                let alpha = theme.glass_material().tint_alpha.max(0.50);
+                context.fill_rounded_rect(
+                    arrow_rect,
+                    crate::glass::glass_corners(arrow_corners, theme),
+                    arrow.with_alpha(arrow.alpha.min(alpha)),
+                );
+            }
+        } else {
+            context.fill_rounded_rect(surface, self.radius, primary);
+            context.fill_rounded_rect(arrow_rect, self.radius, arrow);
+            // Square off the arrow segment's leading corners so the two segments
+            // read as one joined control.
+            context.fill_rect(
+                Rect::new(
+                    arrow_rect.origin,
+                    size(
+                        (arrow_rect.size.width() / 2.0)
+                            .min(self.radius.top_left.max(self.radius.bottom_left)),
+                        arrow_rect.size.height(),
+                    ),
                 ),
-            ),
-            arrow,
-        );
+                arrow,
+            );
+        }
         context.fill_rect(
             Rect::new(
                 Point::new(

@@ -197,8 +197,15 @@ impl Widget for CopyButton {
         } else {
             theme.border()
         };
-        context.fill_rounded_rect(bounds, radius, bg);
-        context.stroke_rounded_rect(bounds, radius, if self.focused { 1.5 } else { 1.0 }, border);
+        if !crate::glass::try_paint_glass_control(context, bounds, radius, bg, theme) {
+            context.fill_rounded_rect(bounds, radius, bg);
+        }
+        context.stroke_rounded_rect(
+            bounds,
+            crate::glass::glass_corners(radius, theme),
+            if self.focused { 1.5 } else { 1.0 },
+            border,
+        );
 
         let icon_rect = Rect::new(
             Point::new(

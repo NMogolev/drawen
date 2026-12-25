@@ -220,7 +220,9 @@ impl Widget for Chip {
         let radius = style
             .corner_radius_or(bounds.size.height() / 2.0)
             .clamped(bounds.size.height() / 2.0);
-        context.fill_rounded_rect(bounds, radius, background);
+        if !crate::glass::try_paint_glass_control(context, bounds, radius, background, theme) {
+            context.fill_rounded_rect(bounds, radius, background);
+        }
         let border_color = style.border.map_or_else(
             || {
                 if selected {
@@ -232,7 +234,12 @@ impl Widget for Chip {
             |border| border.color,
         );
         let border_width = style.border.map_or(1.0, |border| border.width);
-        context.stroke_rounded_rect(bounds, radius, border_width, border_color);
+        context.stroke_rounded_rect(
+            bounds,
+            crate::glass::glass_corners(radius, theme),
+            border_width,
+            border_color,
+        );
 
         let foreground = if selected {
             style

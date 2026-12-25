@@ -306,17 +306,16 @@ where
         let radius = style
             .corner_radius_or(CONTROL_SIZE / 2.0)
             .clamped(CONTROL_SIZE / 2.0);
-        context.fill_rounded_rect(
-            indicator,
-            radius,
-            style.background.unwrap_or_else(|| {
-                transition.control_color(
-                    theme.surface(),
-                    theme.control_hover_background(),
-                    theme.control_pressed_background(),
-                )
-            }),
-        );
+        let indicator_bg = style.background.unwrap_or_else(|| {
+            transition.control_color(
+                theme.surface(),
+                theme.control_hover_background(),
+                theme.control_pressed_background(),
+            )
+        });
+        if !crate::glass::try_paint_glass_control(context, indicator, radius, indicator_bg, theme) {
+            context.fill_rounded_rect(indicator, radius, indicator_bg);
+        }
         let border = style.border.unwrap_or_else(|| {
             let color = if selected {
                 transition.control_color(accent, accent.lighten(0.08), accent.darken(0.08))
