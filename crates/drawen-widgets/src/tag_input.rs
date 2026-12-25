@@ -390,13 +390,21 @@ impl Widget for TagInput {
         let foreground = style.foreground_or(theme.foreground());
         let accent = style.accent_or(theme.accent());
         let transition = context.transition();
-        context.fill_rounded_rect(bounds, radius, style.background_or(theme.surface()));
+        let bg = style.background_or(theme.surface());
+        if !crate::glass::try_paint_glass_control(context, bounds, radius, bg, theme) {
+            context.fill_rounded_rect(bounds, radius, bg);
+        }
         let border = style.border.map_or_else(
             || transition.focus_color(theme.border(), accent),
             |border| border.color,
         );
         let border_width = style.border.map_or(BORDER_WIDTH, |border| border.width);
-        context.stroke_rounded_rect(bounds, radius, border_width, border);
+        context.stroke_rounded_rect(
+            bounds,
+            crate::glass::glass_corners(radius, theme),
+            border_width,
+            border,
+        );
 
         let inner = bounds.inset(self.padding);
         let font = environment.font_for(style);

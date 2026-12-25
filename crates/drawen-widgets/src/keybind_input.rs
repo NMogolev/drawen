@@ -229,10 +229,12 @@ impl Widget for KeybindInput {
         } else {
             theme.border()
         };
-        context.fill_rounded_rect(bounds, radius, bg);
+        if !crate::glass::try_paint_glass_control(context, bounds, radius, bg, theme) {
+            context.fill_rounded_rect(bounds, radius, bg);
+        }
         context.stroke_rounded_rect(
             bounds,
-            radius,
+            crate::glass::glass_corners(radius, theme),
             if self.recording || self.focused {
                 1.5
             } else {

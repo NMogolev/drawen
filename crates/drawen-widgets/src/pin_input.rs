@@ -382,8 +382,15 @@ impl Widget for PinInput {
                 theme.border()
             };
             let stroke_width = if is_active { 1.5 } else { 1.0 };
-            context.fill_rounded_rect(cell, radius, bg);
-            context.stroke_rounded_rect(cell, radius, stroke_width, border);
+            if !crate::glass::try_paint_glass_control(context, cell, radius, bg, theme) {
+                context.fill_rounded_rect(cell, radius, bg);
+            }
+            context.stroke_rounded_rect(
+                cell,
+                crate::glass::glass_corners(radius, theme),
+                stroke_width,
+                border,
+            );
 
             if let Some(digit) = digits.get(index) {
                 if masked {

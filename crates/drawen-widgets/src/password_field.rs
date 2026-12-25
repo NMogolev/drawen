@@ -445,10 +445,18 @@ impl Widget for PasswordField {
         let radius = style.corner_radius_or(theme.corner_radius());
         let field_rect = Rect::new(bounds.origin, size(bounds.size.width(), FIELD_HEIGHT));
         let border = if self.focused { accent } else { theme.border() };
-        context.fill_rounded_rect(field_rect, radius, theme.control_background());
-        context.stroke_rounded_rect(
+        if !crate::glass::try_paint_glass_control(
+            context,
             field_rect,
             radius,
+            theme.control_background(),
+            theme,
+        ) {
+            context.fill_rounded_rect(field_rect, radius, theme.control_background());
+        }
+        context.stroke_rounded_rect(
+            field_rect,
+            crate::glass::glass_corners(radius, theme),
             if self.focused { 1.5 } else { 1.0 },
             border,
         );
