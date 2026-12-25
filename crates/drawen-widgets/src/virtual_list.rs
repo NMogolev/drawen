@@ -1175,11 +1175,11 @@ impl<D: VirtualDataSource + 'static> Widget for VirtualList<D> {
         let theme = environment.theme();
         let foreground = style.foreground_or(theme.foreground());
         let accent = style.accent_or(theme.accent());
-        context.fill_rounded_rect(
-            bounds,
-            style.corner_radius_or(theme.corner_radius()),
-            style.background_or(theme.background()),
-        );
+        let radius = style.corner_radius_or(theme.corner_radius());
+        let bg = style.background_or(theme.background());
+        if !crate::glass::try_paint_glass_panel(context, bounds, radius, bg, theme) {
+            context.fill_rounded_rect(bounds, radius, bg);
+        }
         let width = bounds.size.width();
         // Overscan rows extend past the viewport for smooth scrolling. This
         // widget paints rows itself (they are not child widgets), so clip the
@@ -2538,11 +2538,11 @@ impl<D: VirtualTableSource + 'static> Widget for VirtualTable<D> {
         let theme = environment.theme();
         let foreground = style.foreground_or(theme.foreground());
         let accent = style.accent_or(theme.accent());
-        context.fill_rounded_rect(
-            bounds,
-            style.corner_radius_or(theme.corner_radius()),
-            style.background_or(theme.background()),
-        );
+        let radius = style.corner_radius_or(theme.corner_radius());
+        let bg = style.background_or(theme.background());
+        if !crate::glass::try_paint_glass_panel(context, bounds, radius, bg, theme) {
+            context.fill_rounded_rect(bounds, radius, bg);
+        }
         let width = bounds.size.width();
         let column_widths = self.column_widths(width);
         self.paint_header(context, environment, bounds, style, &column_widths);

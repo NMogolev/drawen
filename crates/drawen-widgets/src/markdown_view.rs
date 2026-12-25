@@ -599,11 +599,11 @@ impl Widget for MarkdownView {
         let theme = environment.theme();
         let foreground = style.foreground_or(theme.foreground());
         let accent = style.accent_or(theme.accent());
-        context.fill_rounded_rect(
-            bounds,
-            style.corner_radius_or(theme.corner_radius()),
-            style.background_or(theme.surface()),
-        );
+        let radius = style.corner_radius_or(theme.corner_radius());
+        let bg = style.background_or(theme.surface());
+        if !crate::glass::try_paint_glass_panel(context, bounds, radius, bg, theme) {
+            context.fill_rounded_rect(bounds, radius, bg);
+        }
         let content_width = (bounds.size.width() - 2.0 * PADDING).max(0.0);
         context.with_clip(bounds, |context| {
             for block in &self.visible {

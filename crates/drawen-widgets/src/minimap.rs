@@ -236,8 +236,15 @@ impl Widget for MiniMap {
         let accent = style.accent_or(theme.accent());
         let radius = style.corner_radius_or(theme.corner_radius_sm());
         let bg = style.background.unwrap_or_else(|| theme.surface());
-        context.fill_rounded_rect(bounds, radius, bg);
-        context.stroke_rounded_rect(bounds, radius, 1.0, theme.border());
+        if !crate::glass::try_paint_glass_panel(context, bounds, radius, bg, theme) {
+            context.fill_rounded_rect(bounds, radius, bg);
+        }
+        context.stroke_rounded_rect(
+            bounds,
+            crate::glass::glass_corners(radius, theme),
+            1.0,
+            theme.border(),
+        );
 
         let w = bounds.size.width();
         let h = bounds.size.height();

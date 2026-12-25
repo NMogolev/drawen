@@ -768,11 +768,11 @@ impl Widget for TreeTable {
         let theme = environment.theme();
         let foreground = style.foreground_or(theme.foreground());
         let accent = style.accent_or(theme.accent());
-        context.fill_rounded_rect(
-            bounds,
-            style.corner_radius_or(theme.corner_radius()),
-            style.background_or(theme.background()),
-        );
+        let radius = style.corner_radius_or(theme.corner_radius());
+        let bg = style.background_or(theme.background());
+        if !crate::glass::try_paint_glass_panel(context, bounds, radius, bg, theme) {
+            context.fill_rounded_rect(bounds, radius, bg);
+        }
         let width = bounds.size.width();
         let column_widths = self.column_widths(width);
         let origins = Self::column_origins(&column_widths);

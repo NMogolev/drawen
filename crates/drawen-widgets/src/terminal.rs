@@ -516,10 +516,12 @@ impl Widget for Terminal {
         let default_fg = style.foreground_or(theme.foreground());
         let surface_bg = style.background_or(theme.background());
         let radius = style.corner_radius_or(theme.corner_radius());
-        context.fill_rounded_rect(bounds, radius, surface_bg);
+        if !crate::glass::try_paint_glass_panel(context, bounds, radius, surface_bg, theme) {
+            context.fill_rounded_rect(bounds, radius, surface_bg);
+        }
         context.stroke_rounded_rect(
             bounds,
-            radius,
+            crate::glass::glass_corners(radius, theme),
             if self.focused { 1.5 } else { 1.0 },
             if self.focused { accent } else { theme.border() },
         );

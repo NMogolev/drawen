@@ -430,10 +430,13 @@ impl Widget for NodeGraph {
         let accent = style.accent_or(theme.accent());
         let fg = style.foreground_or(theme.foreground());
         let radius = style.corner_radius_or(theme.corner_radius());
-        context.fill_rounded_rect(bounds, radius, style.background_or(theme.background()));
+        let bg = style.background_or(theme.background());
+        if !crate::glass::try_paint_glass_panel(context, bounds, radius, bg, theme) {
+            context.fill_rounded_rect(bounds, radius, bg);
+        }
         context.stroke_rounded_rect(
             bounds,
-            radius,
+            crate::glass::glass_corners(radius, theme),
             if self.focused { 1.5 } else { 1.0 },
             if self.focused { accent } else { theme.border() },
         );
@@ -508,15 +511,28 @@ impl Widget for NodeGraph {
                 let is_sel = selected == Some(node.id);
                 let node_accent = node.color.unwrap_or(accent);
 
-                context.draw_elevation(rect, node_r, 4.0, theme.shadow());
-                context.fill_rounded_rect(rect, node_r, theme.raised_surface());
+                if !crate::glass::try_paint_glass_floating(
+                    context,
+                    rect,
+                    node_r,
+                    theme.raised_surface(),
+                    4.0,
+                    theme,
+                ) {
+                    context.draw_elevation(rect, node_r, 4.0, theme.shadow());
+                    context.fill_rounded_rect(rect, node_r, theme.raised_surface());
+                }
                 // Header tint band.
                 let header_h = NODE_HEADER_HEIGHT * zoom;
                 let header = Rect::new(rect.origin, size(rect.size.width(), header_h));
-                context.fill_rounded_rect(header, node_r, node_accent.with_alpha(0.16));
+                context.fill_rounded_rect(
+                    header,
+                    crate::glass::glass_corners(node_r, theme),
+                    node_accent.with_alpha(0.16),
+                );
                 context.stroke_rounded_rect(
                     rect,
-                    node_r,
+                    crate::glass::glass_corners(node_r, theme),
                     if is_sel { 2.0 } else { 1.0 },
                     if is_sel { node_accent } else { theme.border() },
                 );
