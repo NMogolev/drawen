@@ -1,7 +1,10 @@
 use std::{
     cell::RefCell,
+    fmt,
     rc::{Rc, Weak},
 };
+
+use crate::Property;
 
 type Listener<T> = Box<dyn FnMut(&T)>;
 type ListenerSlot<T> = Rc<RefCell<Slot<T>>>;
@@ -50,6 +53,84 @@ impl Subscription {
 impl Drop for Subscription {
     fn drop(&mut self) {
         self.unsubscribe();
+    }
+}
+
+/// A collection of [`Subscription`]s and [`Binding`](crate::Binding)s
+/// disconnected together on drop.
+///
+/// Store one group on an application or component struct instead of separate
+/// `Vec<Binding>` and `Vec<Subscription>` fields. Calling [`Self::clear`] or
+/// dropping the group disconnects every held handle immediately.
+#[derive(Default)]
+#[must_use = "dropping a subscription group disconnects all of its listeners immediately"]
+pub struct SubscriptionGroup {
+    subscriptions: Vec<Subscription>,
+}
+
+impl SubscriptionGroup {
+    /// Creates an empty group.
+    pub const fn new() -> Self {
+        Self {
+            subscriptions: Vec::new(),
+        }
+    }
+
+    /// Adds a [`Subscription`] or [`Binding`](crate::Binding) to the group.
+    pub fn push(&mut self, subscription: impl Into<Subscription>) {
+        self.subscriptions.push(subscription.into());
+    }
+
+    /// Disconnects and removes every handle currently in the group.
+    pub fn clear(&mut self) {
+        self.subscriptions.clear();
+    }
+
+    /// Returns the number of handles stored in the group.
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.subscriptions.len()
+    }
+
+    /// Returns whether the group holds no handles.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.subscriptions.is_empty()
+    }
+}
+
+impl From<SubscriptionGroup> for Subscription {
+    fn from(mut group: SubscriptionGroup) -> Self {
+        let subscriptions = std::mem::take(&mut group.subscriptions);
+        Self {
+            disconnect: Some(Box::new(move || {
+                drop(subscriptions);
+            })),
+        }
+    }
+}
+
+impl<S: Into<Subscription>> Extend<S> for SubscriptionGroup {
+    fn extend<I: IntoIterator<Item = S>>(&mut self, iter: I) {
+        self.subscriptions
+            .extend(iter.into_iter().map(Into::into));
+    }
+}
+
+impl<S: Into<Subscription>> FromIterator<S> for SubscriptionGroup {
+    fn from_iter<I: IntoIterator<Item = S>>(iter: I) -> Self {
+        Self {
+            subscriptions: iter.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+impl fmt::Debug for SubscriptionGroup {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("SubscriptionGroup")
+            .field("len", &self.subscriptions.len())
+            .finish()
     }
 }
 
@@ -158,6 +239,51 @@ impl<T: 'static> Signal<T> {
                 slot.callback = Some(callback);
             }
         }
+    }
+
+    /// Forwards every emitted value into `target`.
+    ///
+    /// Shorthand for `self.subscribe(move |value| { target.set(value.clone()); })`.
+    /// Keep the returned [`Subscription`] alive for as long as forwarding is wanted.
+    pub fn forward_to(&self, target: &Property<T>) -> Subscription
+    where
+        T: Clone + PartialEq,
+    {
+        let target = target.clone();
+        self.subscribe(move |value| {
+            target.set(value.clone());
+        })
+    }
+
+    /// Maps each emitted value with `f` and stores the result in `target`.
+    ///
+    /// Keep the returned [`Subscription`] alive for as long as forwarding is wanted.
+    pub fn forward_map<U: Clone + PartialEq + 'static>(
+        &self,
+        target: &Property<U>,
+        mut f: impl FnMut(&T) -> U + 'static,
+    ) -> Subscription {
+        let target = target.clone();
+        self.subscribe(move |value| {
+            target.set(f(value));
+        })
+    }
+
+    /// Creates a derived signal that emits `f(value)` whenever `self` emits.
+    ///
+    /// Keep the returned [`Subscription`] alive for as long as the derived
+    /// signal should receive values.
+    #[must_use = "keep the subscription alive to forward values to the derived signal"]
+    pub fn map<U: 'static>(
+        &self,
+        mut f: impl FnMut(&T) -> U + 'static,
+    ) -> (Signal<U>, Subscription) {
+        let derived = Signal::new();
+        let target = derived.clone();
+        let subscription = self.subscribe(move |value| {
+            target.emit(&f(value));
+        });
+        (derived, subscription)
     }
 
     /// Returns whether the channel has any connected listeners.
@@ -347,5 +473,88 @@ mod tests {
         signal.emit(&1);
 
         assert_eq!(*observed.borrow(), vec![1, 20, 10]);
+    }
+
+    #[test]
+    fn forward_to_and_forward_map_write_into_properties() {
+        let text_signal = Signal::new();
+        let name = crate::Property::new(String::new());
+        let len = crate::Property::new(0_usize);
+
+        let sub_name = text_signal.forward_to(&name);
+        let sub_len = text_signal.forward_map(&len, String::len);
+
+        text_signal.emit(&String::from("drawen"));
+        assert_eq!(name.get(), "drawen");
+        assert_eq!(len.get(), 6);
+
+        drop(sub_name);
+        text_signal.emit(&String::from("ui"));
+        assert_eq!(name.get(), "drawen");
+        assert_eq!(len.get(), 2);
+
+        drop(sub_len);
+        assert!(!text_signal.has_listeners());
+    }
+
+    #[test]
+    fn map_emits_transformed_values_until_subscription_drops() {
+        let raw = Signal::new();
+        let (doubled, sub) = raw.map(|value: &u32| value * 2);
+        let observed = Rc::new(RefCell::new(Vec::new()));
+        let _observer = doubled.subscribe({
+            let observed = Rc::clone(&observed);
+            move |value| observed.borrow_mut().push(*value)
+        });
+
+        raw.emit(&3);
+        raw.emit(&5);
+        assert_eq!(*observed.borrow(), vec![6, 10]);
+
+        drop(sub);
+        raw.emit(&7);
+        assert_eq!(*observed.borrow(), vec![6, 10]);
+    }
+
+    #[test]
+    fn subscription_group_holds_subscriptions_and_bindings_and_disconnects_on_clear_or_drop() {
+        use super::SubscriptionGroup;
+
+        let signal = Signal::new();
+        let target = crate::Property::new(0_u32);
+        let binding = crate::Binding::new(signal.forward_to(&target));
+        let observed = Rc::new(Cell::new(0_u32));
+        let sub = signal.subscribe({
+            let observed = Rc::clone(&observed);
+            move |value: &u32| observed.set(observed.get() + *value)
+        });
+
+        let mut group = SubscriptionGroup::new();
+        assert!(group.is_empty());
+        group.push(sub);
+        group.push(binding);
+        assert_eq!(group.len(), 2);
+        assert!(!group.is_empty());
+
+        signal.emit(&4);
+        assert_eq!(observed.get(), 4);
+        assert_eq!(target.get(), 4);
+
+        group.clear();
+        assert!(group.is_empty());
+        assert!(!signal.has_listeners());
+
+        signal.emit(&9);
+        assert_eq!(observed.get(), 4);
+        assert_eq!(target.get(), 4);
+
+        // Converting a group into a Subscription preserves drop semantics.
+        let mut group = SubscriptionGroup::new();
+        group.push(signal.forward_to(&target));
+        let merged: super::Subscription = group.into();
+        signal.emit(&11);
+        assert_eq!(target.get(), 11);
+        drop(merged);
+        assert!(!signal.has_listeners());
     }
 }

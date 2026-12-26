@@ -400,6 +400,20 @@ impl Binding {
     pub fn unsubscribe(&mut self) {
         self.subscription.unsubscribe();
     }
+
+    /// Combines two bindings so dropping the returned handle disconnects both.
+    #[must_use = "store this to keep the binding alive; dropping it disconnects the copy immediately"]
+    pub fn merge(self, other: Self) -> Self {
+        Self {
+            subscription: self.subscription.merge(other.subscription),
+        }
+    }
+}
+
+impl From<Binding> for Subscription {
+    fn from(binding: Binding) -> Self {
+        binding.subscription
+    }
 }
 
 #[cfg(test)]
@@ -617,5 +631,28 @@ mod tests {
 
         assert_eq!(property.get(), 100);
         assert_eq!(*observed.borrow(), vec![100]);
+    }
+
+    #[test]
+    fn binding_merge_disconnects_both_handles_on_drop() {
+        use super::Binding;
+
+        let a = Property::new(0_u32);
+        let b = Property::new(0_u32);
+
+        let forward = Binding::new(a.changed().forward_to(&b));
+        let reverse = Binding::new(b.changed().forward_to(&a));
+        let merged = forward.merge(reverse);
+
+        a.set(5);
+        assert_eq!(b.get(), 5);
+        b.set(9);
+        assert_eq!(a.get(), 9);
+
+        drop(merged);
+        a.set(12);
+        assert_eq!(b.get(), 9);
+        b.set(20);
+        assert_eq!(a.get(), 12);
     }
 }
