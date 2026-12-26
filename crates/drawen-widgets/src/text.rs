@@ -4,16 +4,17 @@ use std::{
 };
 
 use drawen_core::{
-    Constraints, InputEvent, Key, Modifiers, NamedKey, Point, PointerButton, PointerId, Rect, Size,
+    Color, Constraints, InputEvent, Key, Modifiers, NamedKey, Point, PointerButton, PointerId,
+    Rect, Size,
 };
 use drawen_render::{
-    Font, FontdueTextShaper, LineHeight, PaintContext, TextAlign, TextIcon, TextLayout,
+    Font, FontWeight, FontdueTextShaper, LineHeight, PaintContext, TextAlign, TextIcon, TextLayout,
     TextOverflow, TextShaper, TextSpan, TextStyle, Tracking,
 };
 use drawen_ui::{
     Accessibility, AccessibilityRole, AccessibilityState, DssStyle, EventContext, EventPhase,
     EventStatus, LayoutContext, LayoutResult, Property, PropertyRegistration, Signal, StyleTarget,
-    UiEnvironment, Widget,
+    Theme, ThemeColor, UiEnvironment, Widget,
 };
 
 const DOUBLE_CLICK_INTERVAL: Duration = Duration::from_millis(400);
@@ -52,18 +53,82 @@ impl TextLink {
     }
 }
 
+/// Semantic typography role resolved against the active [`Theme`] during
+/// layout and paint.
+///
+/// Use the semantic constructors on [`Text`] — [`Text::body`], [`Text::label`],
+/// [`Text::heading`], [`Text::caption`], and [`Text::muted`] — so text
+/// automatically follows [`LightTheme`](drawen_ui::LightTheme),
+/// [`DarkTheme`](drawen_ui::DarkTheme), and
+/// [`SystemTheme`](drawen_ui::SystemTheme) switches without hardcoding colors
+/// or pixel sizes. Per-node DSS rules (`color`, `font-size`, `font-weight`,
+/// `font-family`) and builder overrides ([`Text::with_color`],
+/// [`Text::with_theme_color`], [`Text::with_font_size`], [`Text::with_weight`])
+/// layer cleanly on top.
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub enum TextRole {
+    /// Standard body copy: `theme.font_size_md()` and `theme.foreground()`.
+    #[default]
+    Body,
+    /// Control and form label: `theme.font_size_md()` and `theme.foreground()`.
+    Label,
+    /// Section heading: `theme.font_size_xl()`, `FontWeight::BOLD`, and
+    /// `theme.foreground()`.
+    Heading,
+    /// Secondary caption or helper text: `theme.font_size_sm()` and
+    /// `theme.muted_foreground()`.
+    Caption,
+    /// Body-sized de-emphasized text: `theme.font_size_md()` and
+    /// `theme.muted_foreground()`.
+    Muted,
+}
+
+impl TextRole {
+    /// Returns the semantic theme color slot for this role.
+    #[must_use]
+    pub const fn color(self) -> ThemeColor {
+        match self {
+            Self::Body | Self::Label | Self::Heading => ThemeColor::Foreground,
+            Self::Caption | Self::Muted => ThemeColor::MutedForeground,
+        }
+    }
+
+    /// Resolves this role's pixel size against `theme`.
+    #[must_use]
+    pub fn font_size(self, theme: &dyn Theme) -> f32 {
+        match self {
+            Self::Body | Self::Label | Self::Muted => theme.font_size_md(),
+            Self::Heading => theme.font_size_xl(),
+            Self::Caption => theme.font_size_sm(),
+        }
+    }
+
+    /// Returns the explicit font weight for this role, or `None` to inherit the
+    /// environment's default font weight.
+    #[must_use]
+    pub const fn font_weight(self) -> Option<FontWeight> {
+        match self {
+            Self::Heading => Some(FontWeight::BOLD),
+            Self::Body | Self::Label | Self::Caption | Self::Muted => None,
+        }
+    }
+}
+
 /// A widget that paints text.
 ///
-/// [`Self::new`] accepts a pre-shaped layout for fixed-size text. Use
-/// [`Self::wrapping`] for text that must reflow to its available width with a
-/// specific shaper, or [`Self::styled`] to use the runtime's font database.
+/// Prefer the semantic constructors ([`Self::body`], [`Self::label`],
+/// [`Self::heading`], [`Self::caption`], [`Self::muted`]) for ordinary UI
+/// labels: they resolve color, size, and weight from the active [`Theme`] and
+/// follow live theme switches without DSS overrides. Use [`Self::styled`] or
+/// [`Self::wrapping`] for full manual [`TextStyle`] control, or [`Self::new`]
+/// for a pre-shaped fixed-size layout.
 ///
 /// By default the text is decorative: it ignores pointer input and focus. Call
 /// [`Self::selectable`] to let the reader drag a selection, double-click a word,
 /// extend it with Shift and the arrow keys, and copy it with Ctrl+C (Ctrl+A
 /// selects everything). A selectable label still never edits its text.
 ///
-/// The string of a [`Self::styled`] or [`Self::wrapping`] label is a
+/// The string of a themed, [`Self::styled`], or [`Self::wrapping`] label is a
 /// [`Property`]: bind application state to it with
 /// `runtime.bind_layout(&label.text().expect("styled text"), &state.label)`.
 /// Text changes the label's size, so use `bind_layout`. A binding copy
@@ -85,11 +150,56 @@ pub struct Text {
     link_activated: Signal<String>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum TextColorSource {
+    Explicit(Color),
+    Theme(ThemeColor),
+}
+
 struct TextSource {
     text: String,
     shaper: Option<FontdueTextShaper>,
     style: TextStyle,
+    role: Option<TextRole>,
+    color: TextColorSource,
+    font_size: Option<f32>,
+    font_weight: Option<FontWeight>,
     last_layout: Option<TextLayoutRequest>,
+}
+
+impl TextSource {
+    fn resolve_color(&self, theme: &dyn Theme) -> Color {
+        match self.color {
+            TextColorSource::Explicit(color) => color,
+            TextColorSource::Theme(slot) => slot.resolve(theme),
+        }
+    }
+
+    fn resolve_font(&self, environment: &UiEnvironment, dss: &DssStyle) -> Font {
+        let mut base = if let Some(role) = self.role {
+            let theme = environment.theme();
+            let mut font = environment.default_font();
+            let role_size = role.font_size(theme);
+            if !matches!(role, TextRole::Body | TextRole::Label | TextRole::Muted)
+                || (role_size - theme.font_size()).abs() > f32::EPSILON
+            {
+                font.set_pixel_size(role_size);
+            }
+            if let Some(weight) = role.font_weight() {
+                font.set_weight(weight);
+            }
+            font
+        } else {
+            self.style.font().clone()
+        };
+        if let Some(size) = self.font_size {
+            base.set_pixel_size(size);
+        }
+        if let Some(weight) = self.font_weight {
+            base.set_weight(weight);
+        }
+        environment.font_from(&base, dss)
+    }
 }
 
 #[derive(PartialEq)]
@@ -127,6 +237,76 @@ impl Text {
         }
     }
 
+    /// Creates text with a semantic [`TextRole`] resolved against the active
+    /// [`Theme`] during layout and paint.
+    ///
+    /// Color, size, and weight follow live theme switches automatically without
+    /// rebuilding the widget or installing DSS rules. Per-node DSS properties
+    /// and builder overrides ([`Self::with_color`], [`Self::with_theme_color`],
+    /// [`Self::with_font_size`], [`Self::with_weight`]) layer on top.
+    #[must_use]
+    pub fn themed(text: impl Into<String>, role: TextRole) -> Self {
+        let text = text.into();
+        let layout = TextLayout::empty(&text, Color::TRANSPARENT);
+        Self {
+            layout,
+            source: Some(TextSource {
+                text: text.clone(),
+                shaper: None,
+                style: TextStyle::new(14.0, Color::TRANSPARENT),
+                role: Some(role),
+                color: TextColorSource::Theme(role.color()),
+                font_size: None,
+                font_weight: None,
+                last_layout: None,
+            }),
+            content: Some(Property::new(text)),
+            selectable: false,
+            selection: 0..0,
+            anchor: 0,
+            dragging: None,
+            last_click: None,
+            spans: Vec::new(),
+            links: Vec::new(),
+            icons: Vec::new(),
+            link_activated: Signal::new(),
+        }
+    }
+
+    /// Creates body text (`theme.font_size_md()`, `theme.foreground()`).
+    #[must_use]
+    pub fn body(text: impl Into<String>) -> Self {
+        Self::themed(text, TextRole::Body)
+    }
+
+    /// Creates a control or form label (`theme.font_size_md()`,
+    /// `theme.foreground()`).
+    #[must_use]
+    pub fn label(text: impl Into<String>) -> Self {
+        Self::themed(text, TextRole::Label)
+    }
+
+    /// Creates a section heading (`theme.font_size_xl()`, `FontWeight::BOLD`,
+    /// `theme.foreground()`).
+    #[must_use]
+    pub fn heading(text: impl Into<String>) -> Self {
+        Self::themed(text, TextRole::Heading)
+    }
+
+    /// Creates secondary caption or helper text (`theme.font_size_sm()`,
+    /// `theme.muted_foreground()`).
+    #[must_use]
+    pub fn caption(text: impl Into<String>) -> Self {
+        Self::themed(text, TextRole::Caption)
+    }
+
+    /// Creates body-sized de-emphasized text (`theme.font_size_md()`,
+    /// `theme.muted_foreground()`).
+    #[must_use]
+    pub fn muted(text: impl Into<String>) -> Self {
+        Self::themed(text, TextRole::Muted)
+    }
+
     /// Creates text that reshapes and wraps to its available width during layout
     /// using the runtime environment's text shaper.
     ///
@@ -149,6 +329,7 @@ impl Text {
         style: TextStyle,
     ) -> Self {
         let text = text.into();
+        let color = style.color();
         let layout = shaper.layout(&text, &style, None);
         Self {
             layout,
@@ -156,6 +337,10 @@ impl Text {
                 text: text.clone(),
                 shaper: Some(shaper),
                 style,
+                role: None,
+                color: TextColorSource::Explicit(color),
+                font_size: None,
+                font_weight: None,
                 last_layout: None,
             }),
             content: Some(Property::new(text)),
@@ -179,13 +364,18 @@ impl Text {
     #[must_use]
     pub fn styled(text: impl Into<String>, style: TextStyle) -> Self {
         let text = text.into();
-        let layout = TextLayout::empty(&text, style.color());
+        let color = style.color();
+        let layout = TextLayout::empty(&text, color);
         Self {
             layout,
             source: Some(TextSource {
                 text: text.clone(),
                 shaper: None,
                 style,
+                role: None,
+                color: TextColorSource::Explicit(color),
+                font_size: None,
+                font_weight: None,
                 last_layout: None,
             }),
             content: Some(Property::new(text)),
@@ -199,6 +389,90 @@ impl Text {
             icons: Vec::new(),
             link_activated: Signal::new(),
         }
+    }
+
+    /// Returns the semantic [`TextRole`] when constructed with a themed
+    /// constructor, or `None` for manually styled / pre-shaped text.
+    #[must_use]
+    pub fn role(&self) -> Option<TextRole> {
+        self.source.as_ref().and_then(|source| source.role)
+    }
+
+    /// Overrides the text color with a semantic [`ThemeColor`] slot resolved
+    /// against the active theme at layout and paint time.
+    ///
+    /// Works on both themed and [`Self::styled`] labels; pre-shaped
+    /// [`Self::new`] labels keep their fixed layout.
+    #[must_use]
+    pub fn with_theme_color(mut self, color: ThemeColor) -> Self {
+        if let Some(source) = &mut self.source {
+            source.color = TextColorSource::Theme(color);
+        }
+        self
+    }
+
+    /// Overrides the text color with an explicit static [`Color`].
+    #[must_use]
+    pub fn with_color(mut self, color: Color) -> Self {
+        if let Some(source) = &mut self.source {
+            source.color = TextColorSource::Explicit(color);
+            source.style = source.style.clone().with_color(color);
+        } else {
+            self.layout = self.layout.with_color(color);
+        }
+        self
+    }
+
+    /// Overrides the font size in logical pixels while preserving the role's
+    /// theme color and weight.
+    #[must_use]
+    pub fn with_font_size(mut self, font_size: f32) -> Self {
+        if let Some(source) = &mut self.source {
+            source.font_size = Some(font_size);
+            source.last_layout = None;
+        }
+        self
+    }
+
+    /// Overrides the font weight while preserving the role's theme color and
+    /// size.
+    #[must_use]
+    pub fn with_weight(mut self, weight: FontWeight) -> Self {
+        if let Some(source) = &mut self.source {
+            source.font_weight = Some(weight);
+            source.last_layout = None;
+        }
+        self
+    }
+
+    /// Overrides horizontal text alignment inside the wrap width.
+    #[must_use]
+    pub fn with_align(mut self, align: TextAlign) -> Self {
+        if let Some(source) = &mut self.source {
+            source.style = source.style.clone().with_align(align);
+            source.last_layout = None;
+        }
+        self
+    }
+
+    /// Overrides text overflow behavior at the wrap width.
+    #[must_use]
+    pub fn with_overflow(mut self, overflow: TextOverflow) -> Self {
+        if let Some(source) = &mut self.source {
+            source.style = source.style.clone().with_overflow(overflow);
+            source.last_layout = None;
+        }
+        self
+    }
+
+    /// Limits the label to `lines` visual lines (zero clears the limit).
+    #[must_use]
+    pub fn with_max_lines(mut self, lines: usize) -> Self {
+        if let Some(source) = &mut self.source {
+            source.style = source.style.clone().with_max_lines(lines);
+            source.last_layout = None;
+        }
+        self
     }
 
     /// Returns the text property shared with this label, if any.
@@ -570,8 +844,10 @@ impl Widget for Text {
         if let Some(source) = &mut self.source {
             let max_width = constraints.max().width();
             let width = max_width.is_finite().then_some(max_width.max(0.0));
-            let font = context.environment().font_from(source.style.font(), &style);
-            let color = style.foreground.unwrap_or(source.style.color());
+            let font = source.resolve_font(context.environment(), &style);
+            let color = style
+                .foreground
+                .unwrap_or_else(|| source.resolve_color(context.environment().theme()));
             let request = TextLayoutRequest {
                 font,
                 width,
@@ -634,7 +910,12 @@ impl Widget for Text {
         bounds: Rect,
         style: &DssStyle,
     ) {
-        let layout = match style.foreground {
+        let effective_color = style.foreground.or_else(|| {
+            self.source
+                .as_ref()
+                .map(|source| source.resolve_color(environment.theme()))
+        });
+        let layout = match effective_color {
             Some(color) if color != self.layout.color() => self.layout.clone().with_color(color),
             _ => self.layout.clone(),
         };
@@ -1864,6 +2145,245 @@ mod rich_text_tests {
         assert!(
             (cleared - before).abs() < 0.01,
             "clearing icons restores the plain shaping"
+        );
+    }
+}
+
+#[cfg(test)]
+mod themed_text_tests {
+    use std::{cell::Cell, rc::Rc};
+
+    use drawen_core::{Color, Constraints, Point, Rect, Size};
+    use drawen_render::{
+        DisplayCommand, DisplayList, FontWeight, FontdueTextShaper, PaintContext, TextLayout,
+        TextShaper, TextStyle,
+    };
+    use drawen_ui::{
+        DarkTheme, DssStyle, LightTheme, Property, StyleSheet, Theme, ThemeColor, UiEnvironment,
+        UiRuntime, Widget,
+    };
+
+    use super::{Text, TextRole};
+
+    struct CountingShaper {
+        calls: Rc<Cell<usize>>,
+        inner: FontdueTextShaper,
+    }
+
+    impl TextShaper for CountingShaper {
+        fn layout(&self, text: &str, style: &TextStyle, width: Option<f32>) -> TextLayout {
+            self.calls.set(self.calls.get() + 1);
+            self.inner.layout(text, style, width)
+        }
+    }
+
+    fn mount(text: Text) -> UiRuntime {
+        let mut runtime = UiRuntime::new(text);
+        runtime
+            .layout(Constraints::UNBOUNDED)
+            .expect("layout succeeds");
+        runtime
+    }
+
+    #[test]
+    fn semantic_roles_resolve_color_and_size_from_active_theme() {
+        let light = LightTheme;
+        let body = mount(Text::body("Sample"));
+        let label = mount(Text::label("Sample"));
+        let heading = mount(Text::heading("Sample"));
+        let caption = mount(Text::caption("Sample"));
+        let muted = mount(Text::muted("Sample"));
+
+        let body_layout = body
+            .widget_as::<Text>(body.root())
+            .expect("body")
+            .text_layout();
+        let label_layout = label
+            .widget_as::<Text>(label.root())
+            .expect("label")
+            .text_layout();
+        let heading_layout = heading
+            .widget_as::<Text>(heading.root())
+            .expect("heading")
+            .text_layout();
+        let caption_layout = caption
+            .widget_as::<Text>(caption.root())
+            .expect("caption")
+            .text_layout();
+        let muted_layout = muted
+            .widget_as::<Text>(muted.root())
+            .expect("muted")
+            .text_layout();
+
+        assert_eq!(body_layout.color(), light.foreground());
+        assert_eq!(label_layout.color(), light.foreground());
+        assert_eq!(heading_layout.color(), light.foreground());
+        assert_eq!(caption_layout.color(), light.muted_foreground());
+        assert_eq!(muted_layout.color(), light.muted_foreground());
+
+        assert_eq!(body_layout.size(), label_layout.size());
+        assert_eq!(body_layout.size(), muted_layout.size());
+        assert!(
+            heading_layout.size().height() > body_layout.size().height(),
+            "heading uses font_size_xl"
+        );
+        assert!(
+            caption_layout.size().height() < body_layout.size().height(),
+            "caption uses font_size_sm"
+        );
+    }
+
+    #[test]
+    fn themed_text_follows_live_theme_switches_without_reshaping() {
+        let calls = Rc::new(Cell::new(0));
+        let mut environment = UiEnvironment::new(DarkTheme);
+        environment.set_text_shaper(CountingShaper {
+            calls: Rc::clone(&calls),
+            inner: FontdueTextShaper::ubuntu_light(),
+        });
+        let mut runtime = UiRuntime::with_environment(Text::label("Submit"), environment);
+
+        runtime
+            .layout(Constraints::UNBOUNDED)
+            .expect("dark layout succeeds");
+        assert_eq!(calls.get(), 1);
+        assert_eq!(
+            runtime
+                .widget_as::<Text>(runtime.root())
+                .expect("label")
+                .text_layout()
+                .color(),
+            DarkTheme.foreground()
+        );
+
+        runtime.environment_mut().set_theme(LightTheme);
+        runtime
+            .layout(Constraints::UNBOUNDED)
+            .expect("light layout succeeds");
+        assert_eq!(
+            calls.get(),
+            1,
+            "switching between themes with the same font metrics updates color without reshaping"
+        );
+        assert_eq!(
+            runtime
+                .widget_as::<Text>(runtime.root())
+                .expect("label")
+                .text_layout()
+                .color(),
+            LightTheme.foreground()
+        );
+
+        let mut list = DisplayList::new();
+        runtime
+            .paint(&mut PaintContext::new(&mut list))
+            .expect("paint succeeds");
+        match &list.commands()[0] {
+            DisplayCommand::DrawText { layout, .. } => {
+                assert_eq!(layout.color(), LightTheme.foreground());
+            }
+            other => panic!("expected DrawText, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn themed_text_respects_dss_and_builder_overrides() {
+        let sheet = StyleSheet::parse("text { color: #ff0000; font-size: 24px; }")
+            .expect("valid DSS");
+        let mut environment = UiEnvironment::new(DarkTheme);
+        environment.set_stylesheet(Some(sheet));
+        let mut runtime = UiRuntime::with_environment(Text::body("Alert"), environment);
+        runtime
+            .layout(Constraints::UNBOUNDED)
+            .expect("layout succeeds");
+        let dss_layout = runtime
+            .widget_as::<Text>(runtime.root())
+            .expect("label")
+            .text_layout();
+        assert_eq!(dss_layout.color(), Color::rgba8(255, 0, 0, 255));
+        let plain = mount(Text::body("Alert"));
+        assert!(
+            dss_layout.size().height()
+                > plain
+                    .widget_as::<Text>(plain.root())
+                    .expect("plain")
+                    .text_layout()
+                    .size()
+                    .height(),
+            "DSS font-size overrides role size"
+        );
+
+        // Builder overrides: semantic theme color follows live theme switches.
+        let mut accent_runtime = UiRuntime::with_environment(
+            Text::body("Accent")
+                .with_theme_color(ThemeColor::Accent)
+                .with_font_size(22.0)
+                .with_weight(FontWeight::BOLD),
+            UiEnvironment::new(DarkTheme),
+        );
+        accent_runtime
+            .layout(Constraints::UNBOUNDED)
+            .expect("layout succeeds");
+        assert_eq!(
+            accent_runtime
+                .widget_as::<Text>(accent_runtime.root())
+                .expect("label")
+                .text_layout()
+                .color(),
+            DarkTheme.accent()
+        );
+        accent_runtime.environment_mut().set_theme(LightTheme);
+        accent_runtime
+            .layout(Constraints::UNBOUNDED)
+            .expect("light layout succeeds");
+        assert_eq!(
+            accent_runtime
+                .widget_as::<Text>(accent_runtime.root())
+                .expect("label")
+                .text_layout()
+                .color(),
+            LightTheme.accent()
+        );
+    }
+
+    #[test]
+    fn paint_styled_resolves_theme_color_against_passed_environment() {
+        let runtime = mount(Text::muted("Hint"));
+        let label = runtime.widget_as::<Text>(runtime.root()).expect("label");
+        let dark_env = UiEnvironment::new(DarkTheme);
+        let mut list = DisplayList::new();
+        label.paint_styled(
+            &mut PaintContext::new(&mut list),
+            &dark_env,
+            Rect::new(Point::ZERO, Size::new(100.0, 20.0).expect("valid size")),
+            &DssStyle::default(),
+        );
+        match &list.commands()[0] {
+            DisplayCommand::DrawText { layout, .. } => {
+                assert_eq!(layout.color(), DarkTheme.muted_foreground());
+            }
+            other => panic!("expected DrawText, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn themed_text_exposes_bindable_property_and_role() {
+        let label = Text::caption("Initial");
+        assert_eq!(label.role(), Some(TextRole::Caption));
+        let prop = label.text().expect("themed text has a property");
+        let state = Property::new(String::from("Updated"));
+        let mut runtime = UiRuntime::new(label);
+        let _binding = runtime.bind_layout(&prop, &state);
+        runtime
+            .layout(Constraints::UNBOUNDED)
+            .expect("layout succeeds");
+        assert_eq!(
+            runtime
+                .widget_as::<Text>(runtime.root())
+                .expect("label")
+                .text_layout()
+                .text(),
+            "Updated"
         );
     }
 }

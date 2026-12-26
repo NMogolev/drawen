@@ -7,8 +7,7 @@
 use drawen::prelude::*;
 
 fn main() -> Result<(), drawen_platform_winit::RunError> {
-    let mut root = Container::new();
-    root.set_background(Some(Color::WHITE));
+    let root = Container::new().with_theme_background(ThemeColor::Background);
     let mut runtime = UiRuntime::new(root);
 
     let button = Button::new();
@@ -17,10 +16,7 @@ fn main() -> Result<(), drawen_platform_winit::RunError> {
         .append_child(runtime.root(), button)
         .expect("root exists");
     runtime
-        .append_child(
-            button,
-            Text::styled("Click me", TextStyle::new(16.0, Color::BLACK)),
-        )
+        .append_child(button, Text::label("Click me"))
         .expect("button exists");
 
     drawen_platform_winit::run(RuntimeApp::new(

@@ -293,7 +293,7 @@ pub use switch::Switch;
 pub use tab_bar::TabBar;
 pub use tag_input::TagInput;
 pub use terminal::{PtyView, Terminal, TerminalCell, TerminalHandle};
-pub use text::{Text, TextLink};
+pub use text::{Text, TextLink, TextRole};
 pub use text_edit::TextEdit;
 pub use text_field::TextField;
 pub use time_picker::{Time, TimePicker};

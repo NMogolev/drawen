@@ -7,9 +7,9 @@
 //! delivery arrives as `color_scheme_changed`. The app installs
 //! `SystemTheme::from_scheme` — the environment palette's roles over the
 //! built-in light or dark palette, with the desktop accent re-deriving
-//! selection, focus, and highlight colors — and refreshes the label
-//! stylesheet, so the whole window restyles without rebuilding a single
-//! widget.
+//! selection, focus, and highlight colors — so the whole window, including
+//! themed [`Text::label`] text, restyles without rebuilding a single widget or
+//! generating DSS.
 //!
 //! Run it with `cargo run -p drawen --example system_scheme`, then toggle the
 //! desktop's dark/light preference or accent color and watch the window
@@ -19,9 +19,9 @@
 use std::{cell::RefCell, rc::Rc};
 
 use drawen::{
-    Button, ChildLayout, Color, ColorSchemePreference, Constraints, LayoutContext, LayoutResult,
-    Point, ProgressBar, Rect, Size, Slider, StyleSheet, Switch, SystemColorScheme, SystemTheme,
-    Text, TextField, Theme, UiEnvironment, UiRuntime, Widget,
+    Button, ChildLayout, ColorSchemePreference, Constraints, LayoutContext, LayoutResult, Point,
+    ProgressBar, Rect, Size, Slider, Switch, SystemColorScheme, SystemTheme, Text, TextField,
+    UiEnvironment, UiRuntime, Widget,
     platform::{WindowAction, WindowApplication, WindowEvent, WindowOptions, WindowPresentation},
     render::{DisplayList, FrameDamage, PaintContext, TextStyle},
 };
@@ -50,13 +50,10 @@ impl SchemeApp {
         let button = runtime
             .append_child(root, Button::new())
             .expect("root exists");
-        // The label color comes from the stylesheet installed with each
-        // scheme, so it follows the palette foreground in both appearances.
+        // `Text::label` resolves its color and size from the active theme, so
+        // it follows the palette foreground in both appearances without DSS.
         runtime
-            .append_child(
-                button,
-                Text::styled("Follow the desktop", TextStyle::new(14.0, Color::WHITE)),
-            )
+            .append_child(button, Text::label("Follow the desktop"))
             .expect("button exists");
         runtime
             .append_child(root, Switch::new())
@@ -84,17 +81,15 @@ impl SchemeApp {
         app
     }
 
-    /// Installs the palette and label colors for one desktop scheme.
+    /// Installs the palette for one desktop scheme.
     ///
     /// `environment_mut` invalidates layout and paint, so the mounted tree
-    /// restyles in place — no widget is recreated.
+    /// restyles in place — no widget is recreated and no DSS is regenerated.
     fn apply_scheme(&mut self, scheme: &SystemColorScheme) {
         *self.scheme.borrow_mut() = *scheme;
-        let theme = SystemTheme::from_scheme(scheme);
-        let sheet = StyleSheet::parse(&label_dss(theme.foreground())).expect("valid label DSS");
-        let environment = self.runtime.environment_mut();
-        environment.set_theme(theme);
-        environment.set_stylesheet(Some(sheet));
+        self.runtime
+            .environment_mut()
+            .set_theme(SystemTheme::from_scheme(scheme));
     }
 
     fn layout(&mut self, size: Size) {
@@ -270,16 +265,6 @@ fn describe(scheme: &SystemColorScheme) -> String {
     format!("System: {preference} · accent {accent}{source}")
 }
 
-/// Label colors follow the palette foreground in both appearances.
-fn label_dss(foreground: Color) -> String {
-    format!(
-        "text {{ color: #{:02x}{:02x}{:02x}; }}",
-        channel(foreground.red),
-        channel(foreground.green),
-        channel(foreground.blue)
-    )
-}
-
 // The value is clamped to 0.0..=1.0 and scaled to 0..=255 before the cast,
 // so it always fits an unsigned byte.
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -309,7 +294,7 @@ fn available_size(constraints: Constraints) -> Size {
 
 #[cfg(test)]
 mod tests {
-    use drawen::{DarkTheme, LightTheme, SystemPalette};
+    use drawen::{Color, DarkTheme, LightTheme, SystemPalette, Theme};
 
     use super::*;
 
