@@ -39,7 +39,19 @@ them automatically:
   fallback_padding)`.
 - **`PaintCtx`** — bundles `PaintContext`, `UiEnvironment`, `theme()`, `style()`,
   `bounds()`, `size()`, `transition()`, `content_rect(padding)`,
-  `fill_surface(fallback_background, fallback_radius)`, and `with_clip(...)`.
+  `fill_surface(fallback_background, fallback_radius)`, `with_clip(...)`, and
+  liquid-glass helpers:
+  - `glass_material()` / `is_glass()` / `glass_corners(corners)` /
+    `glass_tint(color)` inspect and match the active theme's `GlassSpec`.
+  - `fill_surface(...)` automatically switches to a flat glass panel (and
+    squircle border) when `ctx.is_glass()` is true, while remaining a plain
+    opaque fill on `DarkTheme` / `LightTheme` / `SystemTheme`.
+  - `fill_glass_panel`, `fill_glass_control`, and `fill_glass_floating` paint
+    theme-aware glass surfaces (with solid fallbacks on opaque themes).
+  - `fill_glass_surface(rect, corners, base_color, spec)` and
+    `backdrop_glass(rect, corners, blur, refraction, chromatic)` paint explicit
+    frosted or liquid-glass surfaces with any `GlassSpec` (such as
+    `GlassSpec::CRYSTAL`).
   - `paint` and `paint_above` receive the node's **resolved** DSS style
     (forwarded via `Widget::paint_above_children_styled`, including through
     `Styled<W>`).

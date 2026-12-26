@@ -520,6 +520,109 @@ fn host_forwards_floating_ime_a11y_children_and_styled_paint_above() {
     assert_eq!(child_action_index.get(), Some(1));
 }
 
+#[derive(Clone, Copy)]
+enum GlassMode {
+    Surface,
+    Panel,
+    Control,
+    Floating,
+    ExplicitCrystal,
+}
+
+struct GlassProbeWidget {
+    mode: GlassMode,
+}
+
+impl CustomWidget for GlassProbeWidget {
+    fn layout(&mut self, _ctx: &mut LayoutCtx<'_, '_>, constraints: Constraints) -> LayoutResult {
+        LayoutResult::new(constrain_size(constraints, 140.0, 56.0))
+    }
+
+    fn paint(&self, ctx: &mut PaintCtx<'_, '_>) {
+        let bounds = ctx.bounds();
+        let bg = ctx.theme().raised_surface();
+        match self.mode {
+            GlassMode::Surface => ctx.fill_surface(Some(bg), 12.0),
+            GlassMode::Panel => ctx.fill_glass_panel(bounds, 12.0, bg),
+            GlassMode::Control => ctx.fill_glass_control(bounds, 12.0, bg),
+            GlassMode::Floating => ctx.fill_glass_floating(bounds, 12.0, bg, 10.0),
+            GlassMode::ExplicitCrystal => {
+                ctx.fill_glass_surface(bounds, 12.0, bg, GlassSpec::CRYSTAL);
+            }
+        }
+    }
+}
+
+fn paint_glass_probe(mode: GlassMode, theme: impl Theme + 'static) -> DisplayList {
+    let mut runtime = UiRuntime::with_environment(
+        GlassProbeWidget { mode }.into_widget(),
+        UiEnvironment::new(theme),
+    );
+    runtime
+        .layout(Constraints::UNBOUNDED)
+        .expect("layout succeeds");
+    let mut list = DisplayList::new();
+    runtime
+        .paint(&mut PaintContext::new(&mut list))
+        .expect("paint succeeds");
+    list
+}
+
+#[test]
+fn paint_ctx_glass_helpers_follow_liquid_glass_theme_and_stay_solid_on_dark_theme() {
+    use drawen_render::DisplayCommand;
+    use drawen_ui::DarkTheme;
+
+    for mode in [
+        GlassMode::Surface,
+        GlassMode::Panel,
+        GlassMode::Control,
+        GlassMode::Floating,
+    ] {
+        let solid = paint_glass_probe(mode, DarkTheme);
+        assert!(
+            !solid
+                .commands()
+                .iter()
+                .any(|c| matches!(c, DisplayCommand::BackdropBlur { .. })),
+            "opaque DarkTheme must emit zero BackdropBlur commands"
+        );
+
+        let liquid = paint_glass_probe(mode, GlassTheme::liquid(DarkTheme));
+        assert!(
+            liquid.commands().iter().any(|c| matches!(
+                c,
+                DisplayCommand::BackdropBlur {
+                    radius,
+                    refraction,
+                    chromatic,
+                    ..
+                } if *radius > 0.0 && *refraction > 0.0 && *chromatic > 0.0
+            )),
+            "GlassTheme::liquid must emit BackdropBlur with refraction and chromatic dispersion"
+        );
+        assert!(
+            liquid
+                .commands()
+                .iter()
+                .any(|c| matches!(c, DisplayCommand::FillGradient { .. })),
+            "GlassTheme::liquid must emit a specular sheen gradient"
+        );
+    }
+
+    // Explicit fill_glass_surface paints liquid glass even under DarkTheme.
+    let explicit = paint_glass_probe(GlassMode::ExplicitCrystal, DarkTheme);
+    assert!(explicit.commands().iter().any(|c| matches!(
+        c,
+        DisplayCommand::BackdropBlur {
+            radius,
+            refraction,
+            chromatic,
+            ..
+        } if *radius > 0.0 && *refraction > 0.0 && *chromatic > 0.0
+    )));
+}
+
 #[test]
 fn host_releases_forgotten_pointer_captures_on_pointer_up() {
     let mut runtime = UiRuntime::new(LeakyCapture.into_widget());

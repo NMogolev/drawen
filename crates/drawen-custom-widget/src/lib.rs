@@ -41,7 +41,7 @@ pub use widget::{CustomWidget, CustomWidgetHost, custom_widget_as, custom_widget
 pub use drawen_core::{
     Affine, Clipboard, Color, Constraints, CornerRadii, CursorIcon, InputEvent, Insets, Key,
     KeyCode, Modifiers, NamedKey, Point, PointerButton, PointerButtons, PointerEvent, PointerId,
-    Rect, Size, WidgetId,
+    Rect, ShapeCorners, Size, WidgetId,
 };
 pub use drawen_render::{
     Easing, PaintContext, PaintTransition, Progress, Spring, SpringMotion, TextLayout, TextStyle,
@@ -50,10 +50,10 @@ pub use drawen_ui::{
     Accessibility, AccessibilityAction, AccessibilityActions, AccessibilityRole,
     AccessibilityState, Binding, Border, ChildLayout, DragEnd, DragEvent, DragPayload, DragPreview,
     DropEffect, DssStyle, EventPhase, EventStatus, FlexParams, FocusStyle, Gem, GemContext,
-    LayoutResult, PlacedGem, Property, PropertyDamage, PropertyRegistration, PseudoClass,
-    ResizeEdge, Signal, SlotInfo, SlotKey, SlotRef, Slots, Stratagem, StratagemError, StyleTarget,
-    Subscription, SurfaceStyle, Theme, ThemeColor, UiEnvironment, UiRuntime, UiRuntimeError,
-    Widget, WindowCommand,
+    GlassSpec, GlassTheme, LayoutResult, PlacedGem, Property, PropertyDamage, PropertyRegistration,
+    PseudoClass, ResizeEdge, Signal, SlotInfo, SlotKey, SlotRef, Slots, Stratagem, StratagemError,
+    StyleTarget, Subscription, SurfaceStyle, Theme, ThemeColor, UiEnvironment, UiRuntime,
+    UiRuntimeError, Widget, WindowCommand, paint_glass_surface, paint_glass_surface_with_tint,
 };
 
 /// Common imports for authoring custom widgets and stratagem components.
@@ -63,11 +63,12 @@ pub mod prelude {
         AccessibilityState, AnimationCtx, Binding, BindingBag, Border, ChildLayout, Color,
         Component, ComponentBuilder, ComponentGem, ComponentScope, Constraints, CornerRadii,
         CursorIcon, CustomWidget, CustomWidgetHost, DssStyle, Easing, EventCtx, EventPhase,
-        EventStatus, FlexParams, FocusStyle, InputEvent, Insets, LayoutCtx, LayoutResult, NamedKey,
-        PaintCtx, PlacedComponent, Point, PointerButton, PointerEvent, PointerId, PressOutcome,
-        PressTracker, Property, PropertyRegistration, PseudoClass, Rect, Signal, Size, SlotKey,
-        Slots, StratagemError, StyleTarget, Subscription, Theme, ThemeColor, UiEnvironment,
-        UiRuntime, Widget, WidgetId, constrain_size, custom_widget_as, custom_widget_mut_as,
+        EventStatus, FlexParams, FocusStyle, GlassSpec, GlassTheme, InputEvent, Insets, LayoutCtx,
+        LayoutResult, NamedKey, PaintCtx, PlacedComponent, Point, PointerButton, PointerEvent,
+        PointerId, PressOutcome, PressTracker, Property, PropertyRegistration, PseudoClass, Rect,
+        ShapeCorners, Signal, Size, SlotKey, Slots, StratagemError, StyleTarget, Subscription,
+        Theme, ThemeColor, UiEnvironment, UiRuntime, Widget, WidgetId, constrain_size,
+        custom_widget_as, custom_widget_mut_as, paint_glass_surface, paint_glass_surface_with_tint,
         safe_size,
     };
 }

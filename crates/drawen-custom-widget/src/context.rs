@@ -1,12 +1,14 @@
 use std::{sync::Arc, time::Duration};
 
 use drawen_core::{
-    Color, Constraints, CornerRadii, CursorIcon, Insets, Point, PointerId, Rect, Size, WidgetId,
+    Color, Constraints, CornerRadii, CursorIcon, Insets, Point, PointerId, Rect, ShapeCorners,
+    Size, WidgetId,
 };
 use drawen_render::{PaintContext, PaintTransition};
 use drawen_ui::{
-    ChildLayout, DragPayload, DragPreview, DssStyle, EventContext, EventPhase, LayoutContext,
-    LayoutResult, Theme, UiEnvironment, UiRuntimeError, WindowCommand,
+    ChildLayout, DragPayload, DragPreview, DssStyle, EventContext, EventPhase, GlassSpec,
+    LayoutContext, LayoutResult, Theme, UiEnvironment, UiRuntimeError, WindowCommand,
+    paint_glass_surface_with_tint,
 };
 
 /// Sanitizes `width` and `height` so non-finite or negative values clamp to
@@ -209,30 +211,179 @@ impl<'a, 'b> PaintCtx<'a, 'b> {
         )
     }
 
+    /// Returns the active theme's [`GlassSpec`] material.
+    #[must_use]
+    pub fn glass_material(&self) -> GlassSpec {
+        self.theme().glass_material()
+    }
+
+    /// Reports whether the active theme opts into frosted or liquid glass.
+    #[must_use]
+    pub fn is_glass(&self) -> bool {
+        self.glass_material().is_glass()
+    }
+
+    /// Upgrades `corners` with the active theme's glass squircle exponent when
+    /// a glass material is active, leaving opaque themes untouched.
+    #[must_use]
+    pub fn glass_corners(&self, corners: impl Into<ShapeCorners>) -> ShapeCorners {
+        let corners = corners.into();
+        let material = self.glass_material();
+        if material.is_glass() && material.squircle.is_finite() && material.squircle > 2.0 {
+            corners.with_squircle(material.squircle)
+        } else {
+            corners
+        }
+    }
+
+    /// Applies the active glass material's translucency to an inner sub-surface
+    /// painted on top of an already blurred glass panel, leaving opaque themes
+    /// unchanged.
+    #[must_use]
+    pub fn glass_tint(&self, color: Color) -> Color {
+        let theme = self.theme();
+        let material = theme.glass_material();
+        if material.is_glass() {
+            let alpha = theme.surface_alpha().min(material.tint_alpha);
+            color.with_alpha(color.alpha.min(alpha))
+        } else {
+            color
+        }
+    }
+
     /// Paints the node's background and border using DSS style overrides with
     /// optional fallbacks.
+    ///
+    /// When the active theme opts into frosted or liquid glass
+    /// (`self.is_glass()`), the background automatically paints as a flat glass
+    /// panel and any border follows the glass squircle corners. On opaque
+    /// themes (`GlassSpec::SOLID`) it records only the plain fill and stroke.
     pub fn fill_surface(&mut self, fallback_background: Option<Color>, fallback_radius: f32) {
         let radius = self
             .style
             .corner_radius
             .unwrap_or_else(|| CornerRadii::all(fallback_radius.max(0.0)));
         if let Some(background) = self.style.background.or(fallback_background) {
-            if radius == CornerRadii::ZERO {
-                self.paint.fill_rect(self.bounds, background);
-            } else {
-                self.paint
-                    .fill_rounded_rect(self.bounds, radius, background);
-            }
+            self.fill_glass_panel(self.bounds, radius, background);
         }
         if let Some(border) = self.style.border {
             if radius == CornerRadii::ZERO {
                 self.paint
                     .stroke_rect(self.bounds, border.width, border.color);
             } else {
+                let corners = self.glass_corners(radius);
                 self.paint
-                    .stroke_rounded_rect(self.bounds, radius, border.width, border.color);
+                    .stroke_rounded_rect(self.bounds, corners, border.width, border.color);
             }
         }
+    }
+
+    /// Paints an explicit glass surface inside `rect` with `base_color` and
+    /// `spec`, regardless of whether the theme is globally glass.
+    pub fn fill_glass_surface(
+        &mut self,
+        rect: Rect,
+        corners: impl Into<ShapeCorners>,
+        base_color: Color,
+        spec: GlassSpec,
+    ) {
+        let theme = self.environment.theme();
+        paint_glass_surface_with_tint(self.paint, rect, corners, base_color, spec, theme);
+    }
+
+    /// Paints a flat structural glass panel when `self.is_glass()` is true, or
+    /// falls back to a plain solid fill on opaque themes.
+    pub fn fill_glass_panel(
+        &mut self,
+        rect: Rect,
+        corners: impl Into<ShapeCorners>,
+        base_color: Color,
+    ) {
+        let corners = corners.into();
+        let theme = self.environment.theme();
+        let material = theme.glass_material();
+        if material.is_glass() {
+            let spec = material
+                .with_elevation(0.0)
+                .with_tint_alpha(theme.surface_alpha().min(material.tint_alpha));
+            paint_glass_surface_with_tint(self.paint, rect, corners, base_color, spec, theme);
+        } else if corners.radii == CornerRadii::ZERO {
+            self.paint.fill_rect(rect, base_color);
+        } else {
+            self.paint.fill_rounded_rect(rect, corners, base_color);
+        }
+    }
+
+    /// Paints a compact interactive glass control (button, input, chip, pill)
+    /// when `self.is_glass()` is true, or falls back to a plain solid fill on
+    /// opaque themes.
+    pub fn fill_glass_control(
+        &mut self,
+        rect: Rect,
+        corners: impl Into<ShapeCorners>,
+        base_color: Color,
+    ) {
+        let corners = corners.into();
+        let theme = self.environment.theme();
+        let material = theme.glass_material();
+        if material.is_glass() {
+            let spec = material
+                .with_elevation(0.0)
+                .with_blur_radius(material.blur_radius * 0.5)
+                .with_refraction(material.refraction * 0.65)
+                .with_chromatic(material.chromatic * 0.65)
+                .with_specular_alpha(material.specular_alpha * 0.85)
+                .with_border_highlight(material.border_highlight * 0.9)
+                .with_tint_alpha(material.tint_alpha.max(0.50));
+            paint_glass_surface_with_tint(self.paint, rect, corners, base_color, spec, theme);
+        } else if corners.radii == CornerRadii::ZERO {
+            self.paint.fill_rect(rect, base_color);
+        } else {
+            self.paint.fill_rounded_rect(rect, corners, base_color);
+        }
+    }
+
+    /// Paints a raised or floating glass surface with drop shadow `elevation`
+    /// when `self.is_glass()` is true, or falls back to `draw_elevation` +
+    /// solid fill on opaque themes.
+    pub fn fill_glass_floating(
+        &mut self,
+        rect: Rect,
+        corners: impl Into<ShapeCorners>,
+        base_color: Color,
+        elevation: f32,
+    ) {
+        let corners = corners.into();
+        let theme = self.environment.theme();
+        let material = theme.glass_material();
+        if material.is_glass() {
+            let spec = material.with_elevation(elevation);
+            paint_glass_surface_with_tint(self.paint, rect, corners, base_color, spec, theme);
+        } else {
+            if elevation.is_finite() && elevation > 0.0 {
+                self.paint
+                    .draw_elevation(rect, corners, elevation, theme.shadow());
+            }
+            if corners.radii == CornerRadii::ZERO {
+                self.paint.fill_rect(rect, base_color);
+            } else {
+                self.paint.fill_rounded_rect(rect, corners, base_color);
+            }
+        }
+    }
+
+    /// Records a raw liquid-glass backdrop blur pass (`blur_radius`, edge lens
+    /// `refraction`, and micro `chromatic` dispersion in logical pixels).
+    pub fn backdrop_glass(
+        &mut self,
+        rect: Rect,
+        corners: impl Into<ShapeCorners>,
+        blur_radius: f32,
+        refraction: f32,
+        chromatic: f32,
+    ) {
+        self.paint
+            .backdrop_glass(rect, corners, blur_radius, refraction, chromatic);
     }
 
     /// Clips commands recorded inside `f` to `rect`.
