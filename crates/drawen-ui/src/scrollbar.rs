@@ -13,7 +13,7 @@
 use drawen_core::{Point, PointerButton, PointerEvent, PointerId, Rect, Size};
 use drawen_render::PaintContext;
 
-use crate::Theme;
+use crate::{Theme, paint_glass_surface_with_tint};
 
 /// The axis a scrollbar runs along.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -329,7 +329,21 @@ impl Scrollbar {
         } else {
             theme.scrollbar_thumb()
         };
-        context.fill_rounded_rect(thumb, cross_thickness(thumb.size) / 2.0, thumb_color);
+        let thumb_radius = cross_thickness(thumb.size) / 2.0;
+        let material = theme.glass_material();
+        if material.is_glass() {
+            let spec = material
+                .with_elevation(0.0)
+                .with_blur_radius(material.blur_radius * 0.35)
+                .with_refraction(material.refraction * 0.5)
+                .with_chromatic(material.chromatic * 0.5)
+                .with_specular_alpha(material.specular_alpha * 0.85)
+                .with_border_highlight(material.border_highlight * 0.9)
+                .with_tint_alpha(thumb_color.alpha.max(material.tint_alpha * 0.85));
+            paint_glass_surface_with_tint(context, thumb, thumb_radius, thumb_color, spec, theme);
+        } else {
+            context.fill_rounded_rect(thumb, thumb_radius, thumb_color);
+        }
     }
 }
 
