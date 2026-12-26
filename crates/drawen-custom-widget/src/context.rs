@@ -120,6 +120,67 @@ impl<'a, 'b> LayoutCtx<'a, 'b> {
     }
 }
 
+/// Compact `Copy` snapshot of common theme tokens for use inside [`PaintCtx`]
+/// without holding an immutable borrow across `&mut self` paint calls such as
+/// [`PaintCtx::fill_surface`] or [`PaintCtx::paint`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PaintTokens {
+    /// Main application background color ([`Theme::background`]).
+    pub background: Color,
+    /// Primary surface color for panels and cards ([`Theme::surface`]).
+    pub surface: Color,
+    /// Raised surface color ([`Theme::raised_surface`]).
+    pub raised_surface: Color,
+    /// Default foreground color for text and icons ([`Theme::foreground`]).
+    pub foreground: Color,
+    /// Secondary foreground color ([`Theme::muted_foreground`]).
+    pub muted_foreground: Color,
+    /// Highlight accent color ([`Theme::accent`]).
+    pub accent: Color,
+    /// Foreground placed on top of [`Self::accent`] ([`Theme::accent_foreground`]).
+    pub accent_foreground: Color,
+    /// Default border outline color ([`Theme::border`]).
+    pub border: Color,
+    /// Neutral control background color ([`Theme::control_background`]).
+    pub control_background: Color,
+    /// Control background while hovered ([`Theme::control_hover_background`]).
+    pub control_hover_background: Color,
+    /// Control background while pressed ([`Theme::control_pressed_background`]).
+    pub control_pressed_background: Color,
+    /// Base spacing unit in logical pixels ([`Theme::spacing`]).
+    pub spacing: f32,
+    /// Base corner radius in logical pixels ([`Theme::corner_radius`]).
+    pub corner_radius: f32,
+    /// Base text size in logical pixels ([`Theme::font_size`]).
+    pub font_size: f32,
+    /// Whether the active theme uses a glass material.
+    pub is_glass: bool,
+}
+
+impl PaintTokens {
+    /// Captures the active token values from `theme`.
+    #[must_use]
+    pub fn from_theme(theme: &dyn Theme) -> Self {
+        Self {
+            background: theme.background(),
+            surface: theme.surface(),
+            raised_surface: theme.raised_surface(),
+            foreground: theme.foreground(),
+            muted_foreground: theme.muted_foreground(),
+            accent: theme.accent(),
+            accent_foreground: theme.accent_foreground(),
+            border: theme.border(),
+            control_background: theme.control_background(),
+            control_hover_background: theme.control_hover_background(),
+            control_pressed_background: theme.control_pressed_background(),
+            spacing: theme.spacing(),
+            corner_radius: theme.corner_radius(),
+            font_size: theme.font_size(),
+            is_glass: theme.glass_material().is_glass(),
+        }
+    }
+}
+
 /// Curated paint context passed to [`crate::CustomWidget::paint`] and
 /// [`crate::CustomWidget::paint_above`].
 ///
@@ -163,6 +224,23 @@ impl<'a, 'b> PaintCtx<'a, 'b> {
     #[must_use]
     pub fn theme(&self) -> &dyn Theme {
         self.environment.theme()
+    }
+
+    /// Returns a `Copy` snapshot of common theme tokens so callers can invoke
+    /// `&mut self` paint helpers (`fill_surface`, `fill_glass_*`, `paint`)
+    /// without manually copying values into a tuple to drop the borrow on
+    /// `self`.
+    #[must_use]
+    pub fn tokens(&self) -> PaintTokens {
+        PaintTokens::from_theme(self.environment.theme())
+    }
+
+    /// Splits this context into disjoint borrows of the display-list recorder,
+    /// runtime environment, and resolved DSS style so callers can read theme
+    /// tokens or shape text while recording paint commands.
+    #[must_use]
+    pub fn split(&mut self) -> (&mut PaintContext<'b>, &UiEnvironment, &DssStyle) {
+        (self.paint, self.environment, self.style)
     }
 
     /// Returns the DSS style for this paint pass.

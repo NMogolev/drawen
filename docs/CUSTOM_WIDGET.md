@@ -37,10 +37,19 @@ them automatically:
 - **`LayoutCtx`** — wraps `LayoutContext` with `environment()`, `theme()`,
   `style()`, `child_count()`, `layout_child(...)`, and `single_child(constraints,
   fallback_padding)`.
-- **`PaintCtx`** — bundles `PaintContext`, `UiEnvironment`, `theme()`, `style()`,
-  `bounds()`, `size()`, `transition()`, `content_rect(padding)`,
-  `fill_surface(fallback_background, fallback_radius)`, `with_clip(...)`, and
-  liquid-glass helpers:
+- **`PaintCtx`** — bundles `PaintContext`, `UiEnvironment`, `theme()`, `tokens()`,
+  `split()`, `style()`, `bounds()`, `size()`, `transition()`,
+  `content_rect(padding)`, `fill_surface(fallback_background, fallback_radius)`,
+  `with_clip(...)`, and liquid-glass helpers:
+  - `tokens()` returns a `Copy` [`PaintTokens`] snapshot of common theme tokens
+    (`background`, `surface`, `raised_surface`, `foreground`, `muted_foreground`,
+    `accent`, `accent_foreground`, `border`, `control_*_background`, `spacing`,
+    `corner_radius`, `font_size`, `is_glass`) so you can call `&mut self`
+    helpers (`fill_surface`, `fill_glass_*`, `paint`) without copying values
+    into a tuple first.
+  - `split()` returns `(&mut PaintContext<'_>, &UiEnvironment, &DssStyle)` for
+    disjoint borrows when you need `environment().text_shaper()` or arbitrary
+    `Theme` methods alongside paint commands.
   - `glass_material()` / `is_glass()` / `glass_corners(corners)` /
     `glass_tint(color)` inspect and match the active theme's `GlassSpec`.
   - `fill_surface(...)` automatically switches to a flat glass panel (and

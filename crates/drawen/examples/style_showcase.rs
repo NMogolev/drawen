@@ -10058,26 +10058,14 @@ impl CustomWidget for GlassPulseTile {
 
     fn paint(&self, ctx: &mut PaintCtx<'_, '_>) {
         let bounds = ctx.bounds();
-        let is_glass = ctx.is_glass();
-        let (radius, accent, fg, muted, border, font_size, base) = {
-            let theme = ctx.theme();
-            let accent = theme.accent();
-            let base = if self.press.is_pressed() {
-                theme.control_pressed_background().mix(accent, 0.24)
-            } else if self.press.is_hovered() {
-                theme.control_hover_background().mix(accent, 0.14)
-            } else {
-                theme.surface()
-            };
-            (
-                theme.corner_radius() * 1.15,
-                accent,
-                theme.foreground(),
-                theme.muted_foreground(),
-                theme.border(),
-                theme.font_size(),
-                base,
-            )
+        let t = ctx.tokens();
+        let radius = t.corner_radius * 1.15;
+        let base = if self.press.is_pressed() {
+            t.control_pressed_background.mix(t.accent, 0.24)
+        } else if self.press.is_hovered() {
+            t.control_hover_background.mix(t.accent, 0.14)
+        } else {
+            t.surface
         };
         let corners = ctx.glass_corners(radius);
 
@@ -10097,15 +10085,12 @@ impl CustomWidget for GlassPulseTile {
         }
 
         let border_color = if self.press.is_pressed() {
-            accent
+            t.accent
         } else if self.press.is_hovered() {
-            accent.with_alpha(0.75)
+            t.accent.with_alpha(0.75)
         } else {
-            border.with_alpha(if is_glass { 0.55 } else { 1.0 })
+            t.border.with_alpha(if t.is_glass { 0.55 } else { 1.0 })
         };
-        ctx.paint()
-            .stroke_rounded_rect(bounds, corners, 1.0, border_color);
-
         let pad_x = 14.0;
         let max_w = Some((bounds.size.width() - pad_x * 2.0).max(0.0));
         let badge_text = format!(
@@ -10113,32 +10098,40 @@ impl CustomWidget for GlassPulseTile {
             self.count.get(),
             match self.kind {
                 GlassTileKind::Crystal => "always glass",
-                _ if is_glass => "theme glass",
+                _ if t.is_glass => "theme glass",
                 _ => "solid fallback",
             }
         );
-        let (title_layout, helper_layout, badge_layout) = {
-            let shaper = ctx.environment().text_shaper();
-            (
-                shaper.layout(self.title, &TextStyle::new(font_size * 0.96, fg), max_w),
-                shaper.layout(self.helper, &TextStyle::new(font_size * 0.78, muted), max_w),
-                shaper.layout(
-                    &badge_text,
-                    &TextStyle::new(font_size * 0.76, accent),
-                    max_w,
-                ),
-            )
-        };
 
-        ctx.paint().draw_text(
+        let (paint, env, _style) = ctx.split();
+        paint.stroke_rounded_rect(bounds, corners, 1.0, border_color);
+
+        let shaper = env.text_shaper();
+        let title_layout = shaper.layout(
+            self.title,
+            &TextStyle::new(t.font_size * 0.96, t.foreground),
+            max_w,
+        );
+        let helper_layout = shaper.layout(
+            self.helper,
+            &TextStyle::new(t.font_size * 0.78, t.muted_foreground),
+            max_w,
+        );
+        let badge_layout = shaper.layout(
+            &badge_text,
+            &TextStyle::new(t.font_size * 0.76, t.accent),
+            max_w,
+        );
+
+        paint.draw_text(
             title_layout,
             Point::new(bounds.origin.x + pad_x, bounds.origin.y + 14.0),
         );
-        ctx.paint().draw_text(
+        paint.draw_text(
             helper_layout,
             Point::new(bounds.origin.x + pad_x, bounds.origin.y + 42.0),
         );
-        ctx.paint().draw_text(
+        paint.draw_text(
             badge_layout,
             Point::new(
                 bounds.origin.x + pad_x,

@@ -34,7 +34,9 @@ mod widget;
 pub use component::{
     BindingBag, Component, ComponentBuilder, ComponentGem, ComponentScope, PlacedComponent,
 };
-pub use context::{AnimationCtx, EventCtx, LayoutCtx, PaintCtx, constrain_size, safe_size};
+pub use context::{
+    AnimationCtx, EventCtx, LayoutCtx, PaintCtx, PaintTokens, constrain_size, safe_size,
+};
 pub use state::{PressOutcome, PressTracker};
 pub use widget::{CustomWidget, CustomWidgetHost, custom_widget_as, custom_widget_mut_as};
 
@@ -64,7 +66,8 @@ pub mod prelude {
         Component, ComponentBuilder, ComponentGem, ComponentScope, Constraints, CornerRadii,
         CursorIcon, CustomWidget, CustomWidgetHost, DssStyle, Easing, EventCtx, EventPhase,
         EventStatus, FlexParams, FocusStyle, GlassSpec, GlassTheme, InputEvent, Insets, LayoutCtx,
-        LayoutResult, NamedKey, PaintCtx, PlacedComponent, Point, PointerButton, PointerEvent,
+        LayoutResult, NamedKey, PaintCtx, PaintTokens, PlacedComponent, Point, PointerButton,
+        PointerEvent,
         PointerId, PressOutcome, PressTracker, Property, PropertyRegistration, PseudoClass, Rect,
         ShapeCorners, Signal, Size, SlotKey, Slots, StratagemError, StyleTarget, Subscription,
         Theme, ThemeColor, UiEnvironment, UiRuntime, Widget, WidgetId, constrain_size,

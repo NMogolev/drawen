@@ -821,3 +821,71 @@ fn press_tracker_reset_with_releases_runtime_capture() {
             .is_captured()
     );
 }
+
+struct TokenSplitProbe {
+    observed_tokens: Rc<Cell<Option<PaintTokens>>>,
+    observed_split_bg: Rc<Cell<Option<Color>>>,
+}
+
+impl CustomWidget for TokenSplitProbe {
+    fn style_target(&self) -> StyleTarget {
+        StyleTarget::new("token-split-probe")
+    }
+
+    fn layout(&mut self, _ctx: &mut LayoutCtx<'_, '_>, constraints: Constraints) -> LayoutResult {
+        LayoutResult::new(constrain_size(constraints, 120.0, 48.0))
+    }
+
+    fn paint(&self, ctx: &mut PaintCtx<'_, '_>) {
+        let tokens = ctx.tokens();
+        self.observed_tokens.set(Some(tokens));
+
+        let bounds = ctx.bounds();
+        let corners = ctx.glass_corners(tokens.corner_radius);
+        ctx.fill_glass_control(bounds, corners, tokens.surface);
+
+        let (paint, env, style) = ctx.split();
+        self.observed_split_bg.set(style.background);
+        paint.stroke_rounded_rect(bounds, corners, 1.0, env.theme().border());
+    }
+}
+
+#[test]
+fn paint_ctx_tokens_and_split_avoid_manual_borrow_juggling() {
+    let observed_tokens = Rc::new(Cell::new(None));
+    let observed_split_bg = Rc::new(Cell::new(None));
+
+    let theme = GlassTheme::liquid(DarkTheme);
+    let expected = PaintTokens::from_theme(&theme);
+
+    let mut runtime = UiRuntime::with_environment(
+        TokenSplitProbe {
+            observed_tokens: Rc::clone(&observed_tokens),
+            observed_split_bg: Rc::clone(&observed_split_bg),
+        }
+        .into_widget(),
+        UiEnvironment::new(theme),
+    );
+    let sheet = StyleSheet::parse("token-split-probe { background: #334455; }").expect("valid DSS");
+    runtime.environment_mut().set_stylesheet(Some(sheet));
+    runtime
+        .layout(Constraints::UNBOUNDED)
+        .expect("layout succeeds");
+
+    let mut list = DisplayList::new();
+    runtime
+        .paint(&mut PaintContext::new(&mut list))
+        .expect("paint succeeds");
+
+    assert_eq!(observed_tokens.get(), Some(expected));
+    assert!(expected.is_glass);
+    assert_eq!(
+        observed_split_bg.get(),
+        Some(Color::rgba8(0x33, 0x44, 0x55, 255))
+    );
+    assert!(
+        list.commands()
+            .iter()
+            .any(|c| matches!(c, DisplayCommand::StrokeRoundedRect { .. }))
+    );
+}
