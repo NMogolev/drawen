@@ -464,9 +464,9 @@ fn srgb_to_linear(color: vec3<f32>) -> vec3<f32> {
 
 @fragment
 fn fragment(input: VertexOutput) -> @location(0) vec4<f32> {
-    let sample = textureSample(glyph_texture, glyph_sampler, input.uv);
-    let alpha = sample.a * input.tint.a;
-    return vec4(srgb_to_linear(sample.rgb * input.tint.rgb) * alpha, alpha);
+    let coverage = textureSample(glyph_texture, glyph_sampler, input.uv).r;
+    let alpha = coverage * input.tint.a;
+    return vec4(srgb_to_linear(input.tint.rgb) * alpha, alpha);
 }
 ";
 
@@ -1529,7 +1529,6 @@ pub struct GpuRenderer {
     oversized_image: Option<OversizedRasterImage>,
     image_textures: TexturePool<ExternalTexture>,
     max_texture_dimension_2d: u32,
-    text_bitmaps: TextBitmapCache,
     // Swapchain images rotate, so partial damage cannot load the previous
     // surface contents. The frame is rasterized into this retained offscreen
     // texture instead and blitted to the current surface image every frame.
@@ -1565,7 +1564,7 @@ struct VertexUpload {
 
 /// The offscreen texture holding the last fully rasterized frame.
 struct RetainedFrame {
-    _texture: wgpu::Texture,
+    texture: wgpu::Texture,
     view: wgpu::TextureView,
     bind_group: wgpu::BindGroup,
     linear_bind_group: wgpu::BindGroup,
@@ -1645,6 +1644,9 @@ impl GpuRenderer {
             .get_default_config(&adapter, width, height)
             .ok_or(GpuError::UnsupportedSurface)?;
         let capabilities = surface.get_capabilities(&adapter);
+        if capabilities.usages.contains(wgpu::TextureUsages::COPY_DST) {
+            config.usage |= wgpu::TextureUsages::COPY_DST;
+        }
         config.alpha_mode = select_alpha_mode(&capabilities.alpha_modes, transparent);
         surface.configure(&device, &config);
 
@@ -1923,7 +1925,6 @@ impl GpuRenderer {
             oversized_image: None,
             image_textures: TexturePool::new(IMAGE_TEXTURE_POOL_BYTES),
             max_texture_dimension_2d,
-            text_bitmaps: TextBitmapCache::default(),
             retained_frame: None,
             blit_pipeline,
             clear_pipeline,
@@ -2061,10 +2062,8 @@ impl GpuRenderer {
     /// the freed textures to the reuse pool.
     pub fn set_cache_budgets(&mut self, budgets: GpuCacheBudgets) {
         self.raster_images.budget = budgets.raster_image_bytes;
-        self.text_bitmaps.budget = budgets.text_bitmap_bytes;
         self.image_textures.budget = budgets.texture_pool_bytes;
         self.raster_images.evict_for(0, &mut self.image_textures);
-        self.text_bitmaps.evict_over_budget();
         self.image_textures.trim();
     }
 
@@ -2078,8 +2077,8 @@ impl GpuRenderer {
         GpuCacheStats {
             raster_image_entries: self.raster_images.entries.len(),
             raster_image_bytes: self.raster_images.bytes,
-            text_bitmap_entries: self.text_bitmaps.entries.len(),
-            text_bitmap_bytes: self.text_bitmaps.bytes,
+            text_bitmap_entries: 0,
+            text_bitmap_bytes: 0,
             texture_pool_bytes: self.image_textures.bytes(),
             layer_target_bytes: self.layer_targets.bytes,
             oversized_image_bytes: self
@@ -2228,12 +2227,13 @@ impl GpuRenderer {
         // The previous frame has been submitted, so textures it retired can
         // now be re-uploaded in place instead of reallocating GPU memory.
         self.image_textures.recycle();
-        let (retained_view, retained_bind_group, retained_linear_bind_group) = {
+        let (retained_texture, retained_view, retained_bind_group, retained_linear_bind_group) = {
             let retained = self
                 .retained_frame
                 .as_ref()
                 .expect("retained frame was just ensured");
             (
+                retained.texture.clone(),
                 retained.view.clone(),
                 retained.bind_group.clone(),
                 retained.linear_bind_group.clone(),
@@ -2245,11 +2245,7 @@ impl GpuRenderer {
         let mut prepared = std::mem::take(&mut self.prepared);
         prepared.reset(width, height, scale_factor);
         prepared.max_texture_dimension_2d = self.max_texture_dimension_2d;
-        if let Err(error) = prepared.record(
-            display_list,
-            region.map(|(rect, _)| rect),
-            &mut self.text_bitmaps,
-        ) {
+        if let Err(error) = prepared.record(display_list, region.map(|(rect, _)| rect)) {
             self.prepared = prepared;
             return Err(error);
         }
@@ -2746,7 +2742,7 @@ impl GpuRenderer {
                 }
             }
         }
-        self.blit_retained(&mut encoder, &frame, &retained_bind_group);
+        self.blit_retained(&mut encoder, &frame, &retained_texture, &retained_bind_group);
         self.queue.submit([encoder.finish()]);
         self.queue.present(frame);
         self.prepared = prepared;
@@ -3114,29 +3110,50 @@ impl GpuRenderer {
 
     /// Presents the retained frame without rasterizing anything.
     fn present_retained(&mut self, frame: wgpu::SurfaceTexture) {
-        let bind_group = self
-            .retained_frame
-            .as_ref()
-            .expect("retained frame exists when rasterization is skipped")
-            .bind_group
-            .clone();
+        let (texture, bind_group) = {
+            let retained = self
+                .retained_frame
+                .as_ref()
+                .expect("retained frame exists when rasterization is skipped");
+            (retained.texture.clone(), retained.bind_group.clone())
+        };
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("Drawen GPU retained frame"),
             });
-        self.blit_retained(&mut encoder, &frame, &bind_group);
+        self.blit_retained(&mut encoder, &frame, &texture, &bind_group);
         self.queue.submit([encoder.finish()]);
         self.queue.present(frame);
     }
 
     /// Copies the retained offscreen frame onto the current swapchain image.
+    ///
+    /// Uses a direct texture copy (no render pass or clear) whenever the
+    /// swapchain advertises `COPY_DST`; falls back to a fullscreen blit pass
+    /// on surfaces that only allow `RENDER_ATTACHMENT`.
     fn blit_retained(
         &self,
         encoder: &mut wgpu::CommandEncoder,
         frame: &wgpu::SurfaceTexture,
+        retained_texture: &wgpu::Texture,
         bind_group: &wgpu::BindGroup,
     ) {
+        if self.config.usage.contains(wgpu::TextureUsages::COPY_DST)
+            && frame.texture.width() == self.config.width
+            && frame.texture.height() == self.config.height
+        {
+            encoder.copy_texture_to_texture(
+                retained_texture.as_image_copy(),
+                frame.texture.as_image_copy(),
+                wgpu::Extent3d {
+                    width: self.config.width,
+                    height: self.config.height,
+                    depth_or_array_layers: 1,
+                },
+            );
+            return;
+        }
         let view = frame
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
@@ -3255,7 +3272,9 @@ impl GpuRenderer {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: self.config.format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
@@ -3294,7 +3313,7 @@ impl GpuRenderer {
             ],
         });
         RetainedFrame {
-            _texture: texture,
+            texture,
             view,
             bind_group,
             linear_bind_group,
@@ -3491,7 +3510,6 @@ impl GpuRenderer {
         // new keys cost a `write_texture`, and cold placements are evicted to
         // make room before the atlas grows.
         let mut compacted = false;
-        let mut upload_scratch = Vec::new();
         'frame: loop {
             self.text_atlas.begin_frame();
             let mut batch = TextBatch::default();
@@ -3514,11 +3532,6 @@ impl GpuRenderer {
                 };
                 if upload {
                     let coverage = text.bitmap.coverage();
-                    upload_scratch.clear();
-                    upload_scratch.reserve(coverage.len() * 4);
-                    for &alpha in coverage {
-                        upload_scratch.extend_from_slice(&[255, 255, 255, alpha]);
-                    }
                     self.queue.write_texture(
                         wgpu::TexelCopyTextureInfo {
                             texture: &self.text_atlas_texture,
@@ -3526,10 +3539,10 @@ impl GpuRenderer {
                             origin: wgpu::Origin3d { x, y, z: 0 },
                             aspect: wgpu::TextureAspect::All,
                         },
-                        &upload_scratch,
+                        coverage,
                         wgpu::TexelCopyBufferLayout {
                             offset: 0,
-                            bytes_per_row: Some(text.width * 4),
+                            bytes_per_row: Some(text.width),
                             rows_per_image: Some(text.height),
                         },
                         wgpu::Extent3d {
@@ -4135,111 +4148,9 @@ impl<T> TexturePool<T> {
     }
 }
 
-/// Cache key for a composed text bitmap: layout identity, color, and scale.
-///
-/// Identity is stable across clones and recoloring, but the color and scale
-/// still change the composed pixels, so they are part of the key.
 /// Font identity, glyph id, rasterized pixel size bits, and packed
 /// quarter-pixel subpixel phase (`phase_x | (phase_y << 2)`).
 type GlyphAtlasKey = (u64, u16, u32, u8);
-
-type TextBitmapKey = (u64, [u32; 4], u32, u32, u32);
-
-/// A text run's composed RGBA bitmap, cached across frames.
-#[allow(dead_code)]
-struct CachedTextBitmap {
-    pixels: Arc<[u8]>,
-    byte_count: usize,
-    last_used: u64,
-}
-
-/// LRU cache of CPU-composed text bitmaps keyed by layout identity and scale.
-///
-/// Unchanged text keeps the same [`TextLayout::identity`] across frames, so
-/// composing its glyphs again on every rasterized frame is pure repeat work.
-/// Entries share their pixels with the prepared frame via `Arc`, making a
-/// cache hit allocation-free.
-#[allow(dead_code)]
-struct TextBitmapCache {
-    entries: HashMap<TextBitmapKey, CachedTextBitmap>,
-    recency: BTreeSet<(u64, TextBitmapKey)>,
-    bytes: usize,
-    budget: usize,
-    next_access: u64,
-}
-
-impl Default for TextBitmapCache {
-    fn default() -> Self {
-        Self {
-            entries: HashMap::new(),
-            recency: BTreeSet::new(),
-            bytes: 0,
-            budget: TEXT_BITMAP_CACHE_BYTES,
-            next_access: 0,
-        }
-    }
-}
-
-#[allow(dead_code)]
-impl TextBitmapCache {
-    fn get(&mut self, key: TextBitmapKey) -> Option<Arc<[u8]>> {
-        let last_used = self.entries.get(&key)?.last_used;
-        self.recency.remove(&(last_used, key));
-        let access = self.record_access();
-        let entry = self
-            .entries
-            .get_mut(&key)
-            .expect("cache entry exists until its recency is updated");
-        entry.last_used = access;
-        self.recency.insert((access, key));
-        Some(Arc::clone(&entry.pixels))
-    }
-
-    fn insert(&mut self, key: TextBitmapKey, mut entry: CachedTextBitmap) {
-        if let Some(previous) = self.entries.remove(&key) {
-            self.recency.remove(&(previous.last_used, key));
-            self.bytes = self.bytes.saturating_sub(previous.byte_count);
-        }
-        let access = self.record_access();
-        entry.last_used = access;
-        self.bytes = self.bytes.saturating_add(entry.byte_count);
-        self.recency.insert((access, key));
-        self.entries.insert(key, entry);
-        self.evict_over_budget();
-    }
-
-    #[cfg(test)]
-    fn with_budget(budget: usize) -> Self {
-        Self {
-            budget,
-            ..Self::default()
-        }
-    }
-
-    fn evict_over_budget(&mut self) {
-        while self.bytes > self.budget {
-            let Some(&(_, key)) = self.recency.first() else {
-                break;
-            };
-            let last_used = self
-                .entries
-                .get(&key)
-                .expect("recency index references a cache entry")
-                .last_used;
-            self.recency.remove(&(last_used, key));
-            let entry = self
-                .entries
-                .remove(&key)
-                .expect("cache entry selected for eviction");
-            self.bytes = self.bytes.saturating_sub(entry.byte_count);
-        }
-    }
-
-    fn record_access(&mut self) -> u64 {
-        self.next_access = self.next_access.wrapping_add(1);
-        self.next_access
-    }
-}
 
 /// One resident bitmap placement in the GPU text atlas.
 #[derive(Clone, Copy)]
@@ -5790,7 +5701,6 @@ impl PreparedFrame {
         &mut self,
         display_list: &DisplayList,
         damage: Option<Rect>,
-        text_bitmaps: &mut TextBitmapCache,
     ) -> Result<(), GpuRendererError> {
         let damage_scissor =
             damage.map(|rect| Scissor::from_rect(rect, Affine::IDENTITY, self.scale_factor, self.width, self.height));
@@ -5926,7 +5836,7 @@ impl PreparedFrame {
                     self.add_shape(*rect, *corners, *width, 0.0, *color)?;
                 }
                 DisplayCommand::DrawText { layout, origin } => {
-                    self.add_text(layout, *origin, text_bitmaps)?;
+                    self.add_text(layout, *origin)?;
                 }
                 DisplayCommand::DrawImage { image, destination } => {
                     self.add_image(Arc::clone(image), *destination)?;
@@ -6604,7 +6514,6 @@ impl PreparedFrame {
         &mut self,
         layout: &Arc<TextLayout>,
         origin: Point,
-        _text_bitmaps: &mut TextBitmapCache,
     ) -> Result<(), GpuRendererError> {
         if !origin.x.is_finite() || !origin.y.is_finite() {
             return Err(GpuRendererError::NonFiniteGeometry);
@@ -7956,7 +7865,7 @@ fn create_text_atlas(
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Rgba8Unorm,
+        format: wgpu::TextureFormat::R8Unorm,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
     });
@@ -8586,13 +8495,11 @@ mod tests {
     };
 
     use super::{
-        CachedTextBitmap, Clip, ClipStack, DisplayList, GlyphAtlasKey, GpuRendererError,
-        GradientBatch,
+        Clip, ClipStack, DisplayList, GlyphAtlasKey, GpuRendererError, GradientBatch,
         GradientRampCache, IMAGE_SHADER, ImageBatch, PreparedFrame, PreparedOperation, Scissor,
         TEXT_ATLAS_INITIAL_SIZE, TEXT_ATLAS_MAX_SIZE, TEXTURE_SHADER, TextAtlas, TextBatch,
-        TextBitmapCache, TextureId, TexturePool, compose_text_bitmap,
-        quantize_subpixel, raster_image_fits_device, restrict_to_damage, source_over_alpha,
-        vertex_buffer_capacity,
+        TextureId, TexturePool, compose_text_bitmap, quantize_subpixel, raster_image_fits_device,
+        restrict_to_damage, source_over_alpha, vertex_buffer_capacity,
     };
 
     #[test]
@@ -8860,7 +8767,7 @@ mod tests {
         let mut frame = PreparedFrame::new(100, 100, 1.0);
 
         frame
-            .record(&list, None, &mut TextBitmapCache::default())
+            .record(&list, None)
             .expect("valid display list");
 
         assert_eq!(frame.textures.len(), 1);
@@ -8892,7 +8799,7 @@ mod tests {
         let mut frame = PreparedFrame::new(100, 100, 1.0);
 
         frame
-            .record(&list, None, &mut TextBitmapCache::default())
+            .record(&list, None)
             .expect("valid display list");
 
         assert!((frame.shape_vertices[0].color[3] - 0.5).abs() < f32::EPSILON);
@@ -8929,7 +8836,7 @@ mod tests {
         let mut frame = PreparedFrame::new(100, 100, 1.0);
 
         frame
-            .record(&list, None, &mut TextBitmapCache::default())
+            .record(&list, None)
             .expect("valid display list");
 
         assert_eq!(frame.shape_vertices.len(), 3);
@@ -8944,14 +8851,14 @@ mod tests {
         PaintContext::new(&mut list).pop_opacity();
         let mut frame = PreparedFrame::new(100, 100, 1.0);
         assert_eq!(
-            frame.record(&list, None, &mut TextBitmapCache::default()),
+            frame.record(&list, None),
             Err(GpuRendererError::UnmatchedOpacityPop)
         );
 
         let mut list = DisplayList::new();
         PaintContext::new(&mut list).push_opacity(f32::NAN);
         assert_eq!(
-            frame.record(&list, None, &mut TextBitmapCache::default()),
+            frame.record(&list, None),
             Err(GpuRendererError::NonFiniteGeometry)
         );
     }
@@ -8974,7 +8881,7 @@ mod tests {
         let mut frame = PreparedFrame::new(100, 100, 1.0);
 
         frame
-            .record(&list, None, &mut TextBitmapCache::default())
+            .record(&list, None)
             .expect("valid display list");
 
         // No offscreen target, no composite, no operations beyond the draws.
@@ -9014,7 +8921,7 @@ mod tests {
         let mut frame = PreparedFrame::new(100, 100, 1.0);
 
         frame
-            .record(&list, None, &mut TextBitmapCache::default())
+            .record(&list, None)
             .expect("valid display list");
 
         assert!(matches!(
@@ -9083,7 +8990,7 @@ mod tests {
         let mut frame = PreparedFrame::new(100, 100, 1.0);
 
         frame
-            .record(&list, None, &mut TextBitmapCache::default())
+            .record(&list, None)
             .expect("valid display list");
 
         assert!(matches!(
@@ -9144,7 +9051,7 @@ mod tests {
         let mut frame = PreparedFrame::new(100, 100, 1.0);
 
         frame
-            .record(&list, None, &mut TextBitmapCache::default())
+            .record(&list, None)
             .expect("valid display list");
 
         assert!(frame.operations.is_empty());
@@ -9161,7 +9068,7 @@ mod tests {
             paint.pop_layer();
         }
         assert_eq!(
-            frame.record(&list, None, &mut TextBitmapCache::default()),
+            frame.record(&list, None),
             Err(GpuRendererError::UnmatchedSave)
         );
     }
@@ -9174,21 +9081,21 @@ mod tests {
         let mut list = DisplayList::new();
         PaintContext::new(&mut list).pop_layer();
         assert_eq!(
-            frame.record(&list, None, &mut TextBitmapCache::default()),
+            frame.record(&list, None),
             Err(GpuRendererError::UnmatchedLayerPop)
         );
 
         let mut list = DisplayList::new();
         PaintContext::new(&mut list).push_layer(bounds, 4.0, 0.5);
         assert_eq!(
-            frame.record(&list, None, &mut TextBitmapCache::default()),
+            frame.record(&list, None),
             Err(GpuRendererError::UnmatchedLayerPush)
         );
 
         let mut list = DisplayList::new();
         PaintContext::new(&mut list).push_layer(bounds, 4.0, f32::NAN);
         assert_eq!(
-            frame.record(&list, None, &mut TextBitmapCache::default()),
+            frame.record(&list, None),
             Err(GpuRendererError::NonFiniteGeometry)
         );
 
@@ -9196,7 +9103,7 @@ mod tests {
         PaintContext::new(&mut list).with_layer(bounds, 4.0, 0.5, |_| {});
         frame.max_texture_dimension_2d = 4;
         assert_eq!(
-            frame.record(&list, None, &mut TextBitmapCache::default()),
+            frame.record(&list, None),
             Err(GpuRendererError::LayerTooLarge)
         );
     }
@@ -9225,7 +9132,7 @@ mod tests {
         let mut frame = PreparedFrame::new(100, 100, 1.0);
 
         frame
-            .record(&list, None, &mut TextBitmapCache::default())
+            .record(&list, None)
             .expect("valid display list");
 
         // The inner opacity push applies inside the layer's restarted stack.
@@ -9258,7 +9165,7 @@ mod tests {
         );
 
         frame
-            .record(&list, Some(damage), &mut TextBitmapCache::default())
+            .record(&list, Some(damage))
             .expect("valid display list");
 
         // The layer target starts cleared, so its content records in full.
@@ -9289,7 +9196,7 @@ mod tests {
         );
         frame.reset(100, 100, 1.0);
         frame
-            .record(&list, Some(disjoint), &mut TextBitmapCache::default())
+            .record(&list, Some(disjoint))
             .expect("valid display list");
         assert!(frame.layers[0].culled);
         assert!(frame.operations.is_empty());
@@ -9321,7 +9228,7 @@ mod tests {
         let mut frame = PreparedFrame::new(200, 200, 2.0);
 
         frame
-            .record(&list, None, &mut TextBitmapCache::default())
+            .record(&list, None)
             .expect("valid display list");
 
         let layer = &frame.layers[0];
@@ -9367,7 +9274,7 @@ mod tests {
         }
         let mut frame = PreparedFrame::new(100, 100, 1.0);
         frame
-            .record(&list, None, &mut TextBitmapCache::default())
+            .record(&list, None)
             .expect("valid display list");
         assert_eq!(frame.opacities.len(), 1);
 
@@ -9386,7 +9293,7 @@ mod tests {
         );
         let mut frame = PreparedFrame::new(100, 100, 1.0);
         frame
-            .record(&list, None, &mut TextBitmapCache::default())
+            .record(&list, None)
             .expect("valid display list");
         let shape_capacity = frame.shape_vertices.capacity();
         let operation_capacity = frame.operations.capacity();
@@ -9403,7 +9310,7 @@ mod tests {
         assert_eq!(frame.shape_vertices.capacity(), shape_capacity);
         assert_eq!(frame.operations.capacity(), operation_capacity);
         frame
-            .record(&DisplayList::new(), None, &mut TextBitmapCache::default())
+            .record(&DisplayList::new(), None)
             .expect("reset frame records cleanly");
     }
 
@@ -9414,14 +9321,14 @@ mod tests {
         let mut frame = PreparedFrame::new(100, 100, 1.0);
         assert!(
             frame
-                .record(&list, None, &mut TextBitmapCache::default())
+                .record(&list, None)
                 .is_err()
         );
 
         frame.reset(100, 100, 1.0);
 
         frame
-            .record(&DisplayList::new(), None, &mut TextBitmapCache::default())
+            .record(&DisplayList::new(), None)
             .expect("recording state is clean after reset");
     }
 
@@ -9443,7 +9350,7 @@ mod tests {
         let mut frame = PreparedFrame::new(100, 100, 1.0);
 
         frame
-            .record(&list, None, &mut TextBitmapCache::default())
+            .record(&list, None)
             .expect("valid display list");
 
         assert_eq!(frame.shape_vertices.len(), 2);
@@ -9477,7 +9384,6 @@ mod tests {
                 Point::new(40.0, 40.0),
                 Size::new(30.0, 30.0).expect("valid size"),
             )),
-            &mut TextBitmapCache::default(),
         )
         .expect("valid display list");
         assert_eq!(far.shape_vertices.len(), 1);
@@ -9490,13 +9396,12 @@ mod tests {
                 Point::ZERO,
                 Size::new(15.0, 15.0).expect("valid size"),
             )),
-            &mut TextBitmapCache::default(),
         )
         .expect("valid display list");
         assert_eq!(near.shape_vertices.len(), 1);
 
         let mut full = PreparedFrame::new(100, 100, 1.0);
-        full.record(&list, None, &mut TextBitmapCache::default())
+        full.record(&list, None)
             .expect("valid display list");
         assert_eq!(full.shape_vertices.len(), 2);
     }
@@ -9524,8 +9429,7 @@ mod tests {
                     Point::new(50.0, 50.0),
                     Size::new(10.0, 10.0).expect("valid size"),
                 )),
-                &mut TextBitmapCache::default(),
-            )
+                )
             .expect("state commands stay balanced when draws are culled");
         assert!(frame.operations.is_empty());
     }
@@ -9577,7 +9481,7 @@ mod tests {
         let mut frame = PreparedFrame::new(100, 100, 1.0);
 
         frame
-            .record(&list, None, &mut TextBitmapCache::default())
+            .record(&list, None)
             .expect("valid display list");
 
         assert_eq!(frame.operations.len(), 2);
@@ -9616,7 +9520,7 @@ mod tests {
         );
         let mut frame = PreparedFrame::new(100, 100, 1.0);
         frame
-            .record(&list, None, &mut TextBitmapCache::default())
+            .record(&list, None)
             .expect("valid display list");
         let damage = Scissor {
             x: 20,
@@ -9651,7 +9555,7 @@ mod tests {
         PaintContext::new(&mut list).fill_rounded_gradient(rect, 8.0, test_gradient(90.0));
         let mut frame = PreparedFrame::new(100, 100, 1.0);
         frame
-            .record(&list, None, &mut TextBitmapCache::default())
+            .record(&list, None)
             .expect("valid display list");
         assert!(matches!(
             frame.operations[0],
@@ -9684,7 +9588,7 @@ mod tests {
         PaintContext::new(&mut list).fill_gradient(rect, gradient);
         let mut frame = PreparedFrame::new(40, 20, 1.0);
         frame
-            .record(&list, None, &mut TextBitmapCache::default())
+            .record(&list, None)
             .expect("valid display list");
         let vertex = frame.gradients[0].instance;
         assert!((vertex.axis[3] - 1.0).abs() < f32::EPSILON, "radial kind");
@@ -9738,7 +9642,7 @@ mod tests {
         PaintContext::new(&mut list).fill_gradient(rect, test_gradient(0.0));
         let mut frame = PreparedFrame::new(100, 100, 1.0);
         frame
-            .record(&list, None, &mut TextBitmapCache::default())
+            .record(&list, None)
             .expect("valid display list");
         let mut batch = GradientBatch {
             draws: vec![super::ShapeDraw {
@@ -9774,7 +9678,7 @@ mod tests {
         let mut frame = PreparedFrame::new(100, 100, 1.0);
 
         frame
-            .record(&list, None, &mut TextBitmapCache::default())
+            .record(&list, None)
             .expect("valid display list");
 
         assert_eq!(frame.operations.len(), 3);
@@ -9795,7 +9699,7 @@ mod tests {
         let mut frame = PreparedFrame::new(100, 100, 1.0);
 
         frame
-            .record(&list, None, &mut TextBitmapCache::default())
+            .record(&list, None)
             .expect("valid display list");
 
         assert_eq!(frame.operations.len(), 3);
@@ -9827,7 +9731,7 @@ mod tests {
         );
         let mut frame = PreparedFrame::new(100, 100, 2.0);
         frame
-            .record(&list, None, &mut TextBitmapCache::default())
+            .record(&list, None)
             .expect("valid display list");
 
         assert_eq!(frame.scenes.len(), 1);
@@ -9855,7 +9759,7 @@ mod tests {
         );
         let mut frame = PreparedFrame::new(100, 100, 1.0);
         frame
-            .record(&list, None, &mut TextBitmapCache::default())
+            .record(&list, None)
             .expect("valid display list");
         let damage = Scissor {
             x: 5,
@@ -9915,7 +9819,7 @@ mod tests {
         let mut frame = PreparedFrame::new(64, 64, 1.0);
 
         frame
-            .record(&list, None, &mut TextBitmapCache::default())
+            .record(&list, None)
             .expect("valid display list");
 
         assert_eq!(frame.texts.len(), 3);
@@ -9933,16 +9837,10 @@ mod tests {
         ));
         let mut list = DisplayList::new();
         PaintContext::new(&mut list).draw_text(layout.clone(), Point::ZERO);
-        let mut cache = TextBitmapCache::default();
-
         let mut first = PreparedFrame::new(64, 64, 1.0);
-        first
-            .record(&list, None, &mut cache)
-            .expect("valid display list");
+        first.record(&list, None).expect("valid display list");
         let mut second = PreparedFrame::new(64, 64, 1.0);
-        second
-            .record(&list, None, &mut cache)
-            .expect("valid display list");
+        second.record(&list, None).expect("valid display list");
         assert!(Arc::ptr_eq(&first.texts[0].bitmap, &second.texts[0].bitmap));
 
         // A fresh Arc wrapping a clone keeps the same glyph rasters and atlas
@@ -9952,15 +9850,13 @@ mod tests {
             .draw_text(Arc::new(layout.as_ref().clone()), Point::ZERO);
         let mut cloned = PreparedFrame::new(64, 64, 1.0);
         cloned
-            .record(&cloned_list, None, &mut cache)
+            .record(&cloned_list, None)
             .expect("valid display list");
         assert!(Arc::ptr_eq(&first.texts[0].bitmap, &cloned.texts[0].bitmap));
 
         // A different scale factor rasterizes a different glyph bitmap.
         let mut scaled = PreparedFrame::new(64, 64, 2.0);
-        scaled
-            .record(&list, None, &mut cache)
-            .expect("valid display list");
+        scaled.record(&list, None).expect("valid display list");
         assert!(!Arc::ptr_eq(
             &first.texts[0].bitmap,
             &scaled.texts[0].bitmap
@@ -9975,7 +9871,7 @@ mod tests {
         );
         let mut recolored = PreparedFrame::new(64, 64, 1.0);
         recolored
-            .record(&recolored_list, None, &mut cache)
+            .record(&recolored_list, None)
             .expect("valid display list");
         assert!(Arc::ptr_eq(
             &first.texts[0].bitmap,
@@ -9986,20 +9882,6 @@ mod tests {
             first.texts[0].tint,
             recolored.texts[0].tint
         );
-    }
-
-    #[test]
-    fn text_bitmap_cache_evicts_least_recently_used_over_budget() {
-        let mut cache = TextBitmapCache::with_budget(10);
-        let entry = |bytes: usize| CachedTextBitmap {
-            pixels: vec![0u8; bytes].into(),
-            byte_count: bytes,
-            last_used: 0,
-        };
-        cache.insert((1, [0; 4], 0, 0, 0), entry(6));
-        cache.insert((2, [0; 4], 0, 0, 0), entry(6));
-        assert!(cache.get((1, [0; 4], 0, 0, 0)).is_none());
-        assert!(cache.get((2, [0; 4], 0, 0, 0)).is_some());
     }
 
     #[test]
@@ -10830,7 +10712,7 @@ mod tests {
         }
         let mut frame = PreparedFrame::new(64, 64, 1.0);
         frame
-            .record(&list, None, &mut TextBitmapCache::default())
+            .record(&list, None)
             .expect("valid display list");
 
         let format = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -11090,7 +10972,7 @@ mod tests {
         }
         let mut frame = PreparedFrame::new(16, 16, 1.0);
         frame
-            .record(&list, None, &mut TextBitmapCache::default())
+            .record(&list, None)
             .expect("valid display list");
 
         assert_eq!(frame.backdrops.len(), 1);
@@ -11123,7 +11005,7 @@ mod tests {
         );
         let mut frame = PreparedFrame::new(16, 16, 1.0);
         assert_eq!(
-            frame.record(&invalid, None, &mut TextBitmapCache::default()),
+            frame.record(&invalid, None),
             Err(GpuRendererError::NonFiniteGeometry)
         );
 
@@ -11142,7 +11024,7 @@ mod tests {
         }
         let mut frame = PreparedFrame::new(16, 16, 1.0);
         frame
-            .record(&faded, None, &mut TextBitmapCache::default())
+            .record(&faded, None)
             .expect("valid display list");
         assert!(frame.backdrops[0].culled);
         assert!(
@@ -11164,7 +11046,7 @@ mod tests {
         }
         let mut frame = PreparedFrame::new(16, 16, 1.0);
         frame
-            .record(&nested, None, &mut TextBitmapCache::default())
+            .record(&nested, None)
             .expect("valid display list");
         assert!(frame.backdrops[0].culled);
         assert!(
@@ -11213,7 +11095,7 @@ mod tests {
         }
         let mut frame = PreparedFrame::new(64, 64, 1.0);
         frame
-            .record(&list, None, &mut TextBitmapCache::default())
+            .record(&list, None)
             .expect("valid display list");
         assert_eq!(frame.backdrops[0].passes, 3);
 
@@ -11631,7 +11513,7 @@ mod tests {
         }
         let mut frame = PreparedFrame::new(512, 512, 1.0);
         frame
-            .record(&list, None, &mut TextBitmapCache::default())
+            .record(&list, None)
             .expect("valid display list");
 
         let mut pool = super::LayerTargetPool::new(super::LAYER_TARGET_BUDGET_BYTES);
@@ -11696,7 +11578,7 @@ mod tests {
         }
         let mut frame = PreparedFrame::new(128, 128, 1.0);
         frame
-            .record(&list, None, &mut TextBitmapCache::default())
+            .record(&list, None)
             .expect("valid display list");
         assert_eq!(frame.backdrops[0].passes, 1);
         assert_eq!(frame.backdrops[0].sizes, [(32, 16)]);
@@ -11744,7 +11626,7 @@ mod tests {
         let damage = list.expand_damage_rect_for_backdrops(caret);
         let mut frame = PreparedFrame::new(400, 300, 1.0);
         frame
-            .record(&list, Some(damage), &mut TextBitmapCache::default())
+            .record(&list, Some(damage))
             .expect("valid display list");
         assert!(frame.backdrops.is_empty());
 
@@ -11757,7 +11639,7 @@ mod tests {
         let damage = list.expand_damage_rect_for_backdrops(hover);
         frame.reset(400, 300, 1.0);
         frame
-            .record(&list, Some(damage), &mut TextBitmapCache::default())
+            .record(&list, Some(damage))
             .expect("valid display list");
         assert_eq!(frame.backdrops.len(), 1);
         assert_eq!(frame.backdrops[0].sizes[0], (60, 30));
@@ -11812,7 +11694,7 @@ mod tests {
         }
         let mut frame = PreparedFrame::new(64, 64, 1.0);
         frame
-            .record(&list, None, &mut TextBitmapCache::default())
+            .record(&list, None)
             .expect("valid display list");
 
         let shape_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -12110,7 +11992,7 @@ mod tests {
         }
         let mut frame = PreparedFrame::new(200, 200, 1.0);
         frame
-            .record(&line_list, None, &mut TextBitmapCache::default())
+            .record(&line_list, None)
             .expect("valid display list");
         assert_eq!(frame.shape_vertices.len(), 1);
         let inst = frame.shape_vertices[0];
@@ -12154,7 +12036,7 @@ mod tests {
         }
         let mut frame = PreparedFrame::new(200, 200, 1.0);
         frame
-            .record(&arc_list, None, &mut TextBitmapCache::default())
+            .record(&arc_list, None)
             .expect("valid display list");
         assert!(!frame.shape_vertices.is_empty());
         for inst in &frame.shape_vertices {
@@ -12186,7 +12068,7 @@ mod tests {
         }
         let mut frame = PreparedFrame::new(200, 200, 1.0);
         frame
-            .record(&path_list, None, &mut TextBitmapCache::default())
+            .record(&path_list, None)
             .expect("valid display list");
         assert_eq!(frame.path_vertices.len(), 6);
         for vertex in &frame.path_vertices {
