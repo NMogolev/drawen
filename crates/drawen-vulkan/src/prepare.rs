@@ -617,7 +617,7 @@ impl PreparedFrame {
                     bounds,
                     corners,
                     opacity,
-                } => self.push_layer(*bounds, *corners, *opacity)?,
+                } => self.push_layer(*bounds, *corners, *opacity, damage)?,
                 DisplayCommand::PopLayer => self.pop_layer()?,
                 DisplayCommand::BackdropBlur {
                     bounds,
@@ -855,7 +855,14 @@ impl PreparedFrame {
     /// Opens a layer scope. The square, fully opaque case stays a plain
     /// rectangular clip; anything else retargets recording into an offscreen
     /// pixel grid whose origin is the layer's device-space top-left.
-    fn push_layer(&mut self, bounds: Rect, corners: ShapeCorners, opacity: f32) -> Result<()> {
+    #[allow(clippy::too_many_lines)]
+    fn push_layer(
+        &mut self,
+        bounds: Rect,
+        corners: ShapeCorners,
+        opacity: f32,
+        damage: &[Rect],
+    ) -> Result<()> {
         validate_rect(bounds)?;
         validate_corners(corners)?;
         if !opacity.is_finite() {
@@ -870,6 +877,29 @@ impl PreparedFrame {
             .layer_stack
             .last()
             .is_some_and(|&index| self.layers[index].culled);
+        let in_frame_space = self
+            .layer_stack
+            .iter()
+            .all(|&index| !self.layers[index].offscreen);
+        let bbox = Scissor::from_rect(
+            bounds,
+            self.state.transform,
+            self.scale_factor,
+            self.target_width,
+            self.target_height,
+        );
+        let damage_culled = in_frame_space
+            && !damage.is_empty()
+            && damage.iter().all(|&rect| {
+                let ds = Scissor::from_rect(
+                    rect,
+                    Affine::IDENTITY,
+                    self.scale_factor,
+                    self.width,
+                    self.height,
+                );
+                bbox.intersect(ds).is_empty()
+            });
         let index = self.layers.len();
         let mut layer = PreparedLayer {
             bounds,
@@ -879,7 +909,7 @@ impl PreparedFrame {
             width: 0,
             height: 0,
             offscreen: true,
-            culled: parent_culled,
+            culled: parent_culled || damage_culled,
             target: 0,
             composite_instances: 0..0,
             composite_scissor: Scissor::full(0, 0),
@@ -900,17 +930,10 @@ impl PreparedFrame {
             self.layer_stack.push(index);
             return Ok(());
         }
-        let bbox = Scissor::from_rect(
-            bounds,
-            self.state.transform,
-            self.scale_factor,
-            self.target_width,
-            self.target_height,
-        );
         layer.origin = (bbox.x, bbox.y);
         layer.width = bbox.width;
         layer.height = bbox.height;
-        if parent_culled || bbox.width == 0 || bbox.height == 0 || opacity <= 0.0 {
+        if parent_culled || damage_culled || bbox.width == 0 || bbox.height == 0 || opacity <= 0.0 {
             layer.culled = true;
             self.layers.push(layer);
             self.layer_stack.push(index);
@@ -2368,8 +2391,10 @@ mod tests {
             paint.fill_rect(full, Color::WHITE);
         });
         let mut frame = layer_frame(100, 100, 1.0);
+        // Partially overlaps `bounds` (10..30), so the layer records in full
+        // and only its composite is clipped to the damage region.
         let damage = Rect::new(
-            Point::new(60.0, 60.0),
+            Point::new(20.0, 20.0),
             Size::new(10.0, 10.0).expect("valid size"),
         );
 
@@ -2390,6 +2415,21 @@ mod tests {
         };
         assert_eq!(inner.scissor, inner_scissor);
         assert_eq!(frame.layers[0].composite_scissor, damage_scissor);
+
+        // A damage region disjoint from `bounds` culls the offscreen layer and
+        // all of its children entirely.
+        let disjoint = Rect::new(
+            Point::new(60.0, 60.0),
+            Size::new(10.0, 10.0).expect("valid size"),
+        );
+        frame.reset(100, 100, 1.0);
+        frame
+            .record(&list, &[disjoint])
+            .expect("valid display list");
+        assert!(frame.layers[0].culled);
+        assert!(frame.operations.is_empty());
+        assert!(frame.shape_instances.is_empty());
+        assert!(frame.layer_instances.is_empty());
     }
 
     #[test]

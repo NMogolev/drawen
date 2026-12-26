@@ -254,7 +254,16 @@ impl SoftwareRenderer {
                     );
                     let width = end_x - start_x;
                     let height = end_y - start_y;
-                    if parent_culled || width == 0 || height == 0 || opacity <= 0.0 {
+                    let in_frame_space = layers.iter().all(|frame| frame.surface.is_none());
+                    let damage_culled = in_frame_space
+                        && damage.is_some_and(|damage_scissor| {
+                            let (l, t, r, b) = Scissor::exact(start_x, start_y, end_x, end_y)
+                                .intersect(damage_scissor)
+                                .bounds();
+                            l == r || t == b
+                        });
+                    if parent_culled || damage_culled || width == 0 || height == 0 || opacity <= 0.0
+                    {
                         layers.push(LayerFrame {
                             surface: None,
                             culled: true,
