@@ -1083,7 +1083,51 @@ fn text_matches_software_reference() {
     let stats = renderer.stats();
     assert!(stats.text_atlas_bytes > 0, "glyph atlas was allocated");
     assert!(stats.text_atlas_uploads > 0, "glyphs were uploaded");
-    assert!(stats.text_bitmap_entries > 0, "composed bitmap was cached");
+    assert!(stats.text_atlas_entries > 0, "individual glyphs were cached");
+}
+
+#[test]
+fn text_color_animation_and_smooth_scroll_reuse_glyph_atlas() {
+    let _gpu = gpu_lock();
+    let Some(context) = context() else { return };
+    let mut renderer = VulkanRenderer::new(&context, WIDTH, HEIGHT).unwrap();
+    let shaper = FontdueTextShaper::bundled();
+
+    let render_text = |renderer: &mut VulkanRenderer, color: Color, origin: Point| {
+        let mut list = DisplayList::new();
+        let layout = shaper.layout("Hover & scroll!", &TextStyle::new(16.0, color), None);
+        PaintContext::new(&mut list).draw_text(layout, origin);
+        renderer.render(&list, 1.0, FrameDamage::Full).unwrap();
+    };
+
+    render_text(&mut renderer, Color::WHITE, Point::new(20.0, 40.0));
+    let after_first = renderer.stats();
+    assert!(after_first.text_atlas_uploads > 0);
+
+    // Changing text color across frames tints in the shader with zero atlas uploads.
+    for step in 0..8 {
+        let c = Color::rgba8(255 - step * 20, 100 + step * 15, 50, 255);
+        render_text(&mut renderer, c, Point::new(20.0, 40.0));
+    }
+    let after_colors = renderer.stats();
+    assert_eq!(
+        after_colors.text_atlas_uploads, after_first.text_atlas_uploads,
+        "color animation must reuse cached per-glyph coverage with zero atlas uploads"
+    );
+
+    // Smooth vertical scrolling across 20 fractional offsets quantizes into at
+    // most 4 quarter-pixel Y phases per glyph instead of 20 distinct bitmaps.
+    let before_scroll_entries = after_colors.text_atlas_entries;
+    for step in 0..20 {
+        #[allow(clippy::cast_precision_loss)]
+        let y = 40.0 + (step as f32) * 0.05;
+        render_text(&mut renderer, Color::WHITE, Point::new(20.0, y));
+    }
+    let after_scroll = renderer.stats();
+    assert!(
+        after_scroll.text_atlas_entries <= before_scroll_entries * 4,
+        "quarter-pixel quantization caps subpixel variants to at most 4 per glyph along one axis"
+    );
 }
 
 #[test]

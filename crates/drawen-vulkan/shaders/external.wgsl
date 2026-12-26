@@ -18,13 +18,13 @@ struct InstanceInput {
     @location(0) origin: vec2<f32>,
     @location(1) xform: vec4<f32>,
     @location(2) uv_rect: vec4<f32>,
-    @location(3) opacity: f32,
+    @location(3) tint: vec4<f32>,
 };
 
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
     @location(0) uv: vec2<f32>,
-    @location(1) @interpolate(flat) opacity: f32,
+    @location(1) @interpolate(flat) tint: vec4<f32>,
 };
 
 @vertex
@@ -42,7 +42,7 @@ fn vertex(@builtin(vertex_index) vertex_index: u32, input: InstanceInput) -> Ver
         1.0,
     );
     output.uv = input.uv_rect.xy + corner * input.uv_rect.zw;
-    output.opacity = input.opacity;
+    output.tint = input.tint;
     return output;
 }
 
@@ -68,6 +68,6 @@ fn fragment(input: VertexOutput) -> @location(0) vec4<f32> {
     // state expects premultiplied linear values. Unpremultiply before fading
     // so the layer opacity scales the coverage, not the premultiplied color.
     let straight = sample.rgb / alpha;
-    let faded = alpha * input.opacity;
+    let faded = alpha * input.tint.a;
     return vec4(srgb_to_linear(straight) * faded, faded);
 }

@@ -56,7 +56,6 @@ use prepare::{
     PreparedOperation, QuadInstance, Scissor, ShapeInstance, coalesce_scissors,
 };
 use text_atlas::TextAtlasCache;
-use text_bitmap::TextBitmapCache;
 
 /// A snapshot of renderer activity and buffer occupancy.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -618,7 +617,6 @@ pub struct VulkanRenderer {
     images: ImageCache,
     layer_targets: LayerTargetPool,
     text_atlas: TextAtlasCache,
-    text_bitmaps: TextBitmapCache,
     external_textures: HashMap<TextureId, ExternalTexture>,
     // Owns the sampler handles the descriptor sets reference; dropping it would
     // destroy them. The handles themselves are cached below.
@@ -770,7 +768,6 @@ impl VulkanRenderer {
             images,
             layer_targets: LayerTargetPool::new(LAYER_TARGET_BUDGET_BYTES),
             text_atlas,
-            text_bitmaps: TextBitmapCache::default(),
             external_textures: HashMap::new(),
             samplers,
             image_sampler,
@@ -943,8 +940,8 @@ impl VulkanRenderer {
         stats.raster_image_uploads = self.images.uploads();
         stats.raster_image_evictions = self.images.evictions();
         stats.raster_image_pool_reuses = self.images.pool_reuses();
-        stats.text_bitmap_bytes = self.text_bitmaps.bytes() as u64;
-        stats.text_bitmap_entries = self.text_bitmaps.entries();
+        stats.text_bitmap_bytes = 0;
+        stats.text_bitmap_entries = 0;
         stats.text_atlas_bytes = self.text_atlas.bytes();
         stats.text_atlas_entries = self.text_atlas.entries();
         stats.text_atlas_uploads = self.text_atlas.uploads();
@@ -1250,8 +1247,7 @@ impl VulkanRenderer {
         } else {
             &[]
         };
-        self.prepared
-            .record(display_list, damage_rects, &mut self.text_bitmaps)?;
+        self.prepared.record(display_list, damage_rects)?;
         // Validate external textures up front so the render loop cannot fail
         // after GPU work has already been encoded.
         for texture in &self.prepared.textures {

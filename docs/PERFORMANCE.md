@@ -113,9 +113,12 @@ adapter can pass it to the backend.
   conservative bounds intersect it, with every scissor restricted to the
   region; a fullscreen blit presents the result. `Unchanged` skips
   rasterization and blits the retained frame. Resize drops the retained
-  texture, forcing one full frame. Composed text bitmaps are cached in a
-  16 MiB LRU keyed by `TextLayout::identity`, color, and scale, so unchanged
-  labels skip CPU glyph compositing on every rasterized frame.
+  texture, forcing one full frame. Individual glyph coverage masks live in a
+  per-glyph alpha atlas keyed by `(font_identity, glyph_id, raster_size,
+  quarter_pixel_phase)` — color and opacity multiply in the shader via vertex /
+  instance tint, so color animations (hover/fade) trigger zero atlas uploads,
+  smooth scrolling quantizes into at most 4 subpixel phases per axis, and large
+  text blocks (logs, code editors) share glyphs across the whole window.
 
   GPU allocations are persistent or recycled, never per-frame: vertex buffers
   grow on demand and are rewritten in place; the glyph atlas starts at 512×512

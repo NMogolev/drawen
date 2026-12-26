@@ -16,8 +16,8 @@ use std::{
 use bytemuck::{Pod, Zeroable};
 use drawen_core::{Affine, Color, CornerRadii, Point, Rect, ShapeCorners};
 use drawen_render::{
-    DisplayCommand, DisplayList, FrameDamage, Gradient, GradientKind, RasterImage, TextLayout,
-    TextureId, backdrop_passes, quantize_subpixel,
+    DisplayCommand, DisplayList, FrameDamage, Gradient, GradientKind, RasterImage,
+    SubpixelGlyphBitmap, TextLayout, TextureId, backdrop_passes, quantize_subpixel,
 };
 
 /// The `wgpu` version Drawen is built against.
@@ -369,13 +369,13 @@ const TEXT_SHADER: &str = r"
 struct VertexInput {
     @location(0) position: vec2<f32>,
     @location(1) uv: vec2<f32>,
-    @location(2) opacity: f32,
+    @location(2) tint: vec4<f32>,
 };
 
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
     @location(0) uv: vec2<f32>,
-    @location(1) opacity: f32,
+    @location(1) tint: vec4<f32>,
 };
 
 @vertex
@@ -383,7 +383,7 @@ fn vertex(input: VertexInput) -> VertexOutput {
     var output: VertexOutput;
     output.position = vec4(input.position, 0.0, 1.0);
     output.uv = input.uv;
-    output.opacity = input.opacity;
+    output.tint = input.tint;
     return output;
 }
 
@@ -401,8 +401,8 @@ fn srgb_to_linear(color: vec3<f32>) -> vec3<f32> {
 @fragment
 fn fragment(input: VertexOutput) -> @location(0) vec4<f32> {
     let sample = textureSample(glyph_texture, glyph_sampler, input.uv);
-    let alpha = sample.a * input.opacity;
-    return vec4(srgb_to_linear(sample.rgb) * alpha, alpha);
+    let alpha = sample.a * input.tint.a;
+    return vec4(srgb_to_linear(sample.rgb * input.tint.rgb) * alpha, alpha);
 }
 ";
 
@@ -410,13 +410,13 @@ const TEXTURE_SHADER: &str = r"
 struct VertexInput {
     @location(0) position: vec2<f32>,
     @location(1) uv: vec2<f32>,
-    @location(2) opacity: f32,
+    @location(2) tint: vec4<f32>,
 };
 
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
     @location(0) uv: vec2<f32>,
-    @location(1) opacity: f32,
+    @location(1) tint: vec4<f32>,
 };
 
 @vertex
@@ -424,7 +424,7 @@ fn vertex(input: VertexInput) -> VertexOutput {
     var output: VertexOutput;
     output.position = vec4(input.position, 0.0, 1.0);
     output.uv = input.uv;
-    output.opacity = input.opacity;
+    output.tint = input.tint;
     return output;
 }
 
@@ -450,7 +450,7 @@ fn fragment(input: VertexOutput) -> @location(0) vec4<f32> {
     // state expects premultiplied linear values. Unpremultiply before fading
     // so the layer opacity scales the coverage, not the premultiplied color.
     let straight = sample.rgb / alpha;
-    let faded = alpha * input.opacity;
+    let faded = alpha * input.tint.a;
     return vec4(srgb_to_linear(straight) * faded, faded);
 }
 ";
@@ -459,13 +459,13 @@ const IMAGE_SHADER: &str = r"
 struct VertexInput {
     @location(0) position: vec2<f32>,
     @location(1) uv: vec2<f32>,
-    @location(2) opacity: f32,
+    @location(2) tint: vec4<f32>,
 };
 
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
     @location(0) uv: vec2<f32>,
-    @location(1) opacity: f32,
+    @location(1) tint: vec4<f32>,
 };
 
 @vertex
@@ -473,7 +473,7 @@ fn vertex(input: VertexInput) -> VertexOutput {
     var output: VertexOutput;
     output.position = vec4(input.position, 0.0, 1.0);
     output.uv = input.uv;
-    output.opacity = input.opacity;
+    output.tint = input.tint;
     return output;
 }
 
@@ -491,7 +491,7 @@ fn srgb_to_linear(color: vec3<f32>) -> vec3<f32> {
 @fragment
 fn fragment(input: VertexOutput) -> @location(0) vec4<f32> {
     let sample = textureSample(source_texture, source_sampler, input.uv);
-    let alpha = clamp(sample.a, 0.0, 1.0) * input.opacity;
+    let alpha = clamp(sample.a, 0.0, 1.0) * input.tint.a;
     if (alpha <= 0.0) {
         return vec4(0.0);
     }
@@ -3349,6 +3349,7 @@ impl GpuRenderer {
         // new keys cost a `write_texture`, and cold placements are evicted to
         // make room before the atlas grows.
         let mut compacted = false;
+        let mut upload_scratch = Vec::new();
         'frame: loop {
             self.text_atlas.begin_frame();
             let mut batch = TextBatch::default();
@@ -3370,6 +3371,12 @@ impl GpuRenderer {
                     return Err(GpuRendererError::TextAtlasFull);
                 };
                 if upload {
+                    let coverage = text.bitmap.coverage();
+                    upload_scratch.clear();
+                    upload_scratch.reserve(coverage.len() * 4);
+                    for &alpha in coverage {
+                        upload_scratch.extend_from_slice(&[255, 255, 255, alpha]);
+                    }
                     self.queue.write_texture(
                         wgpu::TexelCopyTextureInfo {
                             texture: &self.text_atlas_texture,
@@ -3377,7 +3384,7 @@ impl GpuRenderer {
                             origin: wgpu::Origin3d { x, y, z: 0 },
                             aspect: wgpu::TextureAspect::All,
                         },
-                        &text.pixels,
+                        &upload_scratch,
                         wgpu::TexelCopyBufferLayout {
                             offset: 0,
                             bytes_per_row: Some(text.width * 4),
@@ -3407,7 +3414,7 @@ impl GpuRenderer {
                     batch.vertices.push(TextVertex {
                         position: vertex.position,
                         uv,
-                        opacity: vertex.opacity,
+                        tint: vertex.tint,
                     });
                 }
                 let draw_index =
@@ -3486,9 +3493,11 @@ struct GradientVertex {
 struct TextVertex {
     position: [f32; 2],
     uv: [f32; 2],
-    /// Layer opacity multiplied into the sampled alpha in the fragment stage,
-    /// so faded text reuses the opacity-free cached bitmap.
-    opacity: f32,
+    /// sRGB color tint and alpha/opacity multiplier `[r, g, b, a]`. Images and
+    /// external textures pass `[1.0, 1.0, 1.0, opacity]`; glyph quads pass the
+    /// run color times layer opacity so color animations reuse the cached
+    /// coverage mask without re-uploading.
+    tint: [f32; 4],
 }
 
 /// One corner of a layer composite quad: the destination in the parent
@@ -3600,12 +3609,11 @@ struct ShapeDraw {
 }
 
 struct PreparedText {
-    /// Layout identity, color, and scale — the atlas placement key. Equal
-    /// keys mean identical pixels, so an atlas hit never re-uploads.
-    key: TextBitmapKey,
+    /// Font identity, glyph id, raster size, and quantized quarter-pixel phase.
+    key: GlyphAtlasKey,
     width: u32,
     height: u32,
-    pixels: Arc<[u8]>,
+    bitmap: Arc<SubpixelGlyphBitmap>,
     vertices: [TextVertex; 6],
     scissor: Scissor,
     // True only when the previous display-list command was also text, so the
@@ -3971,9 +3979,14 @@ impl<T> TexturePool<T> {
 ///
 /// Identity is stable across clones and recoloring, but the color and scale
 /// still change the composed pixels, so they are part of the key.
+/// Font identity, glyph id, rasterized pixel size bits, and packed
+/// quarter-pixel subpixel phase (`phase_x | (phase_y << 2)`).
+type GlyphAtlasKey = (u64, u16, u32, u8);
+
 type TextBitmapKey = (u64, [u32; 4], u32, u32, u32);
 
 /// A text run's composed RGBA bitmap, cached across frames.
+#[allow(dead_code)]
 struct CachedTextBitmap {
     pixels: Arc<[u8]>,
     byte_count: usize,
@@ -3986,6 +3999,7 @@ struct CachedTextBitmap {
 /// composing its glyphs again on every rasterized frame is pure repeat work.
 /// Entries share their pixels with the prepared frame via `Arc`, making a
 /// cache hit allocation-free.
+#[allow(dead_code)]
 struct TextBitmapCache {
     entries: HashMap<TextBitmapKey, CachedTextBitmap>,
     recency: BTreeSet<(u64, TextBitmapKey)>,
@@ -4006,6 +4020,7 @@ impl Default for TextBitmapCache {
     }
 }
 
+#[allow(dead_code)]
 impl TextBitmapCache {
     fn get(&mut self, key: TextBitmapKey) -> Option<Arc<[u8]>> {
         let last_used = self.entries.get(&key)?.last_used;
@@ -4099,8 +4114,8 @@ struct AtlasRect {
 /// fits. The renderer grows or compacts the atlas when eviction cannot help.
 struct TextAtlas {
     size: u32,
-    entries: HashMap<TextBitmapKey, AtlasPlacement>,
-    recency: BTreeSet<(u64, TextBitmapKey)>,
+    entries: HashMap<GlyphAtlasKey, AtlasPlacement>,
+    recency: BTreeSet<(u64, GlyphAtlasKey)>,
     next_access: u64,
     frame: u64,
     cursor_x: u32,
@@ -4161,7 +4176,7 @@ impl TextAtlas {
     ///
     /// `None` means the bitmap cannot fit even after evicting every cold
     /// placement; the caller grows or compacts the atlas, or fails the frame.
-    fn place(&mut self, key: TextBitmapKey, width: u32, height: u32) -> Option<(u32, u32, bool)> {
+    fn place(&mut self, key: GlyphAtlasKey, width: u32, height: u32) -> Option<(u32, u32, bool)> {
         if width == 0 || height == 0 || width > self.size || height > self.size {
             return None;
         }
@@ -6097,82 +6112,33 @@ impl PreparedFrame {
         Ok(())
     }
 
+    #[allow(clippy::too_many_lines)]
     fn add_text(
         &mut self,
         layout: &Arc<TextLayout>,
         origin: Point,
-        text_bitmaps: &mut TextBitmapCache,
+        _text_bitmaps: &mut TextBitmapCache,
     ) -> Result<(), GpuRendererError> {
         if !origin.x.is_finite() || !origin.y.is_finite() {
             return Err(GpuRendererError::NonFiniteGeometry);
         }
-        validate_color(layout.color())?;
-        // Fold the fractional destination into the composition and keep the
-        // quad on the integer grid, so the GPU samples the bitmap 1:1 instead
-        // of antialiasing it a second time at a fractional offset.
+        let base_color = layout.color();
+        validate_color(base_color)?;
+        let run_colors = layout.run_colors();
+        if let Some(colors) = run_colors {
+            for &color in colors {
+                validate_color(color)?;
+            }
+        }
         let dest_x = origin.x * self.scale_factor;
         let dest_y = origin.y * self.scale_factor;
         if !dest_x.is_finite() || !dest_y.is_finite() {
             return Err(GpuRendererError::NonFiniteGeometry);
         }
-        let frac_x = dest_x - dest_x.floor();
-        let frac_y = dest_y - dest_y.floor();
-        let width = logical_to_pixel(layout.size().width(), self.scale_factor)? + 1;
-        let height = logical_to_pixel(layout.size().height(), self.scale_factor)? + 1;
-        if width == 0 || height == 0 || layout.color().alpha <= 0.0 {
+        let scissor = self.scissor();
+        if scissor.is_empty() {
             return Ok(());
         }
-        // Unchanged text keeps the same layout identity across frames, so a
-        // composed bitmap keyed by identity, color, scale, and destination
-        // fraction is reusable.
-        let color = layout.color();
-        let key = (
-            layout.identity(),
-            [
-                color.red.to_bits(),
-                color.green.to_bits(),
-                color.blue.to_bits(),
-                color.alpha.to_bits(),
-            ],
-            self.scale_factor.to_bits(),
-            frac_x.to_bits(),
-            frac_y.to_bits(),
-        );
-        let pixels = if let Some(pixels) = text_bitmaps.get(key) {
-            pixels
-        } else {
-            let composed: Arc<[u8]> =
-                compose_text_bitmap(layout, self.scale_factor, width, height, frac_x, frac_y)?
-                    .into();
-            let byte_count = composed.len();
-            if byte_count <= TEXT_BITMAP_CACHE_BYTES {
-                text_bitmaps.insert(
-                    key,
-                    CachedTextBitmap {
-                        pixels: Arc::clone(&composed),
-                        byte_count,
-                        last_used: 0,
-                    },
-                );
-            }
-            composed
-        };
-        let logical_size = Point::new(
-            usize_to_f32(usize::try_from(width).unwrap_or(usize::MAX)) / self.scale_factor,
-            usize_to_f32(usize::try_from(height).unwrap_or(usize::MAX)) / self.scale_factor,
-        );
-        let origin = Point::new(
-            dest_x.floor() / self.scale_factor,
-            dest_y.floor() / self.scale_factor,
-        );
-        let positions = [
-            Point::new(origin.x, origin.y),
-            Point::new(origin.x + logical_size.x, origin.y),
-            Point::new(origin.x, origin.y + logical_size.y),
-            Point::new(origin.x, origin.y + logical_size.y),
-            Point::new(origin.x + logical_size.x, origin.y),
-            Point::new(origin.x + logical_size.x, origin.y + logical_size.y),
-        ];
         let uvs = [
             [0.0, 0.0],
             [1.0, 0.0],
@@ -6181,27 +6147,88 @@ impl PreparedFrame {
             [1.0, 0.0],
             [1.0, 1.0],
         ];
-        let mut vertices = [TextVertex::zeroed(); 6];
-        for (vertex, (position, uv)) in vertices.iter_mut().zip(positions.into_iter().zip(uvs)) {
-            *vertex = TextVertex {
-                position: self.ndc(self.state.transform.transform_point(position)),
-                uv,
-                opacity: self.state.opacity,
-            };
+        for (run_index, run) in layout.glyph_runs().iter().enumerate() {
+            let raster_size = run.font_size() * self.scale_factor;
+            if !raster_size.is_finite() || raster_size <= 0.0 {
+                return Err(GpuRendererError::NonFiniteGeometry);
+            }
+            let color = run_colors.map_or(base_color, |colors| colors[run_index]);
+            let alpha = color.alpha.clamp(0.0, 1.0) * self.state.opacity;
+            if alpha <= 0.0 {
+                continue;
+            }
+            let tint = [
+                color.red.clamp(0.0, 1.0),
+                color.green.clamp(0.0, 1.0),
+                color.blue.clamp(0.0, 1.0),
+                alpha,
+            ];
+            let font = run.font();
+            let font_identity = font.identity();
+            let raster_size_bits = raster_size.to_bits();
+            for glyph in run.glyphs() {
+                let pen = glyph.pen();
+                let pen_x = dest_x + pen.x * self.scale_factor;
+                let pen_y = dest_y + pen.y * self.scale_factor;
+                if !pen_x.is_finite() || !pen_y.is_finite() {
+                    continue;
+                }
+                let (base_x, phase_x) = quantize_subpixel(pen_x);
+                let (base_y, phase_y) = quantize_subpixel(pen_y);
+                let bitmap = font.rasterize_cached_subpixel(
+                    glyph.glyph_id(),
+                    raster_size,
+                    phase_x,
+                    phase_y,
+                );
+                let width = u32::try_from(bitmap.width()).unwrap_or(0);
+                let height = u32::try_from(bitmap.height()).unwrap_or(0);
+                if width == 0 || height == 0 {
+                    continue;
+                }
+                let gx = (base_x + i32_to_f32(bitmap.offset_x())) / self.scale_factor;
+                let gy = (base_y + i32_to_f32(bitmap.offset_y())) / self.scale_factor;
+                let gw = usize_to_f32(bitmap.width()) / self.scale_factor;
+                let gh = usize_to_f32(bitmap.height()) / self.scale_factor;
+                let positions = [
+                    Point::new(gx, gy),
+                    Point::new(gx + gw, gy),
+                    Point::new(gx, gy + gh),
+                    Point::new(gx, gy + gh),
+                    Point::new(gx + gw, gy),
+                    Point::new(gx + gw, gy + gh),
+                ];
+                let mut vertices = [TextVertex::zeroed(); 6];
+                for (vertex, (position, uv)) in
+                    vertices.iter_mut().zip(positions.into_iter().zip(uvs))
+                {
+                    *vertex = TextVertex {
+                        position: self.ndc(self.state.transform.transform_point(position)),
+                        uv,
+                        tint,
+                    };
+                }
+                let key = (
+                    font_identity,
+                    glyph.glyph_id(),
+                    raster_size_bits,
+                    phase_x | (phase_y << 2),
+                );
+                let index = self.texts.len();
+                let merge_with_previous =
+                    matches!(self.operations.last(), Some(PreparedOperation::Text(_)));
+                self.texts.push(PreparedText {
+                    key,
+                    width,
+                    height,
+                    bitmap,
+                    vertices,
+                    scissor,
+                    merge_with_previous,
+                });
+                self.operations.push(PreparedOperation::Text(index));
+            }
         }
-        let index = self.texts.len();
-        let merge_with_previous =
-            matches!(self.operations.last(), Some(PreparedOperation::Text(_)));
-        self.texts.push(PreparedText {
-            key,
-            width,
-            height,
-            pixels,
-            vertices,
-            scissor: self.scissor(),
-            merge_with_previous,
-        });
-        self.operations.push(PreparedOperation::Text(index));
         Ok(())
     }
 
@@ -6239,7 +6266,7 @@ impl PreparedFrame {
             *vertex = TextVertex {
                 position: self.ndc(self.state.transform.transform_point(position)),
                 uv,
-                opacity: self.state.opacity,
+                tint: [1.0, 1.0, 1.0, self.state.opacity],
             };
         }
         let index = self.images.len();
@@ -6364,7 +6391,7 @@ impl PreparedFrame {
             self.texture_vertices.push(TextVertex {
                 position: self.ndc(self.state.transform.transform_point(position)),
                 uv,
-                opacity: self.state.opacity,
+                tint: [1.0, 1.0, 1.0, self.state.opacity],
             });
         }
         let end = start
@@ -6424,7 +6451,7 @@ impl PreparedFrame {
             self.scene_vertices.push(TextVertex {
                 position: self.ndc(self.state.transform.transform_point(position)),
                 uv,
-                opacity: self.state.opacity,
+                tint: [1.0, 1.0, 1.0, self.state.opacity],
             });
         }
         let end = start
@@ -7544,7 +7571,7 @@ fn create_textured_pipeline(
             buffers: &[Some(wgpu::VertexBufferLayout {
                 array_stride: std::mem::size_of::<TextVertex>() as u64,
                 step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32],
+                attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x4],
             })],
         },
         primitive: wgpu::PrimitiveState::default(),
@@ -7820,6 +7847,7 @@ fn validate_color(color: Color) -> Result<(), GpuRendererError> {
     .ok_or(GpuRendererError::NonFiniteGeometry)
 }
 
+#[cfg(feature = "cubex")]
 fn logical_to_pixel(value: f32, scale_factor: f32) -> Result<u32, GpuRendererError> {
     if !value.is_finite() || value < 0.0 {
         return Err(GpuRendererError::NonFiniteGeometry);
@@ -7843,6 +7871,7 @@ fn logical_to_pixel(value: f32, scale_factor: f32) -> Result<u32, GpuRendererErr
 /// part of the destination origin into the composition so the quad can sit on
 /// the integer pixel grid as well. The result depends only on the layout,
 /// scale, and offset, so callers cache it by those.
+#[cfg(test)]
 fn compose_text_bitmap(
     layout: &TextLayout,
     scale_factor: f32,
@@ -7921,6 +7950,7 @@ fn compose_text_bitmap(
     Ok(pixels)
 }
 
+#[cfg(test)]
 fn coordinate_to_pixel(value: f32, limit: u32) -> Option<u32> {
     (value.is_finite() && value >= 0.0 && value < u32_to_f32(limit)).then(|| {
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -7930,6 +7960,7 @@ fn coordinate_to_pixel(value: f32, limit: u32) -> Option<u32> {
     })
 }
 
+#[cfg(test)]
 fn component_to_u8(value: f32) -> u8 {
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     {
@@ -7937,6 +7968,7 @@ fn component_to_u8(value: f32) -> u8 {
     }
 }
 
+#[cfg(test)]
 fn source_over_alpha(source: f32, destination: f32) -> f32 {
     source + destination * (1.0 - source)
 }
@@ -7983,10 +8015,11 @@ mod tests {
     };
 
     use super::{
-        CachedTextBitmap, Clip, ClipStack, DisplayList, GpuRendererError, GradientBatch,
+        CachedTextBitmap, Clip, ClipStack, DisplayList, GlyphAtlasKey, GpuRendererError,
+        GradientBatch,
         GradientRampCache, IMAGE_SHADER, ImageBatch, PreparedFrame, PreparedOperation, Scissor,
         TEXT_ATLAS_INITIAL_SIZE, TEXT_ATLAS_MAX_SIZE, TEXTURE_SHADER, TextAtlas, TextBatch,
-        TextBitmapCache, TextBitmapKey, TextureId, TexturePool, compose_text_bitmap,
+        TextBitmapCache, TextureId, TexturePool, compose_text_bitmap,
         quantize_subpixel, raster_image_fits_device, restrict_to_damage, source_over_alpha,
         vertex_buffer_capacity,
     };
@@ -8066,8 +8099,8 @@ mod tests {
         assert_eq!(pool.bytes(), 0);
     }
 
-    fn atlas_key(id: u64) -> TextBitmapKey {
-        (id, [0; 4], 0, 0, 0)
+    fn atlas_key(id: u64) -> GlyphAtlasKey {
+        (id, 0, 0, 0)
     }
 
     #[test]
@@ -8294,9 +8327,9 @@ mod tests {
         assert!((frame.shape_vertices[0].color[3] - 0.5).abs() < f32::EPSILON);
         assert!((frame.shape_vertices[6].color[3] - 1.0).abs() < f32::EPSILON);
         assert!((frame.gradients[0].vertices[0].opacity - 0.5).abs() < f32::EPSILON);
-        assert!((frame.texts[0].vertices[0].opacity - 0.5).abs() < f32::EPSILON);
-        assert!((frame.images[0].vertices[0].opacity - 0.5).abs() < f32::EPSILON);
-        assert!((frame.texture_vertices[0].opacity - 0.5).abs() < f32::EPSILON);
+        assert!((frame.texts[0].vertices[0].tint[3] - 0.5).abs() < f32::EPSILON);
+        assert!((frame.images[0].vertices[0].tint[3] - 0.5).abs() < f32::EPSILON);
+        assert!((frame.texture_vertices[0].tint[3] - 0.5).abs() < f32::EPSILON);
         assert_eq!(frame.opacities.len(), 0);
         assert!((frame.state.opacity - 1.0).abs() < f32::EPSILON);
     }
@@ -9310,10 +9343,10 @@ mod tests {
         second
             .record(&list, None, &mut cache)
             .expect("valid display list");
-        assert!(Arc::ptr_eq(&first.texts[0].pixels, &second.texts[0].pixels));
+        assert!(Arc::ptr_eq(&first.texts[0].bitmap, &second.texts[0].bitmap));
 
-        // A fresh Arc wrapping a clone keeps the same identity, so the cache
-        // still hits even though the pointer changed (as widgets do per paint).
+        // A fresh Arc wrapping a clone keeps the same glyph rasters and atlas
+        // key even though the layout pointer changed.
         let mut cloned_list = DisplayList::new();
         PaintContext::new(&mut cloned_list)
             .draw_text(Arc::new(layout.as_ref().clone()), Point::ZERO);
@@ -9321,19 +9354,20 @@ mod tests {
         cloned
             .record(&cloned_list, None, &mut cache)
             .expect("valid display list");
-        assert!(Arc::ptr_eq(&first.texts[0].pixels, &cloned.texts[0].pixels));
+        assert!(Arc::ptr_eq(&first.texts[0].bitmap, &cloned.texts[0].bitmap));
 
-        // A different scale factor composes a different bitmap.
+        // A different scale factor rasterizes a different glyph bitmap.
         let mut scaled = PreparedFrame::new(64, 64, 2.0);
         scaled
             .record(&list, None, &mut cache)
             .expect("valid display list");
         assert!(!Arc::ptr_eq(
-            &first.texts[0].pixels,
-            &scaled.texts[0].pixels
+            &first.texts[0].bitmap,
+            &scaled.texts[0].bitmap
         ));
 
-        // Recoloring the same layout composes a different bitmap.
+        // Recoloring the same layout reuses the exact same per-glyph coverage
+        // bitmap and atlas key, updating only the vertex tint.
         let mut recolored_list = DisplayList::new();
         PaintContext::new(&mut recolored_list).draw_text(
             Arc::new(layout.as_ref().clone().with_color(Color::WHITE)),
@@ -9343,10 +9377,15 @@ mod tests {
         recolored
             .record(&recolored_list, None, &mut cache)
             .expect("valid display list");
-        assert!(!Arc::ptr_eq(
-            &first.texts[0].pixels,
-            &recolored.texts[0].pixels
+        assert!(Arc::ptr_eq(
+            &first.texts[0].bitmap,
+            &recolored.texts[0].bitmap
         ));
+        assert_eq!(first.texts[0].key, recolored.texts[0].key);
+        assert_ne!(
+            first.texts[0].vertices[0].tint,
+            recolored.texts[0].vertices[0].tint
+        );
     }
 
     #[test]

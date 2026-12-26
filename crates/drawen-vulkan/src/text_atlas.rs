@@ -16,7 +16,7 @@ use ember::{Context, Format, StagingRing, Texture, TextureUsage};
 use crate::descriptors::DescriptorAllocator;
 use crate::error::{Error, Result};
 use crate::prepare::PreparedText;
-use crate::text_bitmap::TextBitmapKey;
+use crate::text_bitmap::GlyphAtlasKey;
 
 /// Initial atlas edge length; doubles on overflow up to [`TEXT_ATLAS_MAX_SIZE`].
 const TEXT_ATLAS_INITIAL_SIZE: u32 = 512;
@@ -51,8 +51,8 @@ struct AtlasPlacement {
 /// LRU eviction.
 struct TextAtlas {
     size: u32,
-    entries: HashMap<TextBitmapKey, AtlasPlacement>,
-    recency: BTreeSet<(u64, TextBitmapKey)>,
+    entries: HashMap<GlyphAtlasKey, AtlasPlacement>,
+    recency: BTreeSet<(u64, GlyphAtlasKey)>,
     next_access: u64,
     frame: u64,
     cursor_x: u32,
@@ -112,7 +112,7 @@ impl TextAtlas {
     ///
     /// `None` means the bitmap cannot fit even after evicting every cold
     /// placement; the caller grows or compacts the atlas, or fails the frame.
-    fn place(&mut self, key: TextBitmapKey, width: u32, height: u32) -> Option<(u32, u32, bool)> {
+    fn place(&mut self, key: GlyphAtlasKey, width: u32, height: u32) -> Option<(u32, u32, bool)> {
         if width == 0 || height == 0 || width > self.size || height > self.size {
             return None;
         }
@@ -315,6 +315,7 @@ pub(crate) struct TextAtlasCache {
     texture: Option<Texture>,
     set: vk::DescriptorSet,
     zero_scratch: Vec<u8>,
+    upload_scratch: Vec<u8>,
 }
 
 impl TextAtlasCache {
@@ -325,6 +326,7 @@ impl TextAtlasCache {
             texture: None,
             set: vk::DescriptorSet::null(),
             zero_scratch: Vec::new(),
+            upload_scratch: Vec::new(),
         }
     }
 
@@ -364,11 +366,24 @@ impl TextAtlasCache {
                     return Err(Error::TextAtlasFull);
                 };
                 if upload {
+                    let coverage = text.bitmap.coverage();
+                    self.upload_scratch.clear();
+                    self.upload_scratch.reserve(coverage.len() * 4);
+                    for &alpha in coverage {
+                        self.upload_scratch.extend_from_slice(&[255, 255, 255, alpha]);
+                    }
                     let texture = self
                         .texture
                         .as_mut()
                         .expect("atlas texture was initialized before placement");
-                    texture.upload_region(ring, x, y, text.width, text.height, &text.pixels)?;
+                    texture.upload_region(
+                        ring,
+                        x,
+                        y,
+                        text.width,
+                        text.height,
+                        &self.upload_scratch,
+                    )?;
                 }
                 placements.push((x, y));
             }
@@ -469,10 +484,10 @@ impl TextAtlasCache {
 
 #[cfg(test)]
 mod tests {
-    use super::{TextAtlas, TextBitmapKey};
+    use super::{GlyphAtlasKey, TextAtlas};
 
-    fn key(id: u64) -> TextBitmapKey {
-        (id, [0, 0, 0, 0], 0, 0, 0)
+    fn key(id: u64) -> GlyphAtlasKey {
+        (id, 0, 0, 0)
     }
 
     #[test]

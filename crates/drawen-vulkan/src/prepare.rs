@@ -12,12 +12,12 @@ use std::sync::Arc;
 
 use drawen_core::{Affine, Color, CornerRadii, Point, Rect, ShapeCorners};
 use drawen_render::{
-    DisplayCommand, DisplayList, Gradient, GradientKind, RasterImage, TextLayout, TextureId,
-    backdrop_passes, compose_text_bitmap,
+    DisplayCommand, DisplayList, Gradient, GradientKind, RasterImage, SubpixelGlyphBitmap,
+    TextLayout, TextureId, backdrop_passes, quantize_subpixel,
 };
 
 use crate::error::{Error, Result};
-use crate::text_bitmap::{TextBitmapCache, TextBitmapKey};
+use crate::text_bitmap::GlyphAtlasKey;
 
 /// One instanced shape primitive, expanded to a 4-vertex triangle strip in
 /// `shape.wgsl`.
@@ -57,9 +57,11 @@ pub(crate) struct QuadInstance {
     pub xform: [f32; 4],
     /// Sample region `[u0, v0, du, dv]`.
     pub uv_rect: [f32; 4],
-    /// Layer opacity multiplied into the sampled alpha in the fragment stage,
-    /// so faded text reuses the opacity-free cached bitmap.
-    pub opacity: f32,
+    /// sRGB color tint and alpha/opacity multiplier `[r, g, b, a]`. Images and
+    /// external textures pass `[1.0, 1.0, 1.0, opacity]`; glyph quads pass the
+    /// run color times layer opacity so color animations reuse the cached
+    /// coverage mask without re-uploading.
+    pub tint: [f32; 4],
 }
 
 /// One instanced gradient primitive, expanded to a 4-vertex triangle strip in
@@ -139,16 +141,16 @@ pub(crate) struct PreparedGradient {
     pub scissor: Scissor,
 }
 
-/// A text run drawn as a textured quad sampling the glyph atlas. The composed
-/// bitmap is shared so an unchanged run is neither recomposed nor re-uploaded.
+/// A single positioned glyph drawn as a tinted quad sampling the per-glyph
+/// alpha atlas. The coverage raster is shared with [`FontFace`](drawen_render::FontFace)
+/// so atlas hits skip all CPU pixel work and uploads.
 #[derive(Clone)]
 pub(crate) struct PreparedText {
-    /// Layout identity, color, and scale — the atlas placement key. Equal keys
-    /// mean identical pixels, so an atlas hit never re-uploads.
-    pub key: TextBitmapKey,
+    /// Font identity, glyph id, raster size, and quantized quarter-pixel phase.
+    pub key: GlyphAtlasKey,
     pub width: u32,
     pub height: u32,
-    pub pixels: Arc<[u8]>,
+    pub bitmap: Arc<SubpixelGlyphBitmap>,
     pub instance: QuadInstance,
     pub scissor: Scissor,
 }
@@ -529,7 +531,6 @@ impl PreparedFrame {
         &mut self,
         display_list: &DisplayList,
         damage: &[Rect],
-        text_bitmaps: &mut TextBitmapCache,
     ) -> Result<()> {
         for command in display_list.commands() {
             // Commands whose conservative bounds miss every damage region
@@ -667,7 +668,7 @@ impl PreparedFrame {
                     self.add_shape(*rect, *corners, *width, 0.0, *color)?;
                 }
                 DisplayCommand::DrawText { layout, origin } => {
-                    self.add_text(layout, *origin, text_bitmaps)?;
+                    self.add_text(layout, *origin)?;
                 }
                 DisplayCommand::DrawImage { image, destination } => {
                     self.add_image(Arc::clone(image), *destination)?;
@@ -1272,97 +1273,112 @@ impl PreparedFrame {
         Ok(())
     }
 
-    /// Records a text run as a textured quad. The composed bitmap is cached by
-    /// layout identity, color, and scale; the quad's UVs are unit placeholders
-    /// rewritten to atlas coordinates at batch time. Text never merges with a
-    /// neighbouring shape or image, only with adjacent text.
-    fn add_text(
-        &mut self,
-        layout: &Arc<TextLayout>,
-        origin: Point,
-        text_bitmaps: &mut TextBitmapCache,
-    ) -> Result<()> {
+    /// Records a text layout as one tinted quad per visible glyph sampling the
+    /// per-glyph alpha atlas. Each glyph's physical pen is quantized to a
+    /// quarter-pixel phase (`quantize_subpixel`) and color is passed through
+    /// `QuadInstance::tint`, so color animations and smooth scrolling reuse
+    /// cached glyph coverage without re-uploading. Consecutive glyph quads with
+    /// the same scissor merge into a single instanced draw call.
+    fn add_text(&mut self, layout: &Arc<TextLayout>, origin: Point) -> Result<()> {
         if !origin.x.is_finite() || !origin.y.is_finite() {
             return Err(Error::NonFiniteGeometry);
         }
-        validate_color(layout.color())?;
-        if let Some(colors) = layout.run_colors() {
+        let base_color = layout.color();
+        validate_color(base_color)?;
+        let run_colors = layout.run_colors();
+        if let Some(colors) = run_colors {
             for &color in colors {
                 validate_color(color)?;
             }
         }
-        // Fold the fractional destination into the composition and keep the
-        // quad on the integer grid, so the GPU samples the bitmap 1:1 instead
-        // of antialiasing it a second time at a fractional offset.
         let dest_x = origin.x * self.scale_factor;
         let dest_y = origin.y * self.scale_factor;
         if !dest_x.is_finite() || !dest_y.is_finite() {
             return Err(Error::NonFiniteGeometry);
         }
-        let frac_x = dest_x - dest_x.floor();
-        let frac_y = dest_y - dest_y.floor();
-        let width = logical_to_pixel(layout.size().width(), self.scale_factor)? + 1;
-        let height = logical_to_pixel(layout.size().height(), self.scale_factor)? + 1;
-        // Rich layouts carry a color per run (unspanned runs use the base
-        // color), so visibility is decided over those rather than the base alone.
-        let paint_visible = layout
-            .run_colors()
-            .map_or(layout.color().alpha > 0.0, |colors| {
-                colors.iter().any(|color| color.alpha > 0.0)
-            });
-        if width == 0 || height == 0 || !paint_visible {
+        let scissor = self.scissor();
+        if scissor.is_empty() {
             return Ok(());
         }
-        // Unchanged text keeps the same layout identity across frames, so a
-        // composed bitmap keyed by identity, color, scale, and destination
-        // fraction is reusable.
-        let color = layout.color();
-        let key = (
-            layout.identity(),
-            [
-                color.red.to_bits(),
-                color.green.to_bits(),
-                color.blue.to_bits(),
-                color.alpha.to_bits(),
-            ],
-            self.scale_factor.to_bits(),
-            frac_x.to_bits(),
-            frac_y.to_bits(),
-        );
-        let pixels = if let Some(pixels) = text_bitmaps.get(key) {
-            pixels
-        } else {
-            let composed: Arc<[u8]> =
-                compose_text_bitmap(layout, self.scale_factor, width, height, frac_x, frac_y)
-                    .map_err(|_| Error::NonFiniteGeometry)?
-                    .into();
-            text_bitmaps.insert(key, Arc::clone(&composed));
-            composed
-        };
-        let origin = Point::new(
-            dest_x.floor() / self.scale_factor,
-            dest_y.floor() / self.scale_factor,
-        );
-        let phys_w = usize_to_f32(usize::try_from(width).unwrap_or(usize::MAX));
-        let phys_h = usize_to_f32(usize::try_from(height).unwrap_or(usize::MAX));
         let t = self.state.transform;
-        let p = t.transform_point(origin);
-        let instance = QuadInstance {
-            origin: [p.x * self.scale_factor, p.y * self.scale_factor],
-            xform: [t.xx * phys_w, t.yx * phys_h, t.xy * phys_w, t.yy * phys_h],
-            uv_rect: [0.0, 0.0, 1.0, 1.0],
-            opacity: self.state.opacity,
-        };
-        let index = self.texts.len();
-        self.texts.push(PreparedText {
-            key,
-            width,
-            height,
-            pixels,
-            instance,
-            scissor: self.scissor(),
-        });
-        self.operations.push(PreparedOperation::Text(index));
+        let identity = t == Affine::IDENTITY;
+        for (run_index, run) in layout.glyph_runs().iter().enumerate() {
+            let raster_size = run.font_size() * self.scale_factor;
+            if !raster_size.is_finite() || raster_size <= 0.0 {
+                return Err(Error::NonFiniteGeometry);
+            }
+            let color = run_colors.map_or(base_color, |colors| colors[run_index]);
+            let alpha = color.alpha.clamp(0.0, 1.0) * self.state.opacity;
+            if alpha <= 0.0 {
+                continue;
+            }
+            let tint = [
+                color.red.clamp(0.0, 1.0),
+                color.green.clamp(0.0, 1.0),
+                color.blue.clamp(0.0, 1.0),
+                alpha,
+            ];
+            let font = run.font();
+            let font_identity = font.identity();
+            let raster_size_bits = raster_size.to_bits();
+            for glyph in run.glyphs() {
+                let pen = glyph.pen();
+                let pen_x = dest_x + pen.x * self.scale_factor;
+                let pen_y = dest_y + pen.y * self.scale_factor;
+                if !pen_x.is_finite() || !pen_y.is_finite() {
+                    continue;
+                }
+                let (base_x, phase_x) = quantize_subpixel(pen_x);
+                let (base_y, phase_y) = quantize_subpixel(pen_y);
+                let bitmap = font.rasterize_cached_subpixel(
+                    glyph.glyph_id(),
+                    raster_size,
+                    phase_x,
+                    phase_y,
+                );
+                let width = u32::try_from(bitmap.width()).unwrap_or(0);
+                let height = u32::try_from(bitmap.height()).unwrap_or(0);
+                if width == 0 || height == 0 {
+                    continue;
+                }
+                let phys_x = base_x + i32_to_f32(bitmap.offset_x());
+                let phys_y = base_y + i32_to_f32(bitmap.offset_y());
+                let phys_w = usize_to_f32(bitmap.width());
+                let phys_h = usize_to_f32(bitmap.height());
+                let (quad_origin, xform) = if identity {
+                    ([phys_x, phys_y], [phys_w, 0.0, 0.0, phys_h])
+                } else {
+                    let logical = Point::new(phys_x / self.scale_factor, phys_y / self.scale_factor);
+                    let p = t.transform_point(logical);
+                    (
+                        [p.x * self.scale_factor, p.y * self.scale_factor],
+                        [t.xx * phys_w, t.yx * phys_h, t.xy * phys_w, t.yy * phys_h],
+                    )
+                };
+                let key = (
+                    font_identity,
+                    glyph.glyph_id(),
+                    raster_size_bits,
+                    phase_x | (phase_y << 2),
+                );
+                let instance = QuadInstance {
+                    origin: quad_origin,
+                    xform,
+                    uv_rect: [0.0, 0.0, 1.0, 1.0],
+                    tint,
+                };
+                let index = self.texts.len();
+                self.texts.push(PreparedText {
+                    key,
+                    width,
+                    height,
+                    bitmap,
+                    instance,
+                    scissor,
+                });
+                self.operations.push(PreparedOperation::Text(index));
+            }
+        }
         Ok(())
     }
 
@@ -1387,7 +1403,7 @@ impl PreparedFrame {
             origin,
             xform,
             uv_rect: [0.0, 0.0, 1.0, 1.0],
-            opacity: self.state.opacity,
+            tint: [1.0, 1.0, 1.0, self.state.opacity],
         };
         let index = self.images.len();
         self.images.push(PreparedImage {
@@ -1481,7 +1497,7 @@ impl PreparedFrame {
             origin,
             xform,
             uv_rect: [0.0, 0.0, 1.0, 1.0],
-            opacity: self.state.opacity,
+            tint: [1.0, 1.0, 1.0, self.state.opacity],
         };
         let index = self.textures.len();
         self.textures.push(PreparedTexture {
@@ -1730,17 +1746,11 @@ fn usize_to_f32(value: usize) -> f32 {
     }
 }
 
-/// Converts a logical length to a whole device-pixel count, rounding up.
-fn logical_to_pixel(value: f32, scale_factor: f32) -> Result<u32> {
-    if !value.is_finite() || value < 0.0 {
-        return Err(Error::NonFiniteGeometry);
+fn i32_to_f32(value: i32) -> f32 {
+    #[allow(clippy::cast_precision_loss)]
+    {
+        value as f32
     }
-    let value = (value * scale_factor).ceil();
-    if !value.is_finite() || value >= 4_294_967_296.0 {
-        return Err(Error::NonFiniteGeometry);
-    }
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    Ok(value as u32)
 }
 
 /// Appends one full-screen backdrop instance: uv spans
@@ -1768,7 +1778,7 @@ mod tests {
     };
 
     use super::{
-        DisplayList, GradientRampCache, PreparedFrame, PreparedOperation, Scissor, TextBitmapCache,
+        DisplayList, GradientRampCache, PreparedFrame, PreparedOperation, Scissor,
     };
     use crate::error::Error;
 
@@ -1794,7 +1804,7 @@ mod tests {
         let mut frame = PreparedFrame::new();
         frame.reset(100, 100, 1.0);
         frame
-            .record(&list, &[], &mut TextBitmapCache::default())
+            .record(&list, &[])
             .expect("valid display list");
         assert!(matches!(
             frame.operations[0],
@@ -1838,7 +1848,7 @@ mod tests {
         let mut frame = PreparedFrame::new();
         frame.reset(40, 20, 1.0);
         frame
-            .record(&list, &[], &mut TextBitmapCache::default())
+            .record(&list, &[])
             .expect("valid display list");
         let instance = frame.gradients[0].instance;
         assert!((instance.axis[3] - 1.0).abs() < f32::EPSILON, "radial kind");
@@ -1889,7 +1899,7 @@ mod tests {
         let mut frame = PreparedFrame::new();
         frame.reset(100, 100, 1.0);
         frame
-            .record(&list, &[], &mut TextBitmapCache::default())
+            .record(&list, &[])
             .expect("valid display list");
         assert_eq!(
             frame.gradients[0].scissor,
@@ -1928,15 +1938,15 @@ mod tests {
         frame.reset(100, 100, 1.0);
 
         frame
-            .record(&list, &[], &mut TextBitmapCache::default())
+            .record(&list, &[])
             .expect("valid display list");
 
         assert!((frame.shape_instances[0].color[3] - 0.5).abs() < f32::EPSILON);
         assert!((frame.shape_instances[1].color[3] - 1.0).abs() < f32::EPSILON);
         assert!((frame.gradients[0].instance.opacity - 0.5).abs() < f32::EPSILON);
-        assert!((frame.texts[0].instance.opacity - 0.5).abs() < f32::EPSILON);
-        assert!((frame.images[0].instance.opacity - 0.5).abs() < f32::EPSILON);
-        assert!((frame.textures[0].instance.opacity - 0.5).abs() < f32::EPSILON);
+        assert!((frame.texts[0].instance.tint[3] - 0.5).abs() < f32::EPSILON);
+        assert!((frame.images[0].instance.tint[3] - 0.5).abs() < f32::EPSILON);
+        assert!((frame.textures[0].instance.tint[3] - 0.5).abs() < f32::EPSILON);
         assert_eq!(frame.opacities.len(), 0);
         assert!((frame.state.opacity - 1.0).abs() < f32::EPSILON);
     }
@@ -1966,7 +1976,7 @@ mod tests {
         frame.reset(100, 100, 1.0);
 
         frame
-            .record(&list, &[], &mut TextBitmapCache::default())
+            .record(&list, &[])
             .expect("valid display list");
 
         assert_eq!(frame.shape_instances.len(), 3);
@@ -1982,14 +1992,14 @@ mod tests {
         let mut frame = PreparedFrame::new();
         frame.reset(100, 100, 1.0);
         assert!(matches!(
-            frame.record(&list, &[], &mut TextBitmapCache::default()),
+            frame.record(&list, &[]),
             Err(Error::UnmatchedOpacityPop)
         ));
 
         let mut list = DisplayList::new();
         PaintContext::new(&mut list).push_opacity(f32::NAN);
         assert!(matches!(
-            frame.record(&list, &[], &mut TextBitmapCache::default()),
+            frame.record(&list, &[]),
             Err(Error::NonFiniteGeometry)
         ));
     }
@@ -2005,7 +2015,7 @@ mod tests {
         let mut frame = PreparedFrame::new();
         frame.reset(100, 100, 1.0);
         frame
-            .record(&list, &[], &mut TextBitmapCache::default())
+            .record(&list, &[])
             .expect("valid display list");
         assert_eq!(frame.opacities.len(), 1);
 
@@ -2039,7 +2049,7 @@ mod tests {
         let mut frame = layer_frame(100, 100, 1.0);
 
         frame
-            .record(&list, &[], &mut TextBitmapCache::default())
+            .record(&list, &[])
             .expect("valid display list");
 
         // No offscreen target, no composite, no operations beyond the draws.
@@ -2079,7 +2089,7 @@ mod tests {
         let mut frame = layer_frame(100, 100, 1.0);
 
         frame
-            .record(&list, &[], &mut TextBitmapCache::default())
+            .record(&list, &[])
             .expect("valid display list");
 
         assert!(matches!(
@@ -2141,7 +2151,7 @@ mod tests {
         let mut frame = layer_frame(100, 100, 1.0);
 
         frame
-            .record(&list, &[], &mut TextBitmapCache::default())
+            .record(&list, &[])
             .expect("valid display list");
 
         assert!(matches!(
@@ -2202,7 +2212,7 @@ mod tests {
         let mut frame = layer_frame(100, 100, 1.0);
 
         frame
-            .record(&list, &[], &mut TextBitmapCache::default())
+            .record(&list, &[])
             .expect("valid display list");
 
         assert!(frame.operations.is_empty());
@@ -2219,7 +2229,7 @@ mod tests {
             paint.pop_layer();
         }
         assert!(matches!(
-            frame.record(&list, &[], &mut TextBitmapCache::default()),
+            frame.record(&list, &[]),
             Err(Error::UnmatchedSave)
         ));
     }
@@ -2232,21 +2242,21 @@ mod tests {
         let mut list = DisplayList::new();
         PaintContext::new(&mut list).pop_layer();
         assert!(matches!(
-            frame.record(&list, &[], &mut TextBitmapCache::default()),
+            frame.record(&list, &[]),
             Err(Error::UnmatchedLayerPop)
         ));
 
         let mut list = DisplayList::new();
         PaintContext::new(&mut list).push_layer(bounds, 4.0, 0.5);
         assert!(matches!(
-            frame.record(&list, &[], &mut TextBitmapCache::default()),
+            frame.record(&list, &[]),
             Err(Error::UnmatchedLayerPush)
         ));
 
         let mut list = DisplayList::new();
         PaintContext::new(&mut list).push_layer(bounds, 4.0, f32::NAN);
         assert!(matches!(
-            frame.record(&list, &[], &mut TextBitmapCache::default()),
+            frame.record(&list, &[]),
             Err(Error::NonFiniteGeometry)
         ));
 
@@ -2254,7 +2264,7 @@ mod tests {
         PaintContext::new(&mut list).with_layer(bounds, 4.0, 0.5, |_| {});
         frame.max_texture_dimension_2d = 4;
         assert!(matches!(
-            frame.record(&list, &[], &mut TextBitmapCache::default()),
+            frame.record(&list, &[]),
             Err(Error::LayerTooLarge)
         ));
     }
@@ -2283,7 +2293,7 @@ mod tests {
         let mut frame = layer_frame(100, 100, 1.0);
 
         frame
-            .record(&list, &[], &mut TextBitmapCache::default())
+            .record(&list, &[])
             .expect("valid display list");
 
         // The inner opacity push applies inside the layer's restarted stack.
@@ -2314,7 +2324,7 @@ mod tests {
         );
 
         frame
-            .record(&list, &[damage], &mut TextBitmapCache::default())
+            .record(&list, &[damage])
             .expect("valid display list");
 
         // The layer target starts cleared, so its content records in full.
@@ -2353,7 +2363,7 @@ mod tests {
         let mut frame = layer_frame(200, 200, 2.0);
 
         frame
-            .record(&list, &[], &mut TextBitmapCache::default())
+            .record(&list, &[])
             .expect("valid display list");
 
         let layer = &frame.layers[0];
@@ -2407,7 +2417,7 @@ mod tests {
         let mut frame = PreparedFrame::new();
         frame.reset(16, 16, 1.0);
         frame
-            .record(&list, &[], &mut TextBitmapCache::default())
+            .record(&list, &[])
             .expect("valid display list");
 
         assert_eq!(frame.backdrops.len(), 1);
@@ -2441,7 +2451,7 @@ mod tests {
         let mut frame = PreparedFrame::new();
         frame.reset(16, 16, 1.0);
         assert!(matches!(
-            frame.record(&invalid, &[], &mut TextBitmapCache::default()),
+            frame.record(&invalid, &[]),
             Err(Error::NonFiniteGeometry)
         ));
 
@@ -2457,7 +2467,7 @@ mod tests {
         let mut frame = PreparedFrame::new();
         frame.reset(16, 16, 1.0);
         frame
-            .record(&faded, &[], &mut TextBitmapCache::default())
+            .record(&faded, &[])
             .expect("valid display list");
         assert!(frame.backdrops[0].culled);
         assert!(
@@ -2478,7 +2488,7 @@ mod tests {
         let mut frame = PreparedFrame::new();
         frame.reset(16, 16, 1.0);
         frame
-            .record(&nested, &[], &mut TextBitmapCache::default())
+            .record(&nested, &[])
             .expect("valid display list");
         assert!(frame.backdrops[0].culled);
         assert!(
@@ -2496,7 +2506,7 @@ mod tests {
         let mut frame = PreparedFrame::new();
         frame.reset(16, 16, 1.0);
         frame
-            .record(&list, &[], &mut TextBitmapCache::default())
+            .record(&list, &[])
             .expect("valid display list");
         let quads = frame.backdrops[0].quads.clone();
 
@@ -2552,7 +2562,7 @@ mod tests {
         let mut frame = PreparedFrame::new();
         frame.reset(200, 200, 1.0);
         frame
-            .record(&line_list, &[], &mut TextBitmapCache::default())
+            .record(&line_list, &[])
             .expect("valid display list");
         assert_eq!(frame.shape_instances.len(), 1);
         let points = instance_corners(&frame.shape_instances[0]);
@@ -2581,7 +2591,7 @@ mod tests {
         let mut frame = PreparedFrame::new();
         frame.reset(200, 200, 1.0);
         frame
-            .record(&arc_list, &[], &mut TextBitmapCache::default())
+            .record(&arc_list, &[])
             .expect("valid display list");
         assert!(!frame.shape_instances.is_empty());
         for instance in &frame.shape_instances {
@@ -2609,7 +2619,7 @@ mod tests {
         let mut frame = PreparedFrame::new();
         frame.reset(200, 200, 1.0);
         frame
-            .record(&path_list, &[], &mut TextBitmapCache::default())
+            .record(&path_list, &[])
             .expect("valid display list");
         assert_eq!(frame.shape_instances.len(), 1);
         for p in instance_corners(&frame.shape_instances[0]) {

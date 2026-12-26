@@ -1089,6 +1089,13 @@ impl FontFace {
         self.index == other.index && self.content_hash() == other.content_hash()
     }
 
+    /// Returns a stable identity hash for this font face (file content hash
+    /// mixed with collection index) suitable for keying GPU glyph-atlas entries.
+    #[must_use]
+    pub fn identity(&self) -> u64 {
+        self.content_hash() ^ u64::from(self.index).wrapping_mul(0x9e37_79b9_7f4a_7c15)
+    }
+
     fn content_hash(&self) -> u64 {
         match &self.inner {
             FaceBackend::Fontdue(font) => font.file_hash() as u64,

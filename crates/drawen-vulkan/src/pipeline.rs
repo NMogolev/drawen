@@ -540,8 +540,8 @@ fn create_quad_pipeline(
         ),
         attribute(
             3,
-            vk::Format::R32_SFLOAT,
-            core::mem::offset_of!(QuadInstance, opacity),
+            vk::Format::R32G32B32A32_SFLOAT,
+            core::mem::offset_of!(QuadInstance, tint),
         ),
     ];
     create_pipeline(

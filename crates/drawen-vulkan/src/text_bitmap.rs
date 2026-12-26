@@ -9,17 +9,29 @@
 //! so a cache hit is allocation-free and skips the expensive glyph
 //! rasterization entirely.
 
+#[cfg(test)]
 use std::collections::{BTreeSet, HashMap};
+#[cfg(test)]
 use std::sync::Arc;
 
+/// Font identity, glyph id, rasterized pixel size bits, and packed
+/// quarter-pixel subpixel phase (`phase_x | (phase_y << 2)`).
+///
+/// Independent of text color, opacity, and layout identity so color animations
+/// tint in the shader with zero atlas uploads, smooth scrolling quantizes into
+/// at most 4 phases per axis, and large text blocks share individual glyphs.
+pub(crate) type GlyphAtlasKey = (u64, u16, u32, u8);
+
 /// Layout identity, color bits, scale bits, and destination fraction bits —
-/// the bitmap and atlas key. Equal keys mean identical pixels, so a hit never
-/// recomposes or re-uploads.
+/// retained for legacy cache unit tests.
+#[cfg(test)]
 pub(crate) type TextBitmapKey = (u64, [u32; 4], u32, u32, u32);
 
+#[cfg(test)]
 /// Live composed-bitmap budget.
 const TEXT_BITMAP_CACHE_BYTES: usize = 16 * 1024 * 1024;
 
+#[cfg(test)]
 /// A text run's composed RGBA bitmap, cached across frames.
 struct CachedTextBitmap {
     pixels: Arc<[u8]>,
@@ -27,6 +39,7 @@ struct CachedTextBitmap {
     last_used: u64,
 }
 
+#[cfg(test)]
 /// LRU cache of CPU-composed text bitmaps keyed by layout identity and scale.
 pub(crate) struct TextBitmapCache {
     entries: HashMap<TextBitmapKey, CachedTextBitmap>,
@@ -36,6 +49,7 @@ pub(crate) struct TextBitmapCache {
     next_access: u64,
 }
 
+#[cfg(test)]
 impl Default for TextBitmapCache {
     fn default() -> Self {
         Self {
@@ -48,6 +62,7 @@ impl Default for TextBitmapCache {
     }
 }
 
+#[cfg(test)]
 impl TextBitmapCache {
     /// Returns the cached bitmap for `key`, refreshing its recency on a hit.
     pub fn get(&mut self, key: TextBitmapKey) -> Option<Arc<[u8]>> {
