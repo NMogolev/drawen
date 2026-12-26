@@ -138,7 +138,48 @@ impl ContextBuilder {
         let queue_info = vk::DeviceQueueCreateInfo::default()
             .queue_family_index(queue_family)
             .queue_priorities(&priorities);
-        let device_extensions = [ash::khr::swapchain::NAME.as_ptr()];
+        // SAFETY: `physical_device` was enumerated from `instance`.
+        let available_device_extensions =
+            match unsafe { instance.enumerate_device_extension_properties(physical_device) } {
+                Ok(exts) => exts,
+                Err(error) => {
+                    // SAFETY: the device was not created.
+                    unsafe { destroy_instance_parts(&instance, debug_messenger) };
+                    return Err(error.into());
+                }
+            };
+        let mut device_extensions = vec![ash::khr::swapchain::NAME.as_ptr()];
+        let dmabuf_supported = has_extension(
+            &available_device_extensions,
+            ash::khr::external_memory_fd::NAME,
+        ) && has_extension(
+            &available_device_extensions,
+            ash::ext::external_memory_dma_buf::NAME,
+        );
+        if dmabuf_supported {
+            device_extensions.push(ash::khr::external_memory_fd::NAME.as_ptr());
+            device_extensions.push(ash::ext::external_memory_dma_buf::NAME.as_ptr());
+        }
+        let drm_format_modifier_supported = dmabuf_supported
+            && has_extension(
+                &available_device_extensions,
+                ash::khr::image_format_list::NAME,
+            )
+            && has_extension(
+                &available_device_extensions,
+                ash::ext::image_drm_format_modifier::NAME,
+            );
+        if drm_format_modifier_supported {
+            device_extensions.push(ash::khr::image_format_list::NAME.as_ptr());
+            device_extensions.push(ash::ext::image_drm_format_modifier::NAME.as_ptr());
+        }
+        let queue_family_foreign_supported = has_extension(
+            &available_device_extensions,
+            ash::ext::queue_family_foreign::NAME,
+        );
+        if queue_family_foreign_supported {
+            device_extensions.push(ash::ext::queue_family_foreign::NAME.as_ptr());
+        }
         let device_info = vk::DeviceCreateInfo::default()
             .queue_create_infos(core::slice::from_ref(&queue_info))
             .enabled_extension_names(&device_extensions);
@@ -186,6 +227,9 @@ impl ContextBuilder {
                 queue_family,
                 device_name,
                 surface_supported,
+                dmabuf_supported,
+                drm_format_modifier_supported,
+                queue_family_foreign_supported,
                 timestamp_period_ns,
                 timestamps_supported,
                 allocator: RefCell::new(None),
@@ -206,6 +250,7 @@ pub struct Context {
     inner: Arc<Inner>,
 }
 
+#[allow(clippy::struct_excessive_bools)]
 struct Inner {
     entry: Entry,
     instance: ash::Instance,
@@ -217,6 +262,9 @@ struct Inner {
     queue_family: u32,
     device_name: String,
     surface_supported: bool,
+    dmabuf_supported: bool,
+    drm_format_modifier_supported: bool,
+    queue_family_foreign_supported: bool,
     timestamp_period_ns: f32,
     timestamps_supported: bool,
     /// Created on the first allocation; small blocks that grow on demand keep
@@ -281,6 +329,26 @@ impl Context {
     #[must_use]
     pub fn debug_utils_supported(&self) -> bool {
         self.inner.debug_utils.is_some()
+    }
+
+    /// Whether `VK_KHR_external_memory_fd` and `VK_EXT_external_memory_dma_buf`
+    /// are enabled on this device for zero-copy DMA-BUF import/export.
+    #[must_use]
+    pub fn dmabuf_supported(&self) -> bool {
+        self.inner.dmabuf_supported
+    }
+
+    /// Whether `VK_EXT_image_drm_format_modifier` is enabled alongside DMA-BUF
+    /// support, allowing explicit DRM format modifiers and multi-plane layouts.
+    #[must_use]
+    pub fn drm_format_modifier_supported(&self) -> bool {
+        self.inner.drm_format_modifier_supported
+    }
+
+    /// Whether `VK_EXT_queue_family_foreign` is enabled on this device.
+    #[must_use]
+    pub fn queue_family_foreign_supported(&self) -> bool {
+        self.inner.queue_family_foreign_supported
     }
 
     /// Whether the graphics queue supports GPU timestamp queries.

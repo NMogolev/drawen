@@ -40,7 +40,11 @@ use ember::{
     TimestampQueryPool,
 };
 
-pub use ember::{PresentMode, PresentStatus};
+pub use ember::{Format, PixelRect, PresentMode, PresentStatus};
+#[cfg(unix)]
+pub use ember::{
+    DRM_FORMAT_MOD_INVALID, DRM_FORMAT_MOD_LINEAR, DmaBufDesc, DmaBufExportLayout, DmaBufPlane,
+};
 pub use error::{Error, Result};
 pub use window::WindowRenderer;
 
@@ -489,7 +493,9 @@ impl FrameSlot {
     fn release_completed(&mut self, descriptors: &mut DescriptorAllocator) -> Result<()> {
         self.dedicated_staging.clear();
         for (_texture, set) in self.retired_textures.drain(..) {
-            descriptors.recycle(set);
+            if !set.is_null() {
+                descriptors.recycle(set);
+            }
         }
         for target in self.retired_targets.drain(..) {
             descriptors.recycle(target.descriptor_set);
@@ -532,11 +538,15 @@ impl Drop for FrameSlot {
     }
 }
 
-/// One registered external texture: its image view and lazily allocated
-/// persistent descriptor set.
+/// One registered external texture: its image view, lazily allocated
+/// persistent descriptor set, optional renderer-owned backing texture (for CPU
+/// damage-updated buffers and imported DMA-BUFs), and pending layout transition
+/// flag for freshly imported DMA-BUFs.
 struct ExternalTexture {
     view: vk::ImageView,
     set: Option<vk::DescriptorSet>,
+    owned: Option<Texture>,
+    needs_layout_transition: bool,
 }
 
 /// Grows a per-slot persistent upload vertex/instance buffer to hold `bytes`,
@@ -616,6 +626,8 @@ pub struct VulkanRenderer {
     readback_buffer: Option<Buffer>,
     descriptors: DescriptorAllocator,
     pending_retired_sets: Vec<vk::DescriptorSet>,
+    pending_retired_textures: Vec<(Texture, vk::DescriptorSet)>,
+    external_upload_ring: Option<StagingRing>,
     images: ImageCache,
     layer_targets: LayerTargetPool,
     text_atlas: TextAtlasCache,
@@ -767,6 +779,8 @@ impl VulkanRenderer {
             readback_buffer: None,
             descriptors,
             pending_retired_sets: Vec::new(),
+            pending_retired_textures: Vec::new(),
+            external_upload_ring: None,
             images,
             layer_targets: LayerTargetPool::new(LAYER_TARGET_BUDGET_BYTES),
             text_atlas,
@@ -864,30 +878,179 @@ impl VulkanRenderer {
         self.register_view(id, view);
     }
 
+    fn retire_external(&mut self, old: ExternalTexture) {
+        match (old.owned, old.set) {
+            (Some(texture), Some(set)) => {
+                self.pending_retired_textures.push((texture, set));
+            }
+            (Some(texture), None) => {
+                self.pending_retired_textures
+                    .push((texture, vk::DescriptorSet::null()));
+            }
+            (None, Some(set)) => {
+                self.pending_retired_sets.push(set);
+            }
+            (None, None) => {}
+        }
+    }
+
     fn register_view(&mut self, id: TextureId, view: vk::ImageView) {
         if let Some(existing) = self.external_textures.get(&id)
             && existing.view == view
+            && existing.owned.is_none()
         {
             return;
         }
-        if let Some(old) = self
-            .external_textures
-            .insert(id, ExternalTexture { view, set: None })
-            && let Some(old_set) = old.set
-        {
-            self.pending_retired_sets.push(old_set);
+        if let Some(old) = self.external_textures.insert(
+            id,
+            ExternalTexture {
+                view,
+                set: None,
+                owned: None,
+                needs_layout_transition: false,
+            },
+        ) {
+            self.retire_external(old);
         }
+    }
+
+    /// Creates or updates a renderer-owned external texture from a CPU pixel
+    /// buffer, uploading only the `damage` sub-rectangles when the texture
+    /// already exists with matching dimensions and format.
+    ///
+    /// This is the `wl_shm` / software-producer path:
+    /// - `damage: None` uploads the entire strided buffer.
+    /// - `damage: Some(&[])` is a no-op when the texture already exists with
+    ///   matching `(width, height, format)`, and performs a full upload when
+    ///   creating or resizing it.
+    /// - `damage: Some(rects)` uploads only the clipped rectangles, coalesced
+    ///   into a single Vulkan copy batch before the next render.
+    ///
+    /// Pixels are interpreted as premultiplied sRGB (matching `external.wgsl`).
+    /// Use [`Format::Bgra8Unorm`] / [`Format::Bgrx8Unorm`] for Wayland
+    /// `ARGB8888` / `XRGB8888` buffers and [`Format::Rgba8Unorm`] /
+    /// [`Format::Rgbx8Unorm`] for `ABGR8888` / `XBGR8888`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidSize`] for zero dimensions or an invalid stride,
+    /// or an ember staging/allocation error.
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_external_texture_pixels(
+        &mut self,
+        id: TextureId,
+        width: u32,
+        height: u32,
+        format: Format,
+        pixels: &[u8],
+        stride: u32,
+        damage: Option<&[PixelRect]>,
+    ) -> Result<()> {
+        if width == 0 || height == 0 {
+            return Err(Error::InvalidSize);
+        }
+        if self.external_upload_ring.is_none() {
+            let mut ring = StagingRing::new(&self.context)?;
+            ring.set_batched(true);
+            self.external_upload_ring = Some(ring);
+        }
+        let Some(ring) = self.external_upload_ring.as_mut() else {
+            return Err(Error::InvalidSize);
+        };
+
+        if let Some(tex) = self
+            .external_textures
+            .get_mut(&id)
+            .and_then(|entry| entry.owned.as_mut())
+            .filter(|tex| {
+                tex.width() == width && tex.height() == height && tex.format() == format
+            })
+        {
+            match damage {
+                None => tex.upload_strided(ring, pixels, stride)?,
+                Some([]) => {}
+                Some(rects) => tex.upload_damaged_regions(ring, pixels, stride, rects)?,
+            }
+            return Ok(());
+        }
+
+        let mut texture = Texture::new(
+            &self.context,
+            width,
+            height,
+            format,
+            TextureUsage::SAMPLED | TextureUsage::TRANSFER_DST,
+        )?;
+        texture.upload_strided(ring, pixels, stride)?;
+        let view = texture.view();
+        if let Some(old) = self.external_textures.insert(
+            id,
+            ExternalTexture {
+                view,
+                set: None,
+                owned: Some(texture),
+                needs_layout_transition: false,
+            },
+        ) {
+            self.retire_external(old);
+        }
+        Ok(())
+    }
+
+    /// Imports an external Linux DMA-BUF under `id` for zero-copy sampling.
+    ///
+    /// Uses `VK_EXT_external_memory_dma_buf` and (when supported and requested)
+    /// `VK_EXT_image_drm_format_modifier`. The file descriptors in `desc` are
+    /// duplicated internally, so the caller retains ownership of its fds. Any
+    /// previously registered texture under `id` is retired safely once
+    /// in-flight GPU work completes.
+    ///
+    /// # Errors
+    ///
+    /// Returns an ember error if DMA-BUF extensions are unavailable, the
+    /// descriptor is invalid, or Vulkan image/memory import fails.
+    #[cfg(unix)]
+    pub fn import_dmabuf_texture(
+        &mut self,
+        id: TextureId,
+        desc: &ember::DmaBufDesc<'_>,
+    ) -> Result<()> {
+        let texture = Texture::from_dmabuf(&self.context, desc)?;
+        let view = texture.view();
+        if let Some(old) = self.external_textures.insert(
+            id,
+            ExternalTexture {
+                view,
+                set: None,
+                owned: Some(texture),
+                needs_layout_transition: true,
+            },
+        ) {
+            self.retire_external(old);
+        }
+        Ok(())
+    }
+
+    /// Returns the dimensions of a renderer-owned external texture (created via
+    /// [`Self::update_external_texture_pixels`] or [`Self::import_dmabuf_texture`]),
+    /// or `None` if `id` is unregistered or borrowed.
+    #[must_use]
+    pub fn external_texture_size(&self, id: TextureId) -> Option<(u32, u32)> {
+        self.external_textures
+            .get(&id)
+            .and_then(|entry| entry.owned.as_ref())
+            .map(|tex| (tex.width(), tex.height()))
     }
 
     /// Removes a texture registration, returning whether `id` was registered.
     ///
     /// Call this before dropping a registered texture whose view may still be
-    /// referenced by a later frame.
+    /// referenced by a later frame. Renderer-owned external textures (from
+    /// [`Self::update_external_texture_pixels`] or [`Self::import_dmabuf_texture`])
+    /// are automatically kept alive until in-flight GPU work completes.
     pub fn unregister_texture(&mut self, id: TextureId) -> bool {
         if let Some(old) = self.external_textures.remove(&id) {
-            if let Some(old_set) = old.set {
-                self.pending_retired_sets.push(old_set);
-            }
+            self.retire_external(old);
             true
         } else {
             false
@@ -1232,6 +1395,14 @@ impl VulkanRenderer {
         self.slots[slot_index]
             .retired_sets
             .append(&mut self.pending_retired_sets);
+        self.slots[slot_index]
+            .retired_textures
+            .append(&mut self.pending_retired_textures);
+        if let Some(ring) = &mut self.external_upload_ring
+            && ring.has_queued()
+        {
+            ring.flush_batch()?;
+        }
 
         self.images.begin_frame(
             current_frame,
@@ -1514,6 +1685,35 @@ impl VulkanRenderer {
                 let dedicated = ring.record_batch_into(commands);
                 self.context.end_debug_label(commands);
                 self.slots[slot_index].dedicated_staging = dedicated;
+            }
+        }
+        // Transition any freshly imported DMA-BUF textures into
+        // SHADER_READ_ONLY_OPTIMAL before sampling them in the render pass.
+        if has_external {
+            let device = self.context.device();
+            for texture in &self.prepared.textures {
+                if let Some(entry) = self.external_textures.get_mut(&texture.texture)
+                    && entry.needs_layout_transition
+                {
+                    if let Some(owned) = &entry.owned {
+                        // SAFETY: `commands` is recording outside any render
+                        // pass and `owned` belongs to this device.
+                        unsafe {
+                            image_barrier(
+                                device,
+                                commands,
+                                owned.handle(),
+                                vk::ImageLayout::GENERAL,
+                                vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                                vk::PipelineStageFlags::ALL_COMMANDS,
+                                vk::PipelineStageFlags::FRAGMENT_SHADER,
+                                vk::AccessFlags::MEMORY_WRITE,
+                                vk::AccessFlags::SHADER_READ,
+                            );
+                        }
+                    }
+                    entry.needs_layout_transition = false;
+                }
             }
         }
         let slot = &mut self.slots[slot_index];
@@ -2583,6 +2783,14 @@ impl VulkanRenderer {
         }
         for set in self.pending_retired_sets.drain(..) {
             self.descriptors.recycle(set);
+        }
+        for (_texture, set) in self.pending_retired_textures.drain(..) {
+            if !set.is_null() {
+                self.descriptors.recycle(set);
+            }
+        }
+        if let Some(ring) = &mut self.external_upload_ring {
+            ring.wait_idle()?;
         }
         for slot in &mut self.slots {
             slot.release_completed(&mut self.descriptors)?;

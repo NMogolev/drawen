@@ -13,7 +13,8 @@ use crate::staging::StagingRing;
 /// The pixel formats ember supports out of the box.
 ///
 /// More formats can be reached through the raw escape hatches; this set
-/// covers UI rendering: glyph atlases, raster images, and render targets.
+/// covers UI rendering: glyph atlases, raster images, external surfaces
+/// (`wl_shm` / DMA-BUF), and render targets.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Format {
     /// One unsigned byte per texel, e.g. glyph coverage.
@@ -22,20 +23,36 @@ pub enum Format {
     Rgba8Unorm,
     /// RGBA bytes with sRGB → linear conversion on sampling.
     Rgba8Srgb,
-    /// BGRA bytes, linear encoding (common swapchain order).
+    /// BGRA bytes, linear encoding (common swapchain and `wl_shm` `ARGB8888` order).
     Bgra8Unorm,
     /// BGRA bytes with sRGB → linear conversion on sampling.
     Bgra8Srgb,
+    /// RGBX bytes (opaque alpha swizzled to 1.0 on sampling; matches `DRM_FORMAT_XBGR8888`).
+    Rgbx8Unorm,
+    /// BGRX bytes (opaque alpha swizzled to 1.0 on sampling; matches `wl_shm` / `DRM_FORMAT_XRGB8888`).
+    Bgrx8Unorm,
 }
 
 impl Format {
     pub(crate) fn to_vk(self) -> vk::Format {
         match self {
             Self::R8Unorm => vk::Format::R8_UNORM,
-            Self::Rgba8Unorm => vk::Format::R8G8B8A8_UNORM,
+            Self::Rgba8Unorm | Self::Rgbx8Unorm => vk::Format::R8G8B8A8_UNORM,
             Self::Rgba8Srgb => vk::Format::R8G8B8A8_SRGB,
-            Self::Bgra8Unorm => vk::Format::B8G8R8A8_UNORM,
+            Self::Bgra8Unorm | Self::Bgrx8Unorm => vk::Format::B8G8R8A8_UNORM,
             Self::Bgra8Srgb => vk::Format::B8G8R8A8_SRGB,
+        }
+    }
+
+    pub(crate) fn component_mapping(self) -> vk::ComponentMapping {
+        match self {
+            Self::Rgbx8Unorm | Self::Bgrx8Unorm => vk::ComponentMapping {
+                r: vk::ComponentSwizzle::IDENTITY,
+                g: vk::ComponentSwizzle::IDENTITY,
+                b: vk::ComponentSwizzle::IDENTITY,
+                a: vk::ComponentSwizzle::ONE,
+            },
+            _ => vk::ComponentMapping::default(),
         }
     }
 
@@ -45,6 +62,70 @@ impl Format {
         match self {
             Self::R8Unorm => 1,
             _ => 4,
+        }
+    }
+}
+
+/// An integer pixel rectangle inside a 2D texture (for example a `wl_shm`
+/// surface damage rectangle).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct PixelRect {
+    /// Left texel coordinate.
+    pub x: u32,
+    /// Top texel coordinate.
+    pub y: u32,
+    /// Width in texels.
+    pub width: u32,
+    /// Height in texels.
+    pub height: u32,
+}
+
+impl PixelRect {
+    /// Creates a pixel rectangle.
+    #[must_use]
+    pub const fn new(x: u32, y: u32, width: u32, height: u32) -> Self {
+        Self {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    /// Returns whether the rectangle covers zero texels.
+    #[must_use]
+    pub const fn is_empty(self) -> bool {
+        self.width == 0 || self.height == 0
+    }
+
+    /// Clips this rectangle to `[0, max_width) × [0, max_height)`, returning
+    /// `None` if the intersection is empty.
+    #[must_use]
+    pub const fn clip_to(self, max_width: u32, max_height: u32) -> Option<Self> {
+        if self.is_empty() || self.x >= max_width || self.y >= max_height {
+            return None;
+        }
+        let avail_w = max_width - self.x;
+        let avail_h = max_height - self.y;
+        let width = if self.width < avail_w {
+            self.width
+        } else {
+            avail_w
+        };
+        let height = if self.height < avail_h {
+            self.height
+        } else {
+            avail_h
+        };
+        if width == 0 || height == 0 {
+            None
+        } else {
+            Some(Self {
+                x: self.x,
+                y: self.y,
+                width,
+                height,
+            })
         }
     }
 }
@@ -76,14 +157,20 @@ impl core::ops::BitOr for TextureUsage {
     }
 }
 
+enum TextureMemory {
+    Allocated(Allocation),
+    Raw(Vec<vk::DeviceMemory>),
+}
+
 /// A single-mip, single-layer 2D image with a shader-readable view.
 ///
 /// New textures start in an undefined layout; [`Texture::upload`] fills them
-/// and leaves them shader-readable.
+/// and leaves them shader-readable. Textures may also be imported from Linux
+/// DMA-BUFs (via `Texture::from_dmabuf`).
 pub struct Texture {
     context: Context,
     handle: vk::Image,
-    allocation: Option<Allocation>,
+    memory: Option<TextureMemory>,
     view: vk::ImageView,
     format: Format,
     width: u32,
@@ -152,6 +239,7 @@ impl Texture {
             .image(handle)
             .view_type(vk::ImageViewType::TYPE_2D)
             .format(format.to_vk())
+            .components(format.component_mapping())
             .subresource_range(
                 vk::ImageSubresourceRange::default()
                     .aspect_mask(vk::ImageAspectFlags::COLOR)
@@ -175,12 +263,45 @@ impl Texture {
         Ok(Self {
             context: context.clone(),
             handle,
-            allocation: Some(allocation),
+            memory: Some(TextureMemory::Allocated(allocation)),
             view,
             format,
             width,
             height,
         })
+    }
+
+    /// Wraps an already-bound image backed by raw `VkDeviceMemory` allocations
+    /// (for example an imported or exportable DMA-BUF image).
+    #[cfg(unix)]
+    pub(crate) fn from_raw_parts(
+        context: &Context,
+        handle: vk::Image,
+        memories: Vec<vk::DeviceMemory>,
+        view: vk::ImageView,
+        format: Format,
+        width: u32,
+        height: u32,
+    ) -> Self {
+        Self {
+            context: context.clone(),
+            handle,
+            memory: Some(TextureMemory::Raw(memories)),
+            view,
+            format,
+            width,
+            height,
+        }
+    }
+
+    /// Returns the raw `VkDeviceMemory` handles if this texture owns dedicated
+    /// raw allocations (imported or exportable DMA-BUF).
+    #[cfg(unix)]
+    pub(crate) fn raw_memories(&self) -> Option<&[vk::DeviceMemory]> {
+        match &self.memory {
+            Some(TextureMemory::Raw(memories)) => Some(memories),
+            _ => None,
+        }
     }
 
     /// Uploads tightly packed rows covering the whole texture.
@@ -229,6 +350,93 @@ impl Texture {
         ring.upload_image_region(self.handle, x, y, width, height, data)
     }
 
+    /// Uploads a full texture from a strided CPU buffer (`stride >= width * bpp`),
+    /// discarding any previous contents and leaving the texture shader-readable.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidSize`] when `stride` is narrower than one row,
+    /// [`Error::SizeMismatch`] when `data` is shorter than the strided image,
+    /// or a staging error.
+    pub fn upload_strided(
+        &mut self,
+        ring: &mut StagingRing,
+        data: &[u8],
+        stride: u32,
+    ) -> Result<()> {
+        ring.upload_image_strided_region(
+            self.handle,
+            0,
+            0,
+            self.width,
+            self.height,
+            self.format.bytes_per_texel(),
+            data,
+            stride,
+            true,
+        )
+    }
+
+    /// Uploads only the `damage` sub-rectangles from a full-frame strided CPU
+    /// buffer (`data` covers the whole `(0, 0, width, height)` image with row
+    /// pitch `stride`), preserving untouched texels.
+    ///
+    /// The texture must already be shader-readable (after an initial
+    /// [`Self::upload`] or [`Self::upload_strided`]). Rectangles outside the
+    /// texture are clipped; empty rectangles are skipped. When `ring` is in
+    /// batched mode, all damaged rectangles coalesce into a single barrier pair
+    /// and copy command.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidSize`] when `stride` is narrower than one full
+    /// row, [`Error::SizeMismatch`] when `data` is shorter than the strided
+    /// image, or a staging error.
+    pub fn upload_damaged_regions(
+        &mut self,
+        ring: &mut StagingRing,
+        data: &[u8],
+        stride: u32,
+        damage: &[PixelRect],
+    ) -> Result<()> {
+        let bpp = self.format.bytes_per_texel();
+        let full_row_bytes = u64::from(self.width)
+            .checked_mul(bpp)
+            .ok_or(Error::InvalidSize)?;
+        if u64::from(stride) < full_row_bytes {
+            return Err(Error::InvalidSize);
+        }
+        let stride_usize = usize::try_from(stride).map_err(|_| Error::InvalidSize)?;
+        let full_row_usize = usize::try_from(full_row_bytes).map_err(|_| Error::InvalidSize)?;
+        let rows = usize::try_from(self.height).map_err(|_| Error::InvalidSize)?;
+        let required = (rows - 1)
+            .checked_mul(stride_usize)
+            .and_then(|offset| offset.checked_add(full_row_usize))
+            .ok_or(Error::InvalidSize)?;
+        if data.len() < required {
+            return Err(Error::SizeMismatch);
+        }
+        let bpp_usize = usize::try_from(bpp).map_err(|_| Error::InvalidSize)?;
+        for &rect in damage {
+            let Some(clipped) = rect.clip_to(self.width, self.height) else {
+                continue;
+            };
+            let start = (clipped.y as usize) * stride_usize + (clipped.x as usize) * bpp_usize;
+            ring.upload_image_strided_region(
+                self.handle,
+                clipped.x,
+                clipped.y,
+                clipped.width,
+                clipped.height,
+                bpp,
+                &data[start..],
+                stride,
+                false,
+            )?;
+        }
+        Ok(())
+    }
+
     /// The texture's width in texels.
     #[must_use]
     pub fn width(&self) -> u32 {
@@ -258,6 +466,11 @@ impl Texture {
     pub fn view(&self) -> vk::ImageView {
         self.view
     }
+
+    #[cfg(unix)]
+    pub(crate) fn context(&self) -> &Context {
+        &self.context
+    }
 }
 
 impl Drop for Texture {
@@ -269,10 +482,21 @@ impl Drop for Texture {
             device.destroy_image_view(self.view, None);
             device.destroy_image(self.handle, None);
         }
-        if let Some(allocation) = self.allocation.take() {
-            let _ = self
-                .context
-                .with_allocator(|allocator| allocator.free(allocation).map_err(Error::Allocation));
+        match self.memory.take() {
+            Some(TextureMemory::Allocated(allocation)) => {
+                let _ = self.context.with_allocator(|allocator| {
+                    allocator.free(allocation).map_err(Error::Allocation)
+                });
+            }
+            Some(TextureMemory::Raw(memories)) => {
+                let device = self.context.device();
+                for memory in memories {
+                    // SAFETY: `memory` was allocated/imported on this device
+                    // and the image bound to it was just destroyed above.
+                    unsafe { device.free_memory(memory, None) };
+                }
+            }
+            None => {}
         }
     }
 }

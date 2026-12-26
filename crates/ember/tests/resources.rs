@@ -287,3 +287,168 @@ fn shader_module_validates_spirv_shape() {
     let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_ne_bytes()).collect();
     ShaderModule::from_spirv(&context, &bytes).expect("minimal module");
 }
+
+#[test]
+fn texture_strided_damaged_regions_preserve_surroundings() {
+    let Some(context) = context() else { return };
+    let mut ring = StagingRing::new(&context).expect("ring");
+    let width = 8u32;
+    let height = 8u32;
+    // Stride includes 8 bytes of row padding (40 bytes instead of 32).
+    let stride = 40u32;
+    let mut texture = Texture::new(
+        &context,
+        width,
+        height,
+        Format::Rgba8Unorm,
+        TextureUsage::SAMPLED | TextureUsage::TRANSFER_DST | TextureUsage::TRANSFER_SRC,
+    )
+    .expect("texture");
+
+    let mut cpu = vec![0u8; (stride * height) as usize];
+    for y in 0..height {
+        for x in 0..width {
+            let off = (y * stride + x * 4) as usize;
+            cpu[off..off + 4].copy_from_slice(&[10, 20, 30, 255]);
+        }
+    }
+    texture.upload_strided(&mut ring, &cpu, stride).expect("initial strided upload");
+    ring.wait_idle().expect("wait");
+
+    // Mutate the whole CPU buffer, but only report damage for two small rects.
+    for y in 0..height {
+        for x in 0..width {
+            let off = (y * stride + x * 4) as usize;
+            cpu[off..off + 4].copy_from_slice(&[200, 150, 100, 255]);
+        }
+    }
+    ring.set_batched(true);
+    texture
+        .upload_damaged_regions(
+            &mut ring,
+            &cpu,
+            stride,
+            &[
+                ember::PixelRect::new(1, 1, 2, 2),
+                ember::PixelRect::new(5, 4, 3, 2),
+            ],
+        )
+        .expect("damaged upload");
+    ring.flush_batch().expect("flush");
+    ring.wait_idle().expect("wait");
+
+    let readback = Buffer::new(
+        &context,
+        u64::from(width * height * 4),
+        BufferUsage::TRANSFER_DST,
+        Memory::Readback,
+    )
+    .expect("readback");
+    ring.copy_image_to_buffer(texture.handle(), width, height, readback.handle())
+        .expect("copy back");
+    ring.wait_idle().expect("wait");
+    let mut out = vec![0u8; (width * height * 4) as usize];
+    readback.read(0, &mut out).expect("read");
+
+    for y in 0..height {
+        for x in 0..width {
+            let in_rect1 = (1..3).contains(&x) && (1..3).contains(&y);
+            let in_rect2 = (5..8).contains(&x) && (4..6).contains(&y);
+            let expected = if in_rect1 || in_rect2 {
+                [200, 150, 100, 255]
+            } else {
+                [10, 20, 30, 255]
+            };
+            let idx = ((y * width + x) * 4) as usize;
+            assert_eq!(
+                &out[idx..idx + 4],
+                &expected,
+                "mismatch at ({x}, {y})"
+            );
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn dmabuf_export_and_import_roundtrip() {
+    use std::os::fd::AsFd;
+
+    let Some(context) = context() else { return };
+    if !context.dmabuf_supported() {
+        return;
+    }
+    let mut ring = StagingRing::new(&context).expect("ring");
+    let width = 8u32;
+    let height = 8u32;
+    let (mut src, layout) = Texture::new_exportable_dmabuf(
+        &context,
+        width,
+        height,
+        Format::Rgba8Unorm,
+        TextureUsage::SAMPLED | TextureUsage::TRANSFER_DST | TextureUsage::TRANSFER_SRC,
+    )
+    .expect("exportable dmabuf");
+
+    let mut pixels = vec![0u8; (width * height * 4) as usize];
+    for y in 0..height {
+        for x in 0..width {
+            let idx = ((y * width + x) * 4) as usize;
+            pixels[idx..idx + 4].copy_from_slice(&[
+                u8::try_from(x * 30).unwrap_or(255),
+                u8::try_from(y * 30).unwrap_or(255),
+                128,
+                255,
+            ]);
+        }
+    }
+    src.upload(&mut ring, &pixels).expect("upload src");
+    ring.transition_image_layout(
+        src.handle(),
+        ash::vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+        ash::vk::ImageLayout::GENERAL,
+    )
+    .expect("to general");
+    ring.wait_idle().expect("wait");
+
+    let fd = src.export_dmabuf_fd().expect("export fd");
+    let planes = [ember::DmaBufPlane {
+        fd: fd.as_fd(),
+        offset: layout.offset,
+        stride: layout.stride,
+    }];
+    let modifier = if context.drm_format_modifier_supported() {
+        Some(layout.modifier)
+    } else {
+        None
+    };
+    let desc = ember::DmaBufDesc {
+        width,
+        height,
+        format: Format::Rgba8Unorm,
+        modifier,
+        planes: &planes,
+        usage: TextureUsage::SAMPLED | TextureUsage::TRANSFER_SRC,
+        disjoint: false,
+    };
+    let imported = Texture::from_dmabuf(&context, &desc).expect("import dmabuf");
+    ring.transition_image_layout(
+        imported.handle(),
+        ash::vk::ImageLayout::GENERAL,
+        ash::vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+    )
+    .expect("transition imported");
+    let readback = Buffer::new(
+        &context,
+        pixels.len() as u64,
+        BufferUsage::TRANSFER_DST,
+        Memory::Readback,
+    )
+    .expect("readback");
+    ring.copy_image_to_buffer(imported.handle(), width, height, readback.handle())
+        .expect("copy imported");
+    ring.wait_idle().expect("wait");
+    let mut out = vec![0u8; pixels.len()];
+    readback.read(0, &mut out).expect("read");
+    assert_eq!(out, pixels);
+}

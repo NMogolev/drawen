@@ -42,6 +42,10 @@ pub enum Error {
     SizeMismatch,
     /// A SPIR-V blob is not a whole number of 32-bit words.
     InvalidSpirv,
+    /// A required optional Vulkan extension is not supported by this device.
+    UnsupportedExtension(&'static str),
+    /// A DMA-BUF descriptor, plane layout, or file descriptor was invalid.
+    InvalidDmaBuf(&'static str),
 }
 
 impl Error {
@@ -105,6 +109,12 @@ impl fmt::Display for Error {
             Self::InvalidSpirv => {
                 formatter.write_str("SPIR-V blob is not a whole number of 32-bit words")
             }
+            Self::UnsupportedExtension(ext) => {
+                write!(formatter, "required Vulkan extension is unavailable: {ext}")
+            }
+            Self::InvalidDmaBuf(detail) => {
+                write!(formatter, "invalid DMA-BUF descriptor: {detail}")
+            }
         }
     }
 }
@@ -126,7 +136,9 @@ impl std::error::Error for Error {
             | Self::OutOfBounds
             | Self::InvalidSize
             | Self::SizeMismatch
-            | Self::InvalidSpirv => None,
+            | Self::InvalidSpirv
+            | Self::UnsupportedExtension(_)
+            | Self::InvalidDmaBuf(_) => None,
         }
     }
 }

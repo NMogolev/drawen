@@ -84,6 +84,11 @@ enum QueuedCopy {
         width: u32,
         height: u32,
     },
+    ImageLayoutTransition {
+        image: vk::Image,
+        old_layout: vk::ImageLayout,
+        new_layout: vk::ImageLayout,
+    },
 }
 
 /// Asynchronous upload machinery shared by buffers and textures.
@@ -556,6 +561,143 @@ impl StagingRing {
         self.submit(command_buffer, fence, vec![buffer], staged.size)
     }
 
+    /// Uploads a sub-rectangle from a strided CPU buffer into a 2D image,
+    /// leaving it shader-readable.
+    ///
+    /// `data` starts at the first byte of the sub-rectangle (i.e. already
+    /// offset to `(x, y)`), with `stride` bytes between consecutive source
+    /// rows. When `full_discard` is `true`, the image may be in `UNDEFINED`
+    /// layout and `(x, y, width, height)` must cover the entire image; when
+    /// `false`, the image must already be `SHADER_READ_ONLY_OPTIMAL` and
+    /// surrounding texels are preserved.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidSize`] for empty dimensions or a stride narrower
+    /// than `row_bytes`, [`Error::SizeMismatch`] when `data` is shorter than
+    /// required, or a staging/Vulkan error.
+    #[allow(clippy::too_many_arguments)]
+    pub fn upload_image_strided_region(
+        &mut self,
+        dst: vk::Image,
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+        bytes_per_texel: u64,
+        data: &[u8],
+        stride: u32,
+        full_discard: bool,
+    ) -> Result<()> {
+        if width == 0 || height == 0 {
+            return Err(Error::InvalidSize);
+        }
+        let row_bytes_u64 = u64::from(width)
+            .checked_mul(bytes_per_texel)
+            .ok_or(Error::InvalidSize)?;
+        let row_bytes = usize::try_from(row_bytes_u64).map_err(|_| Error::InvalidSize)?;
+        let stride_usize = usize::try_from(stride).map_err(|_| Error::InvalidSize)?;
+        let rows = usize::try_from(height).map_err(|_| Error::InvalidSize)?;
+        if stride_usize < row_bytes {
+            return Err(Error::InvalidSize);
+        }
+        let required = (rows - 1)
+            .checked_mul(stride_usize)
+            .and_then(|offset| offset.checked_add(row_bytes))
+            .ok_or(Error::InvalidSize)?;
+        if data.len() < required {
+            return Err(Error::SizeMismatch);
+        }
+        let (dedicated, staged) = self.stage_strided(data, row_bytes, stride_usize, rows)?;
+        if self.batched {
+            if let Some(buffer) = dedicated {
+                self.queued_dedicated.push(buffer);
+            }
+            if full_discard {
+                self.queued.push(QueuedCopy::Image {
+                    staged,
+                    dst,
+                    width,
+                    height,
+                });
+            } else {
+                self.queued.push(QueuedCopy::ImageRegion {
+                    staged,
+                    dst,
+                    x,
+                    y,
+                    width,
+                    height,
+                });
+            }
+            self.queued_bytes += staged.size;
+            return Ok(());
+        }
+        let dedicated_vec = dedicated.into_iter().collect::<Vec<_>>();
+        let (command_buffer, fence) = self.begin_batch()?;
+        let recorded = if full_discard {
+            self.record_copy_to_image(command_buffer, staged, dst, width, height)
+        } else {
+            self.record_copy_to_image_region(command_buffer, staged, dst, x, y, width, height)
+        };
+        if let Err(error) = recorded {
+            self.abort_batch(command_buffer, fence, dedicated_vec);
+            return Err(error);
+        }
+        self.submit(command_buffer, fence, dedicated_vec, staged.size)
+    }
+
+    /// Transitions a 2D color image between two layouts, either queued in the
+    /// active batch or submitted immediately.
+    ///
+    /// Useful for publishing an imported external image (such as a DMA-BUF)
+    /// into `SHADER_READ_ONLY_OPTIMAL` before sampling.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when recording or submission fails.
+    pub fn transition_image_layout(
+        &mut self,
+        image: vk::Image,
+        old_layout: vk::ImageLayout,
+        new_layout: vk::ImageLayout,
+    ) -> Result<()> {
+        if self.batched {
+            self.queued.push(QueuedCopy::ImageLayoutTransition {
+                image,
+                old_layout,
+                new_layout,
+            });
+            return Ok(());
+        }
+        let (command_buffer, fence) = self.begin_batch()?;
+        let device = self.context.device();
+        // SAFETY: `command_buffer` is idle and `image` belongs to this device.
+        let recorded = unsafe {
+            device
+                .begin_command_buffer(
+                    command_buffer,
+                    &vk::CommandBufferBeginInfo::default()
+                        .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
+                )
+                .and_then(|()| {
+                    record_generic_layout_transition(
+                        device,
+                        command_buffer,
+                        image,
+                        old_layout,
+                        new_layout,
+                    );
+                    device.end_command_buffer(command_buffer)
+                })
+        };
+        if let Err(error) = recorded {
+            self.abort_batch(command_buffer, fence, Vec::new());
+            return Err(error.into());
+        }
+        self.submit(command_buffer, fence, Vec::new(), 0)
+    }
+
     /// Copies a staged region into a sub-rectangle of a shader-readable 2D
     /// image, preserving the surrounding texels.
     ///
@@ -711,6 +853,116 @@ impl StagingRing {
             self.flush_batch()?;
         }
         self.drain()
+    }
+
+    /// Stages `rows` of `row_bytes` separated by `stride` bytes directly into
+    /// the ring (or a dedicated upload buffer when oversized), avoiding an
+    /// intermediate CPU pack buffer.
+    fn stage_strided(
+        &mut self,
+        data: &[u8],
+        row_bytes: usize,
+        stride: usize,
+        rows: usize,
+    ) -> Result<(Option<Buffer>, Staged)> {
+        let total_usize = row_bytes.checked_mul(rows).ok_or(Error::InvalidSize)?;
+        let size = u64::try_from(total_usize).map_err(|_| Error::InvalidSize)?;
+        if size == 0 {
+            return Err(Error::InvalidSize);
+        }
+        if stride == row_bytes {
+            let tight = &data[..total_usize];
+            if size <= self.capacity {
+                return Ok((None, self.stage(tight)?));
+            }
+            let (buffer, staged) = self.stage_dedicated(tight)?;
+            return Ok((Some(buffer), staged));
+        }
+        if size <= self.capacity {
+            let (phys_start, needed, crossed_end) = self.reserve_ring(size)?;
+            if crossed_end {
+                self.stats.wraps += 1;
+            }
+            let allocation = self.allocation.as_ref().expect("ring owns its allocation");
+            let base = allocation
+                .mapped_ptr()
+                .ok_or(Error::NotHostVisible)?
+                .cast::<u8>()
+                .as_ptr();
+            let offset = usize::try_from(phys_start).map_err(|_| Error::OutOfBounds)?;
+            // SAFETY: `[phys_start, phys_start + size)` is within `capacity`
+            // and disjoint from every pending batch's `[tail, head)` range.
+            unsafe {
+                let dst_base = base.add(offset);
+                for row in 0..rows {
+                    core::ptr::copy_nonoverlapping(
+                        data.as_ptr().add(row * stride),
+                        dst_base.add(row * row_bytes),
+                        row_bytes,
+                    );
+                }
+            }
+            self.head += needed;
+            return Ok((
+                None,
+                Staged {
+                    buffer: self.buffer,
+                    offset: phys_start,
+                    size,
+                },
+            ));
+        }
+        let mut buffer = Buffer::new(
+            &self.context,
+            size,
+            BufferUsage::TRANSFER_SRC,
+            Memory::Upload,
+        )?;
+        for row in 0..rows {
+            let dst_offset = (row * row_bytes) as u64;
+            let src_start = row * stride;
+            buffer.write(dst_offset, &data[src_start..src_start + row_bytes])?;
+        }
+        let handle = buffer.handle();
+        Ok((
+            Some(buffer),
+            Staged {
+                buffer: handle,
+                offset: 0,
+                size,
+            },
+        ))
+    }
+
+    /// Reserves a contiguous `size`-byte region in the ring, waiting on older
+    /// batches if necessary. Returns `(phys_start, bytes_to_advance_head, crossed_end)`.
+    fn reserve_ring(&mut self, size: u64) -> Result<(u64, u64, bool)> {
+        self.prune();
+        let phys_head = self.head % self.capacity;
+        let aligned_phys = phys_head.next_multiple_of(ALIGNMENT);
+        let (phys_start, needed, crossed_end) = if aligned_phys + size <= self.capacity {
+            let pad = aligned_phys - phys_head;
+            (aligned_phys, pad + size, phys_head == 0 && self.head > 0)
+        } else {
+            let pad = self.capacity - phys_head;
+            (0, pad + size, true)
+        };
+        let mut stalled = false;
+        while (self.head - self.tail) + needed > self.capacity {
+            if !self.pending.is_empty() {
+                if !stalled {
+                    self.stats.stalls += 1;
+                    stalled = true;
+                }
+                self.wait_oldest()?;
+            } else if !self.queued.is_empty() {
+                self.flush_batch()?;
+            } else {
+                self.tail = self.head;
+                break;
+            }
+        }
+        Ok((phys_start, needed, crossed_end))
     }
 
     /// Stages oversized data into a dedicated host-visible buffer.
@@ -870,6 +1122,24 @@ impl StagingRing {
                             vk::AccessFlags::SHADER_READ,
                         );
                     }
+                }
+                QueuedCopy::ImageLayoutTransition {
+                    image,
+                    old_layout,
+                    new_layout,
+                } => {
+                    // SAFETY: `command_buffer` is recording and `image` belongs
+                    // to this device.
+                    unsafe {
+                        record_generic_layout_transition(
+                            device,
+                            command_buffer,
+                            image,
+                            old_layout,
+                            new_layout,
+                        );
+                    }
+                    index += 1;
                 }
             }
         }
@@ -1223,6 +1493,65 @@ fn buffer_image_copy(
             height,
             depth: 1,
         })
+}
+
+/// Records a generic image layout transition using conservative pipeline stages
+/// appropriate for external or freshly created images.
+unsafe fn record_generic_layout_transition(
+    device: &ash::Device,
+    command_buffer: vk::CommandBuffer,
+    image: vk::Image,
+    old_layout: vk::ImageLayout,
+    new_layout: vk::ImageLayout,
+) {
+    let (src_stage, src_access) = match old_layout {
+        vk::ImageLayout::UNDEFINED => (vk::PipelineStageFlags::TOP_OF_PIPE, vk::AccessFlags::empty()),
+        vk::ImageLayout::TRANSFER_DST_OPTIMAL => (
+            vk::PipelineStageFlags::TRANSFER,
+            vk::AccessFlags::TRANSFER_WRITE,
+        ),
+        vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL => (
+            vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+            vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
+        ),
+        _ => (
+            vk::PipelineStageFlags::ALL_COMMANDS,
+            vk::AccessFlags::MEMORY_WRITE | vk::AccessFlags::MEMORY_READ,
+        ),
+    };
+    let (dst_stage, dst_access) = match new_layout {
+        vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL => (
+            vk::PipelineStageFlags::FRAGMENT_SHADER,
+            vk::AccessFlags::SHADER_READ,
+        ),
+        vk::ImageLayout::TRANSFER_DST_OPTIMAL => (
+            vk::PipelineStageFlags::TRANSFER,
+            vk::AccessFlags::TRANSFER_WRITE,
+        ),
+        vk::ImageLayout::TRANSFER_SRC_OPTIMAL => (
+            vk::PipelineStageFlags::TRANSFER,
+            vk::AccessFlags::TRANSFER_READ,
+        ),
+        _ => (
+            vk::PipelineStageFlags::ALL_COMMANDS,
+            vk::AccessFlags::MEMORY_READ | vk::AccessFlags::MEMORY_WRITE,
+        ),
+    };
+    // SAFETY: caller guarantees `command_buffer` is recording and `image`
+    // belongs to this device.
+    unsafe {
+        image_barrier(
+            device,
+            command_buffer,
+            image,
+            old_layout,
+            new_layout,
+            src_stage,
+            dst_stage,
+            src_access,
+            dst_access,
+        );
+    }
 }
 
 /// Records one image layout transition for a single-mip, single-layer image.

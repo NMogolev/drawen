@@ -14,6 +14,8 @@
 
 mod buffer;
 mod context;
+#[cfg(unix)]
+mod dmabuf;
 mod error;
 mod pipeline;
 mod query;
@@ -24,10 +26,14 @@ mod texture;
 
 pub use buffer::{Buffer, BufferUsage, Memory};
 pub use context::{Context, ContextBuilder};
+#[cfg(unix)]
+pub use dmabuf::{
+    DRM_FORMAT_MOD_INVALID, DRM_FORMAT_MOD_LINEAR, DmaBufDesc, DmaBufExportLayout, DmaBufPlane,
+};
 pub use error::{Error, Result};
 pub use pipeline::{PipelineCache, ShaderModule};
 pub use query::TimestampQueryPool;
 pub use sampler::{AddressMode, Filter, MipmapMode, SamplerCache, SamplerDesc, SamplerStats};
 pub use staging::{Staged, StagingRing, StagingStats};
 pub use swapchain::{FRAMES_IN_FLIGHT, Frame, PresentMode, PresentStatus, Swapchain};
-pub use texture::{Format, Texture, TextureUsage};
+pub use texture::{Format, PixelRect, Texture, TextureUsage};

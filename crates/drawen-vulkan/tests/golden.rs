@@ -1692,6 +1692,140 @@ fn foreign_pipeline_cache_data_falls_back_to_empty() {
 }
 
 #[test]
+fn external_texture_cpu_damage_updates_and_bgrx_swizzle() {
+    let _gpu = gpu_lock();
+    let Some(context) = context() else { return };
+    let mut renderer = VulkanRenderer::new(&context, WIDTH, HEIGHT).unwrap();
+    let mut ring = StagingRing::new(&context).unwrap();
+    let id = TextureId::new(77);
+
+    let tex_w = 32u32;
+    let tex_h = 32u32;
+    // Strided buffer simulating wl_shm XRGB8888 (Bgrx8Unorm with alpha byte 0).
+    let stride = tex_w * 4 + 16;
+    let mut shm = vec![0u8; (stride * tex_h) as usize];
+    for y in 0..tex_h {
+        for x in 0..tex_w {
+            let off = (y * stride + x * 4) as usize;
+            // BGRX: B=200, G=50, R=30, X=0 (must swizzle to opaque alpha 255).
+            shm[off..off + 4].copy_from_slice(&[200, 50, 30, 0]);
+        }
+    }
+    renderer
+        .update_external_texture_pixels(
+            id,
+            tex_w,
+            tex_h,
+            drawen_vulkan::Format::Bgrx8Unorm,
+            &shm,
+            stride,
+            None,
+        )
+        .unwrap();
+    assert_eq!(renderer.external_texture_size(id), Some((tex_w, tex_h)));
+
+    let mut list = DisplayList::new();
+    let mut paint = PaintContext::new(&mut list);
+    paint.fill_rect(rect(0.0, 0.0, 256.0, 192.0), Color::rgba8(0, 0, 0, 255));
+    paint.draw_texture(id, rect(16.0, 16.0, 32.0, 32.0));
+    renderer.render(&list, 1.0, FrameDamage::Full).unwrap();
+    let first = renderer.read_pixels(&mut ring).unwrap();
+    let sample_a = ((20 * WIDTH + 20) * 4) as usize;
+    assert_eq!(&first[sample_a..sample_a + 4], &[30, 50, 200, 255]);
+
+    // Mutate the entire shm buffer to green, but only report damage for [8..24, 8..24].
+    for y in 0..tex_h {
+        for x in 0..tex_w {
+            let off = (y * stride + x * 4) as usize;
+            // BGRX: B=40, G=220, R=20, X=0.
+            shm[off..off + 4].copy_from_slice(&[40, 220, 20, 0]);
+        }
+    }
+    renderer
+        .update_external_texture_pixels(
+            id,
+            tex_w,
+            tex_h,
+            drawen_vulkan::Format::Bgrx8Unorm,
+            &shm,
+            stride,
+            Some(&[drawen_vulkan::PixelRect::new(8, 8, 16, 16)]),
+        )
+        .unwrap();
+    renderer.render(&list, 1.0, FrameDamage::Full).unwrap();
+    let second = renderer.read_pixels(&mut ring).unwrap();
+    // Inside damaged sub-rect: (16 + 12, 16 + 12) = (28, 28) -> green.
+    let inside = ((28 * WIDTH + 28) * 4) as usize;
+    assert_eq!(&second[inside..inside + 4], &[20, 220, 40, 255]);
+    // Outside damaged sub-rect: (16 + 2, 16 + 2) = (18, 18) -> still blue!
+    let outside = ((18 * WIDTH + 18) * 4) as usize;
+    assert_eq!(&second[outside..outside + 4], &[30, 50, 200, 255]);
+}
+
+#[cfg(unix)]
+#[test]
+fn external_texture_dmabuf_import_renders_pixels() {
+    use std::os::fd::AsFd;
+
+    let _gpu = gpu_lock();
+    let Some(context) = context() else { return };
+    if !context.dmabuf_supported() {
+        return;
+    }
+    let mut renderer = VulkanRenderer::new(&context, WIDTH, HEIGHT).unwrap();
+    let mut ring = StagingRing::new(&context).unwrap();
+
+    let (mut src, layout) = Texture::new_exportable_dmabuf(
+        &context,
+        16,
+        16,
+        drawen_vulkan::Format::Rgba8Unorm,
+        TextureUsage::SAMPLED | TextureUsage::TRANSFER_DST,
+    )
+    .unwrap();
+    let pixels = [210u8, 60, 90, 255].repeat(16 * 16);
+    src.upload(&mut ring, &pixels).unwrap();
+    ring.transition_image_layout(
+        src.handle(),
+        ash::vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+        ash::vk::ImageLayout::GENERAL,
+    )
+    .unwrap();
+    ring.wait_idle().unwrap();
+
+    let fd = src.export_dmabuf_fd().unwrap();
+    let planes = [drawen_vulkan::DmaBufPlane {
+        fd: fd.as_fd(),
+        offset: layout.offset,
+        stride: layout.stride,
+    }];
+    let modifier = if context.drm_format_modifier_supported() {
+        Some(layout.modifier)
+    } else {
+        None
+    };
+    let desc = drawen_vulkan::DmaBufDesc::sampled(
+        16,
+        16,
+        drawen_vulkan::Format::Rgba8Unorm,
+        modifier,
+        &planes,
+    );
+    let id = TextureId::new(88);
+    renderer.import_dmabuf_texture(id, &desc).unwrap();
+    assert_eq!(renderer.external_texture_size(id), Some((16, 16)));
+
+    let mut list = DisplayList::new();
+    let mut paint = PaintContext::new(&mut list);
+    paint.fill_rect(rect(0.0, 0.0, 256.0, 192.0), Color::rgba8(0, 0, 0, 255));
+    paint.draw_texture(id, rect(32.0, 32.0, 16.0, 16.0));
+    renderer.render(&list, 1.0, FrameDamage::Full).unwrap();
+    let actual = renderer.read_pixels(&mut ring).unwrap();
+    let idx = ((40 * WIDTH + 40) * 4) as usize;
+    assert_eq!(&actual[idx..idx + 4], &[210, 60, 90, 255]);
+}
+
+#[test]
 #[allow(clippy::too_many_lines)]
 fn window_renderer_first_present_shows_rendered_pixels() {
     use winit::{
