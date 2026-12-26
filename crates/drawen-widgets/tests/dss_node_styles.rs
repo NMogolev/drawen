@@ -9,7 +9,7 @@ use drawen_render::{
     FontdueTextShaper, PaintContext, TextStyle,
 };
 use drawen_ui::{ChildPosition, LightTheme, StyleTarget, Styled, UiEnvironment, UiRuntime};
-use drawen_widgets::{Box as BoxWidget, Button, Checkbox, Stack, Text};
+use drawen_widgets::{Button, Checkbox, Container, Stack, Text};
 
 fn environment(source: &str) -> UiEnvironment {
     UiEnvironment::from_dss(LightTheme, source).expect("valid DSS")
@@ -56,7 +56,7 @@ fn pointer_down(position: Point) -> InputEvent {
 #[test]
 fn per_corner_border_radius_reaches_the_painted_surface() {
     let mut runtime = UiRuntime::with_environment(
-        BoxWidget::new(),
+        Container::new(),
         environment("box { background: #102030; border-radius: 8px 0 0 8px; }"),
     );
     runtime
@@ -162,7 +162,7 @@ fn descendant_and_child_selectors_follow_the_retained_tree() {
     let card = runtime
         .append_child(
             runtime.root(),
-            Styled::new(BoxWidget::new()).with_class("card"),
+            Styled::new(Container::new()).with_class("card"),
         )
         .expect("root exists");
     let nested = runtime
@@ -231,13 +231,13 @@ fn size_properties_bound_layout() {
     let fixed = runtime
         .append_child(
             runtime.root(),
-            Styled::new(BoxWidget::new()).with_class("fixed"),
+            Styled::new(Container::new()).with_class("fixed"),
         )
         .expect("root exists");
     let bounded = runtime
         .append_child(
             runtime.root(),
-            Styled::new(BoxWidget::new()).with_class("bounded"),
+            Styled::new(Container::new()).with_class("bounded"),
         )
         .expect("root exists");
     runtime

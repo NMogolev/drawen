@@ -265,7 +265,7 @@ mod tests {
             .append_child(frame, TitleBar::new("Drawen"))
             .expect("frame exists");
         let content = runtime
-            .append_child(frame, crate::Box::new().with_background(Color::BLACK))
+            .append_child(frame, crate::Container::new().with_background(Color::BLACK))
             .expect("frame exists");
         runtime
             .layout(Constraints::tight(size(400.0, 300.0)).expect("valid constraints"))
@@ -292,7 +292,7 @@ mod tests {
             .append_child(frame, TitleBar::new("Drawen"))
             .expect("frame exists");
         runtime
-            .append_child(frame, crate::Box::new())
+            .append_child(frame, crate::Container::new())
             .expect("frame exists");
         runtime
             .layout(Constraints::tight(size(400.0, 300.0)).expect("valid constraints"))
@@ -313,7 +313,7 @@ mod tests {
             .append_child(frame, TitleBar::new("Drawen"))
             .expect("frame exists");
         runtime
-            .append_child(frame, crate::Box::new())
+            .append_child(frame, crate::Container::new())
             .expect("frame exists");
         runtime
             .layout(Constraints::tight(size(400.0, 300.0)).expect("valid constraints"))
@@ -335,7 +335,7 @@ mod tests {
             .append_child(frame, TitleBar::new("Drawen"))
             .expect("frame exists");
         runtime
-            .append_child(frame, crate::Box::new())
+            .append_child(frame, crate::Container::new())
             .expect("frame exists");
         runtime
             .layout(Constraints::tight(size(400.0, 300.0)).expect("valid constraints"))

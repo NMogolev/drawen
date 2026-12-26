@@ -672,7 +672,7 @@ mod tests {
             )
             .expect("anchor");
         let content = runtime
-            .append_child(popover, crate::Box::new())
+            .append_child(popover, crate::Container::new())
             .expect("content");
         let inner = runtime
             .append_child(

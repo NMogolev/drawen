@@ -177,7 +177,8 @@ mod tests {
     use drawen_ui::{DarkTheme, GlassTheme, ThemeColor, UiEnvironment, UiRuntime, Widget};
 
     use crate::{
-        Accordion, Alert, Badge, BarChart, Box, Button, Calendar, CalendarHeatmap, Checkbox, Chip,
+        Accordion, Alert, Badge, BarChart, Button, Calendar, CalendarHeatmap, Checkbox, Chip,
+        Container,
         CodeView, ColorPicker, Column, CopyButton, Date, DatePicker, DateRangePicker, DiffView,
         DropZone, Dropdown, Expander, Heatmap, Histogram, JsonView, Kbd, KeybindInput, Knob,
         LogView, MarkdownView, MenuBar, Meter, MiniMap, MultiSelect, NodeGraph, NumberInput,
@@ -305,7 +306,7 @@ mod tests {
         assert_liquid_glass_widget("TagInput", TagInput::new);
         assert_liquid_glass_widget("KeybindInput", KeybindInput::new);
         assert_liquid_glass_widget("Box(Surface)", || {
-            Box::new().with_theme_background(ThemeColor::Surface)
+            Container::new().with_theme_background(ThemeColor::Surface)
         });
         assert_liquid_glass_widget("TitleBar", || TitleBar::new("Title"));
         assert_liquid_glass_widget("WindowFrame", WindowFrame::new);
@@ -377,7 +378,7 @@ mod tests {
     #[test]
     fn root_window_background_box_stays_free_of_backdrop_blur() {
         let liquid = paint_with_theme(
-            Box::new().with_theme_background(ThemeColor::Background),
+            Container::new().with_theme_background(ThemeColor::Background),
             GlassTheme::liquid(DarkTheme),
         );
         assert!(

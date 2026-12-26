@@ -441,7 +441,7 @@ mod tests {
         runtime
             .append_child(
                 root,
-                crate::Box::new().with_background(drawen_core::Color::WHITE),
+                crate::Container::new().with_background(drawen_core::Color::WHITE),
             )
             .expect("content");
         let constraints = Constraints::tight(size(320.0, 240.0)).expect("valid constraints");
@@ -506,7 +506,7 @@ mod tests {
         runtime
             .append_child(
                 root,
-                crate::Box::new().with_background(drawen_core::Color::BLACK),
+                crate::Container::new().with_background(drawen_core::Color::BLACK),
             )
             .expect("content");
         let constraints = Constraints::tight(size(320.0, 240.0)).expect("valid constraints");
@@ -618,7 +618,7 @@ mod tests {
         runtime
             .append_child(
                 root,
-                crate::Box::new().with_background(drawen_core::Color::WHITE),
+                crate::Container::new().with_background(drawen_core::Color::WHITE),
             )
             .expect("content");
         runtime
@@ -660,7 +660,7 @@ mod tests {
             )
             .expect("anchor");
         runtime
-            .append_child(root, crate::Box::new())
+            .append_child(root, crate::Container::new())
             .expect("content");
         runtime
             .layout(Constraints::tight(size(320.0, 240.0)).expect("valid constraints"))
@@ -701,7 +701,7 @@ mod tests {
             )
             .expect("anchor");
         let content = runtime
-            .append_child(root, crate::Box::new())
+            .append_child(root, crate::Container::new())
             .expect("content");
         let action = Button::new();
         let activated = Rc::new(RefCell::new(0));
@@ -766,7 +766,7 @@ mod tests {
             )
             .expect("anchor");
         runtime
-            .append_child(root, crate::Box::new())
+            .append_child(root, crate::Container::new())
             .expect("content");
         let constraints = Constraints::tight(size(320.0, 240.0)).expect("valid constraints");
         runtime.layout(constraints).expect("layout succeeds");
@@ -804,7 +804,7 @@ mod tests {
         });
         let anchor = runtime.append_child(root, anchor).expect("anchor");
         runtime
-            .append_child(root, crate::Box::new())
+            .append_child(root, crate::Container::new())
             .expect("content");
         runtime
             .layout(Constraints::tight(size(320.0, 240.0)).expect("valid constraints"))

@@ -27,7 +27,13 @@ in the headings because the version itself must stay valid semver; see
     `TextField`, `TextEdit`, `PasswordField`, `SearchField`, `PinInput`,
     `MultiSelect`, `DatePicker`, `KeybindInput`, `Sidebar`, `NavigationRail`,
     `TreeView`, `TreeTable`).
+  - Promoted `Container` to the primary struct name and deprecated `Box` (alias
+    for `Container`) so `std::boxed::Box` is no longer shadowed.
 - **`drawen-ui`**:
+  - `UiRuntime::layout` now drains `property_damage` at entry so direct
+    `prop.set(...); runtime.layout(constraints)` calls in headless tests and
+    scripts always observe pending property changes without requiring an
+    intervening `take_redraw_request()` or `paint()`.
   - Added `UiRuntime::build`, `UiRuntime::build_with_environment`, and
     `UiRuntime::root_scope` for root-level composition without manual `root`
     handles or `.expect("root exists")`.

@@ -11,12 +11,21 @@ use drawen_ui::{
 /// one child to this node. The child is placed at the top-left corner, inset by
 /// the optional surface padding.
 #[derive(Default)]
-pub struct Box {
+pub struct Container {
     style: SurfaceStyle,
     theme_background: Option<ThemeColor>,
 }
 
-impl Box {
+/// Deprecated alias for [`Container`].
+///
+/// Prefer [`Container`] so `std::boxed::Box` is never shadowed.
+#[deprecated(
+    since = "0.8.0",
+    note = "renamed to `Container` to avoid shadowing `std::boxed::Box`"
+)]
+pub type Box = Container;
+
+impl Container {
     /// Creates an empty transparent box.
     #[must_use]
     pub const fn new() -> Self {
@@ -119,7 +128,7 @@ impl Box {
     }
 }
 
-impl Widget for Box {
+impl Widget for Container {
     fn as_any(&self) -> &dyn std::any::Any {
         self
     }
@@ -247,14 +256,14 @@ mod tests {
     use drawen_render::{DisplayCommand, DisplayList, PaintContext};
     use drawen_ui::{Border, DarkTheme, LightTheme, Theme, ThemeColor, UiEnvironment, UiRuntime};
 
-    use super::Box;
+    use super::Container;
 
     #[test]
     fn paints_a_rounded_surface_before_its_border() {
         let background = Color::rgba8(10, 20, 30, 255);
         let border = Border::new(2.0, Color::rgba8(40, 50, 60, 255));
         let mut runtime = UiRuntime::new(
-            Box::new()
+            Container::new()
                 .with_background(background)
                 .with_corner_radius(6.0)
                 .with_border(border),
@@ -292,7 +301,7 @@ mod tests {
     #[test]
     fn theme_background_follows_live_theme_switches() {
         let mut runtime = UiRuntime::with_environment(
-            Box::new().with_theme_background(ThemeColor::Background),
+            Container::new().with_theme_background(ThemeColor::Background),
             UiEnvironment::new(LightTheme),
         );
         let size = Constraints::tight(drawen_core::Size::new(24.0, 24.0).expect("valid size"))
@@ -322,7 +331,7 @@ mod tests {
     #[test]
     fn explicit_and_theme_backgrounds_replace_each_other() {
         let explicit = Color::rgba8(12, 34, 56, 255);
-        let mut b = Box::new()
+        let mut b = Container::new()
             .with_theme_background(ThemeColor::Surface)
             .with_background(explicit);
         assert_eq!(b.style().background, Some(explicit));
@@ -344,7 +353,7 @@ mod tests {
             .expect("valid constraints");
 
         let mut runtime = UiRuntime::new(
-            Box::new()
+            Container::new()
                 .with_background(background)
                 .with_corner_radius(8.0)
                 .with_backdrop_blur(10.0),
@@ -369,7 +378,7 @@ mod tests {
         ));
 
         let mut zero_runtime = UiRuntime::new(
-            Box::new()
+            Container::new()
                 .with_background(background)
                 .with_backdrop_blur(0.0),
         );

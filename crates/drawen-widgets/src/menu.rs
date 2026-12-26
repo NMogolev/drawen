@@ -904,7 +904,7 @@ mod tests {
 
         use drawen_core::Insets;
 
-        use crate::{Box, Button, Popover, PopoverTrigger};
+        use crate::{Button, Container, Popover, PopoverTrigger};
 
         let popover = Popover::new().with_trigger(PopoverTrigger::Primary);
         let closed = Rc::new(Cell::new(0));
@@ -918,7 +918,7 @@ mod tests {
             let selected = Rc::clone(&selected);
             move |index| selected.borrow_mut().push(*index)
         });
-        let mut runtime = UiRuntime::new(Box::new().with_padding(Insets::all(10.0)));
+        let mut runtime = UiRuntime::new(Container::new().with_padding(Insets::all(10.0)));
         let root = runtime.root();
         let popover = runtime.append_child(root, popover).expect("popover");
         let anchor = runtime

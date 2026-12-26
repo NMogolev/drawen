@@ -188,7 +188,9 @@ pub use avatar::{Avatar, AvatarStatus};
 pub use background::{Background, BackgroundCacheStats, GradientStop, PatternKind};
 pub use badge::{Badge, BadgeTone};
 pub use bar_chart::{Bar, BarChart, BarChartHandle};
+#[allow(deprecated)]
 pub use box_widget::Box;
+pub use box_widget::Container;
 pub use breadcrumbs::{BreadcrumbItem, Breadcrumbs};
 pub use button::{Button, ButtonStyle};
 pub use calendar::{Calendar, CalendarEvent, MonthView};
@@ -325,12 +327,6 @@ pub use virtual_list::{
 pub use waveform::{Waveform, WaveformHandle};
 pub use window_frame::WindowFrame;
 pub use wrap::Wrap;
-
-/// A single-child surface container.
-///
-/// This is an alias for [`Box`]. Both names describe the same widget and have
-/// the same API.
-pub type Container = Box;
 
 /// Compatibility alias for [`TextField`].
 pub type TextInput = TextField;

@@ -13,35 +13,21 @@
 //! # Quick start
 //!
 //! ```
-//! use drawen::{
-//!     Box as DrawenBox, Button, Color, Constraints, Size, Text, UiRuntime,
-//!     render::{DisplayList, FontdueTextShaper, PaintContext, TextStyle},
-//! };
+//! use drawen::prelude::*;
 //!
-//! let label = Text::new(FontdueTextShaper::bundled().layout(
-//!     "Hello, Drawen",
-//!     &TextStyle::new(16.0, Color::BLACK),
-//!     None,
-//! ));
-//!
-//! let mut root = DrawenBox::new();
+//! let mut root = Container::new();
 //! root.set_background(Some(Color::WHITE));
 //!
-//! let mut runtime = UiRuntime::new(root);
-//! let button = runtime
-//!     .append_child(runtime.root(), Button::new())
-//!     .expect("the root exists");
+//! let mut runtime = UiRuntime::build(root, |root| {
+//!     root.add_with(Button::new(), |button| {
+//!         button.add(Text::label("Hello, Drawen"));
+//!     });
+//! });
 //! runtime
-//!     .append_child(button, label)
-//!     .expect("the button exists");
-//! runtime
-//!     .layout(Constraints::tight(Size::new(320.0, 180.0).expect("valid size")).expect("valid constraints"))
+//!     .layout(Constraints::tight(Size::new_clamped(320.0, 180.0)).expect("valid constraints"))
 //!     .expect("layout succeeds");
 //!
-//! let mut display_list = DisplayList::new();
-//! runtime
-//!     .paint(&mut PaintContext::new(&mut display_list))
-//!     .expect("paint succeeds");
+//! let display_list = runtime.paint_display_list();
 //! assert!(!display_list.is_empty());
 //! ```
 //!
@@ -113,10 +99,17 @@ pub use drawen_widgets::AudioPaleoSession;
 pub use drawen_widgets::Column as TableColumn;
 #[cfg(feature = "cubex")]
 pub use drawen_widgets::CubeXView;
+/// Deprecated alias for [`Container`].
+#[deprecated(
+    since = "0.8.0",
+    note = "renamed to `Container` to avoid shadowing `std::boxed::Box`"
+)]
+#[allow(deprecated)]
+pub use drawen_widgets::Box;
 pub use drawen_widgets::{
     Accordion, Alert, AlertTone, Align, Alignment, AspectRatio, Autocomplete, AutocompletePopup,
     Avatar, AvatarStatus, Background, BackgroundCacheStats, Badge, BadgeTone, Bar, BarChart,
-    BarChartHandle, BottomSheet, Box, BreadcrumbItem, Breadcrumbs, Button, ButtonStyle, Calendar,
+    BarChartHandle, BottomSheet, BreadcrumbItem, Breadcrumbs, Button, ButtonStyle, Calendar,
     CalendarEvent, CalendarHeatmap, CalendarHeatmapHandle, Canvas, Card, CardStyle, Center,
     Checkbox, Chip, CodeLanguage, CodeView, CodeViewHandle, ColorPicker, ColorPickerCacheStats,
     ColorSwatch, ComboBox, CommandPalette, ConsoleView, Container, ContextMenu, CopyButton,
@@ -173,8 +166,8 @@ pub use drawen_workspace::{
 /// core layout containers and controls, and the essential `render` and
 /// `platform` types so an application can start with `use drawen::prelude::*;`.
 ///
-/// Deliberately omits [`crate::Box`] so `std::boxed::Box` is never shadowed;
-/// use [`Container`] or import `drawen::Box as DrawenBox` explicitly.
+/// Deliberately omits the deprecated [`crate::Box`] alias so `std::boxed::Box`
+/// is never shadowed; use [`Container`].
 pub mod prelude {
     pub use crate::{
         AlignItems, Binding, Button, Card, Center, Checkbox, ChildBuilder, ChildLayout, Clipboard,
@@ -889,13 +882,13 @@ pub mod browser {
 #[cfg(test)]
 mod tests {
     use super::{
-        Box, Button, Color, Constraints, LightTheme, Size, Text, Theme, UiRuntime, render,
+        Container, Button, Color, Constraints, LightTheme, Size, Text, Theme, UiRuntime, render,
     };
     use render::{DisplayList, FontdueTextShaper, PaintContext, TextStyle};
 
     #[test]
     fn exposes_a_complete_headless_widget_pipeline() {
-        let mut root = Box::new();
+        let mut root = Container::new();
         root.set_background(Some(Color::WHITE));
         let mut runtime = UiRuntime::new(root);
         let button = runtime
