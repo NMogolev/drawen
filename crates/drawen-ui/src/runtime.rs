@@ -3430,6 +3430,7 @@ impl UiRuntime {
     /// [`UiRuntimeError::InvalidLayout`] when a container positions an unknown,
     /// duplicate, or out-of-order child.
     pub fn layout(&mut self, constraints: Constraints) -> Result<&LayoutResult, UiRuntimeError> {
+        self.drain_property_damage();
         let same_constraints = self.last_constraints == Some(constraints) && self.layout.is_some();
         if same_constraints && self.dirty_relayout_boundaries.is_empty() {
             self.stats.record_layout(Duration::ZERO, true);

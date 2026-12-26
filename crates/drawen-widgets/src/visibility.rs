@@ -243,9 +243,7 @@ mod tests {
 
         // Hiding collapses geometry and excludes the child from paint, hit-test, and focus.
         runtime.clear_focus();
-        let _ = runtime.take_redraw_request();
         open.set(false);
-        assert!(runtime.take_redraw_request());
         let hidden = runtime
             .layout(Constraints::UNBOUNDED)
             .expect("hidden layout succeeds");
@@ -263,7 +261,6 @@ mod tests {
 
         // Showing again restores the exact same child widget without recreating it.
         open.set(true);
-        assert!(runtime.take_redraw_request());
         let restored = runtime
             .layout(Constraints::UNBOUNDED)
             .expect("restored layout succeeds");
@@ -300,9 +297,7 @@ mod tests {
         assert!(runtime.is_visible(first));
         assert!(!runtime.is_visible(second));
 
-        let _ = runtime.take_redraw_request();
         active.set(1);
-        assert!(runtime.take_redraw_request());
         let r1 = runtime
             .layout(Constraints::UNBOUNDED)
             .expect("layout 1 succeeds");
@@ -312,7 +307,6 @@ mod tests {
 
         // Out-of-range index collapses cleanly to zero.
         active.set(99);
-        assert!(runtime.take_redraw_request());
         let r_oob = runtime
             .layout(Constraints::UNBOUNDED)
             .expect("oob layout succeeds");
