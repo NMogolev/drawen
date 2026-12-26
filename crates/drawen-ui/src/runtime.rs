@@ -695,6 +695,9 @@ pub struct UiRuntime {
     drag: Option<DragSession>,
     /// Subscriptions and bindings kept alive for the lifetime of this runtime.
     retained: SubscriptionGroup,
+    /// Keyed child maps maintained by [`Self::sync_children`], indexed by
+    /// parent [`WidgetId`]. Allocated lazily and cleaned up on subtree removal.
+    sync_keys: HashMap<WidgetId, Box<dyn Any>>,
 }
 
 struct ArenaSlot {
@@ -991,6 +994,87 @@ impl fmt::Display for UiRuntimeError {
 
 impl std::error::Error for UiRuntimeError {}
 
+/// Borrowed parent handle passed to [`UiRuntime::sync_children`] and
+/// [`NodeScope::sync_children`] for mounting newly arrived keyed items.
+///
+/// Mirrors [`NodeScope`]'s child-mounting methods (`add`, `add_with`, `child`,
+/// `place`) without requiring the caller to know the parent's concrete widget
+/// type.
+pub struct ChildBuilder<'a> {
+    runtime: &'a mut UiRuntime,
+    parent: WidgetId,
+}
+
+impl ChildBuilder<'_> {
+    /// Returns the parent [`WidgetId`] receiving newly mounted children.
+    #[must_use]
+    pub const fn parent(&self) -> WidgetId {
+        self.parent
+    }
+
+    /// Returns shared access to the underlying [`UiRuntime`].
+    #[must_use]
+    pub const fn runtime(&self) -> &UiRuntime {
+        self.runtime
+    }
+
+    /// Returns mutable access to the underlying [`UiRuntime`].
+    pub const fn runtime_mut(&mut self) -> &mut UiRuntime {
+        self.runtime
+    }
+
+    /// Appends `child` under the parent and returns its [`WidgetId`].
+    ///
+    /// # Panics
+    ///
+    /// Panics only if the parent was removed from the runtime during the mount.
+    pub fn add(&mut self, child: impl Widget + 'static) -> WidgetId {
+        self.runtime
+            .append_child(self.parent, child)
+            .expect("sync_children parent node is still mounted")
+    }
+
+    /// Appends `child` under the parent and returns its [`NodeScope`].
+    ///
+    /// # Panics
+    ///
+    /// Panics only if the parent was removed from the runtime during the mount.
+    pub fn child<C: Widget + 'static>(&mut self, child: C) -> NodeScope<'_, C> {
+        self.runtime
+            .mount(self.parent, child)
+            .expect("sync_children parent node is still mounted")
+    }
+
+    /// Appends `child` under the parent, runs `configure` on its
+    /// [`NodeScope`], and returns its [`WidgetId`].
+    ///
+    /// # Panics
+    ///
+    /// Panics only if the parent was removed from the runtime during the mount.
+    pub fn add_with<C: Widget + 'static>(
+        &mut self,
+        child: C,
+        configure: impl FnOnce(&mut NodeScope<'_, C>),
+    ) -> WidgetId {
+        self.runtime
+            .append_with(self.parent, child, configure)
+            .expect("sync_children parent node is still mounted")
+    }
+
+    /// Places a [`crate::Gem`] under the parent and returns the
+    /// [`crate::PlacedGem`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::StratagemError`] if expansion fails.
+    pub fn place(
+        &mut self,
+        gem: impl Into<crate::Gem>,
+    ) -> Result<crate::PlacedGem, crate::StratagemError> {
+        self.runtime.place(self.parent, gem)
+    }
+}
+
 /// A widget that exposes a bindable value [`Property`] paired with a user-only
 /// change [`Signal`].
 ///
@@ -1114,6 +1198,24 @@ impl<W: Widget + 'static> NodeScope<'_, W> {
     ) -> WidgetId {
         self.append_with(child, configure)
             .expect("NodeScope target node is still mounted")
+    }
+
+    /// Synchronizes this node's direct children against `items` by stable key
+    /// `K`. See [`UiRuntime::sync_children`].
+    ///
+    /// # Panics
+    ///
+    /// Panics only if this scope's node was explicitly removed from the runtime.
+    pub fn sync_children<T, K: Eq + std::hash::Hash + 'static>(
+        &mut self,
+        items: impl IntoIterator<Item = T>,
+        key_fn: impl FnMut(&T) -> K,
+        mount_fn: impl FnMut(&mut ChildBuilder<'_>, T) -> WidgetId,
+    ) -> &mut Self {
+        self.runtime
+            .sync_children(self.id, items, key_fn, mount_fn)
+            .expect("NodeScope target node is still mounted");
+        self
     }
 
     /// Places a [`crate::Gem`] under this node and returns the
@@ -1500,6 +1602,7 @@ impl UiRuntime {
             paint_only_damage: false,
             drag: None,
             retained: SubscriptionGroup::new(),
+            sync_keys: HashMap::new(),
         };
         runtime.root = runtime.insert_node(Box::new(root), None);
         runtime
@@ -2770,6 +2873,102 @@ impl UiRuntime {
                 node.child_index = index;
             }
         }
+    }
+
+    /// Synchronizes the direct children of `parent` against `items` by stable
+    /// key `K`.
+    ///
+    /// - Existing children whose keys are no longer in `items` are removed via
+    ///   [`Self::remove_subtree`], automatically dropping any `retain_for`
+    ///   bindings and subscriptions attached to them.
+    /// - Existing children whose keys remain are kept in place (preserving
+    ///   `WidgetId`, focus, hover, scroll, and local widget state) and moved
+    ///   via [`Self::move_child`] only when their position changed.
+    /// - New keys are mounted via `mount_fn(&mut ChildBuilder, item)`, which
+    ///   returns the newly mounted child's [`WidgetId`].
+    ///
+    /// When `items` matches the previously synced keys in the same order, no
+    /// nodes are created, removed, or moved, and layout is not invalidated.
+    /// Duplicate keys in `items` keep only the first occurrence.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`UiRuntimeError::InvalidWidgetId`] when `parent` is stale.
+    pub fn sync_children<T, K: Eq + std::hash::Hash + 'static>(
+        &mut self,
+        parent: WidgetId,
+        items: impl IntoIterator<Item = T>,
+        mut key_fn: impl FnMut(&T) -> K,
+        mut mount_fn: impl FnMut(&mut ChildBuilder<'_>, T) -> WidgetId,
+    ) -> Result<(), UiRuntimeError> {
+        if self.node(parent).is_none() {
+            return Err(UiRuntimeError::InvalidWidgetId);
+        }
+
+        // Collect unique keyed items in display order.
+        let mut entries: Vec<(K, T)> = Vec::new();
+        for item in items {
+            let key = key_fn(&item);
+            if !entries.iter().any(|(existing_key, _)| existing_key == &key) {
+                entries.push((key, item));
+            }
+        }
+
+        // Recover previously synced key map for `parent`, pruning any nodes
+        // removed or reparented outside `sync_children`.
+        let mut existing: HashMap<K, WidgetId> = self
+            .sync_keys
+            .remove(&parent)
+            .and_then(|boxed| boxed.downcast::<HashMap<K, WidgetId>>().ok())
+            .map(|boxed| *boxed)
+            .unwrap_or_default();
+        existing.retain(|_, id| self.parent(*id) == Some(parent));
+
+        // Remove children whose keys disappeared.
+        let mut stale_ids = Vec::new();
+        existing.retain(|key, id| {
+            let keep = entries.iter().any(|(desired_key, _)| desired_key == key);
+            if !keep {
+                stale_ids.push(*id);
+            }
+            keep
+        });
+        for id in stale_ids {
+            let _ = self.remove_subtree(id);
+        }
+
+        // Reuse existing children and mount new ones.
+        let mut desired_order = Vec::with_capacity(entries.len());
+        let mut new_map: HashMap<K, WidgetId> = HashMap::with_capacity(entries.len());
+        for (key, item) in entries {
+            let id = if let Some(existing_id) = existing.remove(&key) {
+                existing_id
+            } else {
+                let mut builder = ChildBuilder {
+                    runtime: self,
+                    parent,
+                };
+                mount_fn(&mut builder, item)
+            };
+            if self.parent(id) == Some(parent) {
+                desired_order.push(id);
+                new_map.insert(key, id);
+            }
+        }
+
+        // Reconcile order in place, calling `move_child` only when needed so an
+        // unchanged list triggers zero layout invalidations.
+        for (target_index, &child_id) in desired_order.iter().enumerate() {
+            let current_at_target = self
+                .children(parent)
+                .and_then(|children| children.get(target_index).copied());
+            if current_at_target != Some(child_id) {
+                self.move_child(child_id, parent, target_index)?;
+            }
+        }
+
+        self.sync_keys.insert(parent, Box::new(new_map));
+        Ok(())
     }
 
     /// Returns a node's parent, if its handle is live.
@@ -6905,6 +7104,7 @@ impl UiRuntime {
         for id in &removed {
             self.overlay_restore_focus.remove(id);
             self.overlay_owner.remove(id);
+            self.sync_keys.remove(id);
         }
         self.overlay_owner
             .retain(|_, owner| !removed.contains(owner));
@@ -12814,6 +13014,96 @@ mod tests {
         assert_eq!(label_prop.get(), "Count: 3");
         assert_eq!(doubled.get(), 20);
         assert_eq!(summary.get(), "Ada:10");
+    }
+
+    #[test]
+    fn sync_children_reconciles_by_key_reorders_and_cleans_up_removed_subtrees() {
+        struct KeyedLeaf {
+            key: &'static str,
+        }
+
+        impl Widget for KeyedLeaf {
+            fn as_any(&self) -> &dyn std::any::Any {
+                self
+            }
+
+            fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+                self
+            }
+
+            fn layout(&mut self, _: &mut LayoutContext<'_>, _: Constraints) -> LayoutResult {
+                LayoutResult::new(size(10.0, 10.0))
+            }
+        }
+
+        let mounts = Rc::new(Cell::new(0_usize));
+        let signal = drawen_signals::Signal::<&'static str>::new();
+        let heard = Rc::new(RefCell::new(Vec::<&'static str>::new()));
+
+        let mut runtime = UiRuntime::build(Row::new(), |root| {
+            let mounts = Rc::clone(&mounts);
+            let signal = signal.clone();
+            let heard = Rc::clone(&heard);
+            root.sync_children(
+                ["a", "b", "c"],
+                |k| *k,
+                move |parent, key| {
+                    mounts.set(mounts.get() + 1);
+                    let heard = Rc::clone(&heard);
+                    let signal = signal.clone();
+                    parent.add_with(KeyedLeaf { key }, move |node| {
+                        node.retain(signal.subscribe(move |msg| {
+                            if *msg == key {
+                                heard.borrow_mut().push(key);
+                            }
+                        }));
+                    })
+                },
+            );
+        });
+
+        let root = runtime.root();
+        let initial_ids: Vec<WidgetId> = runtime.children(root).expect("root").to_vec();
+        assert_eq!(initial_ids.len(), 3);
+        assert_eq!(mounts.get(), 3);
+
+        // Re-syncing identical keys in identical order mounts nothing and keeps all IDs.
+        runtime
+            .sync_children(root, ["a", "b", "c"], |k| *k, |parent, key| {
+                mounts.set(mounts.get() + 1);
+                parent.add(KeyedLeaf { key })
+            })
+            .expect("sync succeeds");
+        assert_eq!(mounts.get(), 3);
+        assert_eq!(runtime.children(root).expect("root"), initial_ids.as_slice());
+
+        // Reorder [c, a], drop b, insert d at index 1 -> [c, d, a].
+        runtime
+            .sync_children(root, ["c", "d", "a"], |k| *k, |parent, key| {
+                mounts.set(mounts.get() + 1);
+                parent.add(KeyedLeaf { key })
+            })
+            .expect("sync succeeds");
+        assert_eq!(mounts.get(), 4, "only new key `d` should be mounted");
+
+        let synced_ids: Vec<WidgetId> = runtime.children(root).expect("root").to_vec();
+        assert_eq!(synced_ids.len(), 3);
+        assert_eq!(synced_ids[0], initial_ids[2], "`c` keeps its WidgetId");
+        assert_eq!(synced_ids[2], initial_ids[0], "`a` keeps its WidgetId");
+        assert_eq!(
+            runtime
+                .widget_as::<KeyedLeaf>(synced_ids[1])
+                .expect("d")
+                .key,
+            "d"
+        );
+
+        // Subscription attached to removed key `b` was automatically dropped,
+        // while `a` and `c` still receive events.
+        signal.emit(&"b");
+        signal.emit(&"a");
+        signal.emit(&"c");
+        assert_eq!(*heard.borrow(), vec!["a", "c"]);
     }
 
     #[test]

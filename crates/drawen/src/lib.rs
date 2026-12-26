@@ -85,7 +85,8 @@ pub use drawen_director::{
 };
 pub use drawen_ui::{
     Accessibility, AccessibilityAction, AccessibilityActions, AccessibilityRole,
-    AccessibilityState, AccessibilityTextSelection, AlignItems, Binding, Border, ChildLayout,
+    AccessibilityState, AccessibilityTextSelection, AlignItems, Binding, Border, ChildBuilder,
+    ChildLayout,
     ChildPosition, Column, DEFAULT_DPI, DarkTheme, DismissPolicy, DragEnd, DragEvent, DragPayload,
     DragPreview, DragSnapshot, DropEffect, DssError, DssStyle, DssTheme, DssTokens, EmbeddedFrame,
     EmbeddedHost, EventContext,
@@ -136,16 +137,17 @@ pub use drawen_widgets::{
     PropertyValue, PtyView, QrCode, QrFinderStyle, QrMatrix, QrModuleShape, RadialProgress,
     RadialProgressCacheStats, RadioButton, RadioGroup, RangeSlider, Rating, RatingCacheStats,
     ReorderableList, RotaryDial, ScrollAxis, ScrollView, SearchField, SegmentedControl,
-    SelectionMode, SelectionModel, ShortcutBadge, ShortcutRecorder, Sidebar, SizedBox, Skeleton,
-    Slice, Slider, SortDirection, Spacer, Sparkline, SparklineHandle, Spinner, SplitAxis,
+    SelectionMode, SelectionModel, ShortcutBadge, ShortcutRecorder, Show, Sidebar, SizedBox,
+    Skeleton, Slice, Slider, SortDirection, Spacer, Sparkline, SparklineHandle, Spinner, SplitAxis,
     SplitButton, Splitter, Stack, StatusBar, Stepper, StepperOrientation, StepperStep,
-    StructuredTree, StructuredValue, Switch, TabBar, TabTextCacheStats, TableSort, TagInput,
+    StructuredTree, StructuredValue, Switch, Switcher, TabBar, TabTextCacheStats, TableSort,
+    TagInput,
     Terminal, TerminalCell, TerminalHandle, Text, TextEdit, TextField, TextInput, TextLink,
     TextRole, Time,
     TimePicker, Timeline, TimelineItem, TimelineOrientation, TimelineStatus, TitleBar,
     TitleBarStyle, Toast, ToastCorner, ToastHandle, ToastHost, ToastTone, Toolbar, Tooltip,
     TreeNode, TreeTable, TreeTableHandle, TreeTableRow, TreeView, VirtualDataSource, VirtualList,
-    VirtualListHandle, VirtualTable, VirtualTableSource, Waveform, WaveformHandle,
+    VirtualListHandle, VirtualTable, VirtualTableSource, Visibility, Waveform, WaveformHandle,
     WindowChromeState, WindowControl, WindowFrame, Wizard, WizardHandle, Wrap,
 };
 #[cfg(feature = "media")]
@@ -175,15 +177,16 @@ pub use drawen_workspace::{
 /// use [`Container`] or import `drawen::Box as DrawenBox` explicitly.
 pub mod prelude {
     pub use crate::{
-        AlignItems, Binding, Button, Card, Center, Checkbox, ChildLayout, Clipboard, Color, Column,
+        AlignItems, Binding, Button, Card, Center, Checkbox, ChildBuilder, ChildLayout, Clipboard,
+        Color, Column,
         Constraints, Container, CornerRadii, DarkTheme, Divider, Dropdown, EmbeddedFrame,
         EmbeddedHost, EventContext,
         EventStatus, Flexible, Icon, IconName, Insets, JustifyContent, LayoutContext, LayoutResult,
         LightTheme, NodeScope, Padding, Point, ProgressBar, Property, RadioButton, Rect, Row,
-        ScrollView,
-        Signal, Size, SizedBox, Slider, Spacer, Stack, StyleSheet, Styled, Subscription,
-        SubscriptionGroup, Switch, Text, TextEdit, TextField, TextRole, Theme, ThemeColor,
-        UiEnvironment, UiRuntime, ValueControl, Widget, WidgetId, batch,
+        ScrollView, Show, Signal, Size, SizedBox, Slider, Spacer, Stack, StyleSheet, Styled,
+        Subscription, SubscriptionGroup, Switch, Switcher, Text, TextEdit, TextField, TextRole,
+        Theme, ThemeColor, UiEnvironment, UiRuntime, ValueControl, Visibility, Widget, WidgetId,
+        batch,
         platform::{
             AppHost, HostedApp, RuntimeApp, WindowAction, WindowApplication, WindowEvent,
             WindowOptions, WindowPresentation,

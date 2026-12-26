@@ -168,6 +168,7 @@ mod video;
 #[cfg(feature = "media")]
 mod video_ffmpeg;
 mod virtual_list;
+mod visibility;
 mod waveform;
 mod window_frame;
 mod wrap;
@@ -316,6 +317,7 @@ pub use video_ffmpeg::{FfmpegConfig, VideoError};
 /// player. The alias makes that role explicit in application code.
 #[cfg(feature = "media")]
 pub type VideoPlayer = Video;
+pub use visibility::{Show, Switcher, Visibility};
 pub use virtual_list::{
     Column, SelectionMode, SelectionModel, SortDirection, TableSort, VirtualDataSource,
     VirtualList, VirtualListHandle, VirtualTable, VirtualTableSource,
