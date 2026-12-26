@@ -331,16 +331,11 @@ mod tests {
                 .iter()
                 .any(|c| matches!(c, DisplayCommand::BackdropBlur { radius, .. } if *radius > 0.0))
         );
-        assert!(
-            glass_list
-                .commands()
-                .iter()
-                .any(|c| matches!(c, DisplayCommand::FillGradient { .. }))
-        );
         assert!(glass_list.commands().iter().any(|c| matches!(
             c,
-            DisplayCommand::FillRoundedRect { corners, color, .. }
-                if corners.squircle > 2.0 && color.alpha < 1.0
+            DisplayCommand::FillGradient { corners, gradient, .. }
+                if corners.squircle > 2.0
+                    && gradient.stops().iter().all(|stop| stop.color.alpha < 1.0)
         )));
     }
 }

@@ -939,27 +939,103 @@ pub fn paint_glass_surface_with_tint(
     };
     let tinted = tint_surface(base_color, theme.elevation_tint(elevation));
     let fill = tinted.with_alpha(tinted.alpha.min(tint_alpha));
-    if fill.alpha > 0.0 {
-        context.fill_rounded_rect(rect, corners, fill);
-    }
-
     let specular = clamp_unit(spec.specular_alpha);
     if specular > 0.0 {
-        let sheen = Gradient::linear(
-            90.0,
-            vec![
-                GradientStop::new(0.0, Color::rgba(1.0, 1.0, 1.0, specular)),
-                GradientStop::new(0.42, Color::rgba(1.0, 1.0, 1.0, specular * 0.22)),
-                GradientStop::new(1.0, Color::rgba(1.0, 1.0, 1.0, 0.0)),
-            ],
-        );
+        // Fuse the translucent tint fill and vertical specular sheen into a
+        // single cached `Arc<Gradient>` so each glass widget saves a full-rect
+        // fill command/overdraw pass and hits the GPU gradient ramp cache.
+        let base = if fill.alpha > 0.0 {
+            fill
+        } else {
+            Color::TRANSPARENT
+        };
+        let sheen = cached_glass_sheen(base, specular);
         context.fill_rounded_gradient(rect, corners, sheen);
+    } else if fill.alpha > 0.0 {
+        context.fill_rounded_rect(rect, corners, fill);
     }
 
     let rim = clamp_unit(spec.border_highlight);
     if rim > 0.0 {
         paint_glass_rim(context, rect, corners, rim);
     }
+}
+
+const GLASS_SHEEN_CACHE_CAP: usize = 64;
+
+fn srgb_to_linear_channel(channel: f32) -> f32 {
+    if channel <= 0.04045 {
+        channel / 12.92
+    } else {
+        ((channel + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn linear_to_srgb_channel(channel: f32) -> f32 {
+    let clamped = channel.clamp(0.0, 1.0);
+    if clamped <= 0.003_130_8 {
+        clamped * 12.92
+    } else {
+        1.055 * clamped.powf(1.0 / 2.4) - 0.055
+    }
+}
+
+fn white_over_fill(fill: Color, white_alpha: f32) -> Color {
+    let sa = white_alpha.clamp(0.0, 1.0);
+    let da = fill.alpha.clamp(0.0, 1.0);
+    if da <= 0.0 {
+        return Color::rgba(1.0, 1.0, 1.0, sa);
+    }
+    if sa <= 0.0 {
+        return fill;
+    }
+    let out_a = sa + da * (1.0 - sa);
+    let inv = 1.0 / out_a;
+    let mix = |channel: f32| {
+        let lin = sa + srgb_to_linear_channel(channel.clamp(0.0, 1.0)) * da * (1.0 - sa);
+        linear_to_srgb_channel(lin * inv)
+    };
+    Color::rgba(mix(fill.red), mix(fill.green), mix(fill.blue), out_a)
+}
+
+fn cached_glass_sheen(fill: Color, specular: f32) -> std::sync::Arc<Gradient> {
+    use std::cell::RefCell;
+    use std::sync::Arc;
+
+    type Key = [u32; 5];
+    thread_local! {
+        static CACHE: RefCell<Vec<(Key, Arc<Gradient>)>> = const { RefCell::new(Vec::new()) };
+    }
+
+    let key = [
+        fill.red.to_bits(),
+        fill.green.to_bits(),
+        fill.blue.to_bits(),
+        fill.alpha.to_bits(),
+        specular.to_bits(),
+    ];
+    CACHE.with(|cache| {
+        let mut entries = cache.borrow_mut();
+        if let Some(pos) = entries.iter().position(|(k, _)| *k == key) {
+            let entry = entries.remove(pos);
+            let gradient = Arc::clone(&entry.1);
+            entries.push(entry);
+            return gradient;
+        }
+        let gradient = Arc::new(Gradient::linear(
+            90.0,
+            vec![
+                GradientStop::new(0.0, white_over_fill(fill, specular)),
+                GradientStop::new(0.42, white_over_fill(fill, specular * 0.22)),
+                GradientStop::new(1.0, fill),
+            ],
+        ));
+        if entries.len() >= GLASS_SHEEN_CACHE_CAP {
+            entries.remove(0);
+        }
+        entries.push((key, Arc::clone(&gradient)));
+        gradient
+    })
 }
 
 /// Paints a crisp 1px inner bevel: bright perimeter highlight, stronger top
@@ -2322,9 +2398,9 @@ mod tests {
         );
 
         let commands = list.commands();
-        // 3 elevation shadows -> 1 backdrop blur -> 1 translucent tinted fill
-        // -> 1 specular gradient -> 1 inner rim stroke -> 2 top/bottom rim lines
-        assert_eq!(commands.len(), 9);
+        // 3 elevation shadows -> 1 backdrop blur -> 1 fused tint+specular
+        // gradient -> 1 inner rim stroke -> 2 top/bottom rim lines
+        assert_eq!(commands.len(), 8);
         for shadow in &commands[0..3] {
             assert!(matches!(
                 shadow,
@@ -2348,31 +2424,47 @@ mod tests {
             DarkTheme.elevation_tint(spec.elevation),
         )
         .with_alpha(spec.tint_alpha);
-        assert!(matches!(
-            commands[4],
-            drawen_render::DisplayCommand::FillRoundedRect { corners, color, .. }
-                if (corners.squircle - spec.squircle).abs() <= f32::EPSILON
-                    && color == expected_fill
-        ));
+        let drawen_render::DisplayCommand::FillGradient {
+            corners, gradient, ..
+        } = &commands[4]
+        else {
+            panic!("expected fused tint+specular FillGradient at index 4");
+        };
+        assert!((corners.squircle - spec.squircle).abs() <= f32::EPSILON);
+        assert_eq!(gradient.stops().last().expect("bottom stop").color, expected_fill);
         assert!(matches!(
             commands[5],
-            drawen_render::DisplayCommand::FillGradient { corners, .. }
-                if (corners.squircle - spec.squircle).abs() <= f32::EPSILON
-        ));
-        assert!(matches!(
-            commands[6],
             drawen_render::DisplayCommand::StrokeRoundedRect { corners, width, .. }
                 if (corners.squircle - spec.squircle).abs() <= f32::EPSILON
                     && (width - 1.0).abs() <= f32::EPSILON
         ));
         assert!(matches!(
-            commands[7],
+            commands[6],
             drawen_render::DisplayCommand::DrawLine { .. }
         ));
         assert!(matches!(
-            commands[8],
+            commands[7],
             drawen_render::DisplayCommand::DrawLine { .. }
         ));
+
+        // Repeated calls with the same tint and specular share the cached
+        // `Arc<Gradient>` identity so GPU ramp caches hit.
+        let mut second = drawen_render::DisplayList::new();
+        super::paint_glass_surface(
+            &mut drawen_render::PaintContext::new(&mut second),
+            rect,
+            14.0,
+            spec,
+            &DarkTheme,
+        );
+        let drawen_render::DisplayCommand::FillGradient {
+            gradient: second_gradient,
+            ..
+        } = &second.commands()[4]
+        else {
+            panic!("expected FillGradient");
+        };
+        assert!(std::sync::Arc::ptr_eq(gradient, second_gradient));
     }
 
     #[test]
