@@ -152,89 +152,65 @@ impl Widget for FormView {
 #[allow(clippy::too_many_lines)]
 fn build_app() -> RuntimeApp {
     let state = Rc::new(FormState::new());
-    let mut runtime = UiRuntime::new(FormView {
-        state: Rc::clone(&state),
-    });
+    let mut runtime = UiRuntime::build(
+        FormView {
+            state: Rc::clone(&state),
+        },
+        |root| {
+            // Widget signals forward straight into state properties, and `add_with`
+            // configures children and scopes bindings/subscriptions to each node.
+            root.add_with(TextField::new(), |field| {
+                field.forward(TextField::changed, &state.name);
+            });
 
-    let root = runtime.root();
+            root.add_with(Checkbox::new(), |checkbox| {
+                checkbox.forward(Checkbox::toggled, &state.agreed);
+                checkbox.add(Text::label("I agree to the terms"));
+            });
 
-    // Widget signals forward straight into state properties, and `append_with`
-    // configures children and scopes bindings/subscriptions to each node.
-    runtime
-        .append_with(root, TextField::new(), |field| {
-            field.retain_with(|w| w.changed().forward_to(&state.name));
-        })
-        .expect("root exists");
+            // A numeric field synced with state: `sync` wires a one-way bind into
+            // the widget and forwards user-only `changed` signals back.
+            root.add_with(
+                NumberInput::new().with_range(1.0, 99.0).with_value(1.0),
+                |number| {
+                    number.sync(&state.quantity);
+                },
+            );
 
-    runtime
-        .append_with(root, Checkbox::new(), |checkbox| {
-            checkbox.retain_with(|w| w.toggled().forward_to(&state.agreed));
-            checkbox
-                .append(Text::styled(
-                    "I agree to the terms",
-                    TextStyle::new(14.0, Color::BLACK),
-                ))
-                .expect("checkbox exists");
-        })
-        .expect("root exists");
+            // An interval synced with state as one pair property.
+            root.add_with(
+                RangeSlider::with_value(0.0, 100.0, 20.0, 80.0),
+                |range| {
+                    range.sync(&state.span);
+                },
+            );
 
-    // A numeric field bound to state: the binding copies state into the
-    // widget, and the user-only `changed` signal forwards back.
-    runtime
-        .append_with(
-            root,
-            NumberInput::new().with_range(1.0, 99.0).with_value(1.0),
-            |number| {
-                number
-                    .bind_prop(NumberInput::value, &state.quantity)
-                    .retain_with(|w| w.changed().forward_to(&state.quantity));
-            },
-        )
-        .expect("root exists");
-
-    // An interval bound to state as one pair property: the binding copies
-    // state into both thumbs, and `changed` forwards the pair back.
-    runtime
-        .append_with(root, RangeSlider::with_value(0.0, 100.0, 20.0, 80.0), |range| {
-            range
-                .bind_prop(RangeSlider::value, &state.span)
-                .retain_with(|w| w.changed().forward_to(&state.span));
-        })
-        .expect("root exists");
-
-    runtime
-        .append_with(root, Button::new(), |button| {
-            button
-                .bind_prop(Button::enabled, &state.is_valid)
-                .retain_with(|w| {
-                    w.activated().subscribe({
+            root.add_with(Button::new(), |button| {
+                button
+                    .bind_prop(Button::enabled, &state.is_valid)
+                    .on(Button::activated, {
                         let state = Rc::clone(&state);
                         move |()| {
                             state.submissions.set(state.submissions.get() + 1);
                         }
-                    })
-                });
-            button
-                .append(Text::styled("Submit", TextStyle::new(16.0, Color::BLACK)))
-                .expect("button exists");
-        })
-        .expect("root exists");
+                    });
+                button.add(Text::label("Submit"));
+            });
 
-    // A live label: `forward_map` derives a display string from the counter,
-    // and `bind_layout` copies it into the Text property. Text changes the
-    // label's size, so the binding invalidates layout.
-    runtime
-        .append_with(
-            root,
-            Text::styled("Submissions: 0", TextStyle::new(24.0, Color::BLACK)),
-            |counter| {
-                counter.bind_layout_prop(
-                    |w| w.text().expect("styled text is property-driven"),
-                    &state.submissions_label,
-                );
-            },
-        )
-        .expect("root exists");
+            // A live label: `forward_map` derives a display string from the counter,
+            // and `bind_layout_prop` copies it into the Text property. Text changes
+            // the label's size, so the binding invalidates layout.
+            root.add_with(
+                Text::heading("Submissions: 0").with_font_size(24.0),
+                |counter| {
+                    counter.bind_layout_prop(
+                        |w| w.text().expect("themed text is property-driven"),
+                        &state.submissions_label,
+                    );
+                },
+            );
+        },
+    );
 
     // Property subscriptions derive validity; both wake redraws without an
     // application dirty flag, and `UiRuntime::retain` keeps them alive.

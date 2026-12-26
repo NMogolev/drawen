@@ -162,6 +162,7 @@ mod toolbar;
 mod tooltip;
 mod tree_table;
 mod tree_view;
+mod value_control;
 #[cfg(feature = "media")]
 mod video;
 #[cfg(feature = "media")]

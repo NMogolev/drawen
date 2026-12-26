@@ -98,7 +98,8 @@ pub use drawen_ui::{
     ScrollbarMetrics, ScrollbarPress, Selector, SemanticNode, SemanticTree, Signal, SlotInfo,
     SlotKey, SlotRef, Slots, Stratagem, StratagemError, StyleRule, StyleSheet, StyleTarget, Styled,
     Subscription, SubscriptionGroup, SurfaceStyle, SystemAppearance, SystemTheme, Theme, ThemeColor,
-    TransitionStyle, UiEnvironment, UiRuntime, UiRuntimeError, Widget, WindowCommand, batch,
+    TransitionStyle, UiEnvironment, UiRuntime, UiRuntimeError, ValueControl, Widget, WindowCommand,
+    batch,
     paint_glass_surface, paint_glass_surface_with_tint, place_overlay, tint_surface,
 };
 #[cfg(feature = "audio")]
@@ -180,8 +181,7 @@ pub mod prelude {
         ScrollView,
         Signal, Size, SizedBox, Slider, Spacer, Stack, StyleSheet, Styled, Subscription,
         SubscriptionGroup, Switch, Text, TextEdit, TextField, TextRole, Theme, ThemeColor,
-        UiEnvironment, UiRuntime,
-        Widget, WidgetId, batch,
+        UiEnvironment, UiRuntime, ValueControl, Widget, WidgetId, batch,
         platform::{
             RuntimeApp, WindowAction, WindowApplication, WindowEvent, WindowOptions,
             WindowPresentation,

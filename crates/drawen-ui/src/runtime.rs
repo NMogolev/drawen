@@ -19,7 +19,7 @@ use drawen_render::{
     DamageRegion, DisplayCommand, DisplayList, DisplayListStats, Easing, FrameDamage, PaintContext,
     PaintTransition, TextLayoutCacheStats,
 };
-use drawen_signals::{Binding, Property, PropertyDamage, Subscription, SubscriptionGroup};
+use drawen_signals::{Binding, Property, PropertyDamage, Signal, Subscription, SubscriptionGroup};
 
 use crate::{
     AccessibilityAction, AccessibilityActions, AccessibilityRole, AccessibilityState,
@@ -991,12 +991,29 @@ impl fmt::Display for UiRuntimeError {
 
 impl std::error::Error for UiRuntimeError {}
 
+/// A widget that exposes a bindable value [`Property`] paired with a user-only
+/// change [`Signal`].
+///
+/// Implementing this trait enables [`NodeScope::sync`] and
+/// [`NodeScope::sync_layout`], which wire one-way state binding into the widget
+/// and forward user intent back into application state in a single call.
+pub trait ValueControl<T: Clone + PartialEq + 'static> {
+    /// Returns the widget's value property.
+    fn value_property(&self) -> Property<T>;
+
+    /// Returns the user-only signal emitted when the user changes the value.
+    fn value_changed(&self) -> Signal<T>;
+}
+
 /// Borrowed configuration handle for a newly mounted widget of type `W`.
 ///
-/// Returned by [`UiRuntime::mount`] and passed to [`UiRuntime::append_with`].
-/// Gives typed access to the mounted widget, child mounting, runtime styling,
-/// and bindings/subscriptions automatically tied to this node's lifetime via
-/// [`UiRuntime::retain_for`].
+/// Returned by [`UiRuntime::mount`], [`UiRuntime::root_scope`], and
+/// [`crate::GemContext::mount`], and passed to [`UiRuntime::build`],
+/// [`UiRuntime::append_with`], [`Self::add_with`], and
+/// [`crate::GemContext::append_with`]. Gives typed access to the mounted
+/// widget, child mounting, runtime styling, signal/state wiring, stratagem
+/// placement, and bindings/subscriptions automatically tied to this node's
+/// lifetime via [`UiRuntime::retain_for`].
 pub struct NodeScope<'a, W: Widget + 'static> {
     runtime: &'a mut UiRuntime,
     id: WidgetId,
@@ -1059,6 +1076,58 @@ impl<W: Widget + 'static> NodeScope<'_, W> {
     /// Returns mutable access to the underlying [`UiRuntime`].
     pub const fn runtime_mut(&mut self) -> &mut UiRuntime {
         self.runtime
+    }
+
+    /// Appends `child` under this node and returns its [`WidgetId`].
+    ///
+    /// # Panics
+    ///
+    /// Panics only if this scope's node was explicitly removed from the runtime
+    /// before calling `add`.
+    pub fn add(&mut self, child: impl Widget + 'static) -> WidgetId {
+        self.append(child)
+            .expect("NodeScope target node is still mounted")
+    }
+
+    /// Appends `child` under this node and returns its [`NodeScope`].
+    ///
+    /// # Panics
+    ///
+    /// Panics only if this scope's node was explicitly removed from the runtime
+    /// before calling `child`.
+    pub fn child<C: Widget + 'static>(&mut self, child: C) -> NodeScope<'_, C> {
+        self.mount(child)
+            .expect("NodeScope target node is still mounted")
+    }
+
+    /// Appends `child` under this node, runs `configure` on its [`NodeScope`],
+    /// and returns its [`WidgetId`].
+    ///
+    /// # Panics
+    ///
+    /// Panics only if this scope's node was explicitly removed from the runtime
+    /// before calling `add_with`.
+    pub fn add_with<C: Widget + 'static>(
+        &mut self,
+        child: C,
+        configure: impl FnOnce(&mut NodeScope<'_, C>),
+    ) -> WidgetId {
+        self.append_with(child, configure)
+            .expect("NodeScope target node is still mounted")
+    }
+
+    /// Places a [`crate::Gem`] under this node and returns the
+    /// [`crate::PlacedGem`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::StratagemError`] if expansion fails or this node was
+    /// removed.
+    pub fn place(
+        &mut self,
+        gem: impl Into<crate::Gem>,
+    ) -> Result<crate::PlacedGem, crate::StratagemError> {
+        self.runtime.place(self.id, gem)
     }
 
     /// Appends `child` under this node and returns its [`WidgetId`].
@@ -1162,6 +1231,88 @@ impl<W: Widget + 'static> NodeScope<'_, W> {
         self.bind_layout(&property, source)
     }
 
+    /// Subscribes `handler` to a [`Signal`] exposed by the mounted widget and
+    /// ties the subscription to this node's lifetime.
+    pub fn on<T: 'static>(
+        &mut self,
+        signal: impl FnOnce(&W) -> Signal<T>,
+        handler: impl FnMut(&T) + 'static,
+    ) -> &mut Self {
+        let subscription = signal(self.widget()).subscribe(handler);
+        self.retain(subscription)
+    }
+
+    /// Forwards a [`Signal`] exposed by the mounted widget into `target` and
+    /// ties the subscription to this node's lifetime.
+    pub fn forward<T: Clone + PartialEq + 'static>(
+        &mut self,
+        signal: impl FnOnce(&W) -> Signal<T>,
+        target: &Property<T>,
+    ) -> &mut Self {
+        let subscription = signal(self.widget()).forward_to(target);
+        self.retain(subscription)
+    }
+
+    /// Synchronizes a widget [`Property`] and its user-only [`Signal`] with
+    /// application `state`: copies `state` into the widget (one-way paint
+    /// binding) and forwards user intent from `signal` back into `state`.
+    ///
+    /// Both handles are tied to this node's lifetime. Because `signal` is
+    /// user-only, programmatic writes to `state` never loop back.
+    pub fn sync_prop<T: Clone + PartialEq + 'static>(
+        &mut self,
+        prop: impl FnOnce(&W) -> Property<T>,
+        signal: impl FnOnce(&W) -> Signal<T>,
+        state: &Property<T>,
+    ) -> &mut Self {
+        let (property, sig) = {
+            let widget = self.widget();
+            (prop(widget), signal(widget))
+        };
+        let binding = self.runtime.bind(&property, state);
+        let subscription = sig.forward_to(state);
+        let _ = self.runtime.retain_for(self.id, binding);
+        let _ = self.runtime.retain_for(self.id, subscription);
+        self
+    }
+
+    /// Like [`Self::sync_prop`], but uses a layout binding when changes to the
+    /// property affect the widget's geometry.
+    pub fn sync_layout_prop<T: Clone + PartialEq + 'static>(
+        &mut self,
+        prop: impl FnOnce(&W) -> Property<T>,
+        signal: impl FnOnce(&W) -> Signal<T>,
+        state: &Property<T>,
+    ) -> &mut Self {
+        let (property, sig) = {
+            let widget = self.widget();
+            (prop(widget), signal(widget))
+        };
+        let binding = self.runtime.bind_layout(&property, state);
+        let subscription = sig.forward_to(state);
+        let _ = self.runtime.retain_for(self.id, binding);
+        let _ = self.runtime.retain_for(self.id, subscription);
+        self
+    }
+
+    /// Synchronizes a [`ValueControl`] widget with `state` via a one-way paint
+    /// binding and user-only signal forwarding, tied to this node's lifetime.
+    pub fn sync<T: Clone + PartialEq + 'static>(&mut self, state: &Property<T>) -> &mut Self
+    where
+        W: ValueControl<T>,
+    {
+        self.sync_prop(W::value_property, W::value_changed, state)
+    }
+
+    /// Synchronizes a [`ValueControl`] widget with `state` via a one-way layout
+    /// binding and user-only signal forwarding, tied to this node's lifetime.
+    pub fn sync_layout<T: Clone + PartialEq + 'static>(&mut self, state: &Property<T>) -> &mut Self
+    where
+        W: ValueControl<T>,
+    {
+        self.sync_layout_prop(W::value_property, W::value_changed, state)
+    }
+
     /// Creates a handle from the mounted widget (such as a signal subscription
     /// or `forward_to`) and ties it to this node's lifetime.
     pub fn retain_with<S: Into<Subscription>>(
@@ -1203,6 +1354,44 @@ impl UiRuntime {
     #[must_use]
     pub fn new(root: impl Widget + 'static) -> Self {
         Self::with_environment(root, UiEnvironment::default())
+    }
+
+    /// Creates a runtime whose arena root is `root` and configures the root
+    /// subtree through a [`NodeScope`].
+    #[must_use]
+    pub fn build<W: Widget + 'static>(
+        root: W,
+        configure: impl FnOnce(&mut NodeScope<'_, W>),
+    ) -> Self {
+        Self::build_with_environment(root, UiEnvironment::default(), configure)
+    }
+
+    /// Creates a runtime with `root` and `environment` and configures the root
+    /// subtree through a [`NodeScope`].
+    #[must_use]
+    pub fn build_with_environment<W: Widget + 'static>(
+        root: W,
+        environment: UiEnvironment,
+        configure: impl FnOnce(&mut NodeScope<'_, W>),
+    ) -> Self {
+        let mut runtime = Self::with_environment(root, environment);
+        let mut scope = runtime.root_scope::<W>();
+        configure(&mut scope);
+        runtime
+    }
+
+    /// Returns a [`NodeScope`] targeting the arena root.
+    ///
+    /// Type parameter `W` should match the root widget's concrete type when
+    /// calling [`NodeScope::widget`], [`NodeScope::on`], or
+    /// [`NodeScope::bind_prop`].
+    pub fn root_scope<W: Widget + 'static>(&mut self) -> NodeScope<'_, W> {
+        let id = self.root;
+        NodeScope {
+            runtime: self,
+            id,
+            _marker: PhantomData,
+        }
     }
 
     /// Creates a runtime whose arena root is `root` and which owns `environment`.
@@ -12272,6 +12461,120 @@ mod tests {
         runtime.remove_subtree(id).expect("remove subtree");
         fired.emit(&99);
         assert_eq!(received.get(), 7);
+    }
+
+    #[test]
+    fn build_and_node_scope_compositional_helpers_wire_children_signals_and_sync() {
+        struct SyncWidget {
+            value: Property<u32>,
+            changed: drawen_signals::Signal<u32>,
+            clicked: drawen_signals::Signal<()>,
+        }
+
+        impl Widget for SyncWidget {
+            fn as_any(&self) -> &dyn std::any::Any {
+                self
+            }
+
+            fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+                self
+            }
+
+            fn register_properties(&self, properties: &PropertyRegistration<'_>) {
+                properties.paint(&self.value);
+            }
+
+            fn layout(&mut self, _: &mut LayoutContext<'_>, _: Constraints) -> LayoutResult {
+                LayoutResult::new(size(20.0, 20.0))
+            }
+
+            fn paint(&self, _: &mut PaintContext<'_>, _: &UiEnvironment, _: Rect) {}
+        }
+
+        impl super::ValueControl<u32> for SyncWidget {
+            fn value_property(&self) -> Property<u32> {
+                self.value.clone()
+            }
+
+            fn value_changed(&self) -> drawen_signals::Signal<u32> {
+                self.changed.clone()
+            }
+        }
+
+        let state = Property::new(42_u32);
+        let clicks = Rc::new(Cell::new(0_u32));
+        let changed = drawen_signals::Signal::new();
+        let clicked = drawen_signals::Signal::new();
+        let mut child_id = None;
+
+        let mut runtime = UiRuntime::build(Row::new(), |root| {
+            let id = root.add_with(
+                SyncWidget {
+                    value: Property::new(0_u32),
+                    changed: changed.clone(),
+                    clicked: clicked.clone(),
+                },
+                |node| {
+                    let clicks = Rc::clone(&clicks);
+                    node.sync(&state)
+                        .on(|w| w.clicked.clone(), move |()| clicks.set(clicks.get() + 1));
+                    node.add(PaintRecorder);
+                },
+            );
+            child_id = Some(id);
+            let mut extra = root.child(Row::new());
+            extra.add(PaintRecorder);
+        });
+
+        let id = child_id.expect("child_id set");
+        assert_eq!(runtime.children(runtime.root()).expect("root").len(), 2);
+        assert_eq!(runtime.children(id).expect("child").len(), 1);
+        assert_eq!(
+            runtime
+                .widget_as::<SyncWidget>(id)
+                .expect("widget")
+                .value
+                .get(),
+            42
+        );
+
+        // State -> widget
+        state.set(100);
+        assert_eq!(
+            runtime
+                .widget_as::<SyncWidget>(id)
+                .expect("widget")
+                .value
+                .get(),
+            100
+        );
+
+        // User signal -> state -> widget
+        changed.emit(&77);
+        assert_eq!(state.get(), 77);
+        assert_eq!(
+            runtime
+                .widget_as::<SyncWidget>(id)
+                .expect("widget")
+                .value
+                .get(),
+            77
+        );
+
+        // `on` callback
+        clicked.emit(&());
+        assert_eq!(clicks.get(), 1);
+
+        // `root_scope` attaches directly to the root without passing root id.
+        runtime.root_scope::<Row>().add(PaintRecorder);
+        assert_eq!(runtime.children(runtime.root()).expect("root").len(), 3);
+
+        // Removing the node drops all subscriptions/bindings created via sync/on.
+        runtime.remove_subtree(id).expect("remove subtree");
+        changed.emit(&5);
+        clicked.emit(&());
+        assert_eq!(state.get(), 77);
+        assert_eq!(clicks.get(), 1);
     }
 
     #[test]

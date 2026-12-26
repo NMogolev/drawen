@@ -662,6 +662,64 @@ impl GemContext<'_> {
         self.output = Some(Rc::new(output));
     }
 
+    /// Mounts `widget` under the placement parent and returns its
+    /// [`crate::NodeScope`] for inline styling, child composition, and
+    /// lifetime-scoped bindings.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StratagemError::Runtime`] when the runtime rejects the mount.
+    pub fn mount<W: Widget + 'static>(
+        &mut self,
+        widget: W,
+    ) -> Result<crate::NodeScope<'_, W>, StratagemError> {
+        self.mount_at(self.parent, widget)
+    }
+
+    /// Mounts `widget` under `parent` and returns its [`crate::NodeScope`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StratagemError::Runtime`] when `parent` is stale or the
+    /// runtime rejects the mount.
+    pub fn mount_at<W: Widget + 'static>(
+        &mut self,
+        parent: WidgetId,
+        widget: W,
+    ) -> Result<crate::NodeScope<'_, W>, StratagemError> {
+        Ok(self.runtime.mount(parent, widget)?)
+    }
+
+    /// Mounts `widget` under the placement parent, runs `configure` on its
+    /// [`crate::NodeScope`], and returns its [`WidgetId`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StratagemError::Runtime`] when the runtime rejects the mount.
+    pub fn append_with<W: Widget + 'static>(
+        &mut self,
+        widget: W,
+        configure: impl FnOnce(&mut crate::NodeScope<'_, W>),
+    ) -> Result<WidgetId, StratagemError> {
+        self.append_to_with(self.parent, widget, configure)
+    }
+
+    /// Mounts `widget` under `parent`, runs `configure` on its
+    /// [`crate::NodeScope`], and returns its [`WidgetId`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StratagemError::Runtime`] when `parent` is stale or the
+    /// runtime rejects the mount.
+    pub fn append_to_with<W: Widget + 'static>(
+        &mut self,
+        parent: WidgetId,
+        widget: W,
+        configure: impl FnOnce(&mut crate::NodeScope<'_, W>),
+    ) -> Result<WidgetId, StratagemError> {
+        Ok(self.runtime.append_with(parent, widget, configure)?)
+    }
+
     /// Places a nested gem under the placement parent.
     ///
     /// # Errors
@@ -1246,5 +1304,40 @@ mod tests {
         let stratagem = Stratagem::new("named", Slots::new(), |context| context.append(Leaf));
         assert_eq!(stratagem.name(), "named");
         assert_eq!(stratagem.gem().stratagem_name(), "named");
+    }
+
+    #[test]
+    fn gem_context_mount_and_node_scope_place_compose_cleanly() {
+        let mut slots = Slots::new();
+        let count = slots.add("count", 2_usize);
+        let recipe = Stratagem::new("row-of-leaves", slots, {
+            let count = count.clone();
+            move |context| {
+                let count = context.slot(&count)?;
+                let mut row = context.mount(Row::new())?;
+                row.add_class("from-recipe");
+                for _ in 0..count {
+                    row.add(Leaf);
+                }
+                let root = row.id();
+                context.set_output(count);
+                Ok(root)
+            }
+        });
+
+        let mut placed_root = None;
+        let mut placed_count = None;
+        let runtime = UiRuntime::build(Column::new(), |root| {
+            let placed = root
+                .place(recipe.gem().fork(&count, 3))
+                .expect("placement succeeds");
+            placed_root = Some(placed.root());
+            placed_count = placed.output::<usize>().copied();
+        });
+
+        let placed_root = placed_root.expect("placed_root set");
+        assert_eq!(placed_count, Some(3));
+        assert_eq!(runtime.children(runtime.root()).expect("root"), &[placed_root]);
+        assert_eq!(runtime.children(placed_root).expect("placed").len(), 3);
     }
 }

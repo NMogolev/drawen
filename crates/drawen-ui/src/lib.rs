@@ -63,6 +63,7 @@ pub use overlay::{
 pub use row::Row;
 pub use runtime::{
     FrameDiagnostics, LayoutContext, NodeScope, RuntimeStats, UiRuntime, UiRuntimeError,
+    ValueControl,
 };
 pub use scrollbar::{
     Scrollbar, ScrollbarAxis, ScrollbarGeometry, ScrollbarMetrics, ScrollbarPress,

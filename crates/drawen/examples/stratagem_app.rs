@@ -15,10 +15,10 @@
 use std::sync::Arc;
 
 use drawen::{
-    Binding, Button, Color, Column, Constraints, Image, LightTheme, Property, Row, Size, SlotKey,
-    Slots, Spacer, Stratagem, Styled, Subscription, Text, UiEnvironment, UiRuntime,
+    Button, Column, Constraints, Image, LightTheme, Property, Row, Size, SlotKey, Slots, Spacer,
+    Stratagem, Text, UiEnvironment, UiRuntime,
     platform::{WindowAction, WindowApplication, WindowEvent, WindowOptions, WindowPresentation},
-    render::{DisplayList, FrameDamage, PaintContext, RasterImage, TextStyle},
+    render::{DisplayList, FrameDamage, PaintContext, RasterImage},
 };
 
 fn main() -> Result<(), drawen_platform_winit::RunError> {
@@ -54,13 +54,15 @@ fn icon_button() -> IconButtonRecipe {
             let label = context.slot(&label)?;
             let icon = context.slot(&icon)?;
 
-            let button = Button::new();
-            let activated = button.activated();
-            let root = context.append(Styled::new(button).with_class("toolbar-button"))?;
-            let row = context.append_to(root, Row::new())?;
-            context.append_to(row, Image::new(icon))?;
-            context.append_to(row, Spacer::horizontal(6.0))?;
-            context.append_to(row, Text::styled(label, TextStyle::new(14.0, Color::BLACK)))?;
+            let mut button = context.mount(Button::new())?;
+            button.add_class("toolbar-button");
+            let activated = button.widget().activated();
+            button.add_with(Row::new(), |row| {
+                row.add(Image::new(icon));
+                row.add(Spacer::horizontal(6.0));
+                row.add(Text::label(label));
+            });
+            let root = button.id();
 
             context.set_output(IconButton { activated });
             Ok(root)
@@ -83,8 +85,6 @@ fn solid_icon(rgba: [u8; 4]) -> Arc<RasterImage> {
 struct StratagemApp {
     runtime: UiRuntime,
     size: Size,
-    _bindings: Vec<Binding>,
-    _subscriptions: Vec<Subscription>,
 }
 
 impl StratagemApp {
@@ -95,14 +95,9 @@ impl StratagemApp {
             ".toolbar-button { padding: 8px; border-radius: 4px; background: #eef2f7; }",
         )
         .expect("example DSS is valid");
-        let mut runtime = UiRuntime::with_environment(Column::new(), environment);
-        let toolbar = runtime
-            .append_child(runtime.root(), Row::new())
-            .expect("root exists");
 
         let recipe = icon_button();
         let status = Property::new(String::from("Press a toolbar button."));
-        let mut subscriptions = Vec::new();
 
         // Each entry is a gem value. Save keeps the defaults; the others fork
         // the label and icon for their instance only, through typed keys.
@@ -125,46 +120,41 @@ impl StratagemApp {
                     .fork(&recipe.icon, solid_icon([200, 150, 50, 255])),
             ),
         ];
-        for (index, (label, gem)) in entries.into_iter().enumerate() {
-            if index > 0 {
-                runtime
-                    .append_child(toolbar, Spacer::horizontal(8.0))
-                    .expect("toolbar exists");
-            }
-            let placed = runtime.place(toolbar, gem).expect("toolbar exists");
-            let handles = placed
-                .output::<IconButton>()
-                .expect("the recipe exposes per-instance handles");
-            subscriptions.push(handles.activated.subscribe({
-                let status = status.clone();
-                move |()| {
-                    status.set(format!("Pressed: {label}"));
-                }
-            }));
-        }
 
-        // A live readout bound to application state, exactly as in bound_app.
-        let readout = Text::styled(
-            "Press a toolbar button.",
-            TextStyle::new(16.0, Color::BLACK),
-        );
-        let readout_text = readout.text().expect("styled text is property-driven");
-        runtime
-            .append_child(runtime.root(), readout)
-            .expect("root exists");
-        let binding = runtime.bind_layout(&readout_text, &status);
+        let mut runtime = UiRuntime::build_with_environment(Column::new(), environment, |root| {
+            root.add_with(Row::new(), |toolbar| {
+                for (index, (label, gem)) in entries.into_iter().enumerate() {
+                    if index > 0 {
+                        toolbar.add(Spacer::horizontal(8.0));
+                    }
+                    let placed = toolbar.place(gem).expect("valid icon-button gem");
+                    let handles = placed
+                        .output::<IconButton>()
+                        .expect("the recipe exposes per-instance handles");
+                    toolbar.retain(handles.activated.subscribe({
+                        let status = status.clone();
+                        move |()| {
+                            status.set(format!("Pressed: {label}"));
+                        }
+                    }));
+                }
+            });
+
+            // A live readout bound to application state, exactly as in bound_app.
+            root.add_with(Text::body("Press a toolbar button."), |readout| {
+                readout.bind_layout_prop(
+                    |w| w.text().expect("themed text is property-driven"),
+                    &status,
+                );
+            });
+        });
 
         let size = Size::new(480.0, 160.0).expect("window size is valid");
         runtime
             .layout(Constraints::tight(size).expect("window constraints are valid"))
             .expect("layout succeeds");
 
-        Self {
-            runtime,
-            size,
-            _bindings: vec![binding],
-            _subscriptions: subscriptions,
-        }
+        Self { runtime, size }
     }
 
     fn layout(&mut self, size: Size) {

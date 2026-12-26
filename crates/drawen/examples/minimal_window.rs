@@ -7,17 +7,15 @@
 use drawen::prelude::*;
 
 fn main() -> Result<(), drawen_platform_winit::RunError> {
-    let root = Container::new().with_theme_background(ThemeColor::Background);
-    let mut runtime = UiRuntime::new(root);
-
-    let button = Button::new();
-    runtime.retain(button.activated().subscribe(|()| println!("Clicked")));
-    let button = runtime
-        .append_child(runtime.root(), button)
-        .expect("root exists");
-    runtime
-        .append_child(button, Text::label("Click me"))
-        .expect("button exists");
+    let runtime = UiRuntime::build(
+        Container::new().with_theme_background(ThemeColor::Background),
+        |root| {
+            root.add_with(Button::new(), |button| {
+                button.on(Button::activated, |()| println!("Clicked"));
+                button.add(Text::label("Click me"));
+            });
+        },
+    );
 
     drawen_platform_winit::run(RuntimeApp::new(
         "Drawen",
