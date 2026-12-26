@@ -287,11 +287,26 @@ impl Widget for GradientEditor {
         let stops = self.stops.get();
         let bar = self.bar_rect(bounds.origin);
 
+        let bar_corners = crate::glass::glass_corners(radius, theme);
         // Native gradient preview ramp.
-        context.fill_rounded_gradient(bar, radius, Gradient::linear(90.0, stops.clone()));
+        context.fill_rounded_gradient(bar, bar_corners, Gradient::linear(90.0, stops.clone()));
+        let material = theme.glass_material();
+        if material.is_glass() {
+            let rim_spec = crate::glass::control_spec(material)
+                .with_blur_radius(0.0)
+                .with_tint_alpha(0.0);
+            drawen_ui::paint_glass_surface_with_tint(
+                context,
+                bar,
+                bar_corners,
+                Color::TRANSPARENT,
+                rim_spec,
+                theme,
+            );
+        }
         context.stroke_rounded_rect(
             bar,
-            radius,
+            bar_corners,
             if self.focused { 1.5 } else { 1.0 },
             if self.focused { accent } else { theme.border() },
         );

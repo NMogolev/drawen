@@ -335,6 +335,12 @@ impl Widget for Legend {
     ) {
         let theme = environment.theme();
         let accent = style.accent_or(theme.accent());
+        let radius = style.corner_radius_or(theme.corner_radius());
+        if let Some(background) = style.background
+            && !crate::glass::try_paint_glass_panel(context, bounds, radius, background, theme)
+        {
+            context.fill_rounded_rect(bounds, radius, background);
+        }
         let selected = self.selected.get();
         for (index, rect) in self.items.iter().enumerate() {
             let rect = Rect::new(

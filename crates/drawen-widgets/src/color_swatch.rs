@@ -101,15 +101,21 @@ impl Widget for ColorSwatch {
         bounds: Rect,
         style: &DssStyle,
     ) {
+        let theme = environment.theme();
         let radius = style
             .corner_radius
             .or(self.corner_radius.map(CornerRadii::all))
             .unwrap_or(CornerRadii::all(2.0))
             .clamped(bounds.size.width().min(bounds.size.height()) / 2.0);
-        let border = style
-            .border
-            .map_or(environment.theme().border(), |border| border.color);
-        paint_color_swatch(context, bounds, self.color.get(), radius, border);
+        let border = style.border.map_or(theme.border(), |border| border.color);
+        if theme.glass_material().is_glass() {
+            paint_checkerboard(context, bounds);
+            let corners = crate::glass::glass_corners(radius, theme);
+            crate::glass::try_paint_glass_control(context, bounds, corners, self.color.get(), theme);
+            context.stroke_rounded_rect(bounds, corners, 1.0, border);
+        } else {
+            paint_color_swatch(context, bounds, self.color.get(), radius, border);
+        }
     }
 
     fn accessibility(&self) -> Accessibility {

@@ -200,7 +200,15 @@ impl Widget for Splitter {
         bounds: Rect,
         style: &DssStyle,
     ) {
-        if let Some(background) = style.background {
+        if let Some(background) = style.background
+            && !crate::glass::try_paint_glass_panel(
+                context,
+                bounds,
+                style.corner_radius_or(0.0),
+                background,
+                environment.theme(),
+            )
+        {
             context.fill_rect(bounds, background);
         }
         let first = (self.length - self.thickness).max(0.0) * self.ratio.get();

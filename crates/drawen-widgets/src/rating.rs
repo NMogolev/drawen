@@ -367,10 +367,16 @@ impl Widget for Rating {
         style: &DssStyle,
     ) {
         let theme = environment.theme();
+        let radius = style.corner_radius_or(theme.corner_radius());
+        if let Some(background) = style.background
+            && !crate::glass::try_paint_glass_control(context, bounds, radius, background, theme)
+        {
+            context.fill_rounded_rect(bounds, radius, background);
+        }
         if self.focused {
             context.stroke_rounded_rect(
                 bounds,
-                style.corner_radius_or(theme.corner_radius()),
+                crate::glass::glass_corners(radius, theme),
                 1.0,
                 style.accent_or(theme.accent()).with_alpha(0.6),
             );

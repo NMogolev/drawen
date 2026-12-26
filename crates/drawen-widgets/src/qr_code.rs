@@ -347,13 +347,29 @@ impl Widget for QrCode {
         let radius = self
             .corner_radius
             .map_or_else(|| style.corner_radius_or(0.0), CornerRadii::all);
-        if self.elevation > 0.0 {
-            let shadow = environment.theme().shadow();
-            context.draw_elevation(bounds, radius, self.elevation, shadow);
+        let theme = environment.theme();
+        let material = theme.glass_material();
+        if material.is_glass() {
+            // Keep high tint opacity so QR modules remain reliably scannable
+            // while still inheriting glass rim, specular sheen, and squircle.
+            let spec = material
+                .with_elevation(self.elevation)
+                .with_tint_alpha(material.tint_alpha.max(0.88));
+            drawen_ui::paint_glass_surface_with_tint(context, bounds, radius, bg, spec, theme);
+        } else {
+            if self.elevation > 0.0 {
+                let shadow = theme.shadow();
+                context.draw_elevation(bounds, radius, self.elevation, shadow);
+            }
+            context.fill_rounded_rect(bounds, radius, bg);
         }
-        context.fill_rounded_rect(bounds, radius, bg);
         if let Some((border_w, border_color)) = self.border {
-            context.stroke_rounded_rect(bounds, radius, border_w, border_color);
+            context.stroke_rounded_rect(
+                bounds,
+                crate::glass::glass_corners(radius, theme),
+                border_w,
+                border_color,
+            );
         }
 
         let total_modules = (matrix.size + 2 * self.quiet_zone) as f32;

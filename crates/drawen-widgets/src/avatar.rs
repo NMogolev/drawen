@@ -224,7 +224,15 @@ impl Widget for Avatar {
             .background
             .or(style.background)
             .unwrap_or_else(|| theme.control_background());
-        context.fill_rounded_rect(circle, diameter / 2.0, background);
+        if !crate::glass::try_paint_glass_control(
+            context,
+            circle,
+            diameter / 2.0,
+            background,
+            theme,
+        ) {
+            context.fill_rounded_rect(circle, diameter / 2.0, background);
+        }
         if let Some(border) = style.border {
             context.stroke_rounded_rect(circle, diameter / 2.0, border.width, border.color);
         }

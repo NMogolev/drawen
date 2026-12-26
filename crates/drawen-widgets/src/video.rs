@@ -893,7 +893,15 @@ impl Widget for Video {
     ) {
         let theme = environment.theme();
         let background = self.theme.background(theme, style);
-        context.fill_rect(bounds, background);
+        if !crate::glass::try_paint_glass_panel(
+            context,
+            bounds,
+            style.corner_radius_or(0.0),
+            background,
+            theme,
+        ) {
+            context.fill_rect(bounds, background);
+        }
         if bounds.is_empty() {
             return;
         }
@@ -977,8 +985,17 @@ impl Widget for Video {
                 if self.hover == Some(HoverTarget::CenterPlay) {
                     badge = badge.with_alpha((badge.alpha + 0.12).min(1.0));
                 }
-                context.draw_elevation(badge_rect, radius, 10.0, Color::rgba8(0, 0, 0, 90));
-                context.fill_rounded_rect(badge_rect, radius, badge);
+                if !crate::glass::try_paint_glass_floating(
+                    context,
+                    badge_rect,
+                    radius,
+                    badge,
+                    10.0,
+                    theme,
+                ) {
+                    context.draw_elevation(badge_rect, radius, 10.0, Color::rgba8(0, 0, 0, 90));
+                    context.fill_rounded_rect(badge_rect, radius, badge);
+                }
                 paint_play_pause(context, badge_rect, false, foreground);
             }
         }

@@ -368,6 +368,12 @@ impl Widget for Timeline {
         let theme = environment.theme();
         let accent = style.accent_or(theme.accent());
         let rail_color = theme.border();
+        let radius = style.corner_radius_or(theme.corner_radius());
+        if let Some(background) = style.background
+            && !crate::glass::try_paint_glass_panel(context, bounds, radius, background, theme)
+        {
+            context.fill_rounded_rect(bounds, radius, background);
+        }
         let ox = bounds.origin.x;
         let oy = bounds.origin.y;
 
@@ -403,15 +409,20 @@ impl Widget for Timeline {
                     Point::new(ox + item.bounds.origin.x, oy + item.bounds.origin.y),
                     item.bounds.size,
                 );
-                context.fill_rounded_rect(
+                let highlight_bg = if is_cursor {
+                    accent.with_alpha(0.10)
+                } else {
+                    theme.overlay(0.04)
+                };
+                if !crate::glass::try_paint_glass_control(
+                    context,
                     highlight,
                     theme.corner_radius_sm(),
-                    if is_cursor {
-                        accent.with_alpha(0.10)
-                    } else {
-                        theme.overlay(0.04)
-                    },
-                );
+                    highlight_bg,
+                    theme,
+                ) {
+                    context.fill_rounded_rect(highlight, theme.corner_radius_sm(), highlight_bg);
+                }
             }
 
             let color = item.status.color(theme);

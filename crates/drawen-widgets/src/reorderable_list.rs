@@ -322,8 +322,21 @@ impl Widget for ReorderableList {
             size(bounds.size.width(), self.item_heights[drag.from]),
         );
         let radius = theme.corner_radius_sm();
-        context.fill_rounded_rect(slot, radius, accent.with_alpha(0.08));
-        context.stroke_rounded_rect(slot, radius, 1.5, accent.with_alpha(0.55));
+        if !crate::glass::try_paint_glass_control(
+            context,
+            slot,
+            radius,
+            accent.with_alpha(0.08),
+            theme,
+        ) {
+            context.fill_rounded_rect(slot, radius, accent.with_alpha(0.08));
+        }
+        context.stroke_rounded_rect(
+            slot,
+            crate::glass::glass_corners(radius, theme),
+            1.5,
+            accent.with_alpha(0.55),
+        );
     }
 
     fn handle_event(&mut self, context: &mut EventContext<'_>, event: &InputEvent) -> EventStatus {

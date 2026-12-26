@@ -184,6 +184,20 @@ impl StatusContent {
         kind: StatusKind,
     ) {
         let theme = environment.theme();
+        let radius = style.corner_radius_or(theme.corner_radius());
+        if let Some(background) = style.background
+            && !crate::glass::try_paint_glass_panel(context, bounds, radius, background, theme)
+        {
+            context.fill_rounded_rect(bounds, radius, background);
+        }
+        if let Some(border) = style.border {
+            context.stroke_rounded_rect(
+                bounds,
+                crate::glass::glass_corners(radius, theme),
+                border.width,
+                border.color,
+            );
+        }
         let padding = style.padding_or(self.padding);
         let gap = theme.spacing();
         let block = self.block_origin(bounds.size, padding);
