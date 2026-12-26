@@ -24,9 +24,7 @@ struct FormState {
     agreed: Property<bool>,
     quantity: Property<f64>,
     span: Property<(f32, f32)>,
-    is_valid: Property<bool>,
     submissions: Property<u32>,
-    submissions_label: Property<String>,
 }
 
 impl FormState {
@@ -36,15 +34,8 @@ impl FormState {
             agreed: Property::new(false),
             quantity: Property::new(1.0),
             span: Property::new((20.0, 80.0)),
-            is_valid: Property::new(false),
             submissions: Property::new(0),
-            submissions_label: Property::new(String::from("Submissions: 0")),
         }
-    }
-
-    fn revalidate(&self) {
-        self.is_valid
-            .set(!self.name.get().trim().is_empty() && self.agreed.get());
     }
 }
 
@@ -132,7 +123,7 @@ impl Widget for FormView {
             Point::new(bounds.origin.x + 200.0, bounds.origin.y + 76.0),
         );
 
-        let hint = if self.state.is_valid.get() {
+        let hint = if !self.state.name.with(|n| n.trim().is_empty()) && self.state.agreed.get() {
             "Ready to submit."
         } else {
             "Enter a name and agree to enable Submit."
@@ -152,11 +143,18 @@ impl Widget for FormView {
 #[allow(clippy::too_many_lines)]
 fn build_app() -> RuntimeApp {
     let state = Rc::new(FormState::new());
-    let mut runtime = UiRuntime::build(
+    let mut is_valid_prop = None;
+    let runtime = UiRuntime::build(
         FormView {
             state: Rc::clone(&state),
         },
         |root| {
+            // Derived validity without an extra state field or manual retain.
+            let is_valid = root.combine(&state.name, &state.agreed, |name, agreed| {
+                !name.trim().is_empty() && *agreed
+            });
+            is_valid_prop = Some(is_valid.clone());
+
             // Widget signals forward straight into state properties, and `add_with`
             // configures children and scopes bindings/subscriptions to each node.
             root.add_with(TextField::new(), |field| {
@@ -187,7 +185,7 @@ fn build_app() -> RuntimeApp {
 
             root.add_with(Button::new(), |button| {
                 button
-                    .bind_prop(Button::enabled, &state.is_valid)
+                    .bind_prop(Button::enabled, &is_valid)
                     .on(Button::activated, {
                         let state = Rc::clone(&state);
                         move |()| {
@@ -197,39 +195,23 @@ fn build_app() -> RuntimeApp {
                 button.add(Text::label("Submit"));
             });
 
-            // A live label: `forward_map` derives a display string from the counter,
-            // and `bind_layout_prop` copies it into the Text property. Text changes
-            // the label's size, so the binding invalidates layout.
+            // A live label derived directly from `state.submissions`: no
+            // separate `submissions_label` field or manual subscription needed.
             root.add_with(
                 Text::heading("Submissions: 0").with_font_size(24.0),
                 |counter| {
-                    counter.bind_layout_prop(
+                    counter.bind_layout_mapped(
                         |w| w.text().expect("themed text is property-driven"),
-                        &state.submissions_label,
+                        &state.submissions,
+                        |count| format!("Submissions: {count}"),
                     );
                 },
             );
         },
     );
 
-    // Property subscriptions derive validity; both wake redraws without an
-    // application dirty flag, and `UiRuntime::retain` keeps them alive.
-    runtime.retain(state.name.subscribe({
-        let state = Rc::clone(&state);
-        move |_| state.revalidate()
-    }));
-    runtime.retain(state.agreed.subscribe({
-        let state = Rc::clone(&state);
-        move |_| state.revalidate()
-    }));
-    runtime.retain(
-        state
-            .submissions
-            .changed()
-            .forward_map(&state.submissions_label, |count| {
-                format!("Submissions: {count}")
-            }),
-    );
+    // Watch properties read directly by `FormView::paint`.
+    runtime.watch(is_valid_prop.as_ref().expect("is_valid created"));
     runtime.watch(&state.quantity);
     runtime.watch(&state.span);
 

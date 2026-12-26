@@ -1231,6 +1231,61 @@ impl<W: Widget + 'static> NodeScope<'_, W> {
         self.bind_layout(&property, source)
     }
 
+    /// Derives a [`Property`] by mapping `source` through `f` and ties the
+    /// underlying subscription to this node's lifetime.
+    pub fn map<S: Clone + PartialEq + 'static, T: Clone + PartialEq + 'static>(
+        &mut self,
+        source: &Property<S>,
+        f: impl Fn(&S) -> T + 'static,
+    ) -> Property<T> {
+        let (derived, subscription) = source.map(f);
+        let _ = self.runtime.retain_for(self.id, subscription);
+        derived
+    }
+
+    /// Derives a [`Property`] by combining `a` and `b` through `f` and ties the
+    /// underlying subscription to this node's lifetime.
+    pub fn combine<
+        A: Clone + PartialEq + 'static,
+        B: Clone + PartialEq + 'static,
+        R: Clone + PartialEq + 'static,
+    >(
+        &mut self,
+        a: &Property<A>,
+        b: &Property<B>,
+        f: impl Fn(&A, &B) -> R + 'static,
+    ) -> Property<R> {
+        let (derived, subscription) = a.combine(b, f);
+        let _ = self.runtime.retain_for(self.id, subscription);
+        derived
+    }
+
+    /// Maps `source` through `f`, binds the derived value into a widget
+    /// property with a one-way paint binding, and ties both handles to this
+    /// node's lifetime.
+    pub fn bind_mapped<S: Clone + PartialEq + 'static, T: Clone + PartialEq + 'static>(
+        &mut self,
+        target: impl FnOnce(&W) -> Property<T>,
+        source: &Property<S>,
+        f: impl Fn(&S) -> T + 'static,
+    ) -> &mut Self {
+        let derived = self.map(source, f);
+        self.bind_prop(target, &derived)
+    }
+
+    /// Maps `source` through `f`, binds the derived value into a widget
+    /// property with a one-way layout binding, and ties both handles to this
+    /// node's lifetime.
+    pub fn bind_layout_mapped<S: Clone + PartialEq + 'static, T: Clone + PartialEq + 'static>(
+        &mut self,
+        target: impl FnOnce(&W) -> Property<T>,
+        source: &Property<S>,
+        f: impl Fn(&S) -> T + 'static,
+    ) -> &mut Self {
+        let derived = self.map(source, f);
+        self.bind_layout_prop(target, &derived)
+    }
+
     /// Subscribes `handler` to a [`Signal`] exposed by the mounted widget and
     /// ties the subscription to this node's lifetime.
     pub fn on<T: 'static>(
@@ -1814,6 +1869,35 @@ impl UiRuntime {
         b: &Property<T>,
     ) -> Binding {
         self.bind_layout(a, b).merge(self.bind_layout(b, a))
+    }
+
+    /// Derives a [`Property`] by mapping `source` through `f` and keeps the
+    /// underlying subscription alive for the lifetime of this runtime.
+    pub fn map<S: Clone + PartialEq + 'static, T: Clone + PartialEq + 'static>(
+        &mut self,
+        source: &Property<S>,
+        f: impl Fn(&S) -> T + 'static,
+    ) -> Property<T> {
+        let (derived, subscription) = source.map(f);
+        self.retain(subscription);
+        derived
+    }
+
+    /// Derives a [`Property`] by combining `a` and `b` through `f` and keeps
+    /// the underlying subscription alive for the lifetime of this runtime.
+    pub fn combine<
+        A: Clone + PartialEq + 'static,
+        B: Clone + PartialEq + 'static,
+        R: Clone + PartialEq + 'static,
+    >(
+        &mut self,
+        a: &Property<A>,
+        b: &Property<B>,
+        f: impl Fn(&A, &B) -> R + 'static,
+    ) -> Property<R> {
+        let (derived, subscription) = a.combine(b, f);
+        self.retain(subscription);
+        derived
     }
 
     /// Keeps a [`Subscription`], [`Binding`], or [`SubscriptionGroup`] alive
@@ -12575,6 +12659,115 @@ mod tests {
         clicked.emit(&());
         assert_eq!(state.get(), 77);
         assert_eq!(clicks.get(), 1);
+    }
+
+    #[test]
+    fn runtime_and_node_scope_derived_properties_update_and_cleanup() {
+        struct DisplayWidget {
+            label: Property<String>,
+            enabled: Property<bool>,
+        }
+
+        impl Widget for DisplayWidget {
+            fn as_any(&self) -> &dyn std::any::Any {
+                self
+            }
+
+            fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+                self
+            }
+
+            fn register_properties(&self, properties: &PropertyRegistration<'_>) {
+                properties.layout(&self.label);
+                properties.paint(&self.enabled);
+            }
+
+            fn layout(&mut self, _: &mut LayoutContext<'_>, _: Constraints) -> LayoutResult {
+                LayoutResult::new(size(20.0, 20.0))
+            }
+
+            fn paint(&self, _: &mut PaintContext<'_>, _: &UiEnvironment, _: Rect) {}
+        }
+
+        let name = Property::new(String::new());
+        let agreed = Property::new(false);
+        let count = Property::new(0_u32);
+        let mut widget_id = None;
+
+        let mut runtime = UiRuntime::build(Row::new(), |root| {
+            let valid = root.combine(&name, &agreed, |n, a| !n.trim().is_empty() && *a);
+            widget_id = Some(root.add_with(
+                DisplayWidget {
+                    label: Property::new(String::new()),
+                    enabled: Property::new(false),
+                },
+                |node| {
+                    node.bind_layout_mapped(
+                        |w| w.label.clone(),
+                        &count,
+                        |n| format!("Count: {n}"),
+                    )
+                    .bind_mapped(|w| w.enabled.clone(), &valid, |v| *v);
+                },
+            ));
+        });
+
+        let id = widget_id.expect("widget_id");
+        let doubled = runtime.map(&count, |n| n * 2);
+        let summary = runtime.combine(&name, &count, |n, c| format!("{n}:{c}"));
+
+        assert_eq!(
+            runtime
+                .widget_as::<DisplayWidget>(id)
+                .expect("widget")
+                .label
+                .get(),
+            "Count: 0"
+        );
+        assert!(
+            !runtime
+                .widget_as::<DisplayWidget>(id)
+                .expect("widget")
+                .enabled
+                .get()
+        );
+        assert_eq!(doubled.get(), 0);
+        assert_eq!(summary.get(), ":0");
+
+        name.set(String::from("Ada"));
+        agreed.set(true);
+        count.set(3);
+
+        assert_eq!(
+            runtime
+                .widget_as::<DisplayWidget>(id)
+                .expect("widget")
+                .label
+                .get(),
+            "Count: 3"
+        );
+        assert!(
+            runtime
+                .widget_as::<DisplayWidget>(id)
+                .expect("widget")
+                .enabled
+                .get()
+        );
+        assert_eq!(doubled.get(), 6);
+        assert_eq!(summary.get(), "Ada:3");
+
+        // Removing the child disconnects its node-scoped mapped bindings,
+        // while runtime-scoped derived properties continue updating.
+        let label_prop = runtime
+            .widget_as::<DisplayWidget>(id)
+            .expect("widget")
+            .label
+            .clone();
+        runtime.remove_subtree(id).expect("remove subtree");
+        count.set(10);
+        assert_eq!(label_prop.get(), "Count: 3");
+        assert_eq!(doubled.get(), 20);
+        assert_eq!(summary.get(), "Ada:10");
     }
 
     #[test]
