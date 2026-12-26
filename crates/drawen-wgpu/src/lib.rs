@@ -1987,9 +1987,13 @@ impl GpuRenderer {
         self.config.width = width;
         self.config.height = height;
         self.surface.configure(&self.device, &self.config);
-        // The retained frame no longer matches the surface; the next frame
-        // must be rasterized in full.
+        // The retained frame and size-dependent offscreen pools no longer
+        // match the surface; drop them now so old window sizes do not stay
+        // resident in VRAM, and rasterize the next frame in full.
         self.retained_frame = None;
+        self.layer_targets.clear();
+        #[cfg(feature = "cubex")]
+        self.scene_targets.clear();
         Ok(())
     }
 
@@ -4965,10 +4969,23 @@ impl SceneTargetPool {
             target.last_used = access;
             return index;
         }
-        let target = create_scene_target(device, sampler, layout, width, height, sample_count);
+        let target = create_scene_target(
+            device,
+            sampler,
+            layout,
+            width,
+            height,
+            sample_count,
+            access,
+        );
         self.bytes = self.bytes.saturating_add(target.byte_count);
         self.targets.push(target);
         self.targets.len() - 1
+    }
+
+    fn clear(&mut self) {
+        self.targets.clear();
+        self.bytes = 0;
     }
 
     fn trim(&mut self) {
@@ -5002,6 +5019,7 @@ fn create_scene_target(
     width: u32,
     height: u32,
     sample_count: u32,
+    last_used: u64,
 ) -> SceneTarget {
     let size = wgpu::Extent3d {
         width,
@@ -5084,7 +5102,7 @@ fn create_scene_target(
         height,
         byte_count,
         used: true,
-        last_used: 0,
+        last_used,
     }
 }
 
@@ -5203,6 +5221,11 @@ impl LayerTargetPool {
 
     fn release(&mut self, index: usize) {
         self.targets[index].used = false;
+    }
+
+    fn clear(&mut self) {
+        self.targets.clear();
+        self.bytes = 0;
     }
 
     fn trim(&mut self) {
@@ -9798,7 +9821,7 @@ mod tests {
         let default_texture = super::create_default_scene_texture(&device, &queue, &texture_layout);
         let default_shadow = super::create_default_scene_shadow(&device, &queue, &shadow_layout);
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor::default());
-        let target = super::create_scene_target(&device, &sampler, &texture_layout, 64, 64, 1);
+        let target = super::create_scene_target(&device, &sampler, &texture_layout, 64, 64, 1, 0);
 
         let mut scene = Scene::new().with_background(CubeColor::from_srgb8(10, 20, 30, 255));
         scene.clear_lights();
@@ -10080,6 +10103,7 @@ mod tests {
             size,
             size,
             sample_count,
+            0,
         );
 
         let globals = super::scene_globals(scene, camera, size, size);
@@ -11295,6 +11319,39 @@ mod tests {
         assert_eq!(pool.targets.len(), 1);
         assert_eq!(pool.targets[0].width, 64);
         assert_eq!(pool.targets[0].height, 64);
+
+        pool.clear();
+        assert!(pool.targets.is_empty());
+        assert_eq!(pool.bytes, 0);
+    }
+
+    #[cfg(feature = "cubex")]
+    #[test]
+    fn headless_scene_target_pool_sets_last_used_and_clears() {
+        let Some((device, _queue)) = headless_device() else {
+            return;
+        };
+        let texture_layout = super::create_texture_bind_group_layout(&device);
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor::default());
+
+        // Budget fits one 32x32 single-sample scene target (8 bytes/px).
+        let mut pool = super::SceneTargetPool::new(32 * 32 * 8);
+        pool.acquire(&device, &sampler, &texture_layout, 32, 32, 1);
+        pool.begin_frame();
+        pool.acquire(&device, &sampler, &texture_layout, 32, 32, 1);
+        pool.begin_frame();
+        pool.acquire(&device, &sampler, &texture_layout, 64, 64, 1);
+        assert_eq!(pool.targets.len(), 2);
+        assert!(pool.targets[1].last_used > pool.targets[0].last_used);
+
+        pool.begin_frame();
+        assert_eq!(pool.targets.len(), 1);
+        assert_eq!(pool.targets[0].width, 64);
+        assert_eq!(pool.targets[0].height, 64);
+
+        pool.clear();
+        assert!(pool.targets.is_empty());
+        assert_eq!(pool.bytes, 0);
     }
 
     #[test]
