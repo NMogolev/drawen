@@ -19,6 +19,20 @@ pub(crate) fn glass_corners(corners: impl Into<ShapeCorners>, theme: &dyn Theme)
     }
 }
 
+/// Applies the active glass material's translucency to an inner sub-surface
+/// (such as a table header or inline code block) painted on top of an already
+/// blurred glass panel, leaving opaque themes unchanged.
+#[inline]
+pub(crate) fn glass_tint(color: Color, theme: &dyn Theme) -> Color {
+    let material = theme.glass_material();
+    if material.is_glass() {
+        let alpha = theme.surface_alpha().min(material.tint_alpha);
+        color.with_alpha(color.alpha.min(alpha))
+    } else {
+        color
+    }
+}
+
 /// Scales `material` for compact interactive controls (buttons, inputs, chips,
 /// tracks) so they participate in frosted and liquid-glass themes without
 /// overpowering surrounding panels.
@@ -353,6 +367,11 @@ mod tests {
         });
         assert_liquid_glass_widget("PieChart", || PieChart::new(vec![]));
         assert_liquid_glass_widget("Waveform", || Waveform::new(vec![0.1, -0.5, 0.8]));
+        assert_liquid_glass_widget("Avatar", crate::Avatar::new);
+        assert_liquid_glass_widget("ColorSwatch", || {
+            crate::ColorSwatch::new(drawen_core::Color::rgba8(80, 160, 255, 255))
+        });
+        assert_liquid_glass_widget("QrCode", || crate::QrCode::new("drawen"));
     }
 
     #[test]

@@ -2906,7 +2906,8 @@ impl<D: VirtualTableSource> VirtualTable<D> {
         let foreground = style.foreground_or(theme.foreground());
         let accent = style.accent_or(theme.accent());
         let header = Rect::new(bounds.origin, size(bounds.size.width(), self.header_height));
-        context.fill_rect(header, theme.control_background());
+        let header_bg = crate::glass::glass_tint(theme.control_background(), theme);
+        context.fill_rect(header, header_bg);
         let origins = self.column_origins(column_widths);
         let pinned = self.pinned_width(column_widths);
         let scroll_region = Rect::new(
@@ -2969,7 +2970,7 @@ impl<D: VirtualTableSource> VirtualTable<D> {
                         Point::new(bounds.origin.x + origins[index], bounds.origin.y),
                         size(column_widths[index], self.header_height),
                     );
-                    context.fill_rect(cell, theme.control_background());
+                    context.fill_rect(cell, header_bg);
                     paint_cell(context, index);
                 }
             }
@@ -3056,7 +3057,7 @@ impl<D: VirtualTableSource> VirtualTable<D> {
         let theme = environment.theme();
         let foreground = style.foreground_or(theme.foreground());
         let accent = style.accent_or(theme.accent());
-        context.fill_rect(*cell, theme.background());
+        context.fill_rect(*cell, crate::glass::glass_tint(theme.background(), theme));
         context.stroke_rect(*cell, 1.0, accent);
         let inner = cell.inset(default_insets());
         let text_height = layout.size().height();

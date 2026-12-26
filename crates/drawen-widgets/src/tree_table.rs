@@ -780,7 +780,10 @@ impl Widget for TreeTable {
         // Pinned header, reusing the titles shaped during layout when the
         // paint style matches; a differing style reshapes this frame.
         let header = Rect::new(bounds.origin, size(width, self.header_height));
-        context.fill_rect(header, theme.control_background());
+        context.fill_rect(
+            header,
+            crate::glass::glass_tint(theme.control_background(), theme),
+        );
         let header_style = TextStyle::new_with_font(environment.font_for(style), foreground);
         let cached = self
             .header_cache

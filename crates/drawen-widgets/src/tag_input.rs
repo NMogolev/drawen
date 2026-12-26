@@ -421,8 +421,21 @@ impl Widget for TagInput {
                     size(width, self.chip_height),
                 );
                 let chip_radius = self.chip_height / 2.0;
-                context.fill_rounded_rect(chip, chip_radius, theme.control_background());
-                context.stroke_rounded_rect(chip, chip_radius, 1.0, theme.border());
+                if !crate::glass::try_paint_glass_control(
+                    context,
+                    chip,
+                    chip_radius,
+                    theme.control_background(),
+                    theme,
+                ) {
+                    context.fill_rounded_rect(chip, chip_radius, theme.control_background());
+                }
+                context.stroke_rounded_rect(
+                    chip,
+                    crate::glass::glass_corners(chip_radius, theme),
+                    1.0,
+                    theme.border(),
+                );
                 let label = environment.text_shaper().layout(
                     tag,
                     &text_style,

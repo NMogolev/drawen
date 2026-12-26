@@ -1509,6 +1509,7 @@ impl Widget for DockArea {
         true
     }
 
+    #[allow(clippy::too_many_lines)]
     fn paint_floating(
         &self,
         context: &mut PaintContext<'_>,
@@ -1566,8 +1567,22 @@ impl Widget for DockArea {
             if let Some(preview) = drop {
                 let rect = offset_rect(preview.rect, bounds.origin);
                 if matches!(preview.target, DropTarget::Float) {
-                    context.fill_rounded_rect(rect, 6.0, theme.raised_surface().with_alpha(0.9));
-                    context.stroke_rounded_rect(rect, 6.0, 1.0, theme.accent());
+                    if !crate::glass::try_paint_glass_floating(
+                        context,
+                        rect,
+                        6.0,
+                        theme.raised_surface(),
+                        8.0,
+                        theme,
+                    ) {
+                        context.fill_rounded_rect(rect, 6.0, theme.raised_surface().with_alpha(0.9));
+                    }
+                    context.stroke_rounded_rect(
+                        rect,
+                        crate::glass::glass_corners(6.0, theme),
+                        1.0,
+                        theme.accent(),
+                    );
                 } else {
                     context.fill_rect(rect, preview_color);
                     if let Some(caret) = preview.caret {
@@ -1594,8 +1609,22 @@ impl Widget for DockArea {
                 ghost_width,
                 24.0,
             );
-            context.fill_rounded_rect(ghost, 4.0, theme.raised_surface().with_alpha(0.92));
-            context.stroke_rounded_rect(ghost, 4.0, 1.0, theme.border());
+            if !crate::glass::try_paint_glass_floating(
+                context,
+                ghost,
+                4.0,
+                theme.raised_surface(),
+                6.0,
+                theme,
+            ) {
+                context.fill_rounded_rect(ghost, 4.0, theme.raised_surface().with_alpha(0.92));
+            }
+            context.stroke_rounded_rect(
+                ghost,
+                crate::glass::glass_corners(4.0, theme),
+                1.0,
+                theme.border(),
+            );
             context.draw_text(
                 text,
                 Point::new(ghost.origin.x + 10.0, ghost.origin.y + 4.0),
@@ -1970,16 +1999,24 @@ impl DockArea {
                         );
                     }
                     if tab.active {
-                        context.fill_rounded_rect(tab_bounds, 6.0, theme.raised_surface());
-                        context.fill_rect(
-                            rect(
-                                tab_bounds.origin.x,
-                                tab_bounds.origin.y + 6.0,
-                                tab_bounds.size.width(),
-                                (tab_bounds.size.height() - 6.0).max(0.0),
-                            ),
+                        if !crate::glass::try_paint_glass_control(
+                            context,
+                            tab_bounds,
+                            6.0,
                             theme.raised_surface(),
-                        );
+                            theme,
+                        ) {
+                            context.fill_rounded_rect(tab_bounds, 6.0, theme.raised_surface());
+                            context.fill_rect(
+                                rect(
+                                    tab_bounds.origin.x,
+                                    tab_bounds.origin.y + 6.0,
+                                    tab_bounds.size.width(),
+                                    (tab_bounds.size.height() - 6.0).max(0.0),
+                                ),
+                                theme.raised_surface(),
+                            );
+                        }
                     } else if hovered {
                         context.fill_rect(tab_bounds, theme.dock_tab_hover());
                     }

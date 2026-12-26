@@ -1245,7 +1245,7 @@ impl PropertyGrid {
         let theme = environment.theme();
         let foreground = style.foreground_or(theme.foreground());
         let accent = style.accent_or(theme.accent());
-        context.fill_rect(*cell, theme.background());
+        context.fill_rect(*cell, crate::glass::glass_tint(theme.background(), theme));
         context.stroke_rect(*cell, 1.0, accent);
         let inner = cell.inset(horizontal_insets());
         let text_height = layout.size().height();

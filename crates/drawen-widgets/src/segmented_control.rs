@@ -321,7 +321,16 @@ impl Widget for SegmentedControl {
                 let segment = offset_rect(*segment, bounds.origin);
                 if self.selected.get() == Some(index) {
                     let pill = segment.inset(Insets::all(2.0));
-                    context.fill_rounded_rect(pill, (pill.size.height() / 2.0).max(0.0), accent);
+                    let pill_radius = (pill.size.height() / 2.0).max(0.0);
+                    if !crate::glass::try_paint_glass_control(
+                        context,
+                        pill,
+                        pill_radius,
+                        accent,
+                        theme,
+                    ) {
+                        context.fill_rounded_rect(pill, pill_radius, accent);
+                    }
                 }
                 let Some(layout) = self.layouts.get(index) else {
                     continue;

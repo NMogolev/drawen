@@ -278,8 +278,22 @@ impl Widget for KeybindInput {
                 ),
                 size(pill_w, pill_h),
             );
-            context.fill_rounded_rect(pill_rect, theme.corner_radius_sm(), theme.surface());
-            context.stroke_rounded_rect(pill_rect, theme.corner_radius_sm(), 1.0, theme.border());
+            let pill_radius = theme.corner_radius_sm();
+            if !crate::glass::try_paint_glass_control(
+                context,
+                pill_rect,
+                pill_radius,
+                theme.surface(),
+                theme,
+            ) {
+                context.fill_rounded_rect(pill_rect, pill_radius, theme.surface());
+            }
+            context.stroke_rounded_rect(
+                pill_rect,
+                crate::glass::glass_corners(pill_radius, theme),
+                1.0,
+                theme.border(),
+            );
             context.draw_text(
                 layout.clone(),
                 Point::new(

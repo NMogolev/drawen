@@ -614,7 +614,10 @@ impl Widget for MarkdownView {
                 );
                 match &self.blocks[block.index] {
                     Block::Code { .. } => {
-                        context.fill_rect(area, theme.control_background());
+                        context.fill_rect(
+                            area,
+                            crate::glass::glass_tint(theme.control_background(), theme),
+                        );
                     }
                     Block::Quote { .. } => {
                         context.fill_rect(
