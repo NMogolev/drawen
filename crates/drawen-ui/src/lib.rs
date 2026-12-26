@@ -61,7 +61,9 @@ pub use overlay::{
     place_overlay,
 };
 pub use row::Row;
-pub use runtime::{FrameDiagnostics, LayoutContext, RuntimeStats, UiRuntime, UiRuntimeError};
+pub use runtime::{
+    FrameDiagnostics, LayoutContext, NodeScope, RuntimeStats, UiRuntime, UiRuntimeError,
+};
 pub use scrollbar::{
     Scrollbar, ScrollbarAxis, ScrollbarGeometry, ScrollbarMetrics, ScrollbarPress,
 };

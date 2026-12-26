@@ -156,73 +156,88 @@ fn build_app() -> RuntimeApp {
         state: Rc::clone(&state),
     });
 
-    // Widget signals forward straight into state properties.
-    let field = TextField::new();
-    runtime.retain(field.changed().forward_to(&state.name));
+    let root = runtime.root();
+
+    // Widget signals forward straight into state properties, and `append_with`
+    // configures children and scopes bindings/subscriptions to each node.
     runtime
-        .append_child(runtime.root(), field)
+        .append_with(root, TextField::new(), |field| {
+            field.retain_with(|w| w.changed().forward_to(&state.name));
+        })
         .expect("root exists");
 
-    let checkbox = Checkbox::new();
-    runtime.retain(checkbox.toggled().forward_to(&state.agreed));
-    let checkbox = runtime
-        .append_child(runtime.root(), checkbox)
-        .expect("root exists");
     runtime
-        .append_child(
-            checkbox,
-            Text::styled("I agree to the terms", TextStyle::new(14.0, Color::BLACK)),
-        )
-        .expect("checkbox exists");
+        .append_with(root, Checkbox::new(), |checkbox| {
+            checkbox.retain_with(|w| w.toggled().forward_to(&state.agreed));
+            checkbox
+                .append(Text::styled(
+                    "I agree to the terms",
+                    TextStyle::new(14.0, Color::BLACK),
+                ))
+                .expect("checkbox exists");
+        })
+        .expect("root exists");
 
     // A numeric field bound to state: the binding copies state into the
     // widget, and the user-only `changed` signal forwards back.
-    let number = NumberInput::new().with_range(1.0, 99.0).with_value(1.0);
-    runtime.retain(number.changed().forward_to(&state.quantity));
-    let number_value = number.value();
     runtime
-        .append_child(runtime.root(), number)
+        .append_with(
+            root,
+            NumberInput::new().with_range(1.0, 99.0).with_value(1.0),
+            |number| {
+                number
+                    .bind_prop(NumberInput::value, &state.quantity)
+                    .retain_with(|w| w.changed().forward_to(&state.quantity));
+            },
+        )
         .expect("root exists");
 
     // An interval bound to state as one pair property: the binding copies
     // state into both thumbs, and `changed` forwards the pair back.
-    let range = RangeSlider::with_value(0.0, 100.0, 20.0, 80.0);
-    runtime.retain(range.changed().forward_to(&state.span));
-    let range_value = range.value();
     runtime
-        .append_child(runtime.root(), range)
+        .append_with(root, RangeSlider::with_value(0.0, 100.0, 20.0, 80.0), |range| {
+            range
+                .bind_prop(RangeSlider::value, &state.span)
+                .retain_with(|w| w.changed().forward_to(&state.span));
+        })
         .expect("root exists");
 
-    let button = Button::new();
-    let enabled = button.enabled();
-    runtime.retain(button.activated().subscribe({
-        let state = Rc::clone(&state);
-        move |()| {
-            state.submissions.set(state.submissions.get() + 1);
-        }
-    }));
-    let button = runtime
-        .append_child(runtime.root(), button)
-        .expect("root exists");
     runtime
-        .append_child(
-            button,
-            Text::styled("Submit", TextStyle::new(16.0, Color::BLACK)),
+        .append_with(root, Button::new(), |button| {
+            button
+                .bind_prop(Button::enabled, &state.is_valid)
+                .retain_with(|w| {
+                    w.activated().subscribe({
+                        let state = Rc::clone(&state);
+                        move |()| {
+                            state.submissions.set(state.submissions.get() + 1);
+                        }
+                    })
+                });
+            button
+                .append(Text::styled("Submit", TextStyle::new(16.0, Color::BLACK)))
+                .expect("button exists");
+        })
+        .expect("root exists");
+
+    // A live label: `forward_map` derives a display string from the counter,
+    // and `bind_layout` copies it into the Text property. Text changes the
+    // label's size, so the binding invalidates layout.
+    runtime
+        .append_with(
+            root,
+            Text::styled("Submissions: 0", TextStyle::new(24.0, Color::BLACK)),
+            |counter| {
+                counter.bind_layout_prop(
+                    |w| w.text().expect("styled text is property-driven"),
+                    &state.submissions_label,
+                );
+            },
         )
-        .expect("button exists");
-
-    // A live label: `forward_map` derives a display string from the
-    // counter, and `bind_layout` copies it into the Text property. Text
-    // changes the label's size, so the binding invalidates layout.
-    let counter = Text::styled("Submissions: 0", TextStyle::new(24.0, Color::BLACK));
-    let counter_text = counter.text().expect("styled text is property-driven");
-    runtime
-        .append_child(runtime.root(), counter)
         .expect("root exists");
 
-    // Property subscriptions derive validity; bindings drive the widgets.
-    // Both wake redraws without an application dirty flag, and
-    // `UiRuntime::retain` keeps every handle alive for the runtime's life.
+    // Property subscriptions derive validity; both wake redraws without an
+    // application dirty flag, and `UiRuntime::retain` keeps them alive.
     runtime.retain(state.name.subscribe({
         let state = Rc::clone(&state);
         move |_| state.revalidate()
@@ -239,14 +254,6 @@ fn build_app() -> RuntimeApp {
                 format!("Submissions: {count}")
             }),
     );
-    let binding = runtime.bind(&enabled, &state.is_valid);
-    runtime.retain(binding);
-    let quantity_binding = runtime.bind(&number_value, &state.quantity);
-    runtime.retain(quantity_binding);
-    let span_binding = runtime.bind(&range_value, &state.span);
-    runtime.retain(span_binding);
-    let counter_binding = runtime.bind_layout(&counter_text, &state.submissions_label);
-    runtime.retain(counter_binding);
     runtime.watch(&state.quantity);
     runtime.watch(&state.span);
 

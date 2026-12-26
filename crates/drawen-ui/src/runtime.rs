@@ -3,6 +3,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
     fmt,
+    marker::PhantomData,
     panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
     rc::Rc,
     sync::Arc,
@@ -989,6 +990,213 @@ impl fmt::Display for UiRuntimeError {
 }
 
 impl std::error::Error for UiRuntimeError {}
+
+/// Borrowed configuration handle for a newly mounted widget of type `W`.
+///
+/// Returned by [`UiRuntime::mount`] and passed to [`UiRuntime::append_with`].
+/// Gives typed access to the mounted widget, child mounting, runtime styling,
+/// and bindings/subscriptions automatically tied to this node's lifetime via
+/// [`UiRuntime::retain_for`].
+pub struct NodeScope<'a, W: Widget + 'static> {
+    runtime: &'a mut UiRuntime,
+    id: WidgetId,
+    _marker: PhantomData<fn() -> W>,
+}
+
+impl<W: Widget + 'static> NodeScope<'_, W> {
+    /// Returns the mounted widget's [`WidgetId`].
+    #[must_use]
+    pub const fn id(&self) -> WidgetId {
+        self.id
+    }
+
+    /// Returns shared typed access to the mounted widget.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `W`'s `as_any()` implementation does not downcast to `W` (for
+    /// example, a wrapper like `Styled<T>` that forwards `as_any` to `T` — use
+    /// [`Self::widget_as`] for the inner type or apply classes directly with
+    /// [`Self::add_class`]).
+    #[must_use]
+    pub fn widget(&self) -> &W {
+        self.runtime
+            .widget_as::<W>(self.id)
+            .expect("mounted node widget matches its concrete type")
+    }
+
+    /// Returns mutable typed access to the mounted widget and invalidates its
+    /// layout.
+    ///
+    /// # Panics
+    ///
+    /// Panics under the same condition as [`Self::widget`].
+    pub fn widget_mut(&mut self) -> &mut W {
+        self.runtime
+            .widget_mut_as::<W>(self.id)
+            .expect("mounted node widget matches its concrete type")
+    }
+
+    /// Downcasts the mounted widget to `T`, forwarding through wrappers such as
+    /// `Styled<T>`.
+    #[must_use]
+    pub fn widget_as<T: Widget + 'static>(&self) -> Option<&T> {
+        self.runtime.widget_as::<T>(self.id)
+    }
+
+    /// Mutably downcasts the mounted widget to `T`, forwarding through wrappers
+    /// such as `Styled<T>` and invalidating its layout.
+    pub fn widget_mut_as<T: Widget + 'static>(&mut self) -> Option<&mut T> {
+        self.runtime.widget_mut_as::<T>(self.id)
+    }
+
+    /// Returns shared access to the underlying [`UiRuntime`].
+    #[must_use]
+    pub const fn runtime(&self) -> &UiRuntime {
+        self.runtime
+    }
+
+    /// Returns mutable access to the underlying [`UiRuntime`].
+    pub const fn runtime_mut(&mut self) -> &mut UiRuntime {
+        self.runtime
+    }
+
+    /// Appends `child` under this node and returns its [`WidgetId`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`UiRuntimeError::InvalidWidgetId`] if this node was removed.
+    pub fn append(&mut self, child: impl Widget + 'static) -> Result<WidgetId, UiRuntimeError> {
+        self.runtime.append_child(self.id, child)
+    }
+
+    /// Appends `child` under this node and returns its [`NodeScope`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`UiRuntimeError::InvalidWidgetId`] if this node was removed.
+    pub fn mount<C: Widget + 'static>(
+        &mut self,
+        child: C,
+    ) -> Result<NodeScope<'_, C>, UiRuntimeError> {
+        self.runtime.mount(self.id, child)
+    }
+
+    /// Appends `child` under this node, runs `configure` on its [`NodeScope`],
+    /// and returns its [`WidgetId`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`UiRuntimeError::InvalidWidgetId`] if this node was removed.
+    pub fn append_with<C: Widget + 'static>(
+        &mut self,
+        child: C,
+        configure: impl FnOnce(&mut NodeScope<'_, C>),
+    ) -> Result<WidgetId, UiRuntimeError> {
+        self.runtime.append_with(self.id, child, configure)
+    }
+
+    /// Creates a one-way paint binding and ties it to this node's lifetime.
+    pub fn bind<T: Clone + PartialEq + 'static>(
+        &mut self,
+        target: &Property<T>,
+        source: &Property<T>,
+    ) -> &mut Self {
+        let binding = self.runtime.bind(target, source);
+        let _ = self.runtime.retain_for(self.id, binding);
+        self
+    }
+
+    /// Creates a one-way layout binding and ties it to this node's lifetime.
+    pub fn bind_layout<T: Clone + PartialEq + 'static>(
+        &mut self,
+        target: &Property<T>,
+        source: &Property<T>,
+    ) -> &mut Self {
+        let binding = self.runtime.bind_layout(target, source);
+        let _ = self.runtime.retain_for(self.id, binding);
+        self
+    }
+
+    /// Creates a two-way paint binding and ties it to this node's lifetime.
+    pub fn bind_two_way<T: Clone + PartialEq + 'static>(
+        &mut self,
+        a: &Property<T>,
+        b: &Property<T>,
+    ) -> &mut Self {
+        let binding = self.runtime.bind_two_way(a, b);
+        let _ = self.runtime.retain_for(self.id, binding);
+        self
+    }
+
+    /// Creates a two-way layout binding and ties it to this node's lifetime.
+    pub fn bind_two_way_layout<T: Clone + PartialEq + 'static>(
+        &mut self,
+        a: &Property<T>,
+        b: &Property<T>,
+    ) -> &mut Self {
+        let binding = self.runtime.bind_two_way_layout(a, b);
+        let _ = self.runtime.retain_for(self.id, binding);
+        self
+    }
+
+    /// Extracts a target property from the mounted widget, creates a one-way
+    /// paint binding to `source`, and ties it to this node's lifetime.
+    pub fn bind_prop<T: Clone + PartialEq + 'static>(
+        &mut self,
+        target: impl FnOnce(&W) -> Property<T>,
+        source: &Property<T>,
+    ) -> &mut Self {
+        let property = target(self.widget());
+        self.bind(&property, source)
+    }
+
+    /// Extracts a target property from the mounted widget, creates a one-way
+    /// layout binding to `source`, and ties it to this node's lifetime.
+    pub fn bind_layout_prop<T: Clone + PartialEq + 'static>(
+        &mut self,
+        target: impl FnOnce(&W) -> Property<T>,
+        source: &Property<T>,
+    ) -> &mut Self {
+        let property = target(self.widget());
+        self.bind_layout(&property, source)
+    }
+
+    /// Creates a handle from the mounted widget (such as a signal subscription
+    /// or `forward_to`) and ties it to this node's lifetime.
+    pub fn retain_with<S: Into<Subscription>>(
+        &mut self,
+        make: impl FnOnce(&W) -> S,
+    ) -> &mut Self {
+        let handle = make(self.widget());
+        self.retain(handle)
+    }
+
+    /// Keeps a [`Subscription`], [`Binding`], or [`SubscriptionGroup`] alive
+    /// for as long as this node remains in the tree.
+    pub fn retain(&mut self, handle: impl Into<Subscription>) -> &mut Self {
+        let _ = self.runtime.retain_for(self.id, handle);
+        self
+    }
+
+    /// Adds a runtime DSS class to this node.
+    pub fn add_class(&mut self, class: impl Into<String>) -> &mut Self {
+        let _ = self.runtime.add_class(self.id, class);
+        self
+    }
+
+    /// Sets this node's runtime DSS style id.
+    pub fn set_style_id(&mut self, id: impl Into<String>) -> &mut Self {
+        let _ = self.runtime.set_style_id(self.id, Some(id.into()));
+        self
+    }
+
+    /// Toggles a custom runtime DSS pseudo-class on this node.
+    pub fn set_state(&mut self, state: PseudoClass, active: bool) -> &mut Self {
+        let _ = self.runtime.set_state(self.id, state, active);
+        self
+    }
+}
 
 impl UiRuntime {
     /// Creates a runtime whose arena root is `root`.
@@ -2044,6 +2252,49 @@ impl UiRuntime {
         self.mark_children_style_dirty(parent);
         self.invalidate_layout();
         Ok(id)
+    }
+
+    /// Appends `child` to `parent` and returns a borrowed [`NodeScope`] handle
+    /// for configuring the mounted widget inline.
+    ///
+    /// Bindings and subscriptions registered through the returned scope are
+    /// tied to the mounted node's lifetime via [`Self::retain_for`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`UiRuntimeError::InvalidWidgetId`] when `parent` is stale.
+    pub fn mount<W: Widget + 'static>(
+        &mut self,
+        parent: WidgetId,
+        child: W,
+    ) -> Result<NodeScope<'_, W>, UiRuntimeError> {
+        let id = self.append_child(parent, child)?;
+        Ok(NodeScope {
+            runtime: self,
+            id,
+            _marker: PhantomData,
+        })
+    }
+
+    /// Appends `child` to `parent`, runs `configure` on its [`NodeScope`], and
+    /// returns the new [`WidgetId`].
+    ///
+    /// This avoids extracting `Property` and `Signal` handles into temporary
+    /// local variables before mounting, and automatically scopes any bindings
+    /// or subscriptions created inside `configure` to the new node's lifetime.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`UiRuntimeError::InvalidWidgetId`] when `parent` is stale.
+    pub fn append_with<W: Widget + 'static>(
+        &mut self,
+        parent: WidgetId,
+        child: W,
+        configure: impl FnOnce(&mut NodeScope<'_, W>),
+    ) -> Result<WidgetId, UiRuntimeError> {
+        let mut scope = self.mount(parent, child)?;
+        configure(&mut scope);
+        Ok(scope.id())
     }
 
     /// Inserts `child` into `parent` at `index` and returns its stable handle.
@@ -11943,6 +12194,84 @@ mod tests {
             1,
             "clean sibling outside tight boundary must not repaint"
         );
+    }
+
+    #[test]
+    fn mount_and_append_with_configure_children_and_scope_bindings_to_node_lifetime() {
+        struct ConfiguredWidget {
+            value: Property<u32>,
+            fired: drawen_signals::Signal<u32>,
+        }
+
+        impl Widget for ConfiguredWidget {
+            fn as_any(&self) -> &dyn std::any::Any {
+                self
+            }
+
+            fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+                self
+            }
+
+            fn register_properties(&self, properties: &PropertyRegistration<'_>) {
+                properties.paint(&self.value);
+            }
+
+            fn layout(&mut self, _: &mut LayoutContext<'_>, _: Constraints) -> LayoutResult {
+                LayoutResult::new(size(20.0, 20.0))
+            }
+
+            fn paint(&self, _: &mut PaintContext<'_>, _: &UiEnvironment, _: Rect) {}
+        }
+
+        let mut runtime = UiRuntime::new(Row::new());
+        let root = runtime.root();
+        let source = Property::new(10_u32);
+        let received = Property::new(0_u32);
+        let fired = drawen_signals::Signal::new();
+
+        let id = runtime
+            .append_with(
+                root,
+                ConfiguredWidget {
+                    value: Property::new(0_u32),
+                    fired: fired.clone(),
+                },
+                |node| {
+                    node.bind_prop(|w| w.value.clone(), &source)
+                        .retain_with(|w| w.fired.forward_to(&received))
+                        .add_class("primary")
+                        .set_style_id("configured");
+                    let _ = node.append(PaintRecorder);
+                },
+            )
+            .expect("append_with succeeds");
+
+        assert_eq!(
+            runtime
+                .widget_as::<ConfiguredWidget>(id)
+                .expect("widget exists")
+                .value
+                .get(),
+            10
+        );
+        assert_eq!(runtime.children(id).expect("children").len(), 1);
+
+        source.set(25);
+        fired.emit(&7);
+        assert_eq!(
+            runtime
+                .widget_as::<ConfiguredWidget>(id)
+                .expect("widget exists")
+                .value
+                .get(),
+            25
+        );
+        assert_eq!(received.get(), 7);
+
+        // Removing the subtree disconnects the bindings and subscriptions attached via NodeScope.
+        runtime.remove_subtree(id).expect("remove subtree");
+        fired.emit(&99);
+        assert_eq!(received.get(), 7);
     }
 
     #[test]
