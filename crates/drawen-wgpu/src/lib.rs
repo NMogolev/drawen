@@ -81,35 +81,39 @@ const SCENE_DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Floa
 const SCENE_MSAA_SAMPLES: u32 = 4;
 
 const SHAPE_SHADER: &str = r"
-struct VertexInput {
-    @location(0) position: vec2<f32>,
-    @location(1) local_position: vec2<f32>,
-    @location(2) size: vec2<f32>,
+struct InstanceInput {
+    @location(0) ndc_origin: vec2<f32>,
+    @location(1) ndc_basis: vec4<f32>,
+    @location(2) local_origin: vec2<f32>,
+    @location(3) local_span: vec2<f32>,
+    @location(4) size: vec2<f32>,
     // Corner radii in screen order: top-left, top-right, bottom-right,
     // bottom-left.
-    @location(3) radii: vec4<f32>,
-    @location(4) squircle: f32,
-    @location(5) stroke_width: f32,
-    @location(6) color: vec4<f32>,
-    @location(7) blur: f32,
+    @location(5) radii: vec4<f32>,
+    @location(6) squircle: f32,
+    @location(7) stroke_width: f32,
+    @location(8) color: vec4<f32>,
+    @location(9) blur: f32,
 };
 
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
     @location(0) local_position: vec2<f32>,
-    @location(1) size: vec2<f32>,
-    @location(2) radii: vec4<f32>,
-    @location(3) squircle: f32,
-    @location(4) stroke_width: f32,
-    @location(5) color: vec4<f32>,
-    @location(6) blur: f32,
+    @location(1) @interpolate(flat) size: vec2<f32>,
+    @location(2) @interpolate(flat) radii: vec4<f32>,
+    @location(3) @interpolate(flat) squircle: f32,
+    @location(4) @interpolate(flat) stroke_width: f32,
+    @location(5) @interpolate(flat) color: vec4<f32>,
+    @location(6) @interpolate(flat) blur: f32,
 };
 
 @vertex
-fn vertex(input: VertexInput) -> VertexOutput {
+fn vertex(@builtin(vertex_index) vertex_index: u32, input: InstanceInput) -> VertexOutput {
+    let corner = vec2<f32>(f32(vertex_index & 1u), f32((vertex_index >> 1u) & 1u));
+    let pos = input.ndc_origin + corner.x * input.ndc_basis.xy + corner.y * input.ndc_basis.zw;
     var output: VertexOutput;
-    output.position = vec4(input.position, 0.0, 1.0);
-    output.local_position = input.local_position;
+    output.position = vec4(pos, 0.0, 1.0);
+    output.local_position = input.local_origin + corner * input.local_span;
     output.size = input.size;
     output.radii = input.radii;
     output.squircle = input.squircle;
@@ -187,45 +191,83 @@ fn fragment(input: VertexOutput) -> @location(0) vec4<f32> {
 }
 ";
 
-// Composites a finished offscreen layer through its rounded clip. The layer
-// target holds premultiplied values in an sRGB format, so the sampler decodes
-// to linear light and the fade scales all four components at once.
-const LAYER_SHADER: &str = r"
+const PATH_SHADER: &str = r"
 struct VertexInput {
     @location(0) position: vec2<f32>,
-    @location(1) uv: vec2<f32>,
-    @location(2) local_position: vec2<f32>,
-    @location(3) size: vec2<f32>,
-    // Corner radii in screen order: top-left, top-right, bottom-right,
-    // bottom-left.
-    @location(4) radii: vec4<f32>,
-    @location(5) squircle: f32,
-    @location(6) opacity: f32,
-    // Liquid-glass parameters in logical pixels: (refraction, chromatic).
-    // Both zero keeps the single-sample plain composite path.
-    @location(7) glass: vec2<f32>,
-    // Valid subregion of the pooled target in UV units: (logical / physical).
-    @location(8) uv_scale: vec2<f32>,
+    @location(1) color: vec4<f32>,
 };
 
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
-    @location(0) uv: vec2<f32>,
-    @location(1) local_position: vec2<f32>,
-    @location(2) size: vec2<f32>,
-    @location(3) radii: vec4<f32>,
-    @location(4) squircle: f32,
-    @location(5) opacity: f32,
-    @location(6) glass: vec2<f32>,
-    @location(7) uv_scale: vec2<f32>,
+    @location(0) @interpolate(flat) color: vec4<f32>,
 };
 
 @vertex
 fn vertex(input: VertexInput) -> VertexOutput {
     var output: VertexOutput;
     output.position = vec4(input.position, 0.0, 1.0);
-    output.uv = input.uv;
-    output.local_position = input.local_position;
+    output.color = input.color;
+    return output;
+}
+
+fn srgb_to_linear(color: vec3<f32>) -> vec3<f32> {
+    return select(
+        color / 12.92,
+        pow((color + vec3(0.055)) / 1.055, vec3(2.4)),
+        color > vec3(0.04045),
+    );
+}
+
+@fragment
+fn fragment(input: VertexOutput) -> @location(0) vec4<f32> {
+    let alpha = clamp(input.color.a, 0.0, 1.0);
+    return vec4(srgb_to_linear(clamp(input.color.rgb, vec3(0.0), vec3(1.0))) * alpha, alpha);
+}
+";
+
+// Composites a finished offscreen layer through its rounded clip. The layer
+// target holds premultiplied values in an sRGB format, so the sampler decodes
+// to linear light and the fade scales all four components at once.
+const LAYER_SHADER: &str = r"
+struct InstanceInput {
+    @location(0) ndc_origin: vec2<f32>,
+    @location(1) ndc_basis: vec4<f32>,
+    @location(2) uv_origin: vec2<f32>,
+    @location(3) uv_basis: vec4<f32>,
+    @location(4) size: vec2<f32>,
+    // Corner radii in screen order: top-left, top-right, bottom-right,
+    // bottom-left.
+    @location(5) radii: vec4<f32>,
+    @location(6) squircle: f32,
+    @location(7) opacity: f32,
+    // Liquid-glass parameters in logical pixels: (refraction, chromatic).
+    // Both zero keeps the single-sample plain composite path.
+    @location(8) glass: vec2<f32>,
+    // Valid subregion of the pooled target in UV units: (logical / physical).
+    @location(9) uv_scale: vec2<f32>,
+};
+
+struct VertexOutput {
+    @builtin(position) position: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) local_position: vec2<f32>,
+    @location(2) @interpolate(flat) size: vec2<f32>,
+    @location(3) @interpolate(flat) radii: vec4<f32>,
+    @location(4) @interpolate(flat) squircle: f32,
+    @location(5) @interpolate(flat) opacity: f32,
+    @location(6) @interpolate(flat) glass: vec2<f32>,
+    @location(7) @interpolate(flat) uv_scale: vec2<f32>,
+};
+
+@vertex
+fn vertex(@builtin(vertex_index) vertex_index: u32, input: InstanceInput) -> VertexOutput {
+    let corner = vec2<f32>(f32(vertex_index & 1u), f32((vertex_index >> 1u) & 1u));
+    let pos = input.ndc_origin + corner.x * input.ndc_basis.xy + corner.y * input.ndc_basis.zw;
+    let uv = input.uv_origin + corner.x * input.uv_basis.xy + corner.y * input.uv_basis.zw;
+    var output: VertexOutput;
+    output.position = vec4(pos, 0.0, 1.0);
+    output.uv = uv;
+    output.local_position = corner * input.size;
     output.size = input.size;
     output.radii = input.radii;
     output.squircle = input.squircle;
@@ -385,23 +427,26 @@ fn up(input: VertexOutput) -> @location(0) vec4<f32> {
 ";
 
 const TEXT_SHADER: &str = r"
-struct VertexInput {
-    @location(0) position: vec2<f32>,
-    @location(1) uv: vec2<f32>,
-    @location(2) tint: vec4<f32>,
+struct InstanceInput {
+    @location(0) ndc_origin: vec2<f32>,
+    @location(1) ndc_basis: vec4<f32>,
+    @location(2) uv_rect: vec4<f32>,
+    @location(3) tint: vec4<f32>,
 };
 
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
     @location(0) uv: vec2<f32>,
-    @location(1) tint: vec4<f32>,
+    @location(1) @interpolate(flat) tint: vec4<f32>,
 };
 
 @vertex
-fn vertex(input: VertexInput) -> VertexOutput {
+fn vertex(@builtin(vertex_index) vertex_index: u32, input: InstanceInput) -> VertexOutput {
+    let corner = vec2<f32>(f32(vertex_index & 1u), f32((vertex_index >> 1u) & 1u));
+    let pos = input.ndc_origin + corner.x * input.ndc_basis.xy + corner.y * input.ndc_basis.zw;
     var output: VertexOutput;
-    output.position = vec4(input.position, 0.0, 1.0);
-    output.uv = input.uv;
+    output.position = vec4(pos, 0.0, 1.0);
+    output.uv = input.uv_rect.xy + corner * input.uv_rect.zw;
     output.tint = input.tint;
     return output;
 }
@@ -529,9 +574,9 @@ fn fragment(input: VertexOutput) -> @location(0) vec4<f32> {
 // ramp leaves on slow gradients; it needs no memory. Matches the Vulkan
 // renderer's gradient.wgsl and the software renderer's ramp sampling.
 const GRADIENT_SHADER: &str = r"
-struct VertexInput {
-    @location(0) position: vec2<f32>,
-    @location(1) local_position: vec2<f32>,
+struct InstanceInput {
+    @location(0) ndc_origin: vec2<f32>,
+    @location(1) ndc_basis: vec4<f32>,
     @location(2) size: vec2<f32>,
     // Corner radii in screen order: top-left, top-right, bottom-right,
     // bottom-left.
@@ -547,19 +592,21 @@ struct VertexInput {
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
     @location(0) local_position: vec2<f32>,
-    @location(1) size: vec2<f32>,
-    @location(2) radii: vec4<f32>,
-    @location(3) squircle: f32,
-    @location(4) axis: vec4<f32>,
-    @location(5) radial: vec4<f32>,
-    @location(6) opacity: f32,
+    @location(1) @interpolate(flat) size: vec2<f32>,
+    @location(2) @interpolate(flat) radii: vec4<f32>,
+    @location(3) @interpolate(flat) squircle: f32,
+    @location(4) @interpolate(flat) axis: vec4<f32>,
+    @location(5) @interpolate(flat) radial: vec4<f32>,
+    @location(6) @interpolate(flat) opacity: f32,
 };
 
 @vertex
-fn vertex(input: VertexInput) -> VertexOutput {
+fn vertex(@builtin(vertex_index) vertex_index: u32, input: InstanceInput) -> VertexOutput {
+    let corner = vec2<f32>(f32(vertex_index & 1u), f32((vertex_index >> 1u) & 1u));
+    let pos = input.ndc_origin + corner.x * input.ndc_basis.xy + corner.y * input.ndc_basis.zw;
     var output: VertexOutput;
-    output.position = vec4(input.position, 0.0, 1.0);
-    output.local_position = input.local_position;
+    output.position = vec4(pos, 0.0, 1.0);
+    output.local_position = corner * input.size;
     output.size = input.size;
     output.radii = input.radii;
     output.squircle = input.squircle;
@@ -1419,6 +1466,7 @@ pub struct GpuRenderer {
     queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration,
     shape_pipeline: wgpu::RenderPipeline,
+    path_pipeline: wgpu::RenderPipeline,
     text_pipeline: wgpu::RenderPipeline,
     image_pipeline: wgpu::RenderPipeline,
     gradient_pipeline: wgpu::RenderPipeline,
@@ -1492,6 +1540,7 @@ pub struct GpuRenderer {
     // per frame allocates GPU memory and driver staging resources continuously
     // while the UI animates; these grow on demand and are then written in place.
     shape_vertex_buffer: Option<VertexUpload>,
+    path_vertex_buffer: Option<VertexUpload>,
     text_vertex_buffer: Option<VertexUpload>,
     image_vertex_buffer: Option<VertexUpload>,
     gradient_vertex_buffer: Option<VertexUpload>,
@@ -1627,6 +1676,11 @@ impl GpuRenderer {
             Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
             "Drawen shape pipeline",
         );
+        let path_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("Drawen path shader"),
+            source: wgpu::ShaderSource::Wgsl(PATH_SHADER.into()),
+        });
+        let path_pipeline = create_path_pipeline(&device, &path_shader, config.format);
         let clear_pipeline = create_shape_pipeline(
             &device,
             &shape_shader,
@@ -1808,6 +1862,7 @@ impl GpuRenderer {
             queue,
             config,
             shape_pipeline,
+            path_pipeline,
             text_pipeline,
             image_pipeline,
             gradient_pipeline,
@@ -1873,6 +1928,7 @@ impl GpuRenderer {
             blit_pipeline,
             clear_pipeline,
             shape_vertex_buffer: None,
+            path_vertex_buffer: None,
             text_vertex_buffer: None,
             image_vertex_buffer: None,
             gradient_vertex_buffer: None,
@@ -2235,19 +2291,28 @@ impl GpuRenderer {
             self.config.format,
             self.max_texture_dimension_2d,
         );
-        let clear_vertices = region.map(|(_, damage_scissor)| {
-            clear_quad_vertices(damage_scissor, width, height, self.clear_color)
+        let clear_instance = region.map(|(_, damage_scissor)| {
+            clear_quad_instance(damage_scissor, width, height, self.clear_color)
         });
         // Upload into persistent buffers instead of allocating a fresh GPU
         // buffer per batch per frame; the buffers grow only when a frame needs
-        // more vertices than any previous one.
+        // more instances/vertices than any previous one.
         if !prepared.shape_vertices.is_empty() {
             upload_vertices(
                 &self.device,
                 &self.queue,
                 &mut self.shape_vertex_buffer,
-                "Drawen shape vertices",
+                "Drawen shape instances",
                 &prepared.shape_vertices,
+            );
+        }
+        if !prepared.path_vertices.is_empty() {
+            upload_vertices(
+                &self.device,
+                &self.queue,
+                &mut self.path_vertex_buffer,
+                "Drawen path vertices",
+                &prepared.path_vertices,
             );
         }
         if !text_batch.vertices.is_empty() {
@@ -2314,13 +2379,13 @@ impl GpuRenderer {
                 &prepared.scene_vertices,
             );
         }
-        if let Some(clear_vertices) = &clear_vertices {
+        if let Some(clear_instance) = &clear_instance {
             upload_vertices(
                 &self.device,
                 &self.queue,
                 &mut self.damage_clear_buffer,
                 "Drawen damage clear",
-                clear_vertices,
+                clear_instance,
             );
         }
         let mut encoder = self
@@ -2338,6 +2403,10 @@ impl GpuRenderer {
         }
         let shape_buffer = self
             .shape_vertex_buffer
+            .as_ref()
+            .map(|upload| &upload.buffer);
+        let path_buffer = self
+            .path_vertex_buffer
             .as_ref()
             .map(|upload| &upload.buffer);
         let text_buffer = self
@@ -2403,7 +2472,7 @@ impl GpuRenderer {
                     damage_scissor.width,
                     damage_scissor.height,
                 );
-                pass.draw(0..6, 0..1);
+                pass.draw(0..4, 0..1);
             }
             let mut current_pipeline = None;
             let mut current_vertex_buffer = None;
@@ -2483,7 +2552,7 @@ impl GpuRenderer {
                         pass.set_vertex_buffer(0, buffer.slice(..));
                         pass.set_bind_group(0, &target.bind_group, &[]);
                         set_scissor(&mut pass, &mut current_scissor, composite_scissor);
-                        pass.draw(composite_vertices, 0..1);
+                        pass.draw(0..4, composite_vertices);
                         current_pipeline = Some(PaintPipeline::Layer);
                         current_vertex_buffer = Some(VertexBuffer::Layer);
                         current_bind_group = Some(BindGroupId::Layer(target_index));
@@ -2527,7 +2596,7 @@ impl GpuRenderer {
                     }
                     PreparedOperation::Shape(draw) => {
                         let buffer =
-                            shape_buffer.expect("shape operation has a shape vertex buffer");
+                            shape_buffer.expect("shape operation has a shape instance buffer");
                         if current_pipeline != Some(PaintPipeline::Shape) {
                             pass.set_pipeline(&self.shape_pipeline);
                             current_pipeline = Some(PaintPipeline::Shape);
@@ -2535,6 +2604,20 @@ impl GpuRenderer {
                         if current_vertex_buffer != Some(VertexBuffer::Shape) {
                             pass.set_vertex_buffer(0, buffer.slice(..));
                             current_vertex_buffer = Some(VertexBuffer::Shape);
+                        }
+                        set_scissor(&mut pass, &mut current_scissor, draw.scissor);
+                        pass.draw(0..4, draw.vertices.clone());
+                    }
+                    PreparedOperation::Path(draw) => {
+                        let buffer =
+                            path_buffer.expect("path operation has a path vertex buffer");
+                        if current_pipeline != Some(PaintPipeline::Path) {
+                            pass.set_pipeline(&self.path_pipeline);
+                            current_pipeline = Some(PaintPipeline::Path);
+                        }
+                        if current_vertex_buffer != Some(VertexBuffer::Path) {
+                            pass.set_vertex_buffer(0, buffer.slice(..));
+                            current_vertex_buffer = Some(VertexBuffer::Path);
                         }
                         set_scissor(&mut pass, &mut current_scissor, draw.scissor);
                         pass.draw(draw.vertices.clone(), 0..1);
@@ -2566,7 +2649,7 @@ impl GpuRenderer {
                             current_vertex_buffer = Some(VertexBuffer::Text);
                         }
                         set_scissor(&mut pass, &mut current_scissor, draw.scissor);
-                        pass.draw(draw.vertices.clone(), 0..1);
+                        pass.draw(0..4, draw.vertices.clone());
                     }
                     PreparedOperation::Image(index) => {
                         // Images that exceed the device texture limit are
@@ -2612,7 +2695,7 @@ impl GpuRenderer {
                             current_bind_group = Some(bind_group_id);
                         }
                         set_scissor(&mut pass, &mut current_scissor, draw.scissor);
-                        pass.draw(draw.vertices.clone(), 0..1);
+                        pass.draw(0..4, draw.vertices.clone());
                     }
                     PreparedOperation::Texture(index) => {
                         let buffer =
@@ -3156,7 +3239,7 @@ impl GpuRenderer {
         pass.set_bind_group(0, &targets[backdrop.targets[0]].bind_group, &[]);
         let mut current_scissor = None;
         set_scissor(&mut pass, &mut current_scissor, backdrop.composite_scissor);
-        pass.draw(backdrop.composite_vertices.clone(), 0..1);
+        pass.draw(0..4, backdrop.composite_vertices.clone());
         pass
     }
 
@@ -3247,10 +3330,10 @@ impl GpuRenderer {
         let mut batch = GradientBatch::default();
         for gradient in gradients {
             let start =
-                u32::try_from(batch.vertices.len()).expect("gradient vertex count fits in u32");
-            batch.vertices.extend_from_slice(&gradient.vertices);
+                u32::try_from(batch.vertices.len()).expect("gradient instance count fits in u32");
+            batch.vertices.push(gradient.instance);
             batch.draws.push(ShapeDraw {
-                vertices: start..start + 6,
+                vertices: start..start + 1,
                 scissor: gradient.scissor,
             });
             let key = Arc::as_ptr(&gradient.ramp) as usize;
@@ -3460,24 +3543,16 @@ impl GpuRenderer {
                     .map_err(|_| GpuRendererError::NonFiniteGeometry)?;
                 let u0 = u32_to_f32(x) / atlas_extent;
                 let v0 = u32_to_f32(y) / atlas_extent;
-                let u1 = u32_to_f32(x + text.width) / atlas_extent;
-                let v1 = u32_to_f32(y + text.height) / atlas_extent;
-                for (vertex, uv) in text.vertices.iter().zip([
-                    [u0, v0],
-                    [u1, v0],
-                    [u0, v1],
-                    [u0, v1],
-                    [u1, v0],
-                    [u1, v1],
-                ]) {
-                    batch.vertices.push(TextVertex {
-                        position: vertex.position,
-                        uv,
-                        tint: vertex.tint,
-                    });
-                }
+                let u_span = u32_to_f32(text.width) / atlas_extent;
+                let v_span = u32_to_f32(text.height) / atlas_extent;
+                batch.vertices.push(TextInstance {
+                    ndc_origin: text.ndc_origin,
+                    ndc_basis: text.ndc_basis,
+                    uv_rect: [u0, v0, u_span, v_span],
+                    tint: text.tint,
+                });
                 let draw_index =
-                    batch.push_draw(start..start + 6, text.scissor, text.merge_with_previous);
+                    batch.push_draw(start..start + 1, text.scissor, text.merge_with_previous);
                 batch.text_draws.push(draw_index);
             }
             return Ok(batch);
@@ -3514,9 +3589,11 @@ pub enum RenderStatus {
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
-struct ShapeVertex {
-    position: [f32; 2],
-    local_position: [f32; 2],
+struct ShapeInstance {
+    ndc_origin: [f32; 2],
+    ndc_basis: [f32; 4],
+    local_origin: [f32; 2],
+    local_span: [f32; 2],
     size: [f32; 2],
     /// Corner radii in screen order: top-left, top-right, bottom-right,
     /// bottom-left.
@@ -3530,9 +3607,16 @@ struct ShapeVertex {
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
-struct GradientVertex {
+struct PathVertex {
     position: [f32; 2],
-    local_position: [f32; 2],
+    color: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct GradientInstance {
+    ndc_origin: [f32; 2],
+    ndc_basis: [f32; 4],
     size: [f32; 2],
     /// Corner radii in screen order: top-left, top-right, bottom-right,
     /// bottom-left.
@@ -3549,25 +3633,33 @@ struct GradientVertex {
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
+struct TextInstance {
+    ndc_origin: [f32; 2],
+    ndc_basis: [f32; 4],
+    uv_rect: [f32; 4],
+    tint: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
 struct TextVertex {
     position: [f32; 2],
     uv: [f32; 2],
     /// sRGB color tint and alpha/opacity multiplier `[r, g, b, a]`. Images and
-    /// external textures pass `[1.0, 1.0, 1.0, opacity]`; glyph quads pass the
-    /// run color times layer opacity so color animations reuse the cached
-    /// coverage mask without re-uploading.
+    /// external textures pass `[1.0, 1.0, 1.0, opacity]`.
     tint: [f32; 4],
 }
 
-/// One corner of a layer composite quad: the destination in the parent
-/// target, the sample position in the layer texture, and the rounded clip
-/// the fragment shader measures its coverage against.
+/// One instanced layer composite quad: the destination in the parent target,
+/// the sample mapping in the layer texture, and the rounded clip the fragment
+/// shader measures its coverage against.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
-struct LayerVertex {
-    position: [f32; 2],
-    uv: [f32; 2],
-    local_position: [f32; 2],
+struct LayerInstance {
+    ndc_origin: [f32; 2],
+    ndc_basis: [f32; 4],
+    uv_origin: [f32; 2],
+    uv_basis: [f32; 4],
     size: [f32; 2],
     /// Corner radii in screen order: top-left, top-right, bottom-right,
     /// bottom-left.
@@ -3677,7 +3769,9 @@ struct PreparedText {
     width: u32,
     height: u32,
     bitmap: Arc<SubpixelGlyphBitmap>,
-    vertices: [TextVertex; 6],
+    ndc_origin: [f32; 2],
+    ndc_basis: [f32; 4],
+    tint: [f32; 4],
     scissor: Scissor,
     // True only when the previous display-list command was also text, so the
     // text batch never merges across a shape, image, or texture barrier.
@@ -3699,13 +3793,13 @@ struct PreparedImage {
 struct PreparedGradient {
     /// The 256x1 stop-list ramp sampled by the gradient shader.
     ramp: Arc<RasterImage>,
-    vertices: [GradientVertex; 6],
+    instance: GradientInstance,
     scissor: Scissor,
 }
 
 #[derive(Default)]
 struct TextBatch {
-    vertices: Vec<TextVertex>,
+    vertices: Vec<TextInstance>,
     draws: Vec<ShapeDraw>,
     // Maps each PreparedText index to the merged draw that covers it. Text
     // operations can only share a draw when they are adjacent in the ordered
@@ -3735,6 +3829,7 @@ impl TextBatch {
 
 enum PreparedOperation {
     Shape(ShapeDraw),
+    Path(ShapeDraw),
     Text(usize),
     Image(usize),
     Gradient(usize),
@@ -3753,6 +3848,7 @@ enum PreparedOperation {
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum PaintPipeline {
     Shape,
+    Path,
     Text,
     Image,
     Gradient,
@@ -3779,6 +3875,7 @@ enum BindGroupId {
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum VertexBuffer {
     Shape,
+    Path,
     Text,
     Image,
     Gradient,
@@ -4449,7 +4546,7 @@ struct ImageBatch {
 
 #[derive(Default)]
 struct GradientBatch {
-    vertices: Vec<GradientVertex>,
+    vertices: Vec<GradientInstance>,
     draws: Vec<ShapeDraw>,
     bind_groups: Vec<wgpu::BindGroup>,
     // Ramp identity for bind-group caching, mirroring `ImageBatch::keys`.
@@ -5422,7 +5519,7 @@ fn assign_layer_targets(
 }
 
 fn scale_layer_composite_uvs(
-    vertices: &mut [LayerVertex],
+    instances: &mut [LayerInstance],
     range: Range<u32>,
     logical: (u32, u32),
     physical: (u32, u32),
@@ -5434,10 +5531,14 @@ fn scale_layer_composite_uvs(
         u32_to_f32(logical.0) / u32_to_f32(physical.0),
         u32_to_f32(logical.1) / u32_to_f32(physical.1),
     ];
-    for vertex in &mut vertices[range.start as usize..range.end as usize] {
-        vertex.uv[0] *= scale[0];
-        vertex.uv[1] *= scale[1];
-        vertex.uv_scale = scale;
+    for instance in &mut instances[range.start as usize..range.end as usize] {
+        instance.uv_origin[0] *= scale[0];
+        instance.uv_origin[1] *= scale[1];
+        instance.uv_basis[0] *= scale[0];
+        instance.uv_basis[1] *= scale[1];
+        instance.uv_basis[2] *= scale[0];
+        instance.uv_basis[3] *= scale[1];
+        instance.uv_scale = scale;
     }
 }
 
@@ -5546,7 +5647,8 @@ struct PreparedFrame {
     width: u32,
     height: u32,
     scale_factor: f32,
-    shape_vertices: Vec<ShapeVertex>,
+    shape_vertices: Vec<ShapeInstance>,
+    path_vertices: Vec<PathVertex>,
     texts: Vec<PreparedText>,
     images: Vec<PreparedImage>,
     gradients: Vec<PreparedGradient>,
@@ -5574,7 +5676,7 @@ struct PreparedFrame {
     target_height: u32,
     layers: Vec<PreparedLayer>,
     layer_stack: Vec<usize>,
-    layer_vertices: Vec<LayerVertex>,
+    layer_vertices: Vec<LayerInstance>,
     backdrops: Vec<PreparedBackdrop>,
     backdrop_vertices: Vec<BackdropVertex>,
     max_texture_dimension_2d: u32,
@@ -5601,12 +5703,25 @@ impl Default for PreparedFrame {
 }
 
 impl PreparedFrame {
+    fn push_path_draw(&mut self, vertices: Range<u32>, scissor: Scissor) {
+        if let Some(PreparedOperation::Path(previous)) = self.operations.last_mut()
+            && previous.scissor == scissor
+            && previous.vertices.end == vertices.start
+        {
+            previous.vertices.end = vertices.end;
+            return;
+        }
+        self.operations
+            .push(PreparedOperation::Path(ShapeDraw { vertices, scissor }));
+    }
+
     fn new(width: u32, height: u32, scale_factor: f32) -> Self {
         Self {
             width,
             height,
             scale_factor,
             shape_vertices: Vec::new(),
+            path_vertices: Vec::new(),
             texts: Vec::new(),
             images: Vec::new(),
             gradients: Vec::new(),
@@ -5645,6 +5760,7 @@ impl PreparedFrame {
         self.height = height;
         self.scale_factor = scale_factor;
         self.shape_vertices.clear();
+        self.path_vertices.clear();
         self.texts.clear();
         self.images.clear();
         self.gradients.clear();
@@ -6179,39 +6295,47 @@ impl PreparedFrame {
         ];
         let dims = [u32_to_f32(dims.0), u32_to_f32(dims.1)];
         let origin = [u32_to_f32(origin.0), u32_to_f32(origin.1)];
-        for (x, y) in [
-            (0.0, 0.0),
-            (1.0, 0.0),
-            (0.0, 1.0),
-            (0.0, 1.0),
-            (1.0, 0.0),
-            (1.0, 1.0),
-        ] {
-            let local = Point::new(x * size[0], y * size[1]);
+        let corner_sample = |x: f32, y: f32| {
             let point = self.state.transform.transform_point(Point::new(
-                bounds.origin.x + local.x,
-                bounds.origin.y + local.y,
+                bounds.origin.x + x * size[0],
+                bounds.origin.y + y * size[1],
             ));
-            // The uv maps parent physical pixels onto the buffer's texel grid
-            // one-to-one, so an unscaled composite samples texel centres exactly.
             let physical = [point.x * self.scale_factor, point.y * self.scale_factor];
-            self.layer_vertices.push(LayerVertex {
-                position: self.ndc(point),
-                uv: [
+            (
+                self.ndc(point),
+                [
                     (physical[0] - origin[0]) / dims[0],
                     (physical[1] - origin[1]) / dims[1],
                 ],
-                local_position: [local.x, local.y],
-                size,
-                radii,
-                squircle: corners.squircle,
-                opacity: fade,
-                glass,
-                uv_scale: [1.0, 1.0],
-            });
-        }
+            )
+        };
+        let (p00, uv00) = corner_sample(0.0, 0.0);
+        let (p10, uv10) = corner_sample(1.0, 0.0);
+        let (p01, uv01) = corner_sample(0.0, 1.0);
+        self.layer_vertices.push(LayerInstance {
+            ndc_origin: p00,
+            ndc_basis: [
+                p10[0] - p00[0],
+                p10[1] - p00[1],
+                p01[0] - p00[0],
+                p01[1] - p00[1],
+            ],
+            uv_origin: uv00,
+            uv_basis: [
+                uv10[0] - uv00[0],
+                uv10[1] - uv00[1],
+                uv01[0] - uv00[0],
+                uv01[1] - uv00[1],
+            ],
+            size,
+            radii,
+            squircle: corners.squircle,
+            opacity: fade,
+            glass,
+            uv_scale: [1.0, 1.0],
+        });
         let end = start
-            .checked_add(6)
+            .checked_add(1)
             .ok_or(GpuRendererError::NonFiniteGeometry)?;
         Ok(start..end)
     }
@@ -6404,32 +6528,35 @@ impl PreparedFrame {
             rect.size.width() + blur * 2.0,
             rect.size.height() + blur * 2.0,
         ];
-        for (x, y) in [
-            (0.0, 0.0),
-            (1.0, 0.0),
-            (0.0, 1.0),
-            (0.0, 1.0),
-            (1.0, 0.0),
-            (1.0, 1.0),
-        ] {
-            let local = Point::new(x * quad_size[0] - blur, y * quad_size[1] - blur);
-            let point = self
-                .state
-                .transform
-                .transform_point(Point::new(rect.origin.x + local.x, rect.origin.y + local.y));
-            self.shape_vertices.push(ShapeVertex {
-                position: self.ndc(point),
-                local_position: [local.x, local.y],
-                size,
-                radii,
-                squircle: corners.squircle,
-                stroke_width,
-                color: [color.red, color.green, color.blue, alpha],
-                blur,
-            });
-        }
+        let corner_ndc = |x: f32, y: f32| {
+            let point = self.state.transform.transform_point(Point::new(
+                rect.origin.x + x * quad_size[0] - blur,
+                rect.origin.y + y * quad_size[1] - blur,
+            ));
+            self.ndc(point)
+        };
+        let p00 = corner_ndc(0.0, 0.0);
+        let p10 = corner_ndc(1.0, 0.0);
+        let p01 = corner_ndc(0.0, 1.0);
+        self.shape_vertices.push(ShapeInstance {
+            ndc_origin: p00,
+            ndc_basis: [
+                p10[0] - p00[0],
+                p10[1] - p00[1],
+                p01[0] - p00[0],
+                p01[1] - p00[1],
+            ],
+            local_origin: [-blur, -blur],
+            local_span: quad_size,
+            size,
+            radii,
+            squircle: corners.squircle,
+            stroke_width,
+            color: [color.red, color.green, color.blue, alpha],
+            blur,
+        });
         let end = start
-            .checked_add(6)
+            .checked_add(1)
             .ok_or(GpuRendererError::NonFiniteGeometry)?;
         self.push_shape_draw(start..end, self.scissor());
         Ok(())
@@ -6452,31 +6579,22 @@ impl PreparedFrame {
         if scissor.is_empty() {
             return Ok(());
         }
-        let start = u32::try_from(self.shape_vertices.len())
+        let start = u32::try_from(self.path_vertices.len())
             .map_err(|_| GpuRendererError::NonFiniteGeometry)?;
         let rgba = [color.red, color.green, color.blue, alpha];
-        self.shape_vertices.reserve(mesh.indices.len());
+        self.path_vertices.reserve(mesh.indices.len());
         for &index in &mesh.indices {
             let [x, y] = mesh.positions[index as usize];
             let point = self.state.transform.transform_point(Point::new(x, y));
-            // Place `local_position` strictly inside `size` with zero radius,
-            // stroke, and blur so `SHAPE_SHADER` evaluates full coverage at
-            // every pixel of the tessellated triangle.
-            self.shape_vertices.push(ShapeVertex {
+            self.path_vertices.push(PathVertex {
                 position: self.ndc(point),
-                local_position: [0.5, 0.5],
-                size: [1.0, 1.0],
-                radii: [0.0; 4],
-                squircle: 2.0,
-                stroke_width: 0.0,
                 color: rgba,
-                blur: 0.0,
             });
         }
-        let end = u32::try_from(self.shape_vertices.len())
+        let end = u32::try_from(self.path_vertices.len())
             .map_err(|_| GpuRendererError::NonFiniteGeometry)?;
         if end > start {
-            self.push_shape_draw(start..end, scissor);
+            self.push_path_draw(start..end, scissor);
         }
         Ok(())
     }
@@ -6508,14 +6626,6 @@ impl PreparedFrame {
         if scissor.is_empty() {
             return Ok(());
         }
-        let uvs = [
-            [0.0, 0.0],
-            [1.0, 0.0],
-            [0.0, 1.0],
-            [0.0, 1.0],
-            [1.0, 0.0],
-            [1.0, 1.0],
-        ];
         for (run_index, run) in layout.glyph_runs().iter().enumerate() {
             let raster_size = run.font_size() * self.scale_factor;
             if !raster_size.is_finite() || raster_size <= 0.0 {
@@ -6559,24 +6669,9 @@ impl PreparedFrame {
                 let gy = (base_y + i32_to_f32(bitmap.offset_y())) / self.scale_factor;
                 let gw = usize_to_f32(bitmap.width()) / self.scale_factor;
                 let gh = usize_to_f32(bitmap.height()) / self.scale_factor;
-                let positions = [
-                    Point::new(gx, gy),
-                    Point::new(gx + gw, gy),
-                    Point::new(gx, gy + gh),
-                    Point::new(gx, gy + gh),
-                    Point::new(gx + gw, gy),
-                    Point::new(gx + gw, gy + gh),
-                ];
-                let mut vertices = [TextVertex::zeroed(); 6];
-                for (vertex, (position, uv)) in
-                    vertices.iter_mut().zip(positions.into_iter().zip(uvs))
-                {
-                    *vertex = TextVertex {
-                        position: self.ndc(self.state.transform.transform_point(position)),
-                        uv,
-                        tint,
-                    };
-                }
+                let p00 = self.ndc(self.state.transform.transform_point(Point::new(gx, gy)));
+                let p10 = self.ndc(self.state.transform.transform_point(Point::new(gx + gw, gy)));
+                let p01 = self.ndc(self.state.transform.transform_point(Point::new(gx, gy + gh)));
                 let key = (
                     font_identity,
                     glyph.glyph_id(),
@@ -6591,7 +6686,14 @@ impl PreparedFrame {
                     width,
                     height,
                     bitmap,
-                    vertices,
+                    ndc_origin: p00,
+                    ndc_basis: [
+                        p10[0] - p00[0],
+                        p10[1] - p00[1],
+                        p01[0] - p00[0],
+                        p01[1] - p00[1],
+                    ],
+                    tint,
                     scissor,
                     merge_with_previous,
                 });
@@ -6692,35 +6794,35 @@ impl PreparedFrame {
         };
         let ramp = self.gradient_ramps.get_or_insert(gradient);
         let size = [width, height];
-        let mut vertices = [GradientVertex::zeroed(); 6];
-        for (vertex, (x, y)) in vertices.iter_mut().zip([
-            (0.0, 0.0),
-            (1.0, 0.0),
-            (0.0, 1.0),
-            (0.0, 1.0),
-            (1.0, 0.0),
-            (1.0, 1.0),
-        ]) {
-            let local_position = [x * width, y * height];
+        let corner_ndc = |x: f32, y: f32| {
             let point = self.state.transform.transform_point(Point::new(
-                rect.origin.x + local_position[0],
-                rect.origin.y + local_position[1],
+                rect.origin.x + x * width,
+                rect.origin.y + y * height,
             ));
-            *vertex = GradientVertex {
-                position: self.ndc(point),
-                local_position,
-                size,
-                radii,
-                squircle: corners.squircle,
-                axis,
-                radial,
-                opacity: self.state.opacity,
-            };
-        }
+            self.ndc(point)
+        };
+        let p00 = corner_ndc(0.0, 0.0);
+        let p10 = corner_ndc(1.0, 0.0);
+        let p01 = corner_ndc(0.0, 1.0);
+        let instance = GradientInstance {
+            ndc_origin: p00,
+            ndc_basis: [
+                p10[0] - p00[0],
+                p10[1] - p00[1],
+                p01[0] - p00[0],
+                p01[1] - p00[1],
+            ],
+            size,
+            radii,
+            squircle: corners.squircle,
+            axis,
+            radial,
+            opacity: self.state.opacity,
+        };
         let index = self.gradients.len();
         self.gradients.push(PreparedGradient {
             ramp,
-            vertices,
+            instance,
             scissor: self.scissor(),
         });
         self.operations.push(PreparedOperation::Gradient(index));
@@ -6990,7 +7092,7 @@ fn restrict_to_damage(
                     backdrop.composite_scissor = backdrop.composite_scissor.intersect(damage);
                 }
             }
-            PreparedOperation::Shape(draw) => {
+            PreparedOperation::Shape(draw) | PreparedOperation::Path(draw) => {
                 if depth == 0 {
                     draw.scissor = draw.scissor.intersect(damage);
                 }
@@ -7090,12 +7192,12 @@ fn wgpu_clear_color(color: Color) -> wgpu::Color {
 
 /// Builds a solid quad covering `scissor` with sRGB `color` for the unblended
 /// clear pipeline, which resets the damaged region before it is repainted.
-fn clear_quad_vertices(
+fn clear_quad_instance(
     scissor: Scissor,
     width: u32,
     height: u32,
     color: Color,
-) -> [ShapeVertex; 6] {
+) -> [ShapeInstance; 1] {
     let width = u32_to_f32(width);
     let height = u32_to_f32(height);
     let left = u32_to_f32(scissor.x);
@@ -7104,28 +7206,26 @@ fn clear_quad_vertices(
     let bottom = u32_to_f32(scissor.y.saturating_add(scissor.height));
     let size = [right - left, bottom - top];
     let ndc = |x: f32, y: f32| [x / width * 2.0 - 1.0, 1.0 - y / height * 2.0];
-    let mut vertices = [ShapeVertex {
-        position: [0.0; 2],
-        local_position: [0.0; 2],
+    let p00 = ndc(left, top);
+    let p10 = ndc(right, top);
+    let p01 = ndc(left, bottom);
+    [ShapeInstance {
+        ndc_origin: p00,
+        ndc_basis: [
+            p10[0] - p00[0],
+            p10[1] - p00[1],
+            p01[0] - p00[0],
+            p01[1] - p00[1],
+        ],
+        local_origin: [0.0, 0.0],
+        local_span: size,
         size,
         radii: [0.0; 4],
         squircle: 2.0,
         stroke_width: 0.0,
         color: [color.red, color.green, color.blue, color.alpha],
         blur: 0.0,
-    }; 6];
-    for (vertex, (x, y, local)) in vertices.iter_mut().zip([
-        (left, top, [0.0, 0.0]),
-        (right, top, [size[0], 0.0]),
-        (left, bottom, [0.0, size[1]]),
-        (left, bottom, [0.0, size[1]]),
-        (right, top, [size[0], 0.0]),
-        (right, bottom, size),
-    ]) {
-        vertex.position = ndc(x, y);
-        vertex.local_position = local;
-    }
-    vertices
+    }]
 }
 
 fn create_shape_pipeline(
@@ -7143,17 +7243,61 @@ fn create_shape_pipeline(
             entry_point: Some("vertex"),
             compilation_options: wgpu::PipelineCompilationOptions::default(),
             buffers: &[Some(wgpu::VertexBufferLayout {
-                array_stride: std::mem::size_of::<ShapeVertex>() as u64,
+                array_stride: std::mem::size_of::<ShapeInstance>() as u64,
+                step_mode: wgpu::VertexStepMode::Instance,
+                attributes: &wgpu::vertex_attr_array![
+                    0 => Float32x2,
+                    1 => Float32x4,
+                    2 => Float32x2,
+                    3 => Float32x2,
+                    4 => Float32x2,
+                    5 => Float32x4,
+                    6 => Float32,
+                    7 => Float32,
+                    8 => Float32x4,
+                    9 => Float32,
+                ],
+            })],
+        },
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleStrip,
+            ..Default::default()
+        },
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some("fragment"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend,
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+fn create_path_pipeline(
+    device: &wgpu::Device,
+    shader: &wgpu::ShaderModule,
+    format: wgpu::TextureFormat,
+) -> wgpu::RenderPipeline {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("Drawen path pipeline"),
+        layout: None,
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vertex"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            buffers: &[Some(wgpu::VertexBufferLayout {
+                array_stride: std::mem::size_of::<PathVertex>() as u64,
                 step_mode: wgpu::VertexStepMode::Vertex,
                 attributes: &wgpu::vertex_attr_array![
                     0 => Float32x2,
-                    1 => Float32x2,
-                    2 => Float32x2,
-                    3 => Float32x4,
-                    4 => Float32,
-                    5 => Float32,
-                    6 => Float32x4,
-                    7 => Float32,
+                    1 => Float32x4,
                 ],
             })],
         },
@@ -7166,7 +7310,7 @@ fn create_shape_pipeline(
             compilation_options: wgpu::PipelineCompilationOptions::default(),
             targets: &[Some(wgpu::ColorTargetState {
                 format,
-                blend,
+                blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
                 write_mask: wgpu::ColorWrites::ALL,
             })],
         }),
@@ -7225,22 +7369,26 @@ fn create_layer_pipeline(
             entry_point: Some("vertex"),
             compilation_options: wgpu::PipelineCompilationOptions::default(),
             buffers: &[Some(wgpu::VertexBufferLayout {
-                array_stride: std::mem::size_of::<LayerVertex>() as u64,
-                step_mode: wgpu::VertexStepMode::Vertex,
+                array_stride: std::mem::size_of::<LayerInstance>() as u64,
+                step_mode: wgpu::VertexStepMode::Instance,
                 attributes: &wgpu::vertex_attr_array![
                     0 => Float32x2,
-                    1 => Float32x2,
+                    1 => Float32x4,
                     2 => Float32x2,
-                    3 => Float32x2,
-                    4 => Float32x4,
-                    5 => Float32,
+                    3 => Float32x4,
+                    4 => Float32x2,
+                    5 => Float32x4,
                     6 => Float32,
-                    7 => Float32x2,
+                    7 => Float32,
                     8 => Float32x2,
+                    9 => Float32x2,
                 ],
             })],
         },
-        primitive: wgpu::PrimitiveState::default(),
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleStrip,
+            ..Default::default()
+        },
         depth_stencil: None,
         multisample: wgpu::MultisampleState::default(),
         fragment: Some(wgpu::FragmentState {
@@ -7842,7 +7990,48 @@ fn create_text_pipeline(
     format: wgpu::TextureFormat,
     bind_group_layout: &wgpu::BindGroupLayout,
 ) -> wgpu::RenderPipeline {
-    create_textured_pipeline(device, shader, format, bind_group_layout, "text")
+    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("Drawen text pipeline layout"),
+        bind_group_layouts: &[Some(bind_group_layout)],
+        immediate_size: 0,
+    });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("Drawen text pipeline"),
+        layout: Some(&pipeline_layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vertex"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            buffers: &[Some(wgpu::VertexBufferLayout {
+                array_stride: std::mem::size_of::<TextInstance>() as u64,
+                step_mode: wgpu::VertexStepMode::Instance,
+                attributes: &wgpu::vertex_attr_array![
+                    0 => Float32x2,
+                    1 => Float32x4,
+                    2 => Float32x4,
+                    3 => Float32x4,
+                ],
+            })],
+        },
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleStrip,
+            ..Default::default()
+        },
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some("fragment"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
 }
 
 fn create_texture_pipeline(
@@ -7888,21 +8077,24 @@ fn create_gradient_pipeline(
             entry_point: Some("vertex"),
             compilation_options: wgpu::PipelineCompilationOptions::default(),
             buffers: &[Some(wgpu::VertexBufferLayout {
-                array_stride: std::mem::size_of::<GradientVertex>() as u64,
-                step_mode: wgpu::VertexStepMode::Vertex,
+                array_stride: std::mem::size_of::<GradientInstance>() as u64,
+                step_mode: wgpu::VertexStepMode::Instance,
                 attributes: &wgpu::vertex_attr_array![
                     0 => Float32x2,
-                    1 => Float32x2,
+                    1 => Float32x4,
                     2 => Float32x2,
                     3 => Float32x4,
                     4 => Float32,
                     5 => Float32x4,
                     6 => Float32x4,
-                    7 => Float32
+                    7 => Float32,
                 ],
             })],
         },
-        primitive: wgpu::PrimitiveState::default(),
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleStrip,
+            ..Default::default()
+        },
         depth_stencil: None,
         multisample: wgpu::MultisampleState::default(),
         fragment: Some(wgpu::FragmentState {
@@ -8704,9 +8896,9 @@ mod tests {
             .expect("valid display list");
 
         assert!((frame.shape_vertices[0].color[3] - 0.5).abs() < f32::EPSILON);
-        assert!((frame.shape_vertices[6].color[3] - 1.0).abs() < f32::EPSILON);
-        assert!((frame.gradients[0].vertices[0].opacity - 0.5).abs() < f32::EPSILON);
-        assert!((frame.texts[0].vertices[0].tint[3] - 0.5).abs() < f32::EPSILON);
+        assert!((frame.shape_vertices[1].color[3] - 1.0).abs() < f32::EPSILON);
+        assert!((frame.gradients[0].instance.opacity - 0.5).abs() < f32::EPSILON);
+        assert!((frame.texts[0].tint[3] - 0.5).abs() < f32::EPSILON);
         assert!((frame.images[0].vertices[0].tint[3] - 0.5).abs() < f32::EPSILON);
         assert!((frame.texture_vertices[0].tint[3] - 0.5).abs() < f32::EPSILON);
         assert_eq!(frame.opacities.len(), 0);
@@ -8740,10 +8932,10 @@ mod tests {
             .record(&list, None, &mut TextBitmapCache::default())
             .expect("valid display list");
 
-        assert_eq!(frame.shape_vertices.len(), 18);
+        assert_eq!(frame.shape_vertices.len(), 3);
         assert!((frame.shape_vertices[0].color[3] - 0.25).abs() < f32::EPSILON);
-        assert!((frame.shape_vertices[6].color[3] - 0.5).abs() < f32::EPSILON);
-        assert!((frame.shape_vertices[12].color[3] - 0.5).abs() < f32::EPSILON);
+        assert!((frame.shape_vertices[1].color[3] - 0.5).abs() < f32::EPSILON);
+        assert!((frame.shape_vertices[2].color[3] - 0.5).abs() < f32::EPSILON);
     }
 
     #[test]
@@ -8836,7 +9028,7 @@ mod tests {
             PreparedOperation::EndLayer(0)
         ));
         assert_eq!(frame.operations.len(), 3);
-        assert_eq!(frame.shape_vertices.len(), 12);
+        assert_eq!(frame.shape_vertices.len(), 2);
         let layer = &frame.layers[0];
         assert!(layer.offscreen && !layer.culled);
         assert_eq!(layer.origin, (10, 10));
@@ -8844,18 +9036,23 @@ mod tests {
         // Content records at full alpha into the layer's own pixel grid: the
         // origin translation moves (0,0) to (-10,-10) in a 20x20 target.
         assert!((frame.shape_vertices[0].color[3] - 1.0).abs() < f32::EPSILON);
-        assert_eq!(frame.shape_vertices[0].position, [-2.0, 2.0]);
+        assert_eq!(frame.shape_vertices[0].ndc_origin, [-2.0, 2.0]);
         // The composite fades the composed group once, in the parent's NDC
         // space, sampling the layer one-to-one.
-        assert_eq!(frame.layer_vertices.len(), 6);
+        assert_eq!(frame.layer_vertices.len(), 1);
         let first = frame.layer_vertices[0];
-        let far_corner = frame.layer_vertices[5];
         assert!((first.opacity - 0.5).abs() < f32::EPSILON);
-        assert_eq!(first.position, [-0.8, 0.8]);
-        assert_eq!(first.uv, [0.0, 0.0]);
-        assert_eq!(far_corner.uv, [1.0, 1.0]);
+        assert_eq!(first.ndc_origin, [-0.8, 0.8]);
+        assert_eq!(first.uv_origin, [0.0, 0.0]);
+        assert_eq!(
+            [
+                first.uv_origin[0] + first.uv_basis[0] + first.uv_basis[2],
+                first.uv_origin[1] + first.uv_basis[1] + first.uv_basis[3],
+            ],
+            [1.0, 1.0]
+        );
         assert_eq!(first.radii, [4.0, 4.0, 4.0, 4.0]);
-        assert_eq!(layer.composite_vertices, 0..6);
+        assert_eq!(layer.composite_vertices, 0..1);
         // The parent state is restored exactly.
         assert_eq!(frame.target_width, 100);
         assert_eq!(frame.target_height, 100);
@@ -8912,7 +9109,7 @@ mod tests {
         // Each composite carries only its own fade times the opacity in
         // effect at its push; the nesting multiplies them on the GPU.
         assert!((frame.layer_vertices[0].opacity - 0.5).abs() < f32::EPSILON);
-        assert!((frame.layer_vertices[6].opacity - 0.25).abs() < f32::EPSILON);
+        assert!((frame.layer_vertices[1].opacity - 0.25).abs() < f32::EPSILON);
         assert!((frame.shape_vertices[0].color[3] - 1.0).abs() < f32::EPSILON);
     }
 
@@ -9033,8 +9230,8 @@ mod tests {
 
         // The inner opacity push applies inside the layer's restarted stack.
         assert!((frame.shape_vertices[0].color[3] - 0.25).abs() < f32::EPSILON);
-        assert!((frame.shape_vertices[6].color[3] - 0.5).abs() < f32::EPSILON);
-        assert!((frame.shape_vertices[12].color[3] - 1.0).abs() < f32::EPSILON);
+        assert!((frame.shape_vertices[1].color[3] - 0.5).abs() < f32::EPSILON);
+        assert!((frame.shape_vertices[2].color[3] - 1.0).abs() < f32::EPSILON);
         assert!((frame.layer_vertices[0].opacity - 0.25).abs() < f32::EPSILON);
         assert_eq!(frame.state.transform, Affine::IDENTITY);
         assert_eq!(frame.saved_states.len(), 0);
@@ -9147,9 +9344,16 @@ mod tests {
         );
         // The composite samples the layer one-to-one in parent physical
         // pixels, despite the 2x transform.
-        assert_eq!(frame.layer_vertices[0].uv, [0.0, 0.0]);
-        assert_eq!(frame.layer_vertices[5].uv, [1.0, 1.0]);
-        assert_eq!(frame.layer_vertices[0].position, [-0.6, 0.6]);
+        let instance = frame.layer_vertices[0];
+        assert_eq!(instance.uv_origin, [0.0, 0.0]);
+        assert_eq!(
+            [
+                instance.uv_origin[0] + instance.uv_basis[0] + instance.uv_basis[2],
+                instance.uv_origin[1] + instance.uv_basis[1] + instance.uv_basis[3],
+            ],
+            [1.0, 1.0]
+        );
+        assert_eq!(instance.ndc_origin, [-0.6, 0.6]);
     }
 
     #[test]
@@ -9242,12 +9446,12 @@ mod tests {
             .record(&list, None, &mut TextBitmapCache::default())
             .expect("valid display list");
 
-        assert_eq!(frame.shape_vertices.len(), 12);
+        assert_eq!(frame.shape_vertices.len(), 2);
         assert_eq!(frame.operations.len(), 1);
         let PreparedOperation::Shape(draw) = &frame.operations[0] else {
             panic!("consecutive shapes should remain one shape operation");
         };
-        assert_eq!(draw.vertices, 0..12);
+        assert_eq!(draw.vertices, 0..2);
     }
 
     #[test]
@@ -9276,7 +9480,7 @@ mod tests {
             &mut TextBitmapCache::default(),
         )
         .expect("valid display list");
-        assert_eq!(far.shape_vertices.len(), 6);
+        assert_eq!(far.shape_vertices.len(), 1);
         assert_eq!(far.operations.len(), 1);
 
         let mut near = PreparedFrame::new(100, 100, 1.0);
@@ -9289,12 +9493,12 @@ mod tests {
             &mut TextBitmapCache::default(),
         )
         .expect("valid display list");
-        assert_eq!(near.shape_vertices.len(), 6);
+        assert_eq!(near.shape_vertices.len(), 1);
 
         let mut full = PreparedFrame::new(100, 100, 1.0);
         full.record(&list, None, &mut TextBitmapCache::default())
             .expect("valid display list");
-        assert_eq!(full.shape_vertices.len(), 12);
+        assert_eq!(full.shape_vertices.len(), 2);
     }
 
     #[test]
@@ -9455,7 +9659,7 @@ mod tests {
         ));
         let prepared = &frame.gradients[0];
         assert_eq!((prepared.ramp.width(), prepared.ramp.height()), (256, 1));
-        let vertex = prepared.vertices[0];
+        let vertex = prepared.instance;
         assert_eq!(vertex.size, [100.0, 100.0]);
         assert_eq!(vertex.radii, [8.0, 8.0, 8.0, 8.0]);
         assert_eq!(vertex.squircle, 2.0);
@@ -9482,7 +9686,7 @@ mod tests {
         frame
             .record(&list, None, &mut TextBitmapCache::default())
             .expect("valid display list");
-        let vertex = frame.gradients[0].vertices[0];
+        let vertex = frame.gradients[0].instance;
         assert!((vertex.axis[3] - 1.0).abs() < f32::EPSILON, "radial kind");
         assert!(
             (vertex.radial[0] - 10.0).abs() < 1.0e-4,
@@ -9779,8 +9983,8 @@ mod tests {
         ));
         assert_eq!(first.texts[0].key, recolored.texts[0].key);
         assert_ne!(
-            first.texts[0].vertices[0].tint,
-            recolored.texts[0].vertices[0].tint
+            first.texts[0].tint,
+            recolored.texts[0].tint
         );
     }
 
@@ -10721,7 +10925,7 @@ mod tests {
                     pass.set_pipeline(&shape_pipeline);
                     pass.set_vertex_buffer(0, shape_buffer.buffer.slice(..));
                     super::set_scissor(&mut pass, &mut current_scissor, draw.scissor);
-                    pass.draw(draw.vertices.clone(), 0..1);
+                    pass.draw(0..4, draw.vertices.clone());
                 }
                 PreparedOperation::BeginLayer(index) => {
                     let layer = &frame.layers[*index];
@@ -10766,7 +10970,7 @@ mod tests {
                     pass.set_vertex_buffer(0, layer_buffer.buffer.slice(..));
                     pass.set_bind_group(0, &target.bind_group, &[]);
                     super::set_scissor(&mut pass, &mut current_scissor, scissor);
-                    pass.draw(vertices, 0..1);
+                    pass.draw(0..4, vertices);
                 }
                 _ => panic!("unexpected operation in a shape-only layer scene"),
             }
@@ -10899,7 +11103,7 @@ mod tests {
         // One fused capture+downsample, one extra downsample, one upsample.
         assert_eq!(backdrop.quads.len(), 3);
         assert!(backdrop.quads.iter().all(|quad| quad.len() == 6));
-        assert_eq!(backdrop.composite_vertices.len(), 6);
+        assert_eq!(backdrop.composite_vertices.len(), 1);
         assert_eq!(frame.backdrop_vertices.len(), 18);
         // Targets are assigned at render time, not record time.
         assert_eq!(backdrop.targets, [] as [usize; 0]);
@@ -11148,7 +11352,7 @@ mod tests {
                     pass.set_pipeline(&shape_pipeline);
                     pass.set_vertex_buffer(0, shape_buffer.buffer.slice(..));
                     super::set_scissor(&mut pass, &mut current_scissor, draw.scissor);
-                    pass.draw(draw.vertices.clone(), 0..1);
+                    pass.draw(0..4, draw.vertices.clone());
                 }
                 PreparedOperation::Backdrop(index) => {
                     let backdrop = &frame.backdrops[*index];
@@ -11215,7 +11419,7 @@ mod tests {
                     pass.set_vertex_buffer(0, layer_buffer.buffer.slice(..));
                     pass.set_bind_group(0, &targets[backdrop.targets[0]].bind_group, &[]);
                     super::set_scissor(&mut pass, &mut current_scissor, backdrop.composite_scissor);
-                    pass.draw(backdrop.composite_vertices.clone(), 0..1);
+                    pass.draw(0..4, backdrop.composite_vertices.clone());
                 }
                 _ => panic!("unexpected operation in a backdrop scene"),
             }
@@ -11749,7 +11953,7 @@ mod tests {
                     pass.set_pipeline(&shape_pipeline);
                     pass.set_vertex_buffer(0, shape_buffer.buffer.slice(..));
                     super::set_scissor(&mut pass, &mut current_scissor, draw.scissor);
-                    pass.draw(draw.vertices.clone(), 0..1);
+                    pass.draw(0..4, draw.vertices.clone());
                 }
                 PreparedOperation::Backdrop(index) => {
                     let backdrop = &frame.backdrops[*index];
@@ -11816,7 +12020,7 @@ mod tests {
                     pass.set_vertex_buffer(0, layer_buffer.buffer.slice(..));
                     pass.set_bind_group(0, &targets[backdrop.targets[0]].bind_group, &[]);
                     super::set_scissor(&mut pass, &mut current_scissor, backdrop.composite_scissor);
-                    pass.draw(backdrop.composite_vertices.clone(), 0..1);
+                    pass.draw(0..4, backdrop.composite_vertices.clone());
                 }
                 _ => panic!("unexpected operation"),
             }
@@ -11908,11 +12112,20 @@ mod tests {
         frame
             .record(&line_list, None, &mut TextBitmapCache::default())
             .expect("valid display list");
-        assert_eq!(frame.shape_vertices.len(), 6);
-        let points: Vec<Point> = frame
-            .shape_vertices
-            .iter()
-            .map(|vertex| ndc_to_px(vertex.position, 200.0, 200.0))
+        assert_eq!(frame.shape_vertices.len(), 1);
+        let inst = frame.shape_vertices[0];
+        let points: Vec<Point> = [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)]
+            .into_iter()
+            .map(|(u, v)| {
+                ndc_to_px(
+                    [
+                        inst.ndc_origin[0] + u * inst.ndc_basis[0] + v * inst.ndc_basis[2],
+                        inst.ndc_origin[1] + u * inst.ndc_basis[1] + v * inst.ndc_basis[3],
+                    ],
+                    200.0,
+                    200.0,
+                )
+            })
             .collect();
         let min_x = points.iter().map(|p| p.x).fold(f32::INFINITY, f32::min);
         let max_x = points.iter().map(|p| p.x).fold(f32::NEG_INFINITY, f32::max);
@@ -11944,12 +12157,21 @@ mod tests {
             .record(&arc_list, None, &mut TextBitmapCache::default())
             .expect("valid display list");
         assert!(!frame.shape_vertices.is_empty());
-        for vertex in &frame.shape_vertices {
-            let p = ndc_to_px(vertex.position, 200.0, 200.0);
-            assert!(
-                (58.0..=72.0).contains(&p.x) && (78.0..=92.0).contains(&p.y),
-                "arc vertex out of bounds: {p:?}"
-            );
+        for inst in &frame.shape_vertices {
+            for (u, v) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
+                let p = ndc_to_px(
+                    [
+                        inst.ndc_origin[0] + u * inst.ndc_basis[0] + v * inst.ndc_basis[2],
+                        inst.ndc_origin[1] + u * inst.ndc_basis[1] + v * inst.ndc_basis[3],
+                    ],
+                    200.0,
+                    200.0,
+                );
+                assert!(
+                    (58.0..=72.0).contains(&p.x) && (78.0..=92.0).contains(&p.y),
+                    "arc vertex out of bounds: {p:?}"
+                );
+            }
         }
 
         // StrokePath with a vertical segment at x = 30 under translate(10, 20).
@@ -11966,8 +12188,8 @@ mod tests {
         frame
             .record(&path_list, None, &mut TextBitmapCache::default())
             .expect("valid display list");
-        assert_eq!(frame.shape_vertices.len(), 6);
-        for vertex in &frame.shape_vertices {
+        assert_eq!(frame.path_vertices.len(), 6);
+        for vertex in &frame.path_vertices {
             let p = ndc_to_px(vertex.position, 200.0, 200.0);
             assert!(
                 (37.9..=42.1).contains(&p.x) && (59.9..=80.1).contains(&p.y),
