@@ -20,7 +20,7 @@ pub struct Container {
 ///
 /// Prefer [`Container`] so `std::boxed::Box` is never shadowed.
 #[deprecated(
-    since = "0.8.0",
+    since = "1.0.0",
     note = "renamed to `Container` to avoid shadowing `std::boxed::Box`"
 )]
 pub type Box = Container;

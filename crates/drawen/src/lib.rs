@@ -101,7 +101,7 @@ pub use drawen_widgets::Column as TableColumn;
 pub use drawen_widgets::CubeXView;
 /// Deprecated alias for [`Container`].
 #[deprecated(
-    since = "0.8.0",
+    since = "1.0.0",
     note = "renamed to `Container` to avoid shadowing `std::boxed::Box`"
 )]
 #[allow(deprecated)]
