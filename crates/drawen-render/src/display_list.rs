@@ -522,6 +522,107 @@ impl DisplayList {
         union
     }
 
+    /// Collects the transform-aware logical bounds of every backdrop blur that
+    /// samples the frame target (skipping backdrops isolated inside offscreen
+    /// layers).
+    fn frame_backdrop_rects(&self) -> Vec<Rect> {
+        let mut rects = Vec::new();
+        if self.stats.backdrops == 0 {
+            return rects;
+        }
+        let mut transform = Affine::IDENTITY;
+        let mut saved = Vec::new();
+        // One entry per open layer: whether it isolates draws offscreen.
+        let mut layers: Vec<bool> = Vec::new();
+        for command in self.commands() {
+            match command {
+                DisplayCommand::Save => saved.push(transform),
+                DisplayCommand::Restore => {
+                    if let Some(previous) = saved.pop() {
+                        transform = previous;
+                    }
+                }
+                DisplayCommand::Transform { transform: next } => {
+                    transform = transform.then(*next);
+                }
+                DisplayCommand::PushLayer {
+                    corners, opacity, ..
+                } => {
+                    saved.push(transform);
+                    layers.push(!(*opacity >= 1.0 && corners.radii == CornerRadii::ZERO));
+                }
+                DisplayCommand::PopLayer => {
+                    if let Some(previous) = saved.pop() {
+                        transform = previous;
+                    }
+                    layers.pop();
+                }
+                DisplayCommand::BackdropBlur { .. } => {
+                    if layers.iter().any(|offscreen| *offscreen) || !transform.is_finite() {
+                        continue;
+                    }
+                    if let Some(rect) = command.conservative_bounds(transform) {
+                        rects.push(rect);
+                    }
+                }
+                _ => {}
+            }
+        }
+        rects
+    }
+
+    /// Expands a single logical damage rectangle so every frame-level backdrop
+    /// blur that intersects it is fully covered, repeating transitively if an
+    /// expanded rectangle meets another backdrop.
+    ///
+    /// Backdrops that do not intersect the damage are left out: their finished
+    /// blur is already preserved in the retained target and backends cull them
+    /// instead of re-blurring them.
+    #[must_use]
+    pub fn expand_damage_rect_for_backdrops(&self, mut damage: Rect) -> Rect {
+        if self.stats.backdrops == 0 || damage.is_empty() {
+            return damage;
+        }
+        let mut backdrops = self.frame_backdrop_rects();
+        let mut changed = true;
+        while changed {
+            changed = false;
+            let mut index = 0;
+            while index < backdrops.len() {
+                if damage.intersection(backdrops[index]).is_empty() {
+                    index += 1;
+                } else {
+                    damage = damage.union(backdrops.swap_remove(index));
+                    changed = true;
+                }
+            }
+        }
+        damage
+    }
+
+    /// Expands a [`DamageRegion`] so every frame-level backdrop blur that
+    /// intersects any damaged rectangle is fully covered, repeating
+    /// transitively if an expanded region meets another backdrop.
+    pub fn expand_damage_for_backdrops(&self, regions: &mut DamageRegion) {
+        if self.stats.backdrops == 0 || regions.is_empty() {
+            return;
+        }
+        let mut backdrops = self.frame_backdrop_rects();
+        let mut changed = true;
+        while changed {
+            changed = false;
+            let mut index = 0;
+            while index < backdrops.len() {
+                if regions.intersects_rect(backdrops[index]) {
+                    regions.add(backdrops.swap_remove(index));
+                    changed = true;
+                } else {
+                    index += 1;
+                }
+            }
+        }
+    }
+
     /// Appends all commands from `other` in recording order.
     ///
     /// When this list is empty and `other` is frozen, the commands are shared
@@ -1691,6 +1792,69 @@ mod tests {
             clipped.backdrop_damage_bounds().is_some(),
             "a square opaque layer is a plain clip over the frame target"
         );
+    }
+
+    #[test]
+    fn expand_damage_only_absorbs_intersecting_backdrops_transitively() {
+        let top_bar = Rect::new(Point::ZERO, Size::new(1280.0, 48.0).expect("valid size"));
+        let sidebar = Rect::new(
+            Point::new(0.0, 48.0),
+            Size::new(240.0, 600.0).expect("valid size"),
+        );
+        let card_a = Rect::new(
+            Point::new(400.0, 200.0),
+            Size::new(200.0, 100.0).expect("valid size"),
+        );
+        // Overlaps card_a so transitive expansion must absorb it when card_a is hit.
+        let card_b = Rect::new(
+            Point::new(550.0, 250.0),
+            Size::new(150.0, 100.0).expect("valid size"),
+        );
+        let far_card = Rect::new(
+            Point::new(900.0, 500.0),
+            Size::new(200.0, 100.0).expect("valid size"),
+        );
+
+        let mut list = DisplayList::new();
+        for rect in [top_bar, sidebar, card_a, card_b, far_card] {
+            list.push(backdrop(rect, 12.0));
+        }
+
+        // A blinking caret away from all glass surfaces leaves damage untouched.
+        let caret = Rect::new(
+            Point::new(300.0, 500.0),
+            Size::new(2.0, 18.0).expect("valid size"),
+        );
+        assert_eq!(list.expand_damage_rect_for_backdrops(caret), caret);
+
+        // A small hover inside card_a expands to card_a + overlapping card_b,
+        // without touching top_bar, sidebar, or far_card.
+        let hover = Rect::new(
+            Point::new(420.0, 220.0),
+            Size::new(40.0, 24.0).expect("valid size"),
+        );
+        let expanded = list.expand_damage_rect_for_backdrops(hover);
+        let expected = card_a.union(card_b);
+        assert!(expanded.origin.x <= expected.origin.x);
+        assert!(expanded.origin.y <= expected.origin.y);
+        assert!(expanded.right() >= expected.right());
+        assert!(expanded.bottom() >= expected.bottom());
+        assert!(expanded.intersection(top_bar).is_empty());
+        assert!(expanded.intersection(sidebar).is_empty());
+        assert!(expanded.intersection(far_card).is_empty());
+
+        // Multi-rect DamageRegion keeps disjoint areas separate and only
+        // expands the rect that intersects a backdrop.
+        let mut regions = super::DamageRegion::from_rect(caret);
+        regions.add(hover);
+        list.expand_damage_for_backdrops(&mut regions);
+        assert_eq!(regions.len(), 2);
+        assert!(regions.intersects_rect(caret));
+        assert!(regions.intersects_rect(card_a));
+        assert!(regions.intersects_rect(card_b));
+        assert!(!regions.intersects_rect(top_bar));
+        assert!(!regions.intersects_rect(sidebar));
+        assert!(!regions.intersects_rect(far_card));
     }
 
     #[test]

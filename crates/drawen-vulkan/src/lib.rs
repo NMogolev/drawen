@@ -1056,14 +1056,11 @@ impl VulkanRenderer {
         match damage {
             FrameDamage::Unchanged => DamageResolution::Skip,
             FrameDamage::Region(rect) => {
-                // A backdrop blur samples the target beneath its bounds,
-                // so the repaint must cover them: outside the region the
-                // retained target holds the previous frame's finished
-                // blur, and sampling that would accumulate feedback.
-                let rect = match display_list.backdrop_damage_bounds() {
-                    Some(backdrop) => rect.union(backdrop),
-                    None => rect,
-                };
+                // Expand only to cover frame-level backdrop blurs that
+                // actually intersect the damage (transitively), so unrelated
+                // glass surfaces stay preserved in the retained target and are
+                // culled instead of re-blurred.
+                let rect = display_list.expand_damage_rect_for_backdrops(rect);
                 let scissor = Scissor::from_rect(
                     rect,
                     Affine::IDENTITY,
@@ -1080,9 +1077,7 @@ impl VulkanRenderer {
                 }
             }
             FrameDamage::Regions(mut regions) => {
-                if let Some(backdrop) = display_list.backdrop_damage_bounds() {
-                    regions.add(backdrop);
-                }
+                display_list.expand_damage_for_backdrops(&mut regions);
                 for &rect in regions.rects() {
                     let scissor = Scissor::from_rect(
                         rect,

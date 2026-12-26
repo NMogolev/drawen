@@ -2123,14 +2123,11 @@ impl GpuRenderer {
             match damage {
                 FrameDamage::Unchanged => skip_raster = true,
                 FrameDamage::Region(rect) => {
-                    // A backdrop blur samples the target beneath its bounds,
-                    // so the repaint must cover them: outside the region the
-                    // retained texture holds the previous frame's finished
-                    // blur, and sampling that would accumulate feedback.
-                    let rect = match display_list.backdrop_damage_bounds() {
-                        Some(backdrop) => rect.union(backdrop),
-                        None => rect,
-                    };
+                    // Expand only to cover frame-level backdrop blurs that
+                    // actually intersect the damage (transitively), so
+                    // unrelated glass surfaces stay preserved in the retained
+                    // texture and are culled instead of re-blurred.
+                    let rect = display_list.expand_damage_rect_for_backdrops(rect);
                     let scissor =
                         Scissor::from_rect(rect, Affine::IDENTITY, scale_factor, width, height);
                     if scissor.is_empty() {
@@ -2139,13 +2136,16 @@ impl GpuRenderer {
                         region = Some((rect, scissor));
                     }
                 }
-                FrameDamage::Regions(mut regions) => {
-                    if let Some(backdrop) = display_list.backdrop_damage_bounds() {
-                        regions.add(backdrop);
-                    }
+                FrameDamage::Regions(regions) => {
                     if let Some(rect) = regions.bounds() {
-                        let scissor =
-                            Scissor::from_rect(rect, Affine::IDENTITY, scale_factor, width, height);
+                        let rect = display_list.expand_damage_rect_for_backdrops(rect);
+                        let scissor = Scissor::from_rect(
+                            rect,
+                            Affine::IDENTITY,
+                            scale_factor,
+                            width,
+                            height,
+                        );
                         if scissor.is_empty() {
                             skip_raster = true;
                         } else {
@@ -11428,6 +11428,52 @@ mod tests {
         assert_eq!(pool.targets.len(), 1);
         assert_eq!(pool.targets[0].width, 32);
         assert_eq!(pool.targets[0].height, 16);
+    }
+
+    #[test]
+    fn partial_damage_culls_unrelated_backdrops() {
+        let top_bar = Rect::new(Point::ZERO, Size::new(400.0, 40.0).expect("valid size"));
+        let card_left = Rect::new(
+            Point::new(20.0, 80.0),
+            Size::new(120.0, 60.0).expect("valid size"),
+        );
+        let card_right = Rect::new(
+            Point::new(240.0, 80.0),
+            Size::new(120.0, 60.0).expect("valid size"),
+        );
+        let mut list = DisplayList::new();
+        {
+            let mut paint = PaintContext::new(&mut list);
+            paint.backdrop_blur(top_bar, 0.0, 12.0);
+            paint.backdrop_blur(card_left, 8.0, 12.0);
+            paint.backdrop_blur(card_right, 8.0, 12.0);
+        }
+
+        // Caret blink away from all glass surfaces: zero backdrops recorded.
+        let caret = Rect::new(
+            Point::new(180.0, 200.0),
+            Size::new(2.0, 16.0).expect("valid size"),
+        );
+        let damage = list.expand_damage_rect_for_backdrops(caret);
+        let mut frame = PreparedFrame::new(400, 300, 1.0);
+        frame
+            .record(&list, Some(damage), &mut TextBitmapCache::default())
+            .expect("valid display list");
+        assert!(frame.backdrops.is_empty());
+
+        // Hover inside card_left: only card_left is recorded; top_bar and
+        // card_right are culled.
+        let hover = Rect::new(
+            Point::new(40.0, 90.0),
+            Size::new(30.0, 20.0).expect("valid size"),
+        );
+        let damage = list.expand_damage_rect_for_backdrops(hover);
+        frame.reset(400, 300, 1.0);
+        frame
+            .record(&list, Some(damage), &mut TextBitmapCache::default())
+            .expect("valid display list");
+        assert_eq!(frame.backdrops.len(), 1);
+        assert_eq!(frame.backdrops[0].sizes[0], (60, 30));
     }
 
     #[test]

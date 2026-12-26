@@ -86,13 +86,10 @@ impl SoftwareRenderer {
             FrameDamage::Region(rect) => DamageRegion::from_rect(rect),
             FrameDamage::Regions(regions) => regions,
         };
-        if let Some(backdrop) = display_list.backdrop_damage_bounds() {
-            // A backdrop blur samples the target beneath its bounds, so the
-            // repaint must cover them: outside the region the target retains
-            // the previous frame's finished blur, and sampling that would
-            // accumulate feedback.
-            regions.add(backdrop);
-        }
+        // Expand only to cover frame-level backdrop blurs that intersect the
+        // damaged region (transitively); untouched backdrops keep their
+        // finished pixels in the retained target and are culled.
+        display_list.expand_damage_for_backdrops(&mut regions);
         if regions.is_empty() {
             return Ok(());
         }
