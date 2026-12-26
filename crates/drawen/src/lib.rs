@@ -185,8 +185,8 @@ pub mod prelude {
         SubscriptionGroup, Switch, Text, TextEdit, TextField, TextRole, Theme, ThemeColor,
         UiEnvironment, UiRuntime, ValueControl, Widget, WidgetId, batch,
         platform::{
-            RuntimeApp, WindowAction, WindowApplication, WindowEvent, WindowOptions,
-            WindowPresentation,
+            AppHost, HostedApp, RuntimeApp, WindowAction, WindowApplication, WindowEvent,
+            WindowOptions, WindowPresentation,
         },
         render::{DisplayList, FrameDamage, PaintContext, TextStyle},
     };
@@ -208,11 +208,23 @@ pub mod platform {
 
     use std::time::Duration;
 
-    use drawen_core::{Clipboard, Rect, Size, SystemColorScheme};
+    use drawen_core::{
+        Clipboard, Color, FileDialog, Notifier, Rect, Size, SystemColorScheme, TrayIcon,
+    };
     use drawen_render::{DisplayList, FrameDamage};
+    use drawen_tasks::UiDispatcher;
     use drawen_ui::{ResizeEdge, SystemTheme, UiRuntime, WindowCommand};
 
     type EventHandler = Box<dyn FnMut(&mut UiRuntime, &WindowEvent) -> Option<WindowAction>>;
+    type ColorSchemeHandler = Box<dyn FnMut(&mut UiRuntime, SystemColorScheme) -> WindowAction>;
+    type NotifierHandler = Box<dyn FnMut(Box<dyn Notifier>)>;
+    type FileDialogHandler = Box<dyn FnMut(Box<dyn FileDialog>)>;
+    type TrayIconHandler = Box<dyn FnMut(Box<dyn TrayIcon>)>;
+
+    struct DispatcherSlot {
+        attach_waker: Box<dyn FnMut(&WindowWaker)>,
+        drain: Box<dyn FnMut(&mut UiRuntime) -> bool>,
+    }
 
     /// Default [`WindowApplication`] adapter that forwards window lifecycle
     /// callbacks into a [`UiRuntime`].
@@ -220,14 +232,31 @@ pub mod platform {
     /// Handles initial and subsequent resizes, input dispatch, window commands,
     /// clipboard attachment, presentation state, OS reduced-motion preference,
     /// IME cursor area, frame damage, display-list painting, background ticking,
-    /// and animation scheduling. Use [`Self::with_event_handler`] to intercept
-    /// specific events and [`Self::with_system_theme`] to follow desktop color
-    /// schemes automatically.
+    /// and animation scheduling.
+    ///
+    /// Extend it without rewriting `impl WindowApplication` via:
+    /// - [`Self::with_dispatcher`] for off-thread [`UiDispatcher`] integration
+    ///   (automatically attaches [`WindowWaker`] and drains messages in
+    ///   `window_event`/`tick`),
+    /// - [`Self::with_event_handler`], [`Self::with_system_theme`],
+    ///   [`Self::with_color_scheme_handler`], and `with_*_handler` capability
+    ///   hooks,
+    /// - or [`AppHost`] + [`HostedApp`] when your application owns a custom
+    ///   struct and only needs to override one or two callbacks.
     pub struct RuntimeApp {
         runtime: UiRuntime,
         options: WindowOptions,
         follow_system_theme: bool,
+        waker: Option<WindowWaker>,
+        dispatchers: Vec<DispatcherSlot>,
         on_event: Option<EventHandler>,
+        on_color_scheme: Option<ColorSchemeHandler>,
+        on_waker: Option<Box<dyn FnMut(WindowWaker)>>,
+        on_notifier: Option<NotifierHandler>,
+        on_file_dialog: Option<FileDialogHandler>,
+        on_tray_icon: Option<TrayIconHandler>,
+        on_window_id: Option<Box<dyn FnMut(WindowId)>>,
+        on_window_manager: Option<Box<dyn FnMut(WindowManager)>>,
     }
 
     impl RuntimeApp {
@@ -247,7 +276,16 @@ pub mod platform {
                 runtime,
                 options,
                 follow_system_theme: false,
+                waker: None,
+                dispatchers: Vec::new(),
                 on_event: None,
+                on_color_scheme: None,
+                on_waker: None,
+                on_notifier: None,
+                on_file_dialog: None,
+                on_tray_icon: None,
+                on_window_id: None,
+                on_window_manager: None,
             }
         }
 
@@ -256,6 +294,16 @@ pub mod platform {
         #[must_use]
         pub const fn with_system_theme(mut self, enabled: bool) -> Self {
             self.follow_system_theme = enabled;
+            self
+        }
+
+        /// Registers a custom handler for [`WindowApplication::color_scheme_changed`].
+        #[must_use]
+        pub fn with_color_scheme_handler(
+            mut self,
+            handler: impl FnMut(&mut UiRuntime, SystemColorScheme) -> WindowAction + 'static,
+        ) -> Self {
+            self.on_color_scheme = Some(Box::new(handler));
             self
         }
 
@@ -269,6 +317,111 @@ pub mod platform {
         ) -> Self {
             self.on_event = Some(Box::new(handler));
             self
+        }
+
+        /// Connects an off-thread [`UiDispatcher`] to this application.
+        ///
+        /// When the platform adapter calls [`WindowApplication::attach_waker`],
+        /// `RuntimeApp` forwards the [`WindowWaker`] to `dispatcher` via
+        /// [`UiDispatcher::attach_wake`]. Queued messages are drained on the UI
+        /// thread in `window_event` and `tick`, invoking `handler` for each
+        /// message and requesting a redraw whenever one or more messages arrive.
+        /// Can be called multiple times for distinct message channels.
+        #[must_use]
+        pub fn with_dispatcher<T: 'static>(
+            mut self,
+            dispatcher: UiDispatcher<T>,
+            mut handler: impl FnMut(&mut UiRuntime, T) + 'static,
+        ) -> Self {
+            let dispatcher = std::rc::Rc::new(dispatcher);
+            if let Some(waker) = &self.waker {
+                let waker = waker.clone();
+                dispatcher.attach_wake(move || waker.wake());
+            }
+            let attach_dispatcher = std::rc::Rc::clone(&dispatcher);
+            self.dispatchers.push(DispatcherSlot {
+                attach_waker: Box::new(move |waker| {
+                    let waker = waker.clone();
+                    attach_dispatcher.attach_wake(move || waker.wake());
+                }),
+                drain: Box::new(move |runtime| {
+                    let messages = dispatcher.drain();
+                    if messages.is_empty() {
+                        return false;
+                    }
+                    for message in messages {
+                        handler(runtime, message);
+                    }
+                    true
+                }),
+            });
+            self
+        }
+
+        /// Registers a callback invoked when the platform attaches its [`WindowWaker`].
+        #[must_use]
+        pub fn with_waker_handler(mut self, handler: impl FnMut(WindowWaker) + 'static) -> Self {
+            self.on_waker = Some(Box::new(handler));
+            self
+        }
+
+        /// Registers a callback invoked when the platform attaches its [`Notifier`].
+        #[must_use]
+        pub fn with_notifier_handler(
+            mut self,
+            handler: impl FnMut(Box<dyn Notifier>) + 'static,
+        ) -> Self {
+            self.on_notifier = Some(Box::new(handler));
+            self
+        }
+
+        /// Registers a callback invoked when the platform attaches its [`FileDialog`].
+        #[must_use]
+        pub fn with_file_dialog_handler(
+            mut self,
+            handler: impl FnMut(Box<dyn FileDialog>) + 'static,
+        ) -> Self {
+            self.on_file_dialog = Some(Box::new(handler));
+            self
+        }
+
+        /// Registers a callback invoked when the platform attaches its [`TrayIcon`].
+        #[must_use]
+        pub fn with_tray_icon_handler(
+            mut self,
+            handler: impl FnMut(Box<dyn TrayIcon>) + 'static,
+        ) -> Self {
+            self.on_tray_icon = Some(Box::new(handler));
+            self
+        }
+
+        /// Registers a callback invoked when the platform supplies this window's [`WindowId`].
+        #[must_use]
+        pub fn with_window_id_handler(mut self, handler: impl FnMut(WindowId) + 'static) -> Self {
+            self.on_window_id = Some(Box::new(handler));
+            self
+        }
+
+        /// Registers a callback invoked when the platform supplies the [`WindowManager`].
+        #[must_use]
+        pub fn with_window_manager_handler(
+            mut self,
+            handler: impl FnMut(WindowManager) + 'static,
+        ) -> Self {
+            self.on_window_manager = Some(Box::new(handler));
+            self
+        }
+
+        /// Drains all registered [`UiDispatcher`] queues on the UI thread,
+        /// returning `true` when at least one message was processed.
+        pub fn drain_dispatchers(&mut self) -> bool {
+            let mut drained = false;
+            for slot in &mut self.dispatchers {
+                if (slot.drain)(&mut self.runtime) {
+                    drained = true;
+                }
+            }
+            drained
         }
 
         /// Returns a shared reference to the owned [`UiRuntime`].
@@ -298,13 +451,54 @@ pub mod platform {
             self.runtime.set_clipboard(clipboard);
         }
 
+        fn attach_waker(&mut self, waker: WindowWaker) {
+            for slot in &mut self.dispatchers {
+                (slot.attach_waker)(&waker);
+            }
+            self.waker = Some(waker.clone());
+            if let Some(handler) = &mut self.on_waker {
+                handler(waker);
+            }
+        }
+
+        fn attach_notifier(&mut self, notifier: Box<dyn Notifier>) {
+            if let Some(handler) = &mut self.on_notifier {
+                handler(notifier);
+            }
+        }
+
+        fn attach_file_dialog(&mut self, dialog: Box<dyn FileDialog>) {
+            if let Some(handler) = &mut self.on_file_dialog {
+                handler(dialog);
+            }
+        }
+
+        fn attach_tray_icon(&mut self, tray: Box<dyn TrayIcon>) {
+            if let Some(handler) = &mut self.on_tray_icon {
+                handler(tray);
+            }
+        }
+
+        fn attach_window_id(&mut self, id: WindowId) {
+            if let Some(handler) = &mut self.on_window_id {
+                handler(id);
+            }
+        }
+
+        fn attach_window_manager(&mut self, manager: WindowManager) {
+            if let Some(handler) = &mut self.on_window_manager {
+                handler(manager);
+            }
+        }
+
         fn window_event(&mut self, event: WindowEvent) -> WindowAction {
+            let drained = self.drain_dispatchers();
             if let Some(handler) = &mut self.on_event
                 && let Some(action) = handler(&mut self.runtime, &event)
             {
                 return action;
             }
-            match event {
+            let action = match event {
                 WindowEvent::CloseRequested => WindowAction::Exit,
                 WindowEvent::Resized(size) => {
                     self.options.size = size;
@@ -326,6 +520,12 @@ pub mod platform {
                     WindowAction::RequestRedraw
                 }
                 _ => WindowAction::None,
+            };
+            if matches!(action, WindowAction::None) && (drained || self.runtime.take_redraw_request())
+            {
+                WindowAction::RequestRedraw
+            } else {
+                action
             }
         }
 
@@ -343,7 +543,9 @@ pub mod platform {
         }
 
         fn color_scheme_changed(&mut self, scheme: SystemColorScheme) -> WindowAction {
-            if self.follow_system_theme {
+            if let Some(handler) = &mut self.on_color_scheme {
+                handler(&mut self.runtime, scheme)
+            } else if self.follow_system_theme {
                 self.runtime
                     .environment_mut()
                     .set_theme(SystemTheme::from_scheme(&scheme));
@@ -362,7 +564,8 @@ pub mod platform {
         }
 
         fn tick(&mut self, delta: Duration) -> bool {
-            self.runtime.tick(delta)
+            let drained = self.drain_dispatchers();
+            self.runtime.tick(delta) || drained || self.runtime.take_redraw_request()
         }
 
         fn next_frame_in(&self) -> Option<Duration> {
@@ -371,6 +574,170 @@ pub mod platform {
 
         fn ime_cursor_area(&self) -> Option<Rect> {
             self.runtime.ime_cursor_area()
+        }
+    }
+
+    /// Override-only trait for custom application structs that delegate standard
+    /// [`UiRuntime`] lifecycle forwarding to a [`RuntimeApp`].
+    ///
+    /// Implement [`Self::app`] and [`Self::app_mut`] plus only the platform
+    /// callbacks your application customizes, then wrap with [`HostedApp::new`]
+    /// to pass to `drawen_platform_winit::run`.
+    pub trait AppHost {
+        /// Returns shared access to the inner [`RuntimeApp`].
+        fn app(&self) -> &RuntimeApp;
+
+        /// Returns mutable access to the inner [`RuntimeApp`].
+        fn app_mut(&mut self) -> &mut RuntimeApp;
+
+        /// Optional pre-hook for [`WindowApplication::window_event`]. Returning
+        /// `Some(action)` overrides default `RuntimeApp` handling; returning
+        /// `None` delegates to it.
+        fn on_window_event(&mut self, _event: &WindowEvent) -> Option<WindowAction> {
+            None
+        }
+
+        /// Optional override for [`WindowApplication::color_scheme_changed`].
+        /// Returning `None` delegates to the inner `RuntimeApp`.
+        fn on_color_scheme_changed(&mut self, _scheme: SystemColorScheme) -> Option<WindowAction> {
+            None
+        }
+
+        /// Optional hook invoked during [`WindowApplication::tick`]. Return
+        /// `true` to request a repaint when visible.
+        fn on_tick(&mut self, _delta: Duration) -> bool {
+            false
+        }
+
+        /// Optional override for [`WindowApplication::clear_color`].
+        fn clear_color(&self) -> Color {
+            self.app().clear_color()
+        }
+
+        /// Called when the platform attaches its [`WindowWaker`].
+        fn attach_waker(&mut self, _waker: WindowWaker) {}
+
+        /// Called when the platform attaches its [`Notifier`].
+        fn attach_notifier(&mut self, _notifier: Box<dyn Notifier>) {}
+
+        /// Called when the platform attaches its [`FileDialog`].
+        fn attach_file_dialog(&mut self, _dialog: Box<dyn FileDialog>) {}
+
+        /// Called when the platform attaches its [`TrayIcon`].
+        fn attach_tray_icon(&mut self, _tray: Box<dyn TrayIcon>) {}
+
+        /// Called when the platform supplies this window's [`WindowId`].
+        fn attach_window_id(&mut self, _id: WindowId) {}
+
+        /// Called when the platform supplies the [`WindowManager`].
+        fn attach_window_manager(&mut self, _manager: WindowManager) {}
+    }
+
+    /// Adapter that turns any [`AppHost`] into a [`WindowApplication`],
+    /// delegating all standard [`UiRuntime`] lifecycle callbacks to its inner
+    /// [`RuntimeApp`].
+    pub struct HostedApp<H: AppHost>(pub H);
+
+    impl<H: AppHost> HostedApp<H> {
+        /// Wraps `host` as a [`WindowApplication`].
+        #[must_use]
+        pub const fn new(host: H) -> Self {
+            Self(host)
+        }
+
+        /// Returns a shared reference to the inner host.
+        #[must_use]
+        pub const fn inner(&self) -> &H {
+            &self.0
+        }
+
+        /// Returns a mutable reference to the inner host.
+        pub const fn inner_mut(&mut self) -> &mut H {
+            &mut self.0
+        }
+    }
+
+    impl<H: AppHost> WindowApplication for HostedApp<H> {
+        fn window_options(&self) -> WindowOptions {
+            self.0.app().window_options()
+        }
+
+        fn attach_clipboard(&mut self, clipboard: Box<dyn Clipboard>) {
+            self.0.app_mut().attach_clipboard(clipboard);
+        }
+
+        fn attach_waker(&mut self, waker: WindowWaker) {
+            self.0.app_mut().attach_waker(waker.clone());
+            self.0.attach_waker(waker);
+        }
+
+        fn attach_notifier(&mut self, notifier: Box<dyn Notifier>) {
+            self.0.attach_notifier(notifier);
+        }
+
+        fn attach_file_dialog(&mut self, dialog: Box<dyn FileDialog>) {
+            self.0.attach_file_dialog(dialog);
+        }
+
+        fn attach_tray_icon(&mut self, tray: Box<dyn TrayIcon>) {
+            self.0.attach_tray_icon(tray);
+        }
+
+        fn attach_window_id(&mut self, id: WindowId) {
+            self.0.app_mut().attach_window_id(id);
+            self.0.attach_window_id(id);
+        }
+
+        fn attach_window_manager(&mut self, manager: WindowManager) {
+            self.0.app_mut().attach_window_manager(manager.clone());
+            self.0.attach_window_manager(manager);
+        }
+
+        fn window_event(&mut self, event: WindowEvent) -> WindowAction {
+            if let Some(action) = self.0.on_window_event(&event) {
+                return action;
+            }
+            self.0.app_mut().window_event(event)
+        }
+
+        fn presentation_changed(&mut self, presentation: WindowPresentation) -> WindowAction {
+            self.0.app_mut().presentation_changed(presentation)
+        }
+
+        fn motion_preference_changed(&mut self, reduced_motion: bool) -> WindowAction {
+            self.0.app_mut().motion_preference_changed(reduced_motion)
+        }
+
+        fn color_scheme_changed(&mut self, scheme: SystemColorScheme) -> WindowAction {
+            if let Some(action) = self.0.on_color_scheme_changed(scheme) {
+                return action;
+            }
+            self.0.app_mut().color_scheme_changed(scheme)
+        }
+
+        fn clear_color(&self) -> Color {
+            self.0.clear_color()
+        }
+
+        fn frame_damage(&self) -> FrameDamage {
+            self.0.app().frame_damage()
+        }
+
+        fn redraw(&mut self) -> DisplayList {
+            self.0.app_mut().redraw()
+        }
+
+        fn tick(&mut self, delta: Duration) -> bool {
+            let host_dirty = self.0.on_tick(delta);
+            self.0.app_mut().tick(delta) || host_dirty
+        }
+
+        fn next_frame_in(&self) -> Option<Duration> {
+            self.0.app().next_frame_in()
+        }
+
+        fn ime_cursor_area(&self) -> Option<Rect> {
+            self.0.app().ime_cursor_area()
         }
     }
 
@@ -682,5 +1049,135 @@ mod tests {
         // Tick and paint the resulting frame.
         let _ = host.tick(Duration::from_millis(16));
         assert!(host.paint_if_needed().is_some());
+    }
+
+    #[test]
+    fn runtime_app_with_dispatcher_attaches_waker_and_drains_on_event_and_tick() {
+        use std::{
+            cell::RefCell,
+            rc::Rc,
+            sync::{
+                Arc,
+                atomic::{AtomicUsize, Ordering},
+            },
+            time::Duration,
+        };
+
+        use crate::{
+            Container, Size, UiRuntime,
+            platform::{RuntimeApp, WindowAction, WindowApplication, WindowEvent, WindowWaker},
+            tasks::UiDispatcher,
+        };
+
+        let (dispatcher, sender) = UiDispatcher::<u32>::unbound();
+        let received = Rc::new(RefCell::new(Vec::new()));
+        let mut app = RuntimeApp::new(
+            "Test",
+            Size::new_clamped(320.0, 200.0),
+            UiRuntime::new(Container::new()),
+        )
+        .with_dispatcher(dispatcher, {
+            let received = Rc::clone(&received);
+            move |runtime, value| {
+                received.borrow_mut().push(value);
+                runtime.invalidate_paint();
+            }
+        });
+
+        let wakes = Arc::new(AtomicUsize::new(0));
+        app.attach_waker(WindowWaker::new({
+            let wakes = Arc::clone(&wakes);
+            move || {
+                wakes.fetch_add(1, Ordering::SeqCst);
+            }
+        }));
+
+        sender.send(10).expect("send succeeds");
+        sender.send(20).expect("send succeeds");
+        assert_eq!(wakes.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            app.window_event(WindowEvent::RedrawRequested),
+            WindowAction::RequestRedraw
+        );
+        assert_eq!(*received.borrow(), vec![10, 20]);
+
+        sender.send(30).expect("send succeeds");
+        assert!(app.tick(Duration::from_millis(16)));
+        assert_eq!(*received.borrow(), vec![10, 20, 30]);
+    }
+
+    #[test]
+    fn app_host_delegates_lifecycle_and_allows_targeted_overrides() {
+        use std::boxed::Box;
+
+        use crate::{
+            Container, MemoryNotifier, Notifier, Size, SystemColorScheme, UiRuntime,
+            platform::{AppHost, HostedApp, RuntimeApp, WindowAction, WindowApplication, WindowEvent},
+        };
+
+        struct CustomHost {
+            app: RuntimeApp,
+            got_notifier: bool,
+            intercepted_redraw: bool,
+            saw_scheme: bool,
+        }
+
+        impl AppHost for CustomHost {
+            fn app(&self) -> &RuntimeApp {
+                &self.app
+            }
+
+            fn app_mut(&mut self) -> &mut RuntimeApp {
+                &mut self.app
+            }
+
+            fn attach_notifier(&mut self, _notifier: Box<dyn Notifier>) {
+                self.got_notifier = true;
+            }
+
+            fn on_window_event(&mut self, event: &WindowEvent) -> Option<WindowAction> {
+                if matches!(event, WindowEvent::RedrawRequested) {
+                    self.intercepted_redraw = true;
+                    return Some(WindowAction::RequestRedraw);
+                }
+                None
+            }
+
+            fn on_color_scheme_changed(&mut self, _scheme: SystemColorScheme) -> Option<WindowAction> {
+                self.saw_scheme = true;
+                None
+            }
+        }
+
+        let mut hosted = HostedApp::new(CustomHost {
+            app: RuntimeApp::new(
+                "Hosted",
+                Size::new_clamped(320.0, 200.0),
+                UiRuntime::new(Container::new()),
+            )
+            .with_system_theme(true),
+            got_notifier: false,
+            intercepted_redraw: false,
+            saw_scheme: false,
+        });
+
+        hosted.attach_notifier(Box::new(MemoryNotifier::new()));
+        assert!(hosted.inner().got_notifier);
+        assert_eq!(
+            hosted.window_event(WindowEvent::RedrawRequested),
+            WindowAction::RequestRedraw
+        );
+        assert!(hosted.inner().intercepted_redraw);
+        // Unhandled events fall through to RuntimeApp.
+        assert_eq!(
+            hosted.window_event(WindowEvent::CloseRequested),
+            WindowAction::Exit
+        );
+        // Returning None from on_color_scheme_changed falls through to RuntimeApp.
+        assert_eq!(
+            hosted.color_scheme_changed(SystemColorScheme::default()),
+            WindowAction::RequestRedraw
+        );
+        assert!(hosted.inner().saw_scheme);
     }
 }

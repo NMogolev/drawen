@@ -1,9 +1,10 @@
 //! Off-thread work with a `TaskPool` and a UI dispatcher.
 //!
 //! The button starts a job on a worker thread. The job reports progress and a
-//! final value through a `UiDispatcher`; the UI thread drains those messages in
-//! `WindowEvent::RedrawRequested` and repaints. Widgets, the runtime, and
-//! signals never leave the UI thread.
+//! final value through a `UiDispatcher`; `RuntimeApp::with_dispatcher` attaches
+//! the platform `WindowWaker`, drains queued messages on the UI thread, and
+//! requests a redraw automatically. Widgets, the runtime, and signals never
+//! leave the UI thread.
 //!
 //! Run it with `cargo run -p drawen --example background_tasks`.
 
@@ -14,20 +15,15 @@ use std::{
 };
 
 use drawen::{
-    Button, ChildLayout, Color, Constraints, LayoutContext, LayoutResult, Point, Rect, Size,
-    Subscription, Text, UiEnvironment, UiRuntime, Widget,
-    platform::{
-        WindowAction, WindowApplication, WindowEvent, WindowOptions, WindowPresentation,
-        WindowWaker,
-    },
-    render::{DisplayList, FontdueTextShaper, FrameDamage, PaintContext, TextStyle},
+    prelude::*,
+    render::FontdueTextShaper,
     tasks::{TaskPool, UiDispatcher, UiSender},
 };
 
 const STEPS: u64 = 100;
 
 fn main() -> Result<(), drawen_platform_winit::RunError> {
-    drawen_platform_winit::run(TaskApp::new())
+    drawen_platform_winit::run(build_app())
 }
 
 enum Message {
@@ -37,17 +33,17 @@ enum Message {
 
 struct TaskState {
     pool: TaskPool,
-    sender: RefCell<Option<UiSender<Message>>>,
+    sender: UiSender<Message>,
     progress: Cell<f32>,
     status: RefCell<String>,
     busy: Cell<bool>,
 }
 
 impl TaskState {
-    fn new() -> Self {
+    fn new(sender: UiSender<Message>) -> Self {
         Self {
             pool: TaskPool::new(2).expect("worker threads start"),
-            sender: RefCell::new(None),
+            sender,
             progress: Cell::new(0.0),
             status: RefCell::new(String::from("Idle")),
             busy: Cell::new(false),
@@ -60,13 +56,9 @@ impl TaskState {
         }
         self.progress.set(0.0);
         *self.status.borrow_mut() = String::from("Running");
-        let Some(sender) = self.sender.borrow().clone() else {
-            self.busy.set(false);
-            return;
-        };
 
-        let progress_sender = sender.clone();
-        let finish_sender = sender;
+        let progress_sender = self.sender.clone();
+        let finish_sender = self.sender.clone();
         let handle = self.pool.spawn_with_progress(
             move |context| {
                 let mut checksum = 0u64;
@@ -108,7 +100,7 @@ impl Widget for TaskView {
         context: &mut LayoutContext<'_>,
         constraints: Constraints,
     ) -> LayoutResult {
-        let size = available_size(constraints);
+        let size = constraints.available_size();
         let (button, _) = context
             .layout_child(0, Constraints::loose(size))
             .expect("task view owns one button");
@@ -171,166 +163,38 @@ impl Widget for TaskView {
     }
 }
 
-struct TaskApp {
-    runtime: UiRuntime,
-    size: Size,
-    state: Rc<TaskState>,
-    dispatcher: Option<UiDispatcher<Message>>,
-    _subscriptions: Vec<Subscription>,
-}
+fn build_app() -> RuntimeApp {
+    let (dispatcher, sender) = UiDispatcher::unbound();
+    let state = Rc::new(TaskState::new(sender));
 
-impl TaskApp {
-    fn new() -> Self {
-        let state = Rc::new(TaskState::new());
-        let mut runtime = UiRuntime::new(TaskView {
+    let runtime = UiRuntime::build(
+        TaskView {
             state: Rc::clone(&state),
-        });
+        },
+        |root| {
+            root.add_with(Button::new(), |button| {
+                button.on(Button::activated, {
+                    let state = Rc::clone(&state);
+                    move |()| state.start()
+                });
+                button.add(Text::label("Run 100 steps"));
+            });
+        },
+    );
 
-        let button = Button::new();
-        let subscription = button.activated().subscribe({
-            let state = Rc::clone(&state);
-            move |()| state.start()
-        });
-        let button = runtime
-            .append_child(runtime.root(), button)
-            .expect("root exists");
-        runtime
-            .append_child(
-                button,
-                Text::styled("Run 100 steps", TextStyle::new(16.0, Color::BLACK)),
-            )
-            .expect("button exists");
-
-        let size = Size::new(480.0, 240.0).expect("window size is valid");
-        runtime
-            .layout(Constraints::tight(size).expect("window constraints are valid"))
-            .expect("layout succeeds");
-
-        Self {
-            runtime,
-            size,
-            state,
-            dispatcher: None,
-            _subscriptions: vec![subscription],
-        }
-    }
-
-    fn layout(&mut self, size: Size) {
-        self.size = size;
-        if let Ok(constraints) = Constraints::tight(size) {
-            let _ = self.runtime.layout(constraints);
-        }
-    }
-
-    fn drain_messages(&mut self) -> bool {
-        let Some(dispatcher) = &self.dispatcher else {
-            return false;
-        };
-        let messages = dispatcher.drain();
-        if messages.is_empty() {
-            return false;
-        }
-        for message in messages {
-            match message {
-                Message::Progress(fraction) => self.state.progress.set(fraction),
-                Message::Finished(checksum) => {
-                    self.state.busy.set(false);
-                    *self.state.status.borrow_mut() = format!("Checksum {checksum}");
-                }
-            }
-        }
-        true
-    }
-}
-
-impl WindowApplication for TaskApp {
-    fn window_options(&self) -> WindowOptions {
-        WindowOptions::new("Drawen background tasks", self.size)
-    }
-
-    fn attach_waker(&mut self, waker: WindowWaker) {
-        let (dispatcher, sender) = UiDispatcher::new(move || waker.wake());
-        *self.state.sender.borrow_mut() = Some(sender);
-        self.dispatcher = Some(dispatcher);
-    }
-
-    fn window_event(&mut self, event: WindowEvent) -> WindowAction {
-        match event {
-            WindowEvent::CloseRequested => WindowAction::Exit,
-            WindowEvent::Resized(size) => {
-                self.layout(size);
-                WindowAction::RequestRedraw
-            }
-            WindowEvent::Notification(_)
-            | WindowEvent::Tray(_)
-            | WindowEvent::ScaleFactorChanged(_)
-            | WindowEvent::Moved(_)
-            | WindowEvent::HoveredFile(_)
-            | WindowEvent::DroppedFile(_)
-            | WindowEvent::HoveredFileCancelled => WindowAction::None,
-            WindowEvent::RedrawRequested => {
-                if self.drain_messages() {
-                    self.runtime.invalidate_paint();
-                }
-                WindowAction::None
-            }
-            WindowEvent::Input(input) => {
-                let _ = self.runtime.dispatch_event(&input);
-                if self.runtime.take_redraw_request() {
-                    WindowAction::RequestRedraw
-                } else {
-                    WindowAction::None
-                }
-            }
-            WindowEvent::Visible(_) | WindowEvent::Minimized(_) | WindowEvent::Occluded(_) => {
-                WindowAction::None
-            }
-            WindowEvent::Maximized(_) | WindowEvent::Fullscreen(_) => WindowAction::RequestRedraw,
-        }
-    }
-
-    fn presentation_changed(&mut self, presentation: WindowPresentation) -> WindowAction {
-        self.runtime.set_presented(presentation.is_presented());
-        WindowAction::None
-    }
-
-    fn frame_damage(&self) -> FrameDamage {
-        self.runtime.frame_damage()
-    }
-
-    fn redraw(&mut self) -> DisplayList {
-        let mut display_list = DisplayList::new();
-        let _ = self
-            .runtime
-            .paint(&mut PaintContext::new(&mut display_list));
-        display_list
-    }
-
-    fn tick(&mut self, delta: Duration) -> bool {
-        self.runtime.tick(delta)
-    }
-
-    fn next_frame_in(&self) -> Option<Duration> {
-        self.runtime.next_frame_in()
-    }
-}
-
-fn available_size(constraints: Constraints) -> Size {
-    let maximum = constraints.max();
-    let minimum = constraints.min();
-    constraints.constrain(
-        Size::new(
-            if maximum.width().is_finite() {
-                maximum.width()
-            } else {
-                minimum.width()
-            },
-            if maximum.height().is_finite() {
-                maximum.height()
-            } else {
-                minimum.height()
-            },
-        )
-        .expect("layout dimensions are finite and non-negative"),
+    RuntimeApp::new(
+        "Drawen background tasks",
+        Size::new_clamped(480.0, 240.0),
+        runtime,
     )
+    .with_dispatcher(dispatcher, move |runtime, message| {
+        match message {
+            Message::Progress(fraction) => state.progress.set(fraction),
+            Message::Finished(checksum) => {
+                state.busy.set(false);
+                *state.status.borrow_mut() = format!("Checksum {checksum}");
+            }
+        }
+        runtime.invalidate_paint();
+    })
 }

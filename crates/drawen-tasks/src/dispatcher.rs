@@ -1,9 +1,43 @@
 use core::fmt;
 use std::sync::{
-    Arc,
+    Arc, Mutex,
     atomic::{AtomicBool, AtomicUsize, Ordering},
     mpsc::{self, Receiver, Sender},
 };
+
+type WakeCallback = Arc<dyn Fn() + Send + Sync>;
+
+/// Shared, thread-safe wake callback slot allowing a [`UiDispatcher`] to be
+/// constructed before the platform event-loop waker is attached.
+struct WakeSlot {
+    callback: Mutex<Option<WakeCallback>>,
+}
+
+impl WakeSlot {
+    fn new(callback: Option<WakeCallback>) -> Self {
+        Self {
+            callback: Mutex::new(callback),
+        }
+    }
+
+    fn wake(&self) {
+        let callback = self
+            .callback
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if let Some(callback) = callback {
+            callback();
+        }
+    }
+
+    fn set(&self, callback: WakeCallback) {
+        *self
+            .callback
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(callback);
+    }
+}
 
 /// Approximate number of values that have been sent but not received yet.
 #[derive(Clone, Default)]
@@ -45,7 +79,7 @@ impl QueueDepth {
 /// only nudge the event loop, not run application logic.
 pub struct UiSender<T> {
     sender: Sender<T>,
-    wake: Arc<dyn Fn() + Send + Sync>,
+    wake: Arc<WakeSlot>,
     wake_pending: Arc<AtomicBool>,
     depth: QueueDepth,
 }
@@ -67,7 +101,7 @@ impl<T> UiSender<T> {
         match self.sender.send(value) {
             Ok(()) => {
                 if !self.wake_pending.swap(true, Ordering::SeqCst) {
-                    (self.wake)();
+                    self.wake.wake();
                 }
                 Ok(())
             }
@@ -154,7 +188,7 @@ impl<T: fmt::Debug> std::error::Error for UiSendError<T> {}
 pub struct UiDispatcher<T> {
     receiver: Receiver<T>,
     sender: Sender<T>,
-    wake: Arc<dyn Fn() + Send + Sync>,
+    wake: Arc<WakeSlot>,
     wake_pending: Arc<AtomicBool>,
     depth: QueueDepth,
 }
@@ -169,8 +203,24 @@ impl<T> UiDispatcher<T> {
     /// wake-up, so values sent while the UI thread is draining are never
     /// stranded without a wake.
     pub fn new(wake: impl Fn() + Send + Sync + 'static) -> (Self, UiSender<T>) {
+        Self::with_slot(WakeSlot::new(Some(Arc::new(wake))))
+    }
+
+    /// Creates a dispatcher and its worker-side sender before a platform wake
+    /// callback is available.
+    ///
+    /// Attach the event-loop waker later with [`Self::attach_wake`] (or hand
+    /// the dispatcher to `RuntimeApp::with_dispatcher`, which attaches the
+    /// window waker automatically). Values sent before a wake callback is
+    /// attached remain queued and trigger an immediate wake once attached.
+    #[must_use]
+    pub fn unbound() -> (Self, UiSender<T>) {
+        Self::with_slot(WakeSlot::new(None))
+    }
+
+    fn with_slot(slot: WakeSlot) -> (Self, UiSender<T>) {
         let (sender, receiver) = mpsc::channel();
-        let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(wake);
+        let wake = Arc::new(slot);
         let wake_pending = Arc::new(AtomicBool::new(false));
         let depth = QueueDepth::default();
         let dispatcher = Self {
@@ -187,6 +237,21 @@ impl<T> UiDispatcher<T> {
             depth,
         };
         (dispatcher, ui_sender)
+    }
+
+    /// Installs or replaces the wake callback used by this dispatcher and all
+    /// of its [`UiSender`] handles.
+    ///
+    /// If messages are already queued when the callback is attached, it is
+    /// invoked immediately so nothing sent prior to attachment is stranded.
+    pub fn attach_wake(&self, wake: impl Fn() + Send + Sync + 'static) {
+        self.wake.set(Arc::new(wake));
+        if self.depth.get() > 0 {
+            self.wake_pending.store(true, Ordering::SeqCst);
+            self.wake.wake();
+        } else {
+            self.wake_pending.store(false, Ordering::SeqCst);
+        }
     }
 
     /// Returns another worker-side sender for this dispatcher.
@@ -211,7 +276,7 @@ impl<T> UiDispatcher<T> {
     fn rearm_wake(&self) {
         self.wake_pending.store(false, Ordering::SeqCst);
         if self.depth.get() > 0 && !self.wake_pending.swap(true, Ordering::SeqCst) {
-            (self.wake)();
+            self.wake.wake();
         }
     }
 
@@ -271,5 +336,36 @@ impl<T> fmt::Debug for UiDispatcher<T> {
             .debug_struct("UiDispatcher")
             .field("queued", &self.len())
             .finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    use super::UiDispatcher;
+
+    #[test]
+    fn unbound_dispatcher_wakes_on_attach_when_messages_are_queued() {
+        let (dispatcher, sender) = UiDispatcher::<u32>::unbound();
+        sender.send(1).expect("send succeeds");
+        sender.send(2).expect("send succeeds");
+
+        let wakes = Arc::new(AtomicUsize::new(0));
+        dispatcher.attach_wake({
+            let wakes = Arc::clone(&wakes);
+            move || {
+                wakes.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+        assert_eq!(wakes.load(Ordering::SeqCst), 1);
+        assert_eq!(dispatcher.drain(), vec![1, 2]);
+
+        sender.send(3).expect("send succeeds");
+        assert_eq!(wakes.load(Ordering::SeqCst), 2);
+        assert_eq!(dispatcher.drain(), vec![3]);
     }
 }
