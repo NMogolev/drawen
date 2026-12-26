@@ -18,7 +18,7 @@ use drawen_render::{
     DamageRegion, DisplayCommand, DisplayList, DisplayListStats, Easing, FrameDamage, PaintContext,
     PaintTransition, TextLayoutCacheStats,
 };
-use drawen_signals::{Binding, Property, PropertyDamage};
+use drawen_signals::{Binding, Property, PropertyDamage, Subscription, SubscriptionGroup};
 
 use crate::{
     AccessibilityAction, AccessibilityActions, AccessibilityRole, AccessibilityState,
@@ -691,6 +691,8 @@ pub struct UiRuntime {
     paint_only_damage: bool,
     /// Active internal widget-to-widget drag-and-drop session, if any.
     drag: Option<DragSession>,
+    /// Subscriptions and bindings kept alive for the lifetime of this runtime.
+    retained: SubscriptionGroup,
 }
 
 struct ArenaSlot {
@@ -758,6 +760,9 @@ struct Node {
     /// Application-set style metadata, merged over the widget's own target.
     /// Allocated lazily: nodes nobody restyles carry only this empty option.
     style_overrides: Option<Box<StyleOverrides>>,
+    /// Subscriptions and bindings tied to this widget's lifetime.
+    /// Allocated lazily and dropped automatically when `remove_subtree` frees the node.
+    retained: Option<Box<SubscriptionGroup>>,
 }
 
 /// Runtime-side style metadata set through `UiRuntime::set_classes` and
@@ -1041,6 +1046,7 @@ impl UiRuntime {
             layout_audit: cfg!(debug_assertions),
             paint_only_damage: false,
             drag: None,
+            retained: SubscriptionGroup::new(),
         };
         runtime.root = runtime.insert_node(Box::new(root), None);
         runtime
@@ -1387,17 +1393,15 @@ impl UiRuntime {
     /// edits of a widget property flow back into application state without
     /// re-writing the widget, which keeps text carets stable.
     ///
-    /// Keep both returned [`Binding`]s alive like [`Subscription`](crate::Subscription)s;
-    /// dropping either disconnects that direction. Use
-    /// [`Self::bind_two_way_layout`] when either side participates in layout.
+    /// Keep the returned [`Binding`] alive like a [`Subscription`]; dropping it
+    /// disconnects both directions. Use [`Self::bind_two_way_layout`] when
+    /// either side participates in layout.
     pub fn bind_two_way<T: Clone + PartialEq + 'static>(
         &self,
         a: &Property<T>,
         b: &Property<T>,
-    ) -> (Binding, Binding) {
-        let forward = self.bind(a, b);
-        let reverse = self.bind(b, a);
-        (forward, reverse)
+    ) -> Binding {
+        self.bind(a, b).merge(self.bind(b, a))
     }
 
     /// Two-way binding whose copies invalidate layout, for layout-read sides.
@@ -1410,10 +1414,41 @@ impl UiRuntime {
         &self,
         a: &Property<T>,
         b: &Property<T>,
-    ) -> (Binding, Binding) {
-        let forward = self.bind_layout(a, b);
-        let reverse = self.bind_layout(b, a);
-        (forward, reverse)
+    ) -> Binding {
+        self.bind_layout(a, b).merge(self.bind_layout(b, a))
+    }
+
+    /// Keeps a [`Subscription`], [`Binding`], or [`SubscriptionGroup`] alive
+    /// for the lifetime of this runtime.
+    ///
+    /// Use this for application-wide handles instead of storing `_bindings` and
+    /// `_subscriptions` fields alongside the runtime. For handles tied to a
+    /// dynamic subtree, prefer [`Self::retain_for`] so they disconnect
+    /// automatically when [`Self::remove_subtree`] removes that widget.
+    pub fn retain(&mut self, handle: impl Into<Subscription>) {
+        self.retained.push(handle);
+    }
+
+    /// Keeps a [`Subscription`], [`Binding`], or [`SubscriptionGroup`] alive
+    /// for as long as `node` remains in the tree.
+    ///
+    /// The handle disconnects automatically when `node` (or any ancestor) is
+    /// removed with [`Self::remove_subtree`], or when the runtime is dropped.
+    /// Moving `node` with [`Self::move_child`] keeps the handle alive.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`UiRuntimeError::InvalidWidgetId`] when `node` is stale.
+    pub fn retain_for(
+        &mut self,
+        node: WidgetId,
+        handle: impl Into<Subscription>,
+    ) -> Result<(), UiRuntimeError> {
+        let node = self.node_mut(node).ok_or(UiRuntimeError::InvalidWidgetId)?;
+        node.retained
+            .get_or_insert_with(|| Box::new(SubscriptionGroup::new()))
+            .push(handle);
+        Ok(())
     }
 
     fn drain_property_damage(&mut self) {
@@ -6157,6 +6192,7 @@ impl UiRuntime {
             transition: NodeTransition::default(),
             overlay: None,
             style_overrides: None,
+            retained: None,
         };
         let id = if let Some(index) = self.free_slots.pop() {
             let slot = &mut self.nodes[usize::try_from(index).expect("u32 fits usize")];
@@ -11444,7 +11480,7 @@ mod tests {
         let widget = Property::new("old".to_owned());
         let state = Property::new("initial".to_owned());
         let mut runtime = UiRuntime::new(PaintRecorder);
-        let (_forward, _reverse) = runtime.bind_two_way(&widget, &state);
+        let _binding = runtime.bind_two_way(&widget, &state);
         assert_eq!(widget.get(), "initial", "the second side wins at setup");
         let _ = runtime.take_redraw_request();
 
@@ -11466,20 +11502,21 @@ mod tests {
     }
 
     #[test]
-    fn dropping_one_two_way_binding_disconnects_only_that_direction() {
+    fn dropping_two_way_binding_disconnects_both_directions() {
         let widget = Property::new(0_u32);
         let state = Property::new(0_u32);
         let runtime = UiRuntime::new(PaintRecorder);
-        let (forward, reverse) = runtime.bind_two_way(&widget, &state);
-        drop(reverse);
+        let binding = runtime.bind_two_way(&widget, &state);
+        state.set(3);
+        assert_eq!(widget.get(), 3);
+        widget.set(7);
+        assert_eq!(state.get(), 7);
 
-        widget.set(3);
-        assert_eq!(state.get(), 0, "reverse direction is gone");
-        state.set(7);
-        assert_eq!(widget.get(), 7, "forward direction survives");
-        drop(forward);
-        state.set(9);
-        assert_eq!(widget.get(), 7);
+        drop(binding);
+        widget.set(9);
+        assert_eq!(state.get(), 7, "reverse direction is gone");
+        state.set(11);
+        assert_eq!(widget.get(), 9, "forward direction is gone");
     }
 
     #[test]
@@ -11487,7 +11524,7 @@ mod tests {
         let clamped = Property::normalized(0_u32, |value| value.min(10));
         let state = Property::new(0_u32);
         let runtime = UiRuntime::new(PaintRecorder);
-        let (_forward, _reverse) = runtime.bind_two_way(&clamped, &state);
+        let _binding = runtime.bind_two_way(&clamped, &state);
 
         state.set(50);
 
@@ -11502,7 +11539,7 @@ mod tests {
         let mut runtime = UiRuntime::new(SizedByProperty {
             width: width.clone(),
         });
-        let (_forward, _reverse) = runtime.bind_two_way_layout(&width, &source);
+        let _binding = runtime.bind_two_way_layout(&width, &source);
         runtime
             .layout(Constraints::UNBOUNDED)
             .expect("layout succeeds");
@@ -11523,6 +11560,90 @@ mod tests {
         assert!(
             (runtime.bounds(root).expect("root is laid out").size.width() - 48.0).abs()
                 < f32::EPSILON
+        );
+    }
+
+    #[test]
+    fn retain_keeps_bindings_and_subscriptions_alive_until_runtime_drop() {
+        let source = Property::new(1_u32);
+        let target = Property::new(0_u32);
+        let signal = drawen_signals::Signal::new();
+        let observed = Rc::new(Cell::new(0_u32));
+
+        {
+            let mut runtime = UiRuntime::new(PaintRecorder);
+            let binding = runtime.bind(&target, &source);
+            runtime.retain(binding);
+            runtime.retain(signal.subscribe({
+                let observed = Rc::clone(&observed);
+                move |value: &u32| observed.set(observed.get() + *value)
+            }));
+
+            source.set(4);
+            signal.emit(&5);
+            assert_eq!(target.get(), 4);
+            assert_eq!(observed.get(), 5);
+        }
+
+        source.set(9);
+        signal.emit(&10);
+        assert_eq!(target.get(), 4, "retained binding disconnects with runtime");
+        assert_eq!(
+            observed.get(),
+            5,
+            "retained subscription disconnects with runtime"
+        );
+    }
+
+    #[test]
+    fn retain_for_disconnects_on_remove_subtree_and_survives_move_child() {
+        let source = Property::new(1_u32);
+        let target = Property::new(0_u32);
+        let signal = drawen_signals::Signal::new();
+        let received = Property::new(0_u32);
+
+        let mut runtime = UiRuntime::new(PaintRecorder);
+        let root = runtime.root();
+        let branch_a = runtime
+            .append_child(root, PaintRecorder)
+            .expect("append branch_a");
+        let branch_b = runtime
+            .append_child(root, PaintRecorder)
+            .expect("append branch_b");
+        let leaf = runtime
+            .append_child(branch_a, PaintRecorder)
+            .expect("append leaf");
+
+        let binding = runtime.bind(&target, &source);
+        runtime
+            .retain_for(leaf, binding)
+            .expect("retain_for on live leaf");
+        runtime
+            .retain_for(leaf, signal.forward_to(&received))
+            .expect("retain_for subscription on live leaf");
+
+        // Moving the leaf to another parent keeps its retained handles alive.
+        runtime
+            .move_child(leaf, branch_b, 0)
+            .expect("move leaf to branch_b");
+        source.set(7);
+        signal.emit(&3);
+        assert_eq!(target.get(), 7);
+        assert_eq!(received.get(), 3);
+
+        // Removing an ancestor disconnects the descendant's retained handles.
+        runtime
+            .remove_subtree(branch_b)
+            .expect("remove branch_b");
+        source.set(12);
+        signal.emit(&8);
+        assert_eq!(target.get(), 7);
+        assert_eq!(received.get(), 3);
+
+        // Stale handles are rejected.
+        assert_eq!(
+            runtime.retain_for(leaf, signal.forward_to(&received)),
+            Err(UiRuntimeError::InvalidWidgetId)
         );
     }
 

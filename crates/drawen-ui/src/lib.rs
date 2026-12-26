@@ -45,7 +45,9 @@ pub use accessibility::{
 pub use column::Column;
 pub use command::{KeyChord, KeyboardCommand, ParseKeyChordError};
 pub use drag::{DragEnd, DragEvent, DragPayload, DragPreview, DragSnapshot, DropEffect};
-pub use drawen_signals::{Binding, Property, PropertyDamage, Signal, Subscription, batch};
+pub use drawen_signals::{
+    Binding, Property, PropertyDamage, Signal, Subscription, SubscriptionGroup, batch,
+};
 pub use dss::{
     Ancestors, ChildPosition, DssError, DssStyle, DssTheme, DssTokens, PseudoClass, Selector,
     StyleRule, StyleSheet, StyleTarget, TransitionStyle,

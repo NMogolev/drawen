@@ -1128,8 +1128,9 @@ state property, and the forward copy of the same value is deduplicated, so
 reconciliation is a no-op and the caret survives:
 
 ```rust
-// Sugar for two opposite one-way binds; keep both alive.
-let (_to_field, _to_name) = runtime.bind_two_way_layout(&text, &name);
+// Sugar for two opposite one-way binds merged into one Binding; keep it alive
+// (or pass it to `runtime.retain(...)` / `runtime.retain_for(node, ...)`).
+let _binding = runtime.bind_two_way_layout(&text, &name);
 ```
 
 A read-only label follows state the same way. `Text::styled` and

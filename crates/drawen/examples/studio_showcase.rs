@@ -949,7 +949,7 @@ struct CodeState {
     edit_button: WidgetId,
     edit_label: Property<String>,
     edit_id: Option<WidgetId>,
-    edit_binding: Option<(Binding, Binding)>,
+    edit_binding: Option<Binding>,
 }
 
 struct StudioApp {

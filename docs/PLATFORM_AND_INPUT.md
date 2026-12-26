@@ -308,7 +308,14 @@ and clip pipelines.
 ### Signals and properties (`drawen-signals`)
 
 - `Signal::subscribe_once(listener)` fires at most once and auto-disconnects.
-- `Subscription::merge(other)` combines two subscriptions into one handle.
+- `Signal::forward_to(&property)` and `Signal::forward_map(&property, |v| ...)`
+  write emitted values directly into a `Property`.
+- `Signal::map(|v| ...)` returns `(Signal<Derived>, Subscription)`.
+- `Subscription::merge(other)` and `Binding::merge(other)` combine two handles
+  into one (`From<Binding> for Subscription` also lets a `Binding` be stored
+  anywhere a `Subscription` is accepted).
+- `SubscriptionGroup` collects `Subscription`s and `Binding`s into one RAII
+  handle (`push`, `clear`, `len`, `is_empty`, `Extend`, `FromIterator`).
 - `Property::update(|v| ...)` mutates in place and notifies only when changed.
 - `Property::map(|v| ...)` and `Property::combine(&other, |a, b| ...)` return
   `(Property<Derived>, Subscription)`.
@@ -339,6 +346,10 @@ and clip pipelines.
 - `KeyboardCommand`: `with_enabled`, `is_enabled`, `set_enabled`,
   `with_scope(widget_id)`, `scope()`, `same_command(&other)`.
 - `UiRuntime`:
+  - `retain(handle)` keeps a `Subscription`, `Binding`, or `SubscriptionGroup`
+    alive for the runtime's lifetime; `retain_for(node, handle)` ties it to
+    `node` and disconnects it automatically on `remove_subtree` (surviving
+    `move_child`).
   - `unregister_command(&command)` and `clear_commands()`.
   - `unwatch(&property)`.
   - `local_to_window(&self, node: WidgetId, point: Point) -> Option<Point>`.

@@ -352,12 +352,14 @@ is_valid.set(true);
 `bind` copies the current value once, then follows every source change and
 wakes redraws through `take_redraw_request`. Keep the returned `Binding` like a
 `Subscription`. Equal writes are silent, so chains and cycles converge.
-`bind_two_way(a, b)` is sugar for two opposite one-way binds — `b`'s value wins
-at setup, then each side follows the other — and `bind_two_way_layout` is the
-layout form; keep both returned bindings alive. The cycle converges through
-equal-write deduplication, a normalizing widget property pulls state to the
-normalized value, and user edits keep the caret because the equal copy back is
-a no-op. For intent-driven flows, subscribe to the widget signal and write the
+`bind_two_way(a, b)` is sugar for two opposite one-way binds merged into a
+single `Binding` — `b`'s value wins at setup, then each side follows the other
+— and `bind_two_way_layout` is the layout form; keep the returned binding alive
+(or pass it to `runtime.retain(...)` / `runtime.retain_for(node, ...)`). The
+cycle converges through equal-write deduplication, a normalizing widget property
+pulls state to the normalized value, and user edits keep the caret because the
+equal copy back is a no-op. For intent-driven flows, forward or subscribe to the
+widget signal (`signal.forward_to(&property)` / `forward_map`) and write the
 property explicitly instead. Use `bind_layout` when the target participates in
 layout, and `runtime.watch(&property)` for state a custom widget reads at paint
 time.

@@ -13,9 +13,9 @@
 use std::rc::Rc;
 
 use drawen::{
-    Binding, Button, Checkbox, ChildLayout, Clipboard, Color, Constraints, LayoutContext,
-    LayoutResult, NumberInput, Point, Property, RangeSlider, Rect, Size, Subscription, Text,
-    TextField, UiEnvironment, UiRuntime, Widget,
+    Button, Checkbox, ChildLayout, Clipboard, Color, Constraints, LayoutContext, LayoutResult,
+    NumberInput, Point, Property, RangeSlider, Rect, Size, Text, TextField, UiEnvironment,
+    UiRuntime, Widget,
     platform::{WindowAction, WindowApplication, WindowEvent, WindowOptions, WindowPresentation},
     render::{DisplayList, FontdueTextShaper, FrameDamage, PaintContext, TextStyle},
 };
@@ -158,8 +158,6 @@ impl Widget for FormView {
 struct BoundApp {
     runtime: UiRuntime,
     size: Size,
-    _bindings: Vec<Binding>,
-    _subscriptions: Vec<Subscription>,
 }
 
 impl BoundApp {
@@ -170,25 +168,15 @@ impl BoundApp {
             state: Rc::clone(&state),
         });
 
-        // Widget signals write into state properties.
+        // Widget signals forward straight into state properties.
         let field = TextField::new();
-        let name_subscription = field.changed().subscribe({
-            let state = Rc::clone(&state);
-            move |text| {
-                state.name.set(text.clone());
-            }
-        });
+        runtime.retain(field.changed().forward_to(&state.name));
         runtime
             .append_child(runtime.root(), field)
             .expect("root exists");
 
         let checkbox = Checkbox::new();
-        let agreed_subscription = checkbox.toggled().subscribe({
-            let state = Rc::clone(&state);
-            move |checked| {
-                state.agreed.set(*checked);
-            }
-        });
+        runtime.retain(checkbox.toggled().forward_to(&state.agreed));
         let checkbox = runtime
             .append_child(runtime.root(), checkbox)
             .expect("root exists");
@@ -200,28 +188,18 @@ impl BoundApp {
             .expect("checkbox exists");
 
         // A numeric field bound to state: the binding copies state into the
-        // widget, and the user-only `changed` signal writes back.
+        // widget, and the user-only `changed` signal forwards back.
         let number = NumberInput::new().with_range(1.0, 99.0).with_value(1.0);
-        let quantity_subscription = number.changed().subscribe({
-            let state = Rc::clone(&state);
-            move |value| {
-                state.quantity.set(*value);
-            }
-        });
+        runtime.retain(number.changed().forward_to(&state.quantity));
         let number_value = number.value();
         runtime
             .append_child(runtime.root(), number)
             .expect("root exists");
 
         // An interval bound to state as one pair property: the binding copies
-        // state into both thumbs, and `changed` writes the pair back.
+        // state into both thumbs, and `changed` forwards the pair back.
         let range = RangeSlider::with_value(0.0, 100.0, 20.0, 80.0);
-        let span_subscription = range.changed().subscribe({
-            let state = Rc::clone(&state);
-            move |pair| {
-                state.span.set(*pair);
-            }
-        });
+        runtime.retain(range.changed().forward_to(&state.span));
         let range_value = range.value();
         runtime
             .append_child(runtime.root(), range)
@@ -229,12 +207,12 @@ impl BoundApp {
 
         let button = Button::new();
         let enabled = button.enabled();
-        let submit_subscription = button.activated().subscribe({
+        runtime.retain(button.activated().subscribe({
             let state = Rc::clone(&state);
             move |()| {
                 state.submissions.set(state.submissions.get() + 1);
             }
-        });
+        }));
         let button = runtime
             .append_child(runtime.root(), button)
             .expect("root exists");
@@ -245,8 +223,8 @@ impl BoundApp {
             )
             .expect("button exists");
 
-        // A live label: the subscription derives a display string from the
-        // counter, and bind_layout copies it into the Text property. Text
+        // A live label: `forward_map` derives a display string from the
+        // counter, and `bind_layout` copies it into the Text property. Text
         // changes the label's size, so the binding invalidates layout.
         let counter = Text::styled("Submissions: 0", TextStyle::new(24.0, Color::BLACK));
         let counter_text = counter.text().expect("styled text is property-driven");
@@ -254,33 +232,33 @@ impl BoundApp {
             .append_child(runtime.root(), counter)
             .expect("root exists");
 
-        // Property subscriptions derive validity; the binding drives the
-        // widget. Both wake redraws without an application dirty flag.
-        let mut subscriptions = vec![
-            name_subscription,
-            agreed_subscription,
-            quantity_subscription,
-            span_subscription,
-            submit_subscription,
-        ];
-        subscriptions.push(state.name.subscribe({
+        // Property subscriptions derive validity; bindings drive the widgets.
+        // Both wake redraws without an application dirty flag, and
+        // `UiRuntime::retain` keeps every handle alive for the runtime's life.
+        runtime.retain(state.name.subscribe({
             let state = Rc::clone(&state);
             move |_| state.revalidate()
         }));
-        subscriptions.push(state.agreed.subscribe({
+        runtime.retain(state.agreed.subscribe({
             let state = Rc::clone(&state);
             move |_| state.revalidate()
         }));
-        subscriptions.push(state.submissions.subscribe({
-            let state = Rc::clone(&state);
-            move |count| {
-                state.submissions_label.set(format!("Submissions: {count}"));
-            }
-        }));
+        runtime.retain(
+            state
+                .submissions
+                .changed()
+                .forward_map(&state.submissions_label, |count| {
+                    format!("Submissions: {count}")
+                }),
+        );
         let binding = runtime.bind(&enabled, &state.is_valid);
+        runtime.retain(binding);
         let quantity_binding = runtime.bind(&number_value, &state.quantity);
+        runtime.retain(quantity_binding);
         let span_binding = runtime.bind(&range_value, &state.span);
+        runtime.retain(span_binding);
         let counter_binding = runtime.bind_layout(&counter_text, &state.submissions_label);
+        runtime.retain(counter_binding);
         runtime.watch(&state.quantity);
         runtime.watch(&state.span);
 
@@ -289,12 +267,7 @@ impl BoundApp {
             .layout(Constraints::tight(size).expect("window constraints are valid"))
             .expect("layout succeeds");
 
-        Self {
-            runtime,
-            size,
-            _bindings: vec![binding, quantity_binding, span_binding, counter_binding],
-            _subscriptions: subscriptions,
-        }
+        Self { runtime, size }
     }
 
     fn layout(&mut self, size: Size) {

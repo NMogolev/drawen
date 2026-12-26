@@ -1319,7 +1319,7 @@ mod tests {
         let mut runtime = UiRuntime::new(field);
         // The two-way sugar is two opposite bindings: state -> field and
         // field -> state, converging through equal-write deduplication.
-        let (_to_field, _to_state) = runtime.bind_two_way_layout(&text, &state);
+        let _binding = runtime.bind_two_way_layout(&text, &state);
         runtime.layout(viewport()).expect("field layout succeeds");
         runtime.focus_widget(runtime.root()).expect("field focuses");
 

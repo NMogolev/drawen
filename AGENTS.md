@@ -62,15 +62,18 @@ Non-negotiables:
   are `with_*`, and `&mut` setters write the same property (normalized like a
   binding copy, never the user-only signal). `UiRuntime::bind(&target,
   &source)` is a thin one-way copy that wakes redraws; keep the `Binding`
-  alive. Mounted widget properties watch themselves: declare every public
-  property in `Widget::register_properties` (`paint` vs `layout`), so a direct
-  `set` on a mounted widget's property invalidates. Application state nobody
-  watches or binds is silent — watch, bind, or invalidate explicitly. For
-  setters after mounting use `UiRuntime::widget_mut_as::<T>(id)` (typed,
-  invalidates layout; widgets implement `as_any`/`as_any_mut` returning
-  `self`). `bind_two_way`/`bind_two_way_layout` are sugar for two opposite
-  one-way binds (cycles converge via equal-write dedup). No dependency graph,
-  no two-way magic. See the AI guide's "State, intent, and builders" section.
+  alive (or store it in a `SubscriptionGroup`, `UiRuntime::retain`, or
+  `UiRuntime::retain_for(node, ...)` to tie it to `remove_subtree`). Mounted
+  widget properties watch themselves: declare every public property in
+  `Widget::register_properties` (`paint` vs `layout`), so a direct `set` on a
+  mounted widget's property invalidates. Application state nobody watches or
+  binds is silent — watch, bind, or invalidate explicitly. For setters after
+  mounting use `UiRuntime::widget_mut_as::<T>(id)` (typed, invalidates layout;
+  widgets implement `as_any`/`as_any_mut` returning `self`).
+  `bind_two_way`/`bind_two_way_layout` return a single merged `Binding` for two
+  opposite one-way binds (cycles converge via equal-write dedup). No dependency
+  graph, no two-way magic. See the AI guide's "State, intent, and builders"
+  section.
 - DSS is a typed subset: type/id/class/state selectors, descendant and child
   combinators, structural pseudo-classes, custom application states
   (`PseudoClass::custom`, any unrecognized `:name`), `var()`/`calc()`,
