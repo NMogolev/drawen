@@ -54,7 +54,12 @@ use drawen::{
         TextLayout, TextOverflow, TextSpan, TextStyle, Tracking,
     },
     tasks::{TaskHandle, TaskPool, UiDispatcher, UiSender},
-    paint_glass_surface, tint_surface,
+    custom_widget::{
+        BindingBag, ComponentBuilder, CustomWidget, EventCtx, EventStatus, InputEvent, LayoutCtx,
+        PaintCtx, PressOutcome, PressTracker, PropertyRegistration, PseudoClass, StyleTarget,
+        constrain_size,
+    },
+    paint_glass_surface, paint_glass_surface_with_tint, tint_surface,
 };
 
 #[cfg(feature = "media")]
@@ -1052,6 +1057,9 @@ impl TaskDemo {
 struct MountedPage {
     _subscriptions: Vec<Subscription>,
     _bindings: Vec<Binding>,
+    /// Keeps typed `PlacedComponent` instances (and their `BindingBag`s) alive
+    /// for exactly as long as the page stays mounted.
+    _guards: BindingBag,
     /// When true the page is never unmounted while inactive (see
     /// [`KEEP_ALIVE_PAGES`]); its content stays in the tree, hidden by the tab bar.
     keep_alive: bool,
@@ -1328,6 +1336,7 @@ impl EmberStyleShowcase {
         let host = self.page_hosts[index];
         let mut subscriptions = Vec::new();
         let mut bindings = Vec::new();
+        let mut guards = BindingBag::new();
         match index {
             0 => append_overview_page(&mut self.runtime, host),
             1 => append_components_page(&mut self.runtime, &mut subscriptions, host),
@@ -1407,12 +1416,19 @@ impl EmberStyleShowcase {
             16 => append_surfaces_page(&mut self.runtime, &mut subscriptions, &self.dirty, host),
             17 => append_visuals_page(&mut self.runtime, host),
             18 => append_vector_page(&mut self.runtime, host),
-            19 => append_studio_page(&mut self.runtime, &mut subscriptions, &mut bindings, host),
+            19 => append_studio_page(
+                &mut self.runtime,
+                &mut subscriptions,
+                &mut bindings,
+                &mut guards,
+                host,
+            ),
             _ => unreachable!("page index is bounded by PAGE_COUNT"),
         }
         self.pages[index] = Some(MountedPage {
             _subscriptions: subscriptions,
             _bindings: bindings,
+            _guards: guards,
             keep_alive: KEEP_ALIVE_PAGES.contains(&index),
         });
         self.runtime.invalidate_layout();
@@ -2190,10 +2206,25 @@ impl Widget for SurfaceCard {
     fn paint(&self, context: &mut PaintContext<'_>, environment: &UiEnvironment, bounds: Rect) {
         let theme = environment.theme();
         let radius = theme.corner_radius() * 1.35;
-        context.draw_elevation(bounds, radius, self.elevation, theme.shadow_color());
-        let fill = tint_surface(theme.raised_surface(), theme.elevation_tint(self.elevation));
-        context.fill_rounded_rect(bounds, radius, fill);
-        context.stroke_rounded_rect(bounds, radius, 1.0, theme.border());
+        let material = theme.glass_material();
+        if material.is_glass() {
+            let spec = material
+                .with_elevation(self.elevation)
+                .with_tint_alpha(theme.surface_alpha().min(material.tint_alpha));
+            paint_glass_surface_with_tint(
+                context,
+                bounds,
+                radius,
+                theme.raised_surface(),
+                spec,
+                theme,
+            );
+        } else {
+            context.draw_elevation(bounds, radius, self.elevation, theme.shadow_color());
+            let fill = tint_surface(theme.raised_surface(), theme.elevation_tint(self.elevation));
+            context.fill_rounded_rect(bounds, radius, fill);
+            context.stroke_rounded_rect(bounds, radius, 1.0, theme.border());
+        }
     }
 
     fn participates_in_hit_test(&self) -> bool {
@@ -9716,14 +9747,269 @@ impl Widget for SchemeReadout {
 // Page content: studio (NodeGraph, Waveform, JsonView, MiniMap, Terminal)
 // ---------------------------------------------------------------------------
 
+#[derive(Clone, Copy)]
+enum GlassTileKind {
+    Panel,
+    Control,
+    Floating,
+    Crystal,
+}
+
+struct GlassPulseTile {
+    title: &'static str,
+    helper: &'static str,
+    kind: GlassTileKind,
+    count: Property<u32>,
+    press: PressTracker,
+    selected: drawen::Signal<()>,
+}
+
+impl GlassPulseTile {
+    fn new(title: &'static str, helper: &'static str, kind: GlassTileKind) -> Self {
+        Self {
+            title,
+            helper,
+            kind,
+            count: Property::new(0),
+            press: PressTracker::new(),
+            selected: drawen::Signal::new(),
+        }
+    }
+}
+
+impl CustomWidget for GlassPulseTile {
+    fn register(&self, props: &PropertyRegistration<'_>) {
+        props.paint(&self.count);
+    }
+
+    fn style_target(&self) -> StyleTarget {
+        let mut target = StyleTarget::new("glass-pulse-tile");
+        if self.press.is_hovered() {
+            target = target.with_state(PseudoClass::Hover);
+        }
+        if self.press.is_pressed() {
+            target = target.with_state(PseudoClass::Pressed);
+        }
+        target
+    }
+
+    fn layout(&mut self, _ctx: &mut LayoutCtx<'_, '_>, constraints: Constraints) -> LayoutResult {
+        LayoutResult::new(constrain_size(constraints, 240.0, 112.0))
+    }
+
+    fn paint(&self, ctx: &mut PaintCtx<'_, '_>) {
+        let bounds = ctx.bounds();
+        let is_glass = ctx.is_glass();
+        let (radius, accent, fg, muted, border, font_size, base) = {
+            let theme = ctx.theme();
+            let accent = theme.accent();
+            let base = if self.press.is_pressed() {
+                theme.control_pressed_background().mix(accent, 0.24)
+            } else if self.press.is_hovered() {
+                theme.control_hover_background().mix(accent, 0.14)
+            } else {
+                theme.surface()
+            };
+            (
+                theme.corner_radius() * 1.15,
+                accent,
+                theme.foreground(),
+                theme.muted_foreground(),
+                theme.border(),
+                theme.font_size(),
+                base,
+            )
+        };
+        let corners = ctx.glass_corners(radius);
+
+        match self.kind {
+            GlassTileKind::Panel => {
+                ctx.fill_surface(Some(base), radius);
+            }
+            GlassTileKind::Control => {
+                ctx.fill_glass_control(bounds, corners, base);
+            }
+            GlassTileKind::Floating => {
+                ctx.fill_glass_floating(bounds, corners, base, 10.0);
+            }
+            GlassTileKind::Crystal => {
+                ctx.fill_glass_surface(bounds, corners, base, GlassSpec::CRYSTAL);
+            }
+        }
+
+        let border_color = if self.press.is_pressed() {
+            accent
+        } else if self.press.is_hovered() {
+            accent.with_alpha(0.75)
+        } else {
+            border.with_alpha(if is_glass { 0.55 } else { 1.0 })
+        };
+        ctx.paint()
+            .stroke_rounded_rect(bounds, corners, 1.0, border_color);
+
+        let pad_x = 14.0;
+        let max_w = Some((bounds.size.width() - pad_x * 2.0).max(0.0));
+        let badge_text = format!(
+            "clicks: {}  ·  {}",
+            self.count.get(),
+            match self.kind {
+                GlassTileKind::Crystal => "always glass",
+                _ if is_glass => "theme glass",
+                _ => "solid fallback",
+            }
+        );
+        let (title_layout, helper_layout, badge_layout) = {
+            let shaper = ctx.environment().text_shaper();
+            (
+                shaper.layout(self.title, &TextStyle::new(font_size * 0.96, fg), max_w),
+                shaper.layout(self.helper, &TextStyle::new(font_size * 0.78, muted), max_w),
+                shaper.layout(
+                    &badge_text,
+                    &TextStyle::new(font_size * 0.76, accent),
+                    max_w,
+                ),
+            )
+        };
+
+        ctx.paint().draw_text(
+            title_layout,
+            Point::new(bounds.origin.x + pad_x, bounds.origin.y + 14.0),
+        );
+        ctx.paint().draw_text(
+            helper_layout,
+            Point::new(bounds.origin.x + pad_x, bounds.origin.y + 42.0),
+        );
+        ctx.paint().draw_text(
+            badge_layout,
+            Point::new(
+                bounds.origin.x + pad_x,
+                bounds.origin.y + bounds.size.height() - 28.0,
+            ),
+        );
+    }
+
+    fn event(&mut self, ctx: &mut EventCtx<'_, '_>, event: &InputEvent) -> EventStatus {
+        match self.press.handle(ctx, event, true) {
+            PressOutcome::None => EventStatus::Ignored,
+            PressOutcome::Changed => EventStatus::Handled,
+            PressOutcome::Activated => {
+                self.count.set(self.count.get() + 1);
+                self.selected.emit(&());
+                EventStatus::Handled
+            }
+        }
+    }
+}
+
+fn append_custom_widget_card(
+    runtime: &mut UiRuntime,
+    bindings: &mut Vec<Binding>,
+    guards: &mut BindingBag,
+    stack: drawen::WidgetId,
+) {
+    let card = append_card(
+        runtime,
+        stack,
+        "CustomWidget & ComponentBuilder · liquid glass",
+        "Four reusable instances built with drawen::custom_widget (CustomWidgetHost + PressTracker + ComponentBuilder + BindingBag). Click any tile or toggle Liquid Glass in the toolbar.",
+    );
+    let status = Property::new(
+        "Click a custom tile to test PressTracker, self-watching Property, and typed ComponentBuilder bindings.".to_owned(),
+    );
+
+    let mut builder = ComponentBuilder::<Property<u32>>::new("glass-pulse-tile");
+    let title_slot = builder.slot("title", "Surface");
+    let helper_slot = builder.slot("helper", "ctx.fill_surface()");
+    let kind_slot = builder.slot("kind", GlassTileKind::Panel);
+    let status_slot = builder.slot("status", status.clone());
+
+    let (title_k, helper_k, kind_k, status_k) = (
+        title_slot.clone(),
+        helper_slot.clone(),
+        kind_slot.clone(),
+        status_slot.clone(),
+    );
+    let tile_component = builder.build(move |scope| {
+        let title = scope.slot(&title_k)?;
+        let helper = scope.slot(&helper_k)?;
+        let kind = scope.slot(&kind_k)?;
+        let status_out = scope.slot(&status_k)?;
+        let tile = GlassPulseTile::new(title, helper, kind);
+        let count = tile.count.clone();
+        let count_for_cb = count.clone();
+        let status_for_cb = status_out;
+        scope.subscribe(&tile.selected, move |()| {
+            status_for_cb.set(format!(
+                "Activated \"{title}\" ({helper}) — instance count: {}.",
+                count_for_cb.get()
+            ));
+        });
+        let id = scope.append_custom(tile)?;
+        Ok((id, count))
+    });
+
+    let row = runtime
+        .append_child(card, Row::new().with_gap(12.0))
+        .expect("custom widget card exists");
+    for (title, helper, kind) in [
+        ("Panel", "ctx.fill_surface()", GlassTileKind::Panel),
+        (
+            "Control",
+            "ctx.fill_glass_control()",
+            GlassTileKind::Control,
+        ),
+        (
+            "Floating",
+            "ctx.fill_glass_floating()",
+            GlassTileKind::Floating,
+        ),
+        (
+            "Crystal",
+            "ctx.fill_glass_surface(CRYSTAL)",
+            GlassTileKind::Crystal,
+        ),
+    ] {
+        let slot = runtime
+            .append_child(row, Flexible::expanded())
+            .expect("custom widget row exists");
+        let placed = tile_component
+            .gem()
+            .fork(&title_slot, title)
+            .fork(&helper_slot, helper)
+            .fork(&kind_slot, kind)
+            .fork(&status_slot, status.clone())
+            .place(runtime, slot)
+            .expect("custom tile component places");
+        guards.push(placed);
+    }
+
+    let status_label = Text::styled(
+        status.get(),
+        TextStyle::new(
+            runtime.environment().theme().font_size() * 0.86,
+            runtime.environment().theme().muted_foreground(),
+        ),
+    );
+    if let Some(prop) = status_label.text() {
+        bindings.push(runtime.bind_layout(&prop, &status));
+    }
+    runtime
+        .append_child(card, status_label)
+        .expect("custom widget card exists");
+}
+
 #[allow(clippy::too_many_lines)]
 fn append_studio_page(
     runtime: &mut UiRuntime,
     subscriptions: &mut Vec<Subscription>,
     bindings: &mut Vec<Binding>,
+    guards: &mut BindingBag,
     tabs: drawen::WidgetId,
 ) {
     let stack = append_scroll_page(runtime, tabs);
+
+    // 0. CustomWidget & ComponentBuilder showcase
+    append_custom_widget_card(runtime, bindings, guards, stack);
 
     // 1. NodeGraph
     let graph_card = append_card(
