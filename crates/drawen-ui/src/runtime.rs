@@ -726,6 +726,10 @@ struct Node {
     /// refreshed at the end of every layout pass for O(1) damage lookup and
     /// O(log N) rect-damage pruning.
     subtree_bounds: Rect,
+    /// Largest DSS `elevation` in this node's subtree (including itself),
+    /// refreshed bottom-up during the style pass so group-fade layers read it
+    /// in O(1) instead of walking the subtree every paint.
+    max_subtree_elevation: f32,
     visible: bool,
     /// Command range `[paint_start..paint_end)` produced by `paint_node` inside
     /// `UiRuntime::cached_display_list`.
@@ -1241,7 +1245,7 @@ impl UiRuntime {
         if !node.visible {
             return false;
         }
-        let margin = EFFECT_DAMAGE_MARGIN.max(shadow_reach(node.style.elevation.unwrap_or(0.0)));
+        let margin = EFFECT_DAMAGE_MARGIN.max(shadow_reach(node.max_subtree_elevation));
         if !node.subtree_bounds.is_empty()
             && inflate_rect(node.subtree_bounds, margin)
                 .intersection(rect)
@@ -2067,6 +2071,7 @@ impl UiRuntime {
         // resolution keeps reading the correct child index.
         self.refresh_child_indices(parent);
         self.deallocate_subtree(node);
+        self.mark_style_dirty(parent);
         self.mark_children_style_dirty(parent);
         self.invalidate_layout();
         Ok(())
@@ -2142,8 +2147,10 @@ impl UiRuntime {
             moved.parent = Some(new_parent);
         }
         self.refresh_child_indices(new_parent);
+        self.mark_style_dirty(old_parent);
         self.mark_children_style_dirty(old_parent);
         if new_parent != old_parent {
+            self.mark_style_dirty(new_parent);
             self.mark_children_style_dirty(new_parent);
         }
         self.invalidate_layout();
@@ -4122,6 +4129,20 @@ impl UiRuntime {
                 self.compute_style_node(child, Some(id), force_children);
             }
         }
+        // Maintain cached `max_subtree_elevation` bottom-up so group-fade
+        // layers read it in O(1) during paint without walking the subtree.
+        let mut max_elevation = self
+            .node(id)
+            .map_or(0.0, |node| node.style.elevation.unwrap_or(0.0));
+        for index in 0..child_count {
+            let child = self.node(id).expect("node is live").children[index];
+            if let Some(child_node) = self.node(child) {
+                max_elevation = max_elevation.max(child_node.max_subtree_elevation);
+            }
+        }
+        if let Some(node) = self.node_mut(id) {
+            node.max_subtree_elevation = max_elevation;
+        }
     }
 
     /// Applies inheritance to a resolved cascade without copying when the
@@ -4382,9 +4403,10 @@ impl UiRuntime {
                     context.transform(transform);
                 }
                 if opacity < 1.0 && !bounds.is_empty() {
-                    let elevation = self.max_subtree_elevation(
-                        self.node(id).expect("paint tree contains live nodes"),
-                    );
+                    let elevation = self
+                        .node(id)
+                        .expect("paint tree contains live nodes")
+                        .max_subtree_elevation;
                     let margin = EFFECT_DAMAGE_MARGIN.max(shadow_reach(elevation));
                     let layer_bounds = inflate_rect(bounds, margin);
                     context.with_layer(layer_bounds, CornerRadii::ZERO, opacity, |context| {
@@ -4540,9 +4562,10 @@ impl UiRuntime {
                     context.transform(transform);
                 }
                 if opacity < 1.0 && !bounds.is_empty() {
-                    let elevation = self.max_subtree_elevation(
-                        self.node(id).expect("paint tree contains live nodes"),
-                    );
+                    let elevation = self
+                        .node(id)
+                        .expect("paint tree contains live nodes")
+                        .max_subtree_elevation;
                     let margin = EFFECT_DAMAGE_MARGIN.max(shadow_reach(elevation));
                     let layer_bounds = inflate_rect(bounds, margin);
                     context.with_layer(layer_bounds, CornerRadii::ZERO, opacity, |context| {
@@ -4687,8 +4710,7 @@ impl UiRuntime {
                 // separately. The offscreen bounds cover the subtree's widest
                 // shadow reach plus the standard effect margin, so nothing the
                 // subtree paints is clipped away.
-                let margin =
-                    EFFECT_DAMAGE_MARGIN.max(shadow_reach(self.max_subtree_elevation(node)));
+                let margin = EFFECT_DAMAGE_MARGIN.max(shadow_reach(node.max_subtree_elevation));
                 let bounds = inflate_rect(node.bounds, margin);
                 context.with_layer(bounds, CornerRadii::ZERO, opacity, |context| {
                     self.paint_node_content(node, context);
@@ -4701,19 +4723,6 @@ impl UiRuntime {
                 self.paint_node_content(node, context);
             }
         });
-    }
-
-    /// Returns the largest DSS `elevation` in a node's subtree, including the
-    /// node itself. A group-fade layer composites the node's own shadow too, so
-    /// its bounds must reach past every shadow the subtree paints.
-    fn max_subtree_elevation(&self, node: &Node) -> f32 {
-        let mut elevation = node.style.elevation.unwrap_or(0.0);
-        for &child in &node.children {
-            if let Some(child_node) = self.node(child) {
-                elevation = elevation.max(self.max_subtree_elevation(child_node));
-            }
-        }
-        elevation
     }
 
     fn paint_node_content(&self, node: &Node, context: &mut PaintContext<'_>) {
@@ -6132,6 +6141,7 @@ impl UiRuntime {
             subtree_layout_dirty: false,
             is_relayout_boundary: false,
             subtree_bounds: Rect::ZERO,
+            max_subtree_elevation: 0.0,
             visible: true,
             paint_start: 0,
             paint_end: 0,
