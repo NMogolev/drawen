@@ -179,7 +179,8 @@ pub mod prelude {
         SubscriptionGroup, Switch, Text, TextEdit, TextField, Theme, UiEnvironment, UiRuntime,
         Widget, WidgetId, batch,
         platform::{
-            WindowAction, WindowApplication, WindowEvent, WindowOptions, WindowPresentation,
+            RuntimeApp, WindowAction, WindowApplication, WindowEvent, WindowOptions,
+            WindowPresentation,
         },
         render::{DisplayList, FrameDamage, PaintContext, TextStyle},
     };
@@ -199,7 +200,173 @@ pub mod platform {
         WindowManager, WindowOptions, WindowPresentation, WindowResizeDirection, WindowWaker,
     };
 
-    use drawen_ui::{ResizeEdge, WindowCommand};
+    use std::time::Duration;
+
+    use drawen_core::{Clipboard, Rect, Size, SystemColorScheme};
+    use drawen_render::{DisplayList, FrameDamage};
+    use drawen_ui::{ResizeEdge, SystemTheme, UiRuntime, WindowCommand};
+
+    type EventHandler = Box<dyn FnMut(&mut UiRuntime, &WindowEvent) -> Option<WindowAction>>;
+
+    /// Default [`WindowApplication`] adapter that forwards window lifecycle
+    /// callbacks into a [`UiRuntime`].
+    ///
+    /// Handles initial and subsequent resizes, input dispatch, window commands,
+    /// clipboard attachment, presentation state, OS reduced-motion preference,
+    /// IME cursor area, frame damage, display-list painting, background ticking,
+    /// and animation scheduling. Use [`Self::with_event_handler`] to intercept
+    /// specific events and [`Self::with_system_theme`] to follow desktop color
+    /// schemes automatically.
+    pub struct RuntimeApp {
+        runtime: UiRuntime,
+        options: WindowOptions,
+        follow_system_theme: bool,
+        on_event: Option<EventHandler>,
+    }
+
+    impl RuntimeApp {
+        /// Creates an adapter for `runtime` with a window titled `title` and
+        /// sized to `size`, running the initial layout immediately.
+        #[must_use]
+        pub fn new(title: impl Into<String>, size: Size, runtime: UiRuntime) -> Self {
+            Self::with_options(WindowOptions::new(title, size), runtime)
+        }
+
+        /// Creates an adapter for `runtime` using custom [`WindowOptions`],
+        /// running the initial layout for `options.size` immediately.
+        #[must_use]
+        pub fn with_options(options: WindowOptions, mut runtime: UiRuntime) -> Self {
+            let _ = runtime.resize(options.size);
+            Self {
+                runtime,
+                options,
+                follow_system_theme: false,
+                on_event: None,
+            }
+        }
+
+        /// Installs [`SystemTheme::from_scheme`] automatically when the desktop
+        /// color scheme changes.
+        #[must_use]
+        pub const fn with_system_theme(mut self, enabled: bool) -> Self {
+            self.follow_system_theme = enabled;
+            self
+        }
+
+        /// Registers a hook called before the default [`Self::window_event`]
+        /// handling. Returning `Some(action)` overrides the default handling;
+        /// returning `None` falls through to it.
+        #[must_use]
+        pub fn with_event_handler(
+            mut self,
+            handler: impl FnMut(&mut UiRuntime, &WindowEvent) -> Option<WindowAction> + 'static,
+        ) -> Self {
+            self.on_event = Some(Box::new(handler));
+            self
+        }
+
+        /// Returns a shared reference to the owned [`UiRuntime`].
+        #[must_use]
+        pub const fn runtime(&self) -> &UiRuntime {
+            &self.runtime
+        }
+
+        /// Returns a mutable reference to the owned [`UiRuntime`].
+        pub const fn runtime_mut(&mut self) -> &mut UiRuntime {
+            &mut self.runtime
+        }
+
+        /// Returns the current logical window size.
+        #[must_use]
+        pub const fn size(&self) -> Size {
+            self.options.size
+        }
+    }
+
+    impl WindowApplication for RuntimeApp {
+        fn window_options(&self) -> WindowOptions {
+            self.options.clone()
+        }
+
+        fn attach_clipboard(&mut self, clipboard: Box<dyn Clipboard>) {
+            self.runtime.set_clipboard(clipboard);
+        }
+
+        fn window_event(&mut self, event: WindowEvent) -> WindowAction {
+            if let Some(handler) = &mut self.on_event
+                && let Some(action) = handler(&mut self.runtime, &event)
+            {
+                return action;
+            }
+            match event {
+                WindowEvent::CloseRequested => WindowAction::Exit,
+                WindowEvent::Resized(size) => {
+                    self.options.size = size;
+                    let _ = self.runtime.resize(size);
+                    WindowAction::RequestRedraw
+                }
+                WindowEvent::Input(input) => {
+                    let _ = self.runtime.dispatch_event(&input);
+                    if let Some(command) = self.runtime.take_window_commands().into_iter().next() {
+                        return action_for(command);
+                    }
+                    if self.runtime.take_redraw_request() {
+                        WindowAction::RequestRedraw
+                    } else {
+                        WindowAction::None
+                    }
+                }
+                WindowEvent::Maximized(_) | WindowEvent::Fullscreen(_) => {
+                    WindowAction::RequestRedraw
+                }
+                _ => WindowAction::None,
+            }
+        }
+
+        fn presentation_changed(&mut self, presentation: WindowPresentation) -> WindowAction {
+            self.runtime.set_presented(presentation.is_presented());
+            WindowAction::None
+        }
+
+        fn motion_preference_changed(&mut self, reduced_motion: bool) -> WindowAction {
+            self.runtime
+                .environment_mut()
+                .set_animations_enabled(!reduced_motion);
+            self.runtime.settle_animations();
+            WindowAction::RequestRedraw
+        }
+
+        fn color_scheme_changed(&mut self, scheme: SystemColorScheme) -> WindowAction {
+            if self.follow_system_theme {
+                self.runtime
+                    .environment_mut()
+                    .set_theme(SystemTheme::from_scheme(&scheme));
+                WindowAction::RequestRedraw
+            } else {
+                WindowAction::None
+            }
+        }
+
+        fn frame_damage(&self) -> FrameDamage {
+            self.runtime.frame_damage()
+        }
+
+        fn redraw(&mut self) -> DisplayList {
+            self.runtime.paint_display_list()
+        }
+
+        fn tick(&mut self, delta: Duration) -> bool {
+            self.runtime.tick(delta)
+        }
+
+        fn next_frame_in(&self) -> Option<Duration> {
+            self.runtime.next_frame_in()
+        }
+
+        fn ime_cursor_area(&self) -> Option<Rect> {
+            self.runtime.ime_cursor_area()
+        }
+    }
 
     /// Translates a widget window request into a native-window action.
     ///
@@ -408,5 +575,36 @@ mod tests {
             .paint(&mut PaintContext::new(&mut list))
             .expect("paint succeeds");
         assert!(!list.is_empty());
+    }
+
+    #[test]
+    fn runtime_app_forwards_window_lifecycle_to_ui_runtime() {
+        use crate::prelude::*;
+
+        let mut root = Container::new();
+        root.set_background(Some(Color::WHITE));
+        let runtime = UiRuntime::new(root);
+        let mut app = RuntimeApp::new("Demo", Size::new_clamped(320.0, 200.0), runtime);
+
+        assert_eq!(app.window_options().title, "Demo");
+        assert_eq!(app.size(), Size::new_clamped(320.0, 200.0));
+        assert!(!app.redraw().is_empty());
+
+        assert_eq!(
+            app.window_event(WindowEvent::Resized(Size::new_clamped(640.0, 480.0))),
+            WindowAction::RequestRedraw
+        );
+        assert_eq!(app.size(), Size::new_clamped(640.0, 480.0));
+
+        assert_eq!(
+            app.motion_preference_changed(true),
+            WindowAction::RequestRedraw
+        );
+        assert!(!app.runtime().environment().animations_enabled());
+
+        assert_eq!(
+            app.window_event(WindowEvent::CloseRequested),
+            WindowAction::Exit
+        );
     }
 }

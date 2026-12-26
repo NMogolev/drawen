@@ -49,7 +49,7 @@ impl Widget for CounterView {
         context: &mut LayoutContext<'_>,
         constraints: Constraints,
     ) -> LayoutResult {
-        let size = available_size(constraints);
+        let size = constraints.available_size();
         let (button, _) = context
             .layout_child(0, Constraints::loose(size))
             .expect("counter view owns one button");
@@ -135,9 +135,7 @@ impl CounterApp {
 
     fn layout(&mut self, size: Size) {
         self.size = size;
-        if let Ok(constraints) = Constraints::tight(size) {
-            let _ = self.runtime.layout(constraints);
-        }
+        let _ = self.runtime.resize(size);
     }
 }
 
@@ -201,11 +199,7 @@ impl WindowApplication for CounterApp {
     }
 
     fn redraw(&mut self) -> DisplayList {
-        let mut display_list = DisplayList::new();
-        let _ = self
-            .runtime
-            .paint(&mut PaintContext::new(&mut display_list));
-        display_list
+        self.runtime.paint_display_list()
     }
 
     fn tick(&mut self, delta: std::time::Duration) -> bool {
@@ -215,24 +209,4 @@ impl WindowApplication for CounterApp {
     fn next_frame_in(&self) -> Option<std::time::Duration> {
         self.runtime.next_frame_in()
     }
-}
-
-fn available_size(constraints: Constraints) -> Size {
-    let maximum = constraints.max();
-    let minimum = constraints.min();
-    constraints.constrain(
-        Size::new(
-            if maximum.width().is_finite() {
-                maximum.width()
-            } else {
-                minimum.width()
-            },
-            if maximum.height().is_finite() {
-                maximum.height()
-            } else {
-                minimum.height()
-            },
-        )
-        .expect("layout dimensions are finite and non-negative"),
-    )
 }

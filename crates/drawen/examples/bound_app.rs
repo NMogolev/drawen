@@ -15,7 +15,7 @@ use std::rc::Rc;
 use drawen::{NumberInput, RangeSlider, prelude::*, render::FontdueTextShaper};
 
 fn main() -> Result<(), drawen_platform_winit::RunError> {
-    drawen_platform_winit::run(BoundApp::new())
+    drawen_platform_winit::run(build_app())
 }
 
 /// Plain application state expressed as addressable properties.
@@ -67,7 +67,7 @@ impl Widget for FormView {
         context: &mut LayoutContext<'_>,
         constraints: Constraints,
     ) -> LayoutResult {
-        let size = available_size(constraints);
+        let size = constraints.available_size();
         let field_width = (size.width() - 48.0).max(0.0);
         let child_count = context.child_count();
         let mut children = Vec::new();
@@ -149,220 +149,106 @@ impl Widget for FormView {
     }
 }
 
-struct BoundApp {
-    runtime: UiRuntime,
-    size: Size,
-}
+#[allow(clippy::too_many_lines)]
+fn build_app() -> RuntimeApp {
+    let state = Rc::new(FormState::new());
+    let mut runtime = UiRuntime::new(FormView {
+        state: Rc::clone(&state),
+    });
 
-impl BoundApp {
-    #[allow(clippy::too_many_lines)]
-    fn new() -> Self {
-        let state = Rc::new(FormState::new());
-        let mut runtime = UiRuntime::new(FormView {
-            state: Rc::clone(&state),
-        });
+    // Widget signals forward straight into state properties.
+    let field = TextField::new();
+    runtime.retain(field.changed().forward_to(&state.name));
+    runtime
+        .append_child(runtime.root(), field)
+        .expect("root exists");
 
-        // Widget signals forward straight into state properties.
-        let field = TextField::new();
-        runtime.retain(field.changed().forward_to(&state.name));
-        runtime
-            .append_child(runtime.root(), field)
-            .expect("root exists");
-
-        let checkbox = Checkbox::new();
-        runtime.retain(checkbox.toggled().forward_to(&state.agreed));
-        let checkbox = runtime
-            .append_child(runtime.root(), checkbox)
-            .expect("root exists");
-        runtime
-            .append_child(
-                checkbox,
-                Text::styled("I agree to the terms", TextStyle::new(14.0, Color::BLACK)),
-            )
-            .expect("checkbox exists");
-
-        // A numeric field bound to state: the binding copies state into the
-        // widget, and the user-only `changed` signal forwards back.
-        let number = NumberInput::new().with_range(1.0, 99.0).with_value(1.0);
-        runtime.retain(number.changed().forward_to(&state.quantity));
-        let number_value = number.value();
-        runtime
-            .append_child(runtime.root(), number)
-            .expect("root exists");
-
-        // An interval bound to state as one pair property: the binding copies
-        // state into both thumbs, and `changed` forwards the pair back.
-        let range = RangeSlider::with_value(0.0, 100.0, 20.0, 80.0);
-        runtime.retain(range.changed().forward_to(&state.span));
-        let range_value = range.value();
-        runtime
-            .append_child(runtime.root(), range)
-            .expect("root exists");
-
-        let button = Button::new();
-        let enabled = button.enabled();
-        runtime.retain(button.activated().subscribe({
-            let state = Rc::clone(&state);
-            move |()| {
-                state.submissions.set(state.submissions.get() + 1);
-            }
-        }));
-        let button = runtime
-            .append_child(runtime.root(), button)
-            .expect("root exists");
-        runtime
-            .append_child(
-                button,
-                Text::styled("Submit", TextStyle::new(16.0, Color::BLACK)),
-            )
-            .expect("button exists");
-
-        // A live label: `forward_map` derives a display string from the
-        // counter, and `bind_layout` copies it into the Text property. Text
-        // changes the label's size, so the binding invalidates layout.
-        let counter = Text::styled("Submissions: 0", TextStyle::new(24.0, Color::BLACK));
-        let counter_text = counter.text().expect("styled text is property-driven");
-        runtime
-            .append_child(runtime.root(), counter)
-            .expect("root exists");
-
-        // Property subscriptions derive validity; bindings drive the widgets.
-        // Both wake redraws without an application dirty flag, and
-        // `UiRuntime::retain` keeps every handle alive for the runtime's life.
-        runtime.retain(state.name.subscribe({
-            let state = Rc::clone(&state);
-            move |_| state.revalidate()
-        }));
-        runtime.retain(state.agreed.subscribe({
-            let state = Rc::clone(&state);
-            move |_| state.revalidate()
-        }));
-        runtime.retain(
-            state
-                .submissions
-                .changed()
-                .forward_map(&state.submissions_label, |count| {
-                    format!("Submissions: {count}")
-                }),
-        );
-        let binding = runtime.bind(&enabled, &state.is_valid);
-        runtime.retain(binding);
-        let quantity_binding = runtime.bind(&number_value, &state.quantity);
-        runtime.retain(quantity_binding);
-        let span_binding = runtime.bind(&range_value, &state.span);
-        runtime.retain(span_binding);
-        let counter_binding = runtime.bind_layout(&counter_text, &state.submissions_label);
-        runtime.retain(counter_binding);
-        runtime.watch(&state.quantity);
-        runtime.watch(&state.span);
-
-        let size = Size::new(480.0, 400.0).expect("window size is valid");
-        runtime
-            .layout(Constraints::tight(size).expect("window constraints are valid"))
-            .expect("layout succeeds");
-
-        Self { runtime, size }
-    }
-
-    fn layout(&mut self, size: Size) {
-        self.size = size;
-        if let Ok(constraints) = Constraints::tight(size) {
-            let _ = self.runtime.layout(constraints);
-        }
-    }
-}
-
-impl WindowApplication for BoundApp {
-    fn window_options(&self) -> WindowOptions {
-        WindowOptions::new("Drawen bindings", self.size)
-    }
-
-    fn attach_clipboard(&mut self, clipboard: Box<dyn Clipboard>) {
-        self.runtime.set_clipboard(clipboard);
-    }
-
-    fn window_event(&mut self, event: WindowEvent) -> WindowAction {
-        match event {
-            WindowEvent::CloseRequested => WindowAction::Exit,
-            WindowEvent::Resized(size) => {
-                self.layout(size);
-                WindowAction::RequestRedraw
-            }
-            WindowEvent::Input(event) => {
-                let _ = self.runtime.dispatch_event(&event);
-                // Watched and bound properties drain into the redraw request,
-                // so no separate state dirty flag is needed here.
-                if self.runtime.take_redraw_request() {
-                    WindowAction::RequestRedraw
-                } else {
-                    WindowAction::None
-                }
-            }
-            WindowEvent::Visible(_) | WindowEvent::Minimized(_) | WindowEvent::Occluded(_) => {
-                WindowAction::None
-            }
-            WindowEvent::Maximized(_) | WindowEvent::Fullscreen(_) => WindowAction::RequestRedraw,
-            WindowEvent::Notification(_)
-            | WindowEvent::Tray(_)
-            | WindowEvent::ScaleFactorChanged(_)
-            | WindowEvent::Moved(_)
-            | WindowEvent::HoveredFile(_)
-            | WindowEvent::DroppedFile(_)
-            | WindowEvent::HoveredFileCancelled
-            | WindowEvent::RedrawRequested => WindowAction::None,
-        }
-    }
-
-    fn presentation_changed(&mut self, presentation: WindowPresentation) -> WindowAction {
-        self.runtime.set_presented(presentation.is_presented());
-        WindowAction::None
-    }
-
-    fn motion_preference_changed(&mut self, reduced_motion: bool) -> WindowAction {
-        self.runtime
-            .environment_mut()
-            .set_animations_enabled(!reduced_motion);
-        self.runtime.settle_animations();
-        WindowAction::RequestRedraw
-    }
-
-    fn frame_damage(&self) -> FrameDamage {
-        self.runtime.frame_damage()
-    }
-
-    fn redraw(&mut self) -> DisplayList {
-        let mut display_list = DisplayList::new();
-        let _ = self
-            .runtime
-            .paint(&mut PaintContext::new(&mut display_list));
-        display_list
-    }
-
-    fn tick(&mut self, delta: std::time::Duration) -> bool {
-        self.runtime.tick(delta)
-    }
-
-    fn next_frame_in(&self) -> Option<std::time::Duration> {
-        self.runtime.next_frame_in()
-    }
-}
-
-fn available_size(constraints: Constraints) -> Size {
-    let maximum = constraints.max();
-    let minimum = constraints.min();
-    constraints.constrain(
-        Size::new(
-            if maximum.width().is_finite() {
-                maximum.width()
-            } else {
-                minimum.width()
-            },
-            if maximum.height().is_finite() {
-                maximum.height()
-            } else {
-                minimum.height()
-            },
+    let checkbox = Checkbox::new();
+    runtime.retain(checkbox.toggled().forward_to(&state.agreed));
+    let checkbox = runtime
+        .append_child(runtime.root(), checkbox)
+        .expect("root exists");
+    runtime
+        .append_child(
+            checkbox,
+            Text::styled("I agree to the terms", TextStyle::new(14.0, Color::BLACK)),
         )
-        .expect("layout dimensions are finite and non-negative"),
-    )
+        .expect("checkbox exists");
+
+    // A numeric field bound to state: the binding copies state into the
+    // widget, and the user-only `changed` signal forwards back.
+    let number = NumberInput::new().with_range(1.0, 99.0).with_value(1.0);
+    runtime.retain(number.changed().forward_to(&state.quantity));
+    let number_value = number.value();
+    runtime
+        .append_child(runtime.root(), number)
+        .expect("root exists");
+
+    // An interval bound to state as one pair property: the binding copies
+    // state into both thumbs, and `changed` forwards the pair back.
+    let range = RangeSlider::with_value(0.0, 100.0, 20.0, 80.0);
+    runtime.retain(range.changed().forward_to(&state.span));
+    let range_value = range.value();
+    runtime
+        .append_child(runtime.root(), range)
+        .expect("root exists");
+
+    let button = Button::new();
+    let enabled = button.enabled();
+    runtime.retain(button.activated().subscribe({
+        let state = Rc::clone(&state);
+        move |()| {
+            state.submissions.set(state.submissions.get() + 1);
+        }
+    }));
+    let button = runtime
+        .append_child(runtime.root(), button)
+        .expect("root exists");
+    runtime
+        .append_child(
+            button,
+            Text::styled("Submit", TextStyle::new(16.0, Color::BLACK)),
+        )
+        .expect("button exists");
+
+    // A live label: `forward_map` derives a display string from the
+    // counter, and `bind_layout` copies it into the Text property. Text
+    // changes the label's size, so the binding invalidates layout.
+    let counter = Text::styled("Submissions: 0", TextStyle::new(24.0, Color::BLACK));
+    let counter_text = counter.text().expect("styled text is property-driven");
+    runtime
+        .append_child(runtime.root(), counter)
+        .expect("root exists");
+
+    // Property subscriptions derive validity; bindings drive the widgets.
+    // Both wake redraws without an application dirty flag, and
+    // `UiRuntime::retain` keeps every handle alive for the runtime's life.
+    runtime.retain(state.name.subscribe({
+        let state = Rc::clone(&state);
+        move |_| state.revalidate()
+    }));
+    runtime.retain(state.agreed.subscribe({
+        let state = Rc::clone(&state);
+        move |_| state.revalidate()
+    }));
+    runtime.retain(
+        state
+            .submissions
+            .changed()
+            .forward_map(&state.submissions_label, |count| {
+                format!("Submissions: {count}")
+            }),
+    );
+    let binding = runtime.bind(&enabled, &state.is_valid);
+    runtime.retain(binding);
+    let quantity_binding = runtime.bind(&number_value, &state.quantity);
+    runtime.retain(quantity_binding);
+    let span_binding = runtime.bind(&range_value, &state.span);
+    runtime.retain(span_binding);
+    let counter_binding = runtime.bind_layout(&counter_text, &state.submissions_label);
+    runtime.retain(counter_binding);
+    runtime.watch(&state.quantity);
+    runtime.watch(&state.span);
+
+    RuntimeApp::new("Drawen bindings", Size::new_clamped(480.0, 400.0), runtime)
 }
