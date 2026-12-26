@@ -143,9 +143,38 @@ pub enum PathCommand {
 }
 
 /// A backend-neutral 2D vector path composed of [`PathCommand`] entries.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct Path {
     commands: Vec<PathCommand>,
+    /// Incremental FNV-1a content hash updated as commands are appended, used
+    /// by [`Self::identity`] to key GPU tessellation caches in O(1).
+    hash: u64,
+}
+
+const FNV_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+const FNV_PRIME: u64 = 0x0100_0000_01b3;
+
+#[inline]
+const fn fnv_mix_u32(mut hash: u64, value: u32) -> u64 {
+    hash ^= value as u64;
+    hash.wrapping_mul(FNV_PRIME)
+}
+
+#[inline]
+fn fnv_mix_point(hash: u64, point: Point) -> u64 {
+    fnv_mix_u32(fnv_mix_u32(hash, point.x.to_bits()), point.y.to_bits())
+}
+
+impl Default for Path {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl PartialEq for Path {
+    fn eq(&self, other: &Self) -> bool {
+        self.hash == other.hash && self.commands == other.commands
+    }
 }
 
 impl Path {
@@ -154,29 +183,47 @@ impl Path {
     pub const fn new() -> Self {
         Self {
             commands: Vec::new(),
+            hash: FNV_OFFSET_BASIS,
         }
+    }
+
+    /// Returns a fast content identity hash for this path, suitable for keying
+    /// GPU tessellation caches without re-hashing every command each frame.
+    #[must_use]
+    pub const fn identity(&self) -> u64 {
+        self.hash
     }
 
     /// Starts a new subpath at `point`.
     pub fn move_to(&mut self, point: Point) -> &mut Self {
+        self.hash = fnv_mix_point(fnv_mix_u32(self.hash, 1), point);
         self.commands.push(PathCommand::MoveTo(point));
         self
     }
 
     /// Appends a straight line segment to `point`.
     pub fn line_to(&mut self, point: Point) -> &mut Self {
+        self.hash = fnv_mix_point(fnv_mix_u32(self.hash, 2), point);
         self.commands.push(PathCommand::LineTo(point));
         self
     }
 
     /// Appends a quadratic Bezier curve.
     pub fn quad_to(&mut self, control: Point, to: Point) -> &mut Self {
+        self.hash = fnv_mix_point(fnv_mix_point(fnv_mix_u32(self.hash, 3), control), to);
         self.commands.push(PathCommand::QuadTo { control, to });
         self
     }
 
     /// Appends a cubic Bezier curve.
     pub fn cubic_to(&mut self, control1: Point, control2: Point, to: Point) -> &mut Self {
+        self.hash = fnv_mix_point(
+            fnv_mix_point(
+                fnv_mix_point(fnv_mix_u32(self.hash, 4), control1),
+                control2,
+            ),
+            to,
+        );
         self.commands.push(PathCommand::CubicTo {
             control1,
             control2,
@@ -187,6 +234,7 @@ impl Path {
 
     /// Closes the current subpath.
     pub fn close(&mut self) -> &mut Self {
+        self.hash = fnv_mix_u32(self.hash, 5);
         self.commands.push(PathCommand::Close);
         self
     }

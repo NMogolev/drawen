@@ -19,6 +19,7 @@ mod gradient;
 mod image;
 mod paint;
 mod path;
+mod tessellate;
 mod text;
 mod text_bitmap;
 
@@ -37,6 +38,10 @@ pub use gradient::{Gradient, GradientKind, GradientSampler, GradientSpace, Gradi
 pub use image::{RasterImage, RasterImageError};
 pub use paint::{PaintContext, PaintTransition};
 pub use path::{FillRule, ImageFilter, LineCap, LineJoin, Path, PathCommand, StrokeStyle};
+pub use tessellate::{
+    PATH_TESSELLATION_CACHE_BYTES, PathTessellationCache, PathTessellationCacheStats,
+    TessellatedPath, tessellate_fill, tessellate_stroke,
+};
 pub use text::{
     FontdueTextShaper, GlyphRun, LineHeight, LineMetrics, PositionedGlyph, TextAlign, TextIcon,
     TextLayout, TextLayoutCacheStats, TextOverflow, TextShaper, TextSpan, TextStyle, Tracking,

@@ -1131,6 +1131,74 @@ fn text_color_animation_and_smooth_scroll_reuse_glyph_atlas() {
 }
 
 #[test]
+fn vector_paths_fill_and_stroke_match_software_reference() {
+    use drawen_render::{LineCap, LineJoin, Path, StrokeStyle};
+
+    let _gpu = gpu_lock();
+    let Some(context) = context() else { return };
+    let mut renderer = VulkanRenderer::new(&context, WIDTH, HEIGHT).unwrap();
+    let mut ring = StagingRing::new(&context).unwrap();
+
+    // Concave L-shape fill (its top-right corner inside the bounding box must
+    // remain the background color, proving FillPath draws the true shape and
+    // not path.bounds()) plus a stroked open polyline.
+    let mut fill = Path::new();
+    fill.move_to(Point::new(20.0, 20.0))
+        .line_to(Point::new(60.0, 20.0))
+        .line_to(Point::new(60.0, 60.0))
+        .line_to(Point::new(100.0, 60.0))
+        .line_to(Point::new(100.0, 100.0))
+        .line_to(Point::new(20.0, 100.0))
+        .close();
+    let mut stroke = Path::new();
+    stroke
+        .move_to(Point::new(130.0, 30.0))
+        .line_to(Point::new(220.0, 30.0))
+        .line_to(Point::new(220.0, 130.0));
+
+    let bg = Color::rgba8(24, 28, 36, 255);
+    let fg = Color::rgba8(220, 80, 60, 255);
+    let mut list = DisplayList::new();
+    {
+        let mut paint = PaintContext::new(&mut list);
+        paint.fill_rect(rect(0.0, 0.0, 256.0, 192.0), bg);
+        paint.fill_path(Arc::new(fill), fg);
+        paint.stroke_path(
+            Arc::new(stroke),
+            StrokeStyle::new(8.0)
+                .with_cap(LineCap::Square)
+                .with_join(LineJoin::Miter),
+            Color::rgba8(60, 190, 230, 255),
+        );
+    }
+
+    renderer.render(&list, 1.0, FrameDamage::Full).unwrap();
+    let actual = renderer.read_pixels(&mut ring).unwrap();
+    // Pixel (80, 40) is inside the L-shape's bounding box (20..100, 20..100)
+    // but outside the concave L-shape itself: must stay background!
+    let idx = (40 * WIDTH as usize + 80) * 4;
+    assert_eq!(
+        &actual[idx..idx + 4],
+        &[24, 28, 36, 255],
+        "concave cutout inside FillPath bounding box must remain background"
+    );
+    // Pixel (40, 80) is strictly inside the L-shape: must be filled!
+    let inside_idx = (80 * WIDTH as usize + 40) * 4;
+    assert_eq!(
+        &actual[inside_idx..inside_idx + 4],
+        &[220, 80, 60, 255],
+        "interior of FillPath must be filled"
+    );
+    // Pixel (175, 30) is on the horizontal stroke segment: must be stroked!
+    let stroke_idx = (30 * WIDTH as usize + 175) * 4;
+    assert_eq!(
+        &actual[stroke_idx..stroke_idx + 4],
+        &[60, 190, 230, 255],
+        "interior of StrokePath must be stroked"
+    );
+}
+
+#[test]
 fn text_damage_repaint_matches_full_render() {
     let _gpu = gpu_lock();
     let Some(context) = context() else { return };

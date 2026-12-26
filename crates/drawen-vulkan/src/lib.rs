@@ -406,6 +406,7 @@ struct FrameSlot {
     timestamps_written: bool,
     last_frame: u64,
     vertex_buffer: Option<Buffer>,
+    path_buffer: Option<Buffer>,
     quad_buffer: Option<Buffer>,
     gradient_buffer: Option<Buffer>,
     layer_buffer: Option<Buffer>,
@@ -456,6 +457,7 @@ impl FrameSlot {
             timestamps_written: false,
             last_frame: 0,
             vertex_buffer: None,
+            path_buffer: None,
             quad_buffer: None,
             gradient_buffer: None,
             layer_buffer: None,
@@ -1348,6 +1350,21 @@ impl VulkanRenderer {
                 .expect("backdrop buffer was just ensured")
                 .write(0, bytemuck::cast_slice(&self.prepared.backdrop_instances))?;
         }
+        let path_bytes =
+            self.prepared.path_vertices.len() * core::mem::size_of::<prepare::PathVertex>();
+        ensure_upload_buffer(
+            &self.context,
+            &mut self.slots[slot_index].path_buffer,
+            path_bytes,
+            c"ember path vertices",
+        )?;
+        if path_bytes != 0 {
+            self.slots[slot_index]
+                .path_buffer
+                .as_mut()
+                .expect("path buffer was just ensured")
+                .write(0, bytemuck::cast_slice(&self.prepared.path_vertices))?;
+        }
         // Resolve persistent descriptor sets for images, gradient ramps, text
         // atlas, and external textures — zero descriptor updates on cache hits,
         // and zero heap allocations via reusable scratch buffers.
@@ -1511,6 +1528,10 @@ impl VulkanRenderer {
         let atlas_set = self.text_atlas.descriptor_set();
         let vertex_buffer = slot
             .vertex_buffer
+            .as_ref()
+            .map_or(vk::Buffer::null(), Buffer::handle);
+        let path_buffer = slot
+            .path_buffer
             .as_ref()
             .map_or(vk::Buffer::null(), Buffer::handle);
         let quad_buffer = slot
@@ -1821,6 +1842,45 @@ impl VulkanRenderer {
                             draw.instances.end - draw.instances.start,
                             draw.instances.start,
                         );
+                    }
+                    PreparedOperation::Path(draw) => {
+                        op_index += 1;
+                        if draw.scissor.is_empty() {
+                            continue;
+                        }
+                        if current_pipeline != self.pipelines.path {
+                            device.cmd_bind_pipeline(
+                                commands,
+                                vk::PipelineBindPoint::GRAPHICS,
+                                self.pipelines.path,
+                            );
+                            current_pipeline = self.pipelines.path;
+                        }
+                        if current_buffer != path_buffer {
+                            let bindings = [path_buffer];
+                            let offsets = [0u64];
+                            device.cmd_bind_vertex_buffers(commands, 0, &bindings, &offsets);
+                            current_buffer = path_buffer;
+                        }
+                        let active_damage: &[Scissor] = if self.scratch_open_layers.is_empty() {
+                            multi_damage
+                        } else {
+                            &[]
+                        };
+                        let vertex_count = draw.vertices.end - draw.vertices.start;
+                        let first_vertex = draw.vertices.start;
+                        if active_damage.is_empty() {
+                            device.cmd_set_scissor(commands, 0, &[scissor_rect(draw.scissor)]);
+                            device.cmd_draw(commands, vertex_count, 1, first_vertex, 0);
+                        } else {
+                            for &damage_scissor in active_damage {
+                                let clipped = draw.scissor.intersect(damage_scissor);
+                                if !clipped.is_empty() {
+                                    device.cmd_set_scissor(commands, 0, &[scissor_rect(clipped)]);
+                                    device.cmd_draw(commands, vertex_count, 1, first_vertex, 0);
+                                }
+                            }
+                        }
                     }
                     PreparedOperation::Image(index) => {
                         op_index += 1;

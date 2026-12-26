@@ -12,7 +12,9 @@
 use std::path::Path;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    for name in ["shape", "quad", "external", "gradient", "layer", "backdrop"] {
+    for name in [
+        "shape", "quad", "external", "gradient", "layer", "backdrop", "path",
+    ] {
         compile(name)?;
     }
     Ok(())

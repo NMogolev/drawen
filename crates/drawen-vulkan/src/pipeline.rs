@@ -9,7 +9,7 @@ use ash::vk;
 
 use crate::error::{Error, Result};
 use crate::prepare::{
-    BackdropInstance, GradientInstance, LayerInstance, QuadInstance, ShapeInstance,
+    BackdropInstance, GradientInstance, LayerInstance, PathVertex, QuadInstance, ShapeInstance,
 };
 use ember::Context;
 
@@ -26,6 +26,8 @@ const LAYER_SPIRV: &[u8] = include_bytes!("../shaders/layer.spv");
 /// The embedded Kawase backdrop shader: one vertex stage plus the `blit`,
 /// `down`, and `up` fragment passes of the blur chain.
 const BACKDROP_SPIRV: &[u8] = include_bytes!("../shaders/backdrop.spv");
+/// The embedded tessellated vector-path shader (triangle list).
+const PATH_SPIRV: &[u8] = include_bytes!("../shaders/path.spv");
 
 /// The executor's pipelines: premultiplied source-over shape paint, an unblended
 /// shape variant that resets damaged regions, a textured-quad pipeline for text
@@ -37,6 +39,8 @@ pub(crate) struct Pipelines {
     pub shape_layout: vk::PipelineLayout,
     pub shape: vk::Pipeline,
     pub clear: vk::Pipeline,
+    path_module: vk::ShaderModule,
+    pub path: vk::Pipeline,
     quad_module: vk::ShaderModule,
     external_module: vk::ShaderModule,
     gradient_module: vk::ShaderModule,
@@ -353,12 +357,18 @@ impl Pipelines {
         context.set_object_name(backdrop_blit, c"ember pipeline: backdrop blit");
         context.set_object_name(backdrop_down, c"ember pipeline: backdrop down");
         context.set_object_name(backdrop_up, c"ember pipeline: backdrop up");
+        let path_words = shader_words(PATH_SPIRV);
+        let path_module = create_module(device, &path_words)?;
+        let path = create_path_pipeline(device, path_module, shape_layout, render_pass, cache)?;
+        context.set_object_name(path, c"ember pipeline: path");
         Ok(Self {
             context: context.clone(),
             shape_module,
             shape_layout,
             shape,
             clear,
+            path_module,
+            path,
             quad_module,
             external_module,
             gradient_module,
@@ -397,6 +407,8 @@ impl Drop for Pipelines {
             device.destroy_pipeline_layout(self.quad_layout, None);
             device.destroy_descriptor_set_layout(self.descriptor_set_layout, None);
             device.destroy_shader_module(self.quad_module, None);
+            device.destroy_pipeline(self.path, None);
+            device.destroy_shader_module(self.path_module, None);
             device.destroy_pipeline(self.shape, None);
             device.destroy_pipeline(self.clear, None);
             device.destroy_pipeline_layout(self.shape_layout, None);
@@ -785,6 +797,43 @@ fn create_backdrop_pipeline(
 /// blending into the sRGB target. The fragment entry point selects the
 /// shader's pass (`fragment` for paint, `blit`/`down`/`up` for the backdrop
 /// chain).
+fn create_path_pipeline(
+    device: &ash::Device,
+    module: vk::ShaderModule,
+    layout: vk::PipelineLayout,
+    render_pass: vk::RenderPass,
+    cache: vk::PipelineCache,
+) -> Result<vk::Pipeline> {
+    let binding = vk::VertexInputBindingDescription::default()
+        .binding(0)
+        .stride(u32::try_from(core::mem::size_of::<PathVertex>()).unwrap_or(u32::MAX))
+        .input_rate(vk::VertexInputRate::VERTEX);
+    let attributes = [
+        attribute(
+            0,
+            vk::Format::R32G32_SFLOAT,
+            core::mem::offset_of!(PathVertex, position),
+        ),
+        attribute(
+            1,
+            vk::Format::R32G32B32A32_SFLOAT,
+            core::mem::offset_of!(PathVertex, color),
+        ),
+    ];
+    create_pipeline_with_topology(
+        device,
+        module,
+        layout,
+        render_pass,
+        true,
+        &binding,
+        &attributes,
+        cache,
+        c"fragment",
+        vk::PrimitiveTopology::TRIANGLE_LIST,
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 fn create_pipeline(
     device: &ash::Device,
@@ -796,6 +845,33 @@ fn create_pipeline(
     attributes: &[vk::VertexInputAttributeDescription],
     cache: vk::PipelineCache,
     fragment_entry: &core::ffi::CStr,
+) -> Result<vk::Pipeline> {
+    create_pipeline_with_topology(
+        device,
+        module,
+        layout,
+        render_pass,
+        blend,
+        binding,
+        attributes,
+        cache,
+        fragment_entry,
+        vk::PrimitiveTopology::TRIANGLE_STRIP,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn create_pipeline_with_topology(
+    device: &ash::Device,
+    module: vk::ShaderModule,
+    layout: vk::PipelineLayout,
+    render_pass: vk::RenderPass,
+    blend: bool,
+    binding: &vk::VertexInputBindingDescription,
+    attributes: &[vk::VertexInputAttributeDescription],
+    cache: vk::PipelineCache,
+    fragment_entry: &core::ffi::CStr,
+    topology: vk::PrimitiveTopology,
 ) -> Result<vk::Pipeline> {
     let vertex_entry = c"vertex";
     let stages = [
@@ -812,8 +888,7 @@ fn create_pipeline(
     let vertex_input = vk::PipelineVertexInputStateCreateInfo::default()
         .vertex_binding_descriptions(&bindings)
         .vertex_attribute_descriptions(attributes);
-    let input_assembly = vk::PipelineInputAssemblyStateCreateInfo::default()
-        .topology(vk::PrimitiveTopology::TRIANGLE_STRIP);
+    let input_assembly = vk::PipelineInputAssemblyStateCreateInfo::default().topology(topology);
     // Viewport and scissor are set per draw; nothing is baked into the
     // pipeline, so a resize never rebuilds it.
     let viewport_state = vk::PipelineViewportStateCreateInfo::default()

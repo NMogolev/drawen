@@ -12,8 +12,9 @@ use std::sync::Arc;
 
 use drawen_core::{Affine, Color, CornerRadii, Point, Rect, ShapeCorners};
 use drawen_render::{
-    DisplayCommand, DisplayList, Gradient, GradientKind, RasterImage, SubpixelGlyphBitmap,
-    TextLayout, TextureId, backdrop_passes, quantize_subpixel,
+    DisplayCommand, DisplayList, Gradient, GradientKind, PathTessellationCache, RasterImage,
+    SubpixelGlyphBitmap, TessellatedPath, TextLayout, TextureId, backdrop_passes,
+    quantize_subpixel,
 };
 
 use crate::error::{Error, Result};
@@ -43,6 +44,22 @@ pub(crate) struct ShapeInstance {
 #[derive(Clone)]
 pub(crate) struct ShapeDraw {
     pub instances: Range<u32>,
+    pub scissor: Scissor,
+}
+
+/// One tessellated triangle vertex in physical pixels with straight sRGB color
+/// and opacity folded into alpha, consumed by `path.wgsl`.
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+pub(crate) struct PathVertex {
+    pub position: [f32; 2],
+    pub color: [f32; 4],
+}
+
+/// One draw range of tessellated vector-path triangles sharing a scissor.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct PathDraw {
+    pub vertices: Range<u32>,
     pub scissor: Scissor,
 }
 
@@ -226,6 +243,7 @@ pub(crate) struct PreparedBackdrop {
 #[derive(Clone)]
 pub(crate) enum PreparedOperation {
     Shape(ShapeDraw),
+    Path(PathDraw),
     Text(usize),
     Image(usize),
     Gradient(usize),
@@ -446,6 +464,7 @@ pub(crate) struct PreparedFrame {
     height: u32,
     scale_factor: f32,
     pub shape_instances: Vec<ShapeInstance>,
+    pub path_vertices: Vec<PathVertex>,
     pub quad_instances: Vec<QuadInstance>,
     pub gradient_instances: Vec<GradientInstance>,
     pub operations: Vec<PreparedOperation>,
@@ -455,6 +474,8 @@ pub(crate) struct PreparedFrame {
     // Ramp textures persist across frames: an unchanged background keeps its
     // `Arc<Gradient>` identity, so its stop list is rasterized only once.
     pub gradient_ramps: GradientRampCache,
+    /// Cached tessellated vector meshes persisted across frames by `Path::identity`.
+    pub path_cache: PathTessellationCache,
     pub textures: Vec<PreparedTexture>,
     state: RenderState,
     saved_states: Vec<RenderState>,
@@ -478,6 +499,7 @@ impl PreparedFrame {
             height: 0,
             scale_factor: 1.0,
             shape_instances: Vec::new(),
+            path_vertices: Vec::new(),
             quad_instances: Vec::new(),
             gradient_instances: Vec::new(),
             operations: Vec::new(),
@@ -485,6 +507,7 @@ impl PreparedFrame {
             images: Vec::new(),
             gradients: Vec::new(),
             gradient_ramps: GradientRampCache::default(),
+            path_cache: PathTessellationCache::default(),
             textures: Vec::new(),
             state: RenderState::default(),
             saved_states: Vec::new(),
@@ -506,6 +529,7 @@ impl PreparedFrame {
         self.height = height;
         self.scale_factor = scale_factor;
         self.shape_instances.clear();
+        self.path_vertices.clear();
         self.quad_instances.clear();
         self.gradient_instances.clear();
         self.operations.clear();
@@ -787,44 +811,19 @@ impl PreparedFrame {
                         }
                     }
                 }
-                DisplayCommand::FillPath { path, color, .. } => {
-                    if let Some(rect) = path.bounds() {
-                        self.add_shape(rect, ShapeCorners::uniform(0.0), 0.0, 0.0, *color)?;
-                    }
+                DisplayCommand::FillPath { path, rule, color } => {
+                    let tol = 0.5 / self.scale_factor.max(1.0);
+                    let mesh = self.path_cache.get_or_fill(path, *rule, tol);
+                    self.add_tessellated_path(&mesh, *color)?;
                 }
                 DisplayCommand::StrokePath {
                     path,
                     stroke,
                     color,
                 } => {
-                    let w = stroke.width.max(0.0);
-                    for (points, closed) in path.flatten(1.0) {
-                        let count = if closed {
-                            points.len()
-                        } else {
-                            points.len().saturating_sub(1)
-                        };
-                        for i in 0..count {
-                            let from = points[i];
-                            let to = points[(i + 1) % points.len()];
-                            let dx = to.x - from.x;
-                            let dy = to.y - from.y;
-                            let len = dx.hypot(dy);
-                            if len > 0.0
-                                && w > 0.0
-                                && let Ok(size) = drawen_core::Size::new(len, w)
-                            {
-                                let angle = dy.atan2(dx);
-                                let saved = self.state.transform;
-                                self.state.transform = Affine::rotate(angle)
-                                    .then(Affine::translate(from.x, from.y))
-                                    .then(saved);
-                                let rect = Rect::new(Point::new(0.0, -w * 0.5), size);
-                                self.add_shape(rect, ShapeCorners::uniform(0.0), 0.0, 0.0, *color)?;
-                                self.state.transform = saved;
-                            }
-                        }
-                    }
+                    let tol = 0.5 / self.scale_factor.max(1.0);
+                    let mesh = self.path_cache.get_or_stroke(path, stroke, tol);
+                    self.add_tessellated_path(&mesh, *color)?;
                 }
                 DisplayCommand::DrawTexture {
                     texture,
@@ -1175,6 +1174,11 @@ impl PreparedFrame {
                         draw.scissor = draw.scissor.intersect(damage);
                     }
                 }
+                PreparedOperation::Path(draw) => {
+                    if depth == 0 {
+                        draw.scissor = draw.scissor.intersect(damage);
+                    }
+                }
                 PreparedOperation::Text(index) => {
                     if depth == 0 {
                         let text = &mut self.texts[*index];
@@ -1270,6 +1274,52 @@ impl PreparedFrame {
         });
         let end = start.checked_add(1).ok_or(Error::NonFiniteGeometry)?;
         self.push_shape_draw(start..end, self.scissor());
+        Ok(())
+    }
+
+    fn add_tessellated_path(&mut self, mesh: &TessellatedPath, color: Color) -> Result<()> {
+        validate_color(color)?;
+        if mesh.is_empty() {
+            return Ok(());
+        }
+        let alpha = color.alpha * self.state.opacity;
+        if alpha <= 0.0 {
+            return Ok(());
+        }
+        let scissor = self.scissor();
+        if scissor.is_empty() {
+            return Ok(());
+        }
+        let start = u32::try_from(self.path_vertices.len()).map_err(|_| Error::NonFiniteGeometry)?;
+        let rgba = [color.red, color.green, color.blue, alpha];
+        self.path_vertices.reserve(mesh.indices.len());
+        for &index in &mesh.indices {
+            let [x, y] = mesh.positions[index as usize];
+            let p = self.state.transform.transform_point(Point::new(x, y));
+            let px = p.x * self.scale_factor;
+            let py = p.y * self.scale_factor;
+            if !px.is_finite() || !py.is_finite() {
+                return Err(Error::NonFiniteGeometry);
+            }
+            self.path_vertices.push(PathVertex {
+                position: [px, py],
+                color: rgba,
+            });
+        }
+        let end = u32::try_from(self.path_vertices.len()).map_err(|_| Error::NonFiniteGeometry)?;
+        if end > start {
+            if let Some(PreparedOperation::Path(last)) = self.operations.last_mut()
+                && last.scissor == scissor
+                && last.vertices.end == start
+            {
+                last.vertices.end = end;
+            } else {
+                self.operations.push(PreparedOperation::Path(PathDraw {
+                    vertices: start..end,
+                    scissor,
+                }));
+            }
+        }
         Ok(())
     }
 
@@ -2621,8 +2671,9 @@ mod tests {
         frame
             .record(&path_list, &[])
             .expect("valid display list");
-        assert_eq!(frame.shape_instances.len(), 1);
-        for p in instance_corners(&frame.shape_instances[0]) {
+        assert!(!frame.path_vertices.is_empty());
+        for vertex in &frame.path_vertices {
+            let p = Point::new(vertex.position[0], vertex.position[1]);
             assert!(
                 (37.9..=42.1).contains(&p.x) && (59.9..=80.1).contains(&p.y),
                 "path vertex out of bounds: {p:?}"

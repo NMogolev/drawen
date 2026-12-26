@@ -16,8 +16,9 @@ use std::{
 use bytemuck::{Pod, Zeroable};
 use drawen_core::{Affine, Color, CornerRadii, Point, Rect, ShapeCorners};
 use drawen_render::{
-    DisplayCommand, DisplayList, FrameDamage, Gradient, GradientKind, RasterImage,
-    SubpixelGlyphBitmap, TextLayout, TextureId, backdrop_passes, quantize_subpixel,
+    DisplayCommand, DisplayList, FrameDamage, Gradient, GradientKind, PathTessellationCache,
+    RasterImage, SubpixelGlyphBitmap, TessellatedPath, TextLayout, TextureId, backdrop_passes,
+    quantize_subpixel,
 };
 
 /// The `wgpu` version Drawen is built against.
@@ -5235,6 +5236,8 @@ struct PreparedFrame {
     // Ramp textures persist across frames: an unchanged background keeps its
     // `Arc<Gradient>` identity, so its stop list is rasterized only once.
     gradient_ramps: GradientRampCache,
+    // Tessellated vector meshes persist across frames keyed by `Path::identity`.
+    path_cache: PathTessellationCache,
     texture_vertices: Vec<TextVertex>,
     textures: Vec<PreparedTexture>,
     #[cfg(feature = "cubex")]
@@ -5291,6 +5294,7 @@ impl PreparedFrame {
             images: Vec::new(),
             gradients: Vec::new(),
             gradient_ramps: GradientRampCache::default(),
+            path_cache: PathTessellationCache::default(),
             texture_vertices: Vec::new(),
             textures: Vec::new(),
             #[cfg(feature = "cubex")]
@@ -5606,44 +5610,19 @@ impl PreparedFrame {
                         }
                     }
                 }
-                DisplayCommand::FillPath { path, color, .. } => {
-                    if let Some(rect) = path.bounds() {
-                        self.add_shape(rect, ShapeCorners::uniform(0.0), 0.0, 0.0, *color)?;
-                    }
+                DisplayCommand::FillPath { path, rule, color } => {
+                    let tol = 0.5 / self.scale_factor.max(1.0);
+                    let mesh = self.path_cache.get_or_fill(path, *rule, tol);
+                    self.add_tessellated_path(&mesh, *color)?;
                 }
                 DisplayCommand::StrokePath {
                     path,
                     stroke,
                     color,
                 } => {
-                    let w = stroke.width.max(0.0);
-                    for (points, closed) in path.flatten(1.0) {
-                        let count = if closed {
-                            points.len()
-                        } else {
-                            points.len().saturating_sub(1)
-                        };
-                        for i in 0..count {
-                            let from = points[i];
-                            let to = points[(i + 1) % points.len()];
-                            let dx = to.x - from.x;
-                            let dy = to.y - from.y;
-                            let len = dx.hypot(dy);
-                            if len > 0.0
-                                && w > 0.0
-                                && let Ok(size) = drawen_core::Size::new(len, w)
-                            {
-                                let angle = dy.atan2(dx);
-                                let saved = self.state.transform;
-                                self.state.transform = Affine::rotate(angle)
-                                    .then(Affine::translate(from.x, from.y))
-                                    .then(saved);
-                                let rect = Rect::new(Point::new(0.0, -w * 0.5), size);
-                                self.add_shape(rect, ShapeCorners::uniform(0.0), 0.0, 0.0, *color)?;
-                                self.state.transform = saved;
-                            }
-                        }
-                    }
+                    let tol = 0.5 / self.scale_factor.max(1.0);
+                    let mesh = self.path_cache.get_or_stroke(path, stroke, tol);
+                    self.add_tessellated_path(&mesh, *color)?;
                 }
                 DisplayCommand::DrawTexture {
                     texture,
@@ -6109,6 +6088,52 @@ impl PreparedFrame {
             .checked_add(6)
             .ok_or(GpuRendererError::NonFiniteGeometry)?;
         self.push_shape_draw(start..end, self.scissor());
+        Ok(())
+    }
+
+    fn add_tessellated_path(
+        &mut self,
+        mesh: &TessellatedPath,
+        color: Color,
+    ) -> Result<(), GpuRendererError> {
+        validate_color(color)?;
+        if mesh.is_empty() {
+            return Ok(());
+        }
+        let alpha = color.alpha * self.state.opacity;
+        if alpha <= 0.0 {
+            return Ok(());
+        }
+        let scissor = self.scissor();
+        if scissor.is_empty() {
+            return Ok(());
+        }
+        let start = u32::try_from(self.shape_vertices.len())
+            .map_err(|_| GpuRendererError::NonFiniteGeometry)?;
+        let rgba = [color.red, color.green, color.blue, alpha];
+        self.shape_vertices.reserve(mesh.indices.len());
+        for &index in &mesh.indices {
+            let [x, y] = mesh.positions[index as usize];
+            let point = self.state.transform.transform_point(Point::new(x, y));
+            // Place `local_position` strictly inside `size` with zero radius,
+            // stroke, and blur so `SHAPE_SHADER` evaluates full coverage at
+            // every pixel of the tessellated triangle.
+            self.shape_vertices.push(ShapeVertex {
+                position: self.ndc(point),
+                local_position: [0.5, 0.5],
+                size: [1.0, 1.0],
+                radii: [0.0; 4],
+                squircle: 2.0,
+                stroke_width: 0.0,
+                color: rgba,
+                blur: 0.0,
+            });
+        }
+        let end = u32::try_from(self.shape_vertices.len())
+            .map_err(|_| GpuRendererError::NonFiniteGeometry)?;
+        if end > start {
+            self.push_shape_draw(start..end, scissor);
+        }
         Ok(())
     }
 
