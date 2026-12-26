@@ -17,6 +17,7 @@ mod column;
 mod command;
 mod drag;
 mod dss;
+mod embedded;
 mod environment;
 mod event;
 mod flex;
@@ -52,6 +53,7 @@ pub use dss::{
     Ancestors, ChildPosition, DssError, DssStyle, DssTheme, DssTokens, PseudoClass, Selector,
     StyleRule, StyleSheet, StyleTarget, TransitionStyle,
 };
+pub use embedded::{EmbeddedFrame, EmbeddedHost};
 pub use environment::{StyleCacheStats, UiEnvironment};
 pub use event::{EventContext, EventPhase, EventStatus, ResizeEdge, WindowCommand};
 pub use flex::{AlignItems, FlexParams, JustifyContent};

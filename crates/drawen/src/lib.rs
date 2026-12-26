@@ -87,7 +87,8 @@ pub use drawen_ui::{
     Accessibility, AccessibilityAction, AccessibilityActions, AccessibilityRole,
     AccessibilityState, AccessibilityTextSelection, AlignItems, Binding, Border, ChildLayout,
     ChildPosition, Column, DEFAULT_DPI, DarkTheme, DismissPolicy, DragEnd, DragEvent, DragPayload,
-    DragPreview, DragSnapshot, DropEffect, DssError, DssStyle, DssTheme, DssTokens, EventContext,
+    DragPreview, DragSnapshot, DropEffect, DssError, DssStyle, DssTheme, DssTokens, EmbeddedFrame,
+    EmbeddedHost, EventContext,
     EventPhase, EventStatus, FlexParams, FocusStyle, Font, FontDatabase, FontDescriptor,
     FontFamily, FontMetrics, FontSize, FontStyle, FontWeight, FrameDiagnostics, Gem, GemContext,
     GlassSpec, GlassTheme, JustifyContent, KeyChord, KeyboardCommand, LayoutContext, LayoutResult,
@@ -175,7 +176,8 @@ pub use drawen_workspace::{
 pub mod prelude {
     pub use crate::{
         AlignItems, Binding, Button, Card, Center, Checkbox, ChildLayout, Clipboard, Color, Column,
-        Constraints, Container, CornerRadii, DarkTheme, Divider, Dropdown, EventContext,
+        Constraints, Container, CornerRadii, DarkTheme, Divider, Dropdown, EmbeddedFrame,
+        EmbeddedHost, EventContext,
         EventStatus, Flexible, Icon, IconName, Insets, JustifyContent, LayoutContext, LayoutResult,
         LightTheme, NodeScope, Padding, Point, ProgressBar, Property, RadioButton, Rect, Row,
         ScrollView,
@@ -479,7 +481,14 @@ pub mod vulkan {
     /// The `ember` crate the renderer is built on, re-exported so applications
     /// can create textures and samplers on the same device.
     pub use drawen_vulkan::ember;
-    pub use drawen_vulkan::{Error, PresentStatus, RendererStats, VulkanRenderer, WindowRenderer};
+    #[cfg(unix)]
+    pub use drawen_vulkan::{
+        DRM_FORMAT_MOD_INVALID, DRM_FORMAT_MOD_LINEAR, DmaBufDesc, DmaBufExportLayout, DmaBufPlane,
+    };
+    pub use drawen_vulkan::{
+        Error, Format, PixelRect, PresentMode, PresentStatus, RenderTarget, RendererStats,
+        VulkanRenderer, WindowRenderer,
+    };
 }
 
 /// The `CubeX` software 3D engine and its Drawen view.
@@ -610,5 +619,68 @@ mod tests {
             app.window_event(WindowEvent::CloseRequested),
             WindowAction::Exit
         );
+    }
+
+    #[test]
+    fn embedded_host_drives_shell_layer_without_winit() {
+        use std::cell::Cell;
+        use std::rc::Rc;
+        use std::time::Duration;
+
+        use crate::prelude::*;
+
+        // Build a shell layer using hit-test-transparent Stack + top Button bar.
+        let clicked = Rc::new(Cell::new(false));
+        let clicked_ref = Rc::clone(&clicked);
+        let runtime = UiRuntime::build(Stack::new(), |root| {
+            root.add_with(Button::new(), |btn| {
+                btn.add(Text::styled("Launcher", TextStyle::new(14.0, Color::WHITE)));
+                btn.on(Button::activated, move |()| {
+                    clicked_ref.set(true);
+                });
+            });
+        });
+
+        let mut host = EmbeddedHost::new(runtime, Size::new_clamped(1280.0, 720.0), 1.0);
+        let initial = host.paint_if_needed().expect("first frame paints");
+        assert_eq!(initial.damage, FrameDamage::Full);
+        assert!(!initial.display_list.is_empty());
+
+        // Idle: no redraws scheduled.
+        assert!(host.paint_if_needed().is_none());
+        assert_eq!(host.next_frame_in(), None);
+
+        // Pointer over the launcher button hits the shell; pointer far below passes through.
+        assert!(host.hit_test(Point::new(10.0, 10.0)));
+        assert!(!host.hit_test(Point::new(640.0, 400.0)));
+
+        // Feed pointer down + up on the button.
+        let down = crate::InputEvent::PointerDown(crate::PointerEvent {
+            pointer_id: crate::PointerId(0),
+            position: Point::new(10.0, 10.0),
+            button: Some(crate::PointerButton::Primary),
+            buttons: crate::PointerButtons::PRIMARY,
+            modifiers: crate::Modifiers::NONE,
+            pointer_type: crate::PointerType::Mouse,
+            pressure: 1.0,
+            click_count: 1,
+        });
+        let up = crate::InputEvent::PointerUp(crate::PointerEvent {
+            pointer_id: crate::PointerId(0),
+            position: Point::new(10.0, 10.0),
+            button: Some(crate::PointerButton::Primary),
+            buttons: crate::PointerButtons::NONE,
+            modifiers: crate::Modifiers::NONE,
+            pointer_type: crate::PointerType::Mouse,
+            pressure: 0.0,
+            click_count: 1,
+        });
+        assert_eq!(host.handle_input(&down), EventStatus::Handled);
+        assert_eq!(host.handle_input(&up), EventStatus::Handled);
+        assert!(clicked.get());
+
+        // Tick and paint the resulting frame.
+        let _ = host.tick(Duration::from_millis(16));
+        assert!(host.paint_if_needed().is_some());
     }
 }

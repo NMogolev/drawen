@@ -3769,6 +3769,44 @@ impl UiRuntime {
         self.commands.push(command);
     }
 
+    /// Returns whether a handler, property update, or invalidation requires
+    /// repainting a new frame.
+    ///
+    /// Drains any pending property damage so direct writes to watched or
+    /// mounted widget properties are reflected immediately. Unlike
+    /// [`Self::take_redraw_request`], this does not clear the dirty state —
+    /// [`Self::paint`] / [`Self::paint_display_list`] clears it once the frame
+    /// is recorded.
+    pub fn needs_redraw(&mut self) -> bool {
+        self.drain_property_damage();
+        self.redraw_requested
+            || self.cached_display_list.is_none()
+            || self.paint_invalidation != PaintInvalidation::Clean
+            || self.layout.is_none()
+            || !self.dirty_relayout_boundaries.is_empty()
+    }
+
+    /// Returns the most recently laid-out root viewport size, or `None` before
+    /// the first [`Self::layout`] / [`Self::resize`].
+    #[must_use]
+    pub fn viewport_size(&self) -> Option<Size> {
+        self.layout.as_ref().map(LayoutResult::size)
+    }
+
+    /// Returns whether any widget currently holds pointer capture (for example
+    /// during a slider drag or window-decoration resize).
+    #[must_use]
+    pub fn has_pointer_capture(&self) -> bool {
+        !self.pointer_capture.is_empty()
+    }
+
+    /// Returns whether a modal overlay is currently open (capturing pointer
+    /// and keyboard input for the shell layer).
+    #[must_use]
+    pub fn has_modal_overlay(&self) -> bool {
+        self.modal_overlay().is_some()
+    }
+
     /// Returns whether a handler requested another frame since the last call.
     pub fn take_redraw_request(&mut self) -> bool {
         self.drain_property_damage();
@@ -6168,7 +6206,15 @@ impl UiRuntime {
             .and_then(Widget::tab_index)
     }
 
-    fn hit_test(&self, position: Point) -> Option<WidgetId> {
+    /// Returns the topmost interactive widget at logical `position`, or `None`
+    /// if `position` falls outside the tree or only over hit-test-transparent
+    /// containers.
+    ///
+    /// Useful for embedded and compositor shell layers (bars, launchers, OSDs,
+    /// decorations) deciding whether a pointer event hits the UI layer or
+    /// should pass through to a client window underneath.
+    #[must_use]
+    pub fn hit_test(&self, position: Point) -> Option<WidgetId> {
         self.layout.as_ref()?;
         // Floating painters sit above overlays and the tree. Those that opt in
         // through `hit_test_floating` own their painted regions; the topmost
