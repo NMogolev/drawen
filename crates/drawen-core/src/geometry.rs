@@ -178,6 +178,27 @@ impl Size {
         Ok(Self { width, height })
     }
 
+    /// Creates a non-negative size, clamping negative or NaN extents to `0.0`.
+    ///
+    /// Positive infinity is preserved for unbounded constraints. Use this when
+    /// computing window or layout sizes where negative or NaN values should
+    /// safely floor to zero instead of returning a `Result`.
+    #[must_use]
+    pub fn new_clamped(width: f32, height: f32) -> Self {
+        Self {
+            width: if width.is_nan() || width < 0.0 {
+                0.0
+            } else {
+                width
+            },
+            height: if height.is_nan() || height < 0.0 {
+                0.0
+            } else {
+                height
+            },
+        }
+    }
+
     /// Returns the horizontal extent.
     #[must_use]
     pub const fn width(self) -> f32 {

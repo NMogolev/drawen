@@ -81,6 +81,25 @@ impl Constraints {
         size.clamp(self.min, self.max)
     }
 
+    /// Returns the largest finite size permitted by these constraints.
+    ///
+    /// Each axis uses [`Self::max`] when finite and falls back to [`Self::min`]
+    /// when unbounded, then clamps into `self`.
+    #[must_use]
+    pub fn available_size(self) -> Size {
+        let width = if self.max.width().is_finite() {
+            self.max.width()
+        } else {
+            self.min.width()
+        };
+        let height = if self.max.height().is_finite() {
+            self.max.height()
+        } else {
+            self.min.height()
+        };
+        self.constrain(Size::new_clamped(width, height))
+    }
+
     /// Returns whether `size` lies within this range.
     #[must_use]
     pub fn contains(self, size: Size) -> bool {
@@ -128,6 +147,17 @@ mod tests {
         assert_eq!(constraints.min(), size(10.0, 20.0));
         assert_eq!(constraints.max(), size(f32::INFINITY, 100.0));
         assert_eq!(constraints.constrain(size(5.0, 120.0)), size(10.0, 100.0));
+        assert_eq!(constraints.available_size(), size(10.0, 100.0));
+    }
+
+    #[test]
+    fn size_new_clamped_floors_negative_and_nan_extents() {
+        assert_eq!(Size::new_clamped(-5.0, f32::NAN), Size::ZERO);
+        assert_eq!(Size::new_clamped(40.0, 20.0), size(40.0, 20.0));
+        assert_eq!(
+            Constraints::UNBOUNDED.available_size(),
+            Size::ZERO
+        );
     }
 
     #[test]

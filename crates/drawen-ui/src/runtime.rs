@@ -2659,6 +2659,46 @@ impl UiRuntime {
         std::mem::take(&mut self.diagnostics)
     }
 
+    /// Lays out the tree under tight constraints for `size`.
+    ///
+    /// Non-finite extents are floored to `0.0` so native window resize
+    /// callbacks can pass a [`Size`] directly without manually building
+    /// [`Constraints::tight`].
+    ///
+    /// # Errors
+    ///
+    /// Returns the same errors as [`Self::layout`].
+    pub fn resize(&mut self, size: Size) -> Result<&LayoutResult, UiRuntimeError> {
+        let finite = Size::new_clamped(
+            if size.width().is_finite() {
+                size.width()
+            } else {
+                0.0
+            },
+            if size.height().is_finite() {
+                size.height()
+            } else {
+                0.0
+            },
+        );
+        let constraints = Constraints::tight(finite).unwrap_or(Constraints::ZERO);
+        self.layout(constraints)
+    }
+
+    /// Paints the tree into a fresh [`DisplayList`].
+    ///
+    /// Shorthand for allocating a [`DisplayList`], running [`Self::paint`] with
+    /// a [`PaintContext`], and returning the list — the standard body of
+    /// `WindowApplication::redraw`. If painting fails (for example, a widget
+    /// panicked), the diagnostic is recorded as usual and whatever commands
+    /// were recorded are returned.
+    #[must_use]
+    pub fn paint_display_list(&mut self) -> DisplayList {
+        let mut display_list = DisplayList::new();
+        let _ = self.paint(&mut PaintContext::new(&mut display_list));
+        display_list
+    }
+
     /// Lays out the retained tree and returns the computed root layout.
     ///
     /// # Errors
