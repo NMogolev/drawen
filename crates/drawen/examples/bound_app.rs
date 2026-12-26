@@ -12,13 +12,7 @@
 
 use std::rc::Rc;
 
-use drawen::{
-    Button, Checkbox, ChildLayout, Clipboard, Color, Constraints, LayoutContext, LayoutResult,
-    NumberInput, Point, Property, RangeSlider, Rect, Size, Text, TextField, UiEnvironment,
-    UiRuntime, Widget,
-    platform::{WindowAction, WindowApplication, WindowEvent, WindowOptions, WindowPresentation},
-    render::{DisplayList, FontdueTextShaper, FrameDamage, PaintContext, TextStyle},
-};
+use drawen::{NumberInput, RangeSlider, prelude::*, render::FontdueTextShaper};
 
 fn main() -> Result<(), drawen_platform_winit::RunError> {
     drawen_platform_winit::run(BoundApp::new())

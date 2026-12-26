@@ -161,6 +161,30 @@ pub use drawen_workspace::{
     WorkspaceHistory, WorkspaceLayout, WorkspaceSerializationError,
 };
 
+/// Compact imports for typical Drawen applications.
+///
+/// Re-exports the runtime, reactivity primitives, geometry and color types,
+/// core layout containers and controls, and the essential `render` and
+/// `platform` types so an application can start with `use drawen::prelude::*;`.
+///
+/// Deliberately omits [`crate::Box`] so `std::boxed::Box` is never shadowed;
+/// use [`Container`] or import `drawen::Box as DrawenBox` explicitly.
+pub mod prelude {
+    pub use crate::{
+        AlignItems, Binding, Button, Card, Center, Checkbox, ChildLayout, Clipboard, Color, Column,
+        Constraints, Container, CornerRadii, DarkTheme, Divider, Dropdown, EventContext,
+        EventStatus, Flexible, Icon, IconName, Insets, JustifyContent, LayoutContext, LayoutResult,
+        LightTheme, Padding, Point, ProgressBar, Property, RadioButton, Rect, Row, ScrollView,
+        Signal, Size, SizedBox, Slider, Spacer, Stack, StyleSheet, Styled, Subscription,
+        SubscriptionGroup, Switch, Text, TextEdit, TextField, Theme, UiEnvironment, UiRuntime,
+        Widget, WidgetId, batch,
+        platform::{
+            WindowAction, WindowApplication, WindowEvent, WindowOptions, WindowPresentation,
+        },
+        render::{DisplayList, FrameDamage, PaintContext, TextStyle},
+    };
+}
+
 /// Safe abstractions for authoring custom widgets and typed stratagem
 /// components without breaking runtime invariants.
 pub mod custom_widget {
@@ -354,5 +378,35 @@ mod tests {
             .expect("widget tree does not panic");
 
         assert_eq!(display_list.len(), 3);
+    }
+
+    #[test]
+    fn prelude_covers_app_essentials_without_shadowing_std_box() {
+        use crate::prelude::*;
+
+        let boxed: std::boxed::Box<u32> = std::boxed::Box::new(7);
+        assert_eq!(*boxed, 7);
+
+        let enabled = Property::new(true);
+        let mut runtime = UiRuntime::new(Container::new());
+        let button = Button::new();
+        let button_enabled = button.enabled();
+        let id = runtime
+            .append_child(runtime.root(), button)
+            .expect("root exists");
+        runtime
+            .append_child(id, Text::styled("Go", TextStyle::new(14.0, Color::BLACK)))
+            .expect("button exists");
+        let binding = runtime.bind(&button_enabled, &enabled);
+        runtime.retain(binding);
+
+        runtime
+            .layout(Constraints::tight(Size::new(200.0, 80.0).expect("valid size")).expect("tight"))
+            .expect("layout succeeds");
+        let mut list = DisplayList::new();
+        runtime
+            .paint(&mut PaintContext::new(&mut list))
+            .expect("paint succeeds");
+        assert!(!list.is_empty());
     }
 }
