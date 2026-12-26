@@ -29,6 +29,7 @@ use crate::{
     drag::{DragRequest, DragSession},
     event, overlay,
     stratagem::MAX_EXPANSION_DEPTH,
+    widget::target_to_widget_id,
 };
 use event::{EventEffects, FocusRequest};
 
@@ -1356,7 +1357,7 @@ impl UiRuntime {
         target: &Property<T>,
         source: &Property<T>,
     ) -> Binding {
-        self.watch(target);
+        target.watch_fallback(&self.property_damage, false);
         target.set(source.get());
         let target = target.clone();
         Binding::new(source.changed().subscribe(move |value| {
@@ -1374,7 +1375,7 @@ impl UiRuntime {
         target: &Property<T>,
         source: &Property<T>,
     ) -> Binding {
-        self.watch_layout(target);
+        target.watch_fallback(&self.property_damage, true);
         target.set(source.get());
         let target = target.clone();
         Binding::new(source.changed().subscribe(move |value| {
@@ -1454,15 +1455,54 @@ impl UiRuntime {
     fn drain_property_damage(&mut self) {
         let layout = self.property_damage.take_layout();
         let paint = self.property_damage.take_paint();
-        if (layout || paint) && self.environment.stylesheet().is_some() {
-            // Bound properties can toggle widget accessibility states
-            // (`:disabled`, `:checked`, `:selected`) that feed DSS selectors.
-            self.mark_all_styles_dirty();
-        }
+        let layout_targets = self.property_damage.take_layout_targets();
+        let paint_targets = self.property_damage.take_paint_targets();
+        let has_stylesheet = self.environment.stylesheet().is_some();
+
         if layout {
+            if has_stylesheet {
+                // Bound properties can toggle widget accessibility states
+                // (`:disabled`, `:checked`, `:selected`) that feed DSS selectors.
+                self.mark_all_styles_dirty();
+            }
             self.invalidate_layout();
-        } else if paint {
+            return;
+        }
+
+        for raw in layout_targets {
+            let id = target_to_widget_id(raw);
+            if self.node(id).is_none() {
+                continue;
+            }
+            if has_stylesheet {
+                self.mark_style_dirty(id);
+                self.mark_children_style_dirty(id);
+            }
+            self.invalidate_layout_for(id);
+        }
+
+        if paint {
+            if has_stylesheet {
+                self.mark_all_styles_dirty();
+            }
             self.invalidate_paint();
+            return;
+        }
+
+        for raw in paint_targets {
+            let id = target_to_widget_id(raw);
+            if self.node(id).is_none() {
+                continue;
+            }
+            if has_stylesheet {
+                self.mark_style_dirty(id);
+                self.mark_children_style_dirty(id);
+            }
+            if self.floating_painters.contains(&id) {
+                self.invalidate_paint();
+            } else {
+                self.invalidate_paint_for(id);
+            }
         }
     }
 
@@ -6155,10 +6195,25 @@ impl UiRuntime {
     }
 
     fn insert_node(&mut self, widget: Box<dyn Widget>, parent: Option<WidgetId>) -> WidgetId {
+        let id = if let Some(index) = self.free_slots.pop() {
+            let generation =
+                self.nodes[usize::try_from(index).expect("u32 fits usize")].generation;
+            WidgetId::new(index, generation)
+        } else {
+            let index =
+                u32::try_from(self.nodes.len()).expect("widget arena exceeds WidgetId capacity");
+            self.nodes.push(ArenaSlot {
+                generation: 0,
+                node: None,
+            });
+            WidgetId::new(index, 0)
+        };
         // One registration per node entry: append_child, gem expansion, and
-        // overlay mounts all funnel through here. Watching is idempotent, so
-        // a later watch/bind on the same property only upgrades the damage.
-        widget.register_properties(&PropertyRegistration::new(&self.property_damage));
+        // overlay mounts all funnel through here. Passing `id` lets property
+        // changes record localized damage for this widget instead of invalidating
+        // the entire frame. Watching is idempotent, so a later watch/bind on
+        // the same property only upgrades the damage.
+        widget.register_properties(&PropertyRegistration::new(&self.property_damage, id));
         let paints_floating = widget.paints_floating();
         let child_index = parent
             .and_then(|parent| self.node(parent))
@@ -6194,19 +6249,7 @@ impl UiRuntime {
             style_overrides: None,
             retained: None,
         };
-        let id = if let Some(index) = self.free_slots.pop() {
-            let slot = &mut self.nodes[usize::try_from(index).expect("u32 fits usize")];
-            slot.node = Some(node);
-            WidgetId::new(index, slot.generation)
-        } else {
-            let index =
-                u32::try_from(self.nodes.len()).expect("widget arena exceeds WidgetId capacity");
-            self.nodes.push(ArenaSlot {
-                generation: 0,
-                node: Some(node),
-            });
-            WidgetId::new(index, 0)
-        };
+        self.nodes[usize::try_from(id.index()).expect("u32 fits usize")].node = Some(node);
         if paints_floating {
             // Keep arena-index order so overlapping floating content paints in
             // the same sequence as a full-tree walk would.
@@ -11644,6 +11687,221 @@ mod tests {
         assert_eq!(
             runtime.retain_for(leaf, signal.forward_to(&received)),
             Err(UiRuntimeError::InvalidWidgetId)
+        );
+    }
+
+    #[test]
+    fn registered_paint_property_produces_local_damage_and_skips_clean_siblings() {
+        struct LocalPaintWidget {
+            value: Property<u32>,
+            paints: Rc<Cell<usize>>,
+        }
+
+        impl Widget for LocalPaintWidget {
+            fn as_any(&self) -> &dyn std::any::Any {
+                self
+            }
+
+            fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+                self
+            }
+
+            fn register_properties(&self, properties: &PropertyRegistration<'_>) {
+                properties.paint(&self.value);
+            }
+
+            fn layout(&mut self, _: &mut LayoutContext<'_>, _: Constraints) -> LayoutResult {
+                LayoutResult::new(size(40.0, 20.0))
+            }
+
+            fn paint(&self, context: &mut PaintContext<'_>, _: &UiEnvironment, bounds: Rect) {
+                self.paints.set(self.paints.get() + 1);
+                let red = u8::try_from(self.value.get().min(255)).expect("clamped");
+                context.fill_rect(bounds, Color::rgba8(red, 0, 0, 255));
+            }
+        }
+
+        let mut runtime = UiRuntime::new(Row::new());
+        runtime.set_layout_audit(false);
+        let root = runtime.root();
+
+        let left_prop = Property::new(1_u32);
+        let left_paints = Rc::new(Cell::new(0));
+        let right_paints = Rc::new(Cell::new(0));
+
+        // Bind BEFORE mount to verify fallback refinement into targeted damage.
+        let source = Property::new(1_u32);
+        let binding = runtime.bind(&left_prop, &source);
+        runtime.retain(binding);
+
+        runtime
+            .append_child(
+                root,
+                LocalPaintWidget {
+                    value: left_prop.clone(),
+                    paints: Rc::clone(&left_paints),
+                },
+            )
+            .expect("left child");
+        runtime
+            .append_child(
+                root,
+                SizedPaintCounter {
+                    size: size(40.0, 20.0),
+                    paints: Rc::clone(&right_paints),
+                    handles_moves: false,
+                    redraw_on_key: false,
+                },
+            )
+            .expect("right child");
+
+        runtime
+            .layout(Constraints::tight(size(200.0, 100.0)).expect("valid constraints"))
+            .expect("layout succeeds");
+        runtime
+            .paint(&mut PaintContext::new(&mut DisplayList::new()))
+            .expect("initial paint succeeds");
+        assert_eq!(left_paints.get(), 1);
+        assert_eq!(right_paints.get(), 1);
+
+        // Updating via the bound source triggers localized damage and skips the clean sibling.
+        source.set(42);
+        assert!(runtime.take_redraw_request());
+        assert!(
+            matches!(runtime.frame_damage(), FrameDamage::Region(_)),
+            "expected localized Region damage, got {:?}",
+            runtime.frame_damage()
+        );
+        runtime
+            .paint(&mut PaintContext::new(&mut DisplayList::new()))
+            .expect("localized paint succeeds");
+
+        assert_eq!(left_paints.get(), 2);
+        assert_eq!(right_paints.get(), 1, "clean sibling must not repaint");
+        assert!(runtime.stats().last_paint_patched());
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn registered_layout_property_in_tight_boundary_produces_local_damage() {
+        struct TightSlot;
+
+        impl Widget for TightSlot {
+            fn as_any(&self) -> &dyn std::any::Any {
+                self
+            }
+
+            fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+                self
+            }
+
+            fn layout(
+                &mut self,
+                context: &mut LayoutContext<'_>,
+                constraints: Constraints,
+            ) -> LayoutResult {
+                let slot_size = size(60.0, 40.0);
+                let tight = Constraints::tight(slot_size).expect("valid tight constraints");
+                let mut children = Vec::new();
+                for index in 0..context.child_count() {
+                    let (id, _) = context
+                        .layout_child(index, tight)
+                        .expect("slot child exists");
+                    children.push(ChildLayout::new(id, Point::new(0.0, 0.0)));
+                }
+                LayoutResult::with_children(constraints.constrain(slot_size), children)
+            }
+
+            fn paint(&self, _: &mut PaintContext<'_>, _: &UiEnvironment, _: Rect) {}
+        }
+
+        struct LocalLayoutWidget {
+            width: Property<f32>,
+            paints: Rc<Cell<usize>>,
+        }
+
+        impl Widget for LocalLayoutWidget {
+            fn as_any(&self) -> &dyn std::any::Any {
+                self
+            }
+
+            fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+                self
+            }
+
+            fn register_properties(&self, properties: &PropertyRegistration<'_>) {
+                properties.layout(&self.width);
+            }
+
+            fn layout(
+                &mut self,
+                _: &mut LayoutContext<'_>,
+                constraints: Constraints,
+            ) -> LayoutResult {
+                let w = 10.0 + self.width.get().clamp(0.0, 40.0);
+                LayoutResult::new(constraints.constrain(size(w, 20.0)))
+            }
+
+            fn paint(&self, context: &mut PaintContext<'_>, _: &UiEnvironment, bounds: Rect) {
+                self.paints.set(self.paints.get() + 1);
+                context.fill_rect(bounds, Color::BLACK);
+            }
+        }
+
+        let mut runtime = UiRuntime::new(Row::new());
+        runtime.set_layout_audit(false);
+        let root = runtime.root();
+        let slot = runtime.append_child(root, TightSlot).expect("slot");
+        let width = Property::new(5.0_f32);
+        let left_paints = Rc::new(Cell::new(0));
+        let right_paints = Rc::new(Cell::new(0));
+
+        runtime
+            .append_child(
+                slot,
+                LocalLayoutWidget {
+                    width: width.clone(),
+                    paints: Rc::clone(&left_paints),
+                },
+            )
+            .expect("inner widget");
+        runtime
+            .append_child(
+                root,
+                SizedPaintCounter {
+                    size: size(40.0, 20.0),
+                    paints: Rc::clone(&right_paints),
+                    handles_moves: false,
+                    redraw_on_key: false,
+                },
+            )
+            .expect("clean sibling");
+
+        runtime
+            .layout(Constraints::tight(size(200.0, 100.0)).expect("valid constraints"))
+            .expect("initial layout");
+        runtime
+            .paint(&mut PaintContext::new(&mut DisplayList::new()))
+            .expect("initial paint");
+        assert_eq!(left_paints.get(), 1);
+        assert_eq!(right_paints.get(), 1);
+
+        width.set(25.0);
+        assert!(runtime.take_redraw_request());
+        assert!(
+            matches!(runtime.frame_damage(), FrameDamage::Region(_)),
+            "expected localized Region damage for tight relayout boundary, got {:?}",
+            runtime.frame_damage()
+        );
+        runtime
+            .paint(&mut PaintContext::new(&mut DisplayList::new()))
+            .expect("localized layout + paint");
+
+        assert_eq!(left_paints.get(), 2);
+        assert_eq!(
+            right_paints.get(),
+            1,
+            "clean sibling outside tight boundary must not repaint"
         );
     }
 

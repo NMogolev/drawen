@@ -1,6 +1,6 @@
 use std::{any::Any, rc::Rc, time::Duration};
 
-use drawen_core::{Affine, Constraints, InputEvent, Point, Rect};
+use drawen_core::{Affine, Constraints, InputEvent, Point, Rect, WidgetId};
 use drawen_render::PaintContext;
 
 use crate::{
@@ -9,28 +9,43 @@ use crate::{
     LayoutResult, Property, PropertyDamage, StyleTarget, UiEnvironment,
 };
 
+pub(crate) fn widget_id_to_target(id: WidgetId) -> u64 {
+    (u64::from(id.generation()) << 32) | u64::from(id.index())
+}
+
+pub(crate) fn target_to_widget_id(target: u64) -> WidgetId {
+    #[allow(clippy::cast_possible_truncation)]
+    let index = target as u32;
+    let generation = (target >> 32) as u32;
+    WidgetId::new(index, generation)
+}
+
 /// Declares a widget's bindable properties for automatic watching.
 ///
 /// The runtime hands this to [`Widget::register_properties`] once, when the
-/// widget enters the tree. Registering a property installs the same damage
-/// watch [`crate::UiRuntime::watch`] installs, so every changed write to a
-/// registered property invalidates by itself — application code can `set` a
-/// widget property without an explicit `watch` or `bind`, and equal writes
-/// stay silent. Registration is idempotent and combines with later `watch`
-/// and `bind` calls on the same property.
+/// widget enters the tree. Registering a property installs a targeted damage
+/// watch for the widget's [`WidgetId`], so every changed write to a registered
+/// property produces localized paint or layout damage by itself — application
+/// code can `set` a widget property without an explicit `watch` or `bind`, and
+/// equal writes stay silent. Registration is idempotent and combines with later
+/// `watch` and `bind` calls on the same property.
 pub struct PropertyRegistration<'a> {
     damage: &'a Rc<PropertyDamage>,
+    target: u64,
 }
 
 impl<'a> PropertyRegistration<'a> {
-    pub(crate) const fn new(damage: &'a Rc<PropertyDamage>) -> Self {
-        Self { damage }
+    pub(crate) fn new(damage: &'a Rc<PropertyDamage>, id: WidgetId) -> Self {
+        Self {
+            damage,
+            target: widget_id_to_target(id),
+        }
     }
 
     /// Declares a paint-only property: the widget reads it during paint or
     /// event handling, and a changed value never alters geometry.
     pub fn paint<T: Clone + PartialEq + 'static>(&self, property: &Property<T>) {
-        property.watch(self.damage, false);
+        property.watch_target(self.damage, self.target, false);
     }
 
     /// Declares a property the widget reads or reconciles during layout: a
@@ -38,7 +53,7 @@ impl<'a> PropertyRegistration<'a> {
     /// value affects size, position, or which children are laid out, or when
     /// the widget reconciles the property in its `layout` method.
     pub fn layout<T: Clone + PartialEq + 'static>(&self, property: &Property<T>) {
-        property.watch(self.damage, true);
+        property.watch_target(self.damage, self.target, true);
     }
 
     /// Returns the runtime damage handle for widget-owned invalidation.

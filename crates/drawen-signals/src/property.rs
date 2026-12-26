@@ -71,6 +71,8 @@ fn enqueue_batch_flush(key: usize, flush: impl FnOnce() + 'static) -> bool {
 pub struct PropertyDamage {
     paint: Cell<bool>,
     layout: Cell<bool>,
+    paint_targets: RefCell<Vec<u64>>,
+    layout_targets: RefCell<Vec<u64>>,
 }
 
 impl PropertyDamage {
@@ -90,19 +92,55 @@ impl PropertyDamage {
         self.layout.set(true);
     }
 
-    /// Clears and returns whether paint damage was recorded.
+    /// Records paint-only damage for a specific opaque target (such as a packed
+    /// `WidgetId`).
+    pub fn mark_paint_target(&self, target: u64) {
+        let mut targets = self.paint_targets.borrow_mut();
+        if !targets.contains(&target) {
+            targets.push(target);
+        }
+    }
+
+    /// Records layout and paint damage for a specific opaque target (such as a
+    /// packed `WidgetId`).
+    pub fn mark_layout_target(&self, target: u64) {
+        let mut targets = self.layout_targets.borrow_mut();
+        if !targets.contains(&target) {
+            targets.push(target);
+        }
+    }
+
+    /// Clears and returns whether global paint damage was recorded.
     pub fn take_paint(&self) -> bool {
         self.paint.replace(false)
     }
 
-    /// Clears and returns whether layout damage was recorded.
+    /// Clears and returns whether global layout damage was recorded.
     pub fn take_layout(&self) -> bool {
         self.layout.replace(false)
     }
+
+    /// Clears and returns the opaque targets with recorded paint damage.
+    pub fn take_paint_targets(&self) -> Vec<u64> {
+        std::mem::take(&mut *self.paint_targets.borrow_mut())
+    }
+
+    /// Clears and returns the opaque targets with recorded layout damage.
+    pub fn take_layout_targets(&self) -> Vec<u64> {
+        std::mem::take(&mut *self.layout_targets.borrow_mut())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WatcherScope {
+    Global,
+    Fallback,
+    Target(u64),
 }
 
 struct Watcher {
     damage: Weak<PropertyDamage>,
+    scope: WatcherScope,
     layout: bool,
 }
 
@@ -323,28 +361,89 @@ impl<T: Clone + PartialEq + 'static> Property<T> {
         self.inner.changed.subscribe(listener)
     }
 
-    /// Raises `damage` whenever the stored value changes.
+    /// Raises global `damage` whenever the stored value changes.
     ///
     /// `layout` selects layout damage (which implies paint damage) instead of
     /// paint-only damage. Watching the same flag twice keeps one watcher and
     /// upgrades it to layout damage when either request asks for it. The
     /// property keeps only a weak handle, so a dropped runtime leaves the
-    /// property usable. `UiRuntime::watch` and `UiRuntime::bind` call this;
-    /// applications rarely need it directly.
+    /// property usable. `UiRuntime::watch` calls this; applications rarely need
+    /// it directly.
     pub fn watch(&self, damage: &Rc<PropertyDamage>, layout: bool) {
         let mut watchers = self.inner.watchers.borrow_mut();
         let incoming = Rc::downgrade(damage);
-        if let Some(existing) = watchers
-            .iter_mut()
-            .find(|watcher| watcher.damage.ptr_eq(&incoming))
-        {
+        if let Some(existing) = watchers.iter_mut().find(|watcher| {
+            watcher.damage.ptr_eq(&incoming)
+                && matches!(watcher.scope, WatcherScope::Global | WatcherScope::Fallback)
+        }) {
+            existing.scope = WatcherScope::Global;
             existing.layout |= layout;
             return;
         }
         watchers.push(Watcher {
             damage: incoming,
+            scope: WatcherScope::Global,
             layout,
         });
+    }
+
+    /// Raises targeted `damage` for `target` whenever the stored value changes.
+    ///
+    /// Used by `Widget::register_properties` so a change to a mounted widget's
+    /// property records localized damage for that widget instead of invalidating
+    /// the entire frame. If a fallback watch from an earlier `bind` exists for
+    /// the same `damage`, it is refined into this targeted watch while
+    /// preserving any layout upgrade.
+    pub fn watch_target(&self, damage: &Rc<PropertyDamage>, target: u64, layout: bool) {
+        let mut watchers = self.inner.watchers.borrow_mut();
+        let incoming = Rc::downgrade(damage);
+        let mut layout = layout;
+        watchers.retain(|watcher| {
+            if watcher.damage.ptr_eq(&incoming) && watcher.scope == WatcherScope::Fallback {
+                layout |= watcher.layout;
+                false
+            } else {
+                true
+            }
+        });
+        if let Some(existing) = watchers.iter_mut().find(|watcher| {
+            watcher.damage.ptr_eq(&incoming) && watcher.scope == WatcherScope::Target(target)
+        }) {
+            existing.layout |= layout;
+            return;
+        }
+        watchers.push(Watcher {
+            damage: incoming,
+            scope: WatcherScope::Target(target),
+            layout,
+        });
+    }
+
+    /// Ensures `damage` is watched, preferring any existing targeted watch.
+    ///
+    /// Used by `UiRuntime::bind` and `UiRuntime::bind_layout`: if the target
+    /// property is already registered for a mounted widget, its targeted
+    /// watcher is kept (and upgraded to layout damage when `layout` is true) so
+    /// bound updates stay localized. If no watcher exists yet, installs a
+    /// fallback watcher that triggers global damage until a widget claims the
+    /// property through [`Self::watch_target`].
+    pub fn watch_fallback(&self, damage: &Rc<PropertyDamage>, layout: bool) {
+        let mut watchers = self.inner.watchers.borrow_mut();
+        let incoming = Rc::downgrade(damage);
+        let mut found = false;
+        for watcher in watchers.iter_mut() {
+            if watcher.damage.ptr_eq(&incoming) {
+                watcher.layout |= layout;
+                found = true;
+            }
+        }
+        if !found {
+            watchers.push(Watcher {
+                damage: incoming,
+                scope: WatcherScope::Fallback,
+                layout,
+            });
+        }
     }
 
     fn notify_watchers(&self) {
@@ -352,10 +451,11 @@ impl<T: Clone + PartialEq + 'static> Property<T> {
             let Some(damage) = watcher.damage.upgrade() else {
                 return false;
             };
-            if watcher.layout {
-                damage.mark_layout();
-            } else {
-                damage.mark_paint();
+            match (watcher.scope, watcher.layout) {
+                (WatcherScope::Global | WatcherScope::Fallback, true) => damage.mark_layout(),
+                (WatcherScope::Global | WatcherScope::Fallback, false) => damage.mark_paint(),
+                (WatcherScope::Target(target), true) => damage.mark_layout_target(target),
+                (WatcherScope::Target(target), false) => damage.mark_paint_target(target),
             }
             true
         });
@@ -654,5 +754,71 @@ mod tests {
         assert_eq!(b.get(), 9);
         b.set(20);
         assert_eq!(a.get(), 12);
+    }
+
+    #[test]
+    fn watch_target_records_deduplicated_targets_without_global_damage() {
+        let property = Property::new(0_u32);
+        let damage = Rc::new(PropertyDamage::new());
+        property.watch_target(&damage, 42, false);
+
+        property.set(1);
+        property.set(2);
+
+        assert!(!damage.take_paint());
+        assert!(!damage.take_layout());
+        assert_eq!(damage.take_paint_targets(), vec![42]);
+        assert_eq!(damage.take_paint_targets(), Vec::<u64>::new());
+        assert_eq!(damage.take_layout_targets(), Vec::<u64>::new());
+
+        // Upgrading the same target to layout damage moves notifications to layout_targets.
+        property.watch_target(&damage, 42, true);
+        property.set(3);
+        assert_eq!(damage.take_paint_targets(), Vec::<u64>::new());
+        assert_eq!(damage.take_layout_targets(), vec![42]);
+    }
+
+    #[test]
+    fn watch_fallback_preserves_targeted_watch_and_refines_on_later_watch_target() {
+        // Case 1: target registered first, then bind (fallback) afterwards.
+        let prop_a = Property::new(0_u32);
+        let damage = Rc::new(PropertyDamage::new());
+        prop_a.watch_target(&damage, 7, false);
+        prop_a.watch_fallback(&damage, false);
+
+        prop_a.set(1);
+        assert!(!damage.take_paint());
+        assert_eq!(damage.take_paint_targets(), vec![7]);
+
+        // Layout fallback upgrades the targeted watcher instead of adding global damage.
+        prop_a.watch_fallback(&damage, true);
+        prop_a.set(2);
+        assert!(!damage.take_layout());
+        assert_eq!(damage.take_layout_targets(), vec![7]);
+
+        // Case 2: bind (fallback) before mount, then watch_target refines it.
+        let prop_b = Property::new(0_u32);
+        prop_b.watch_fallback(&damage, true);
+        prop_b.set(1);
+        assert!(damage.take_layout());
+        assert_eq!(damage.take_layout_targets(), Vec::<u64>::new());
+
+        prop_b.watch_target(&damage, 99, false);
+        prop_b.set(2);
+        assert!(!damage.take_layout());
+        assert!(!damage.take_paint());
+        assert_eq!(damage.take_layout_targets(), vec![99]);
+    }
+
+    #[test]
+    fn explicit_global_watch_stays_global_alongside_targeted_watch() {
+        let property = Property::new(0_u32);
+        let damage = Rc::new(PropertyDamage::new());
+        property.watch_target(&damage, 11, false);
+        property.watch(&damage, false);
+
+        property.set(1);
+        assert!(damage.take_paint());
+        assert_eq!(damage.take_paint_targets(), vec![11]);
     }
 }
