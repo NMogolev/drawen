@@ -5,8 +5,13 @@ Before generating Drawen application code, read
 
 Non-negotiables:
 
-- Application code uses the `drawen` facade; add `drawen-platform-winit` for a
-  native window. Do not import `drawen-ui`, `drawen-widgets`, `drawen-core`, or
+- Application code uses the `drawen` facade (`use drawen::prelude::*;` covers
+  common types without shadowing `std::boxed::Box`); add `drawen-platform-winit`
+  for a native window, and use `RuntimeApp` for standard `WindowApplication`
+  lifecycle forwarding (`UiRuntime::resize`, `paint_display_list`,
+  `Constraints::available_size`, `Size::new_clamped` reduce manual boilerplate).
+  Build and configure subtrees inline with `UiRuntime::mount` / `append_with`
+  (`NodeScope`). Do not import `drawen-ui`, `drawen-widgets`, `drawen-core`, or
   `drawen-render` in ordinary app code.
 - The widget tree, `Signal`, `Subscription`, and `UiRuntime` are UI-thread-only.
   Never move them to a worker thread.

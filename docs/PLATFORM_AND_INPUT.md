@@ -346,10 +346,20 @@ and clip pipelines.
 - `KeyboardCommand`: `with_enabled`, `is_enabled`, `set_enabled`,
   `with_scope(widget_id)`, `scope()`, `same_command(&other)`.
 - `UiRuntime`:
+  - `mount(parent, widget) -> Result<NodeScope<'_, W>, UiRuntimeError>` and
+    `append_with(parent, widget, |node| ...)` mount and configure a widget
+    inline (`widget()`, `widget_mut()`, `append`, `mount`, `append_with`,
+    `bind`/`bind_layout`/`bind_two_way`/`bind_two_way_layout`,
+    `bind_prop`/`bind_layout_prop`, `retain`/`retain_with`,
+    `add_class`/`set_style_id`/`set_state`), tying every handle created through
+    the scope to the node's lifetime.
   - `retain(handle)` keeps a `Subscription`, `Binding`, or `SubscriptionGroup`
     alive for the runtime's lifetime; `retain_for(node, handle)` ties it to
     `node` and disconnects it automatically on `remove_subtree` (surviving
     `move_child`).
+  - `resize(size)` lays out under tight finite constraints (flooring non-finite
+    extents to `0.0`), and `paint_display_list() -> DisplayList` records a fresh
+    display list in one call.
   - `unregister_command(&command)` and `clear_commands()`.
   - `unwatch(&property)`.
   - `local_to_window(&self, node: WidgetId, point: Point) -> Option<Point>`.
@@ -358,6 +368,20 @@ and clip pipelines.
   - `ensure_visible(&mut self, id: WidgetId) -> bool` walks ancestors bottom-up
     and calls `Widget::scroll_into_view(child_bounds, container_bounds)`
     (implemented by `ScrollView` for both vertical and horizontal axes).
+
+### Facade ergonomics (`drawen`, `drawen-core`)
+
+- `drawen::prelude::*` re-exports the common runtime, reactivity, geometry,
+  container/control, render, and platform types without shadowing
+  `std::boxed::Box` (use `Container` or import `drawen::Box as DrawenBox`).
+- `drawen::platform::RuntimeApp` (also in `drawen::prelude`) is a default
+  `WindowApplication` adapter over `UiRuntime` handling resize, input, window
+  commands, clipboard, presentation, reduced-motion, IME cursor area, frame
+  damage, redraw, background tick, and animation scheduling, with optional
+  `with_system_theme(true)` and `with_event_handler(...)` hooks.
+- `Size::new_clamped(w, h)` floors negative/`NaN` extents to `0.0`, and
+  `Constraints::available_size()` returns the largest finite size permitted by
+  the constraints.
 
 ## 6. Input & creator widgets
 

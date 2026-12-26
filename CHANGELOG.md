@@ -4,6 +4,56 @@ Drawen follows [Semantic Versioning](https://semver.org/). Calendar dates appear
 in the headings because the version itself must stay valid semver; see
 [`docs/RELEASING.md`](docs/RELEASING.md) for the full policy.
 
+## Unreleased
+
+### API ergonomics and localized property damage
+
+- **`drawen-signals`**:
+  - `Binding::merge(other)` combines two bindings into one RAII handle, and
+    `From<Binding> for Subscription` lets bindings live anywhere subscriptions
+    are stored.
+  - `SubscriptionGroup` collects `Subscription`s and `Binding`s into a single
+    group (`push`, `clear`, `len`, `is_empty`, `Extend`, `FromIterator`,
+    `From<SubscriptionGroup> for Subscription`).
+  - `Signal::forward_to(&property)`, `Signal::forward_map(&property, f)`, and
+    `Signal::map(f) -> (Signal<U>, Subscription)` eliminate repetitive
+    forwarding closures.
+  - `PropertyDamage` gains targeted damage queues (`mark_paint_target`,
+    `mark_layout_target`, `take_paint_targets`, `take_layout_targets`) and
+    `Property` gains `watch_target` / `watch_fallback` while keeping
+    `drawen-signals` dependency-free.
+- **`drawen-core`**:
+  - `Size::new_clamped(width, height)` floors negative and `NaN` extents to
+    `0.0`.
+  - `Constraints::available_size()` returns the largest finite size permitted by
+    the constraints.
+- **`drawen-ui`**:
+  - `UiRuntime::bind_two_way` and `bind_two_way_layout` now return a single
+    merged `Binding` instead of `(Binding, Binding)`.
+  - `UiRuntime::retain(handle)` keeps subscriptions/bindings alive for the
+    runtime's lifetime; `UiRuntime::retain_for(node, handle)` ties them to a
+    `WidgetId` so they disconnect automatically on `remove_subtree` while
+    surviving `move_child`.
+  - `Widget::register_properties` now records the mounted node's `WidgetId` in
+    `PropertyDamage`, so `drain_property_damage` routes registered paint
+    properties through `invalidate_paint_for(id)` and registered layout
+    properties through `invalidate_layout_for(id)` (including through
+    `UiRuntime::bind` / `bind_layout`) instead of invalidating the full frame.
+  - `UiRuntime::resize(size)` and `UiRuntime::paint_display_list()` remove
+    window resize and redraw boilerplate.
+  - `UiRuntime::mount` and `UiRuntime::append_with` introduce `NodeScope<'_, W>`
+    for inline widget configuration (`widget`, `widget_mut`, `append`,
+    `bind`/`bind_prop`/`bind_layout_prop`, `retain`/`retain_with`,
+    `add_class`/`set_style_id`/`set_state`) with automatic `retain_for` scoping.
+- **`drawen` facade & examples**:
+  - Added `drawen::prelude::*` (omitting `drawen::Box` to avoid shadowing
+    `std::boxed::Box`).
+  - Added `drawen::platform::RuntimeApp` (also in `drawen::prelude`), a default
+    `WindowApplication` adapter over `UiRuntime` with optional
+    `with_system_theme` and `with_event_handler` hooks.
+  - Simplified `minimal_window`, `bound_app`, and `stateful_app` examples to use
+    the new helpers.
+
 ## 0.7.0 - 2026-12-19
 
 ### The desktop color scheme as a capability

@@ -28,10 +28,15 @@ backend rasterizes only the damage
   whole tree. When a dirty subtree keeps the same command count and the retained
   buffer is uniquely owned, `UiRuntime::paint` patches the range in place;
   otherwise it splices clean command slices around the re-recorded dirty nodes.
-  Hover, focus, and local animation transitions go through the same partial
-  path. The recorded region is the union of old and new bounds plus a 24px
-  effect margin (shadows, focus rings, strokes), so effects that overhang a
-  widget never leave stale pixels.
+  Hover, focus, registered widget property changes, and local animation
+  transitions go through the same partial path: `Widget::register_properties`
+  records the widget's `WidgetId` inside `PropertyDamage`, so changing a
+  mounted widget's paint property (directly or via `UiRuntime::bind`) drains
+  into `invalidate_paint_for(id)` and a layout property drains into
+  `invalidate_layout_for(id)` instead of invalidating the full frame. Floating
+  painters still fall back to full-frame paint invalidation. The recorded region
+  is the union of old and new bounds plus a 24px effect margin (shadows, focus
+  rings, strokes), so effects that overhang a widget never leave stale pixels.
 - Bounded animations opt into local damage through
   `Widget::local_animation_damage`; floating surfaces (tooltips, toasts,
   menus, modals) keep full-frame damage because they paint above the tree.

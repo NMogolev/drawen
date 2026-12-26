@@ -10,12 +10,17 @@ both humans asking a model and agents editing a Drawen codebase.
 application state -> widgets -> layout -> input -> paint -> DisplayList -> renderer
 ```
 
-- Application code depends on the `drawen` facade. Add
+- Application code depends on the `drawen` facade (`use drawen::prelude::*;`
+  covers the common runtime, reactivity, geometry, layout, widget, render, and
+  platform types without shadowing `std::boxed::Box`). Add
   `drawen-platform-winit` only for a native window.
 - Do not import `drawen-ui`, `drawen-widgets`, `drawen-core`, or
   `drawen-render` in ordinary application code. Use the facade re-exports.
-- `UiRuntime` owns the retained widget tree. Build it with `append_child`; do not
-  keep live widget values outside the runtime after moving them in.
+- `UiRuntime` owns the retained widget tree. Build it with `append_child`,
+  `mount` (returns a borrowed `NodeScope<'_, W>`), or `append_with(parent,
+  widget, |node| ...)` (inline configuration with bindings/subscriptions
+  automatically scoped to the node's lifetime via `retain_for`); do not keep
+  live widget values outside the runtime after moving them in.
 - Tree edits keep handles stable: `insert_child(parent, index, widget)` inserts
   at a clamped position, `move_child(node, new_parent, index)` reparents or
   reorders a whole subtree preserving every `WidgetId`, focus, and bindings,
@@ -30,8 +35,15 @@ application state -> widgets -> layout -> input -> paint -> DisplayList -> rende
   timers. They emit typed signals and use `EventContext` requests. The
   application or `drawen-platform-winit` performs the platform action.
 - The native event loop is the one from `minimal_window`:
-  `Resized -> layout`, `Input -> dispatch_event`, widget request -> redraw,
-  `redraw -> paint`, `CloseRequested -> Exit`.
+  `Resized -> runtime.resize(size)`, `Input -> dispatch_event`, widget request
+  -> redraw, `redraw -> runtime.paint_display_list()`, `CloseRequested -> Exit`.
+  For ordinary apps, `drawen::platform::RuntimeApp` (also in `drawen::prelude`)
+  implements `WindowApplication` over a `UiRuntime` out of the box (including
+  `presentation_changed`, `motion_preference_changed`, `frame_damage`, `tick`,
+  `next_frame_in`, `ime_cursor_area`, clipboard attachment, and optional
+  `with_system_theme` / `with_event_handler` hooks). Use
+  `constraints.available_size()` and `Size::new_clamped(w, h)` to avoid manual
+  `is_finite()` checks and `.expect(...)` boilerplate.
 
 ## State, intent, and builders
 
@@ -69,14 +81,16 @@ widget follows it, and new widgets must too.
 
 Who invalidates, and when:
 
-- **Mounted widget properties watch themselves.** When a widget enters the
-  tree — `append_child`, gem placement, or an overlay mount — the runtime
-  calls `Widget::register_properties`, and every standard widget declares
-  its bindable properties there: `paint` for appearance-only values,
-  `layout` for values read or reconciled during layout. A direct `set` on a
-  mounted widget's property therefore invalidates by itself; no explicit
-  `watch` is needed. A custom widget with public properties declares them in
-  the same hook.
+- **Mounted widget properties watch themselves with localized damage.** When a
+  widget enters the tree — `append_child`, `mount`/`append_with`, gem placement,
+  or an overlay mount — the runtime calls `Widget::register_properties` with the
+  node's `WidgetId`, and every standard widget declares its bindable properties
+  there: `paint` for appearance-only values, `layout` for values read or
+  reconciled during layout. A direct `set` (or a `bind` copy) on a mounted
+  widget's property therefore produces localized `invalidate_paint_for(id)` or
+  `invalidate_layout_for(id)` damage automatically instead of repainting the
+  whole window; no explicit `watch` is needed. A custom widget with public
+  properties declares them in the same hook.
 - `bind` / `bind_layout` copy every source change into a target property and
   watch the target; use them when the source is application state. `watch` /
   `watch_layout` watch a property a custom widget reads but does not declare
