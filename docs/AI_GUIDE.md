@@ -16,11 +16,24 @@ application state -> widgets -> layout -> input -> paint -> DisplayList -> rende
   `drawen-platform-winit` only for a native window.
 - Do not import `drawen-ui`, `drawen-widgets`, `drawen-core`, or
   `drawen-render` in ordinary application code. Use the facade re-exports.
-- `UiRuntime` owns the retained widget tree. Build it with `append_child`,
-  `mount` (returns a borrowed `NodeScope<'_, W>`), or `append_with(parent,
-  widget, |node| ...)` (inline configuration with bindings/subscriptions
-  automatically scoped to the node's lifetime via `retain_for`); do not keep
-  live widget values outside the runtime after moving them in.
+- `UiRuntime` owns the retained widget tree. Build it from the root with
+  `UiRuntime::build(root, |s| ...)` / `build_with_environment` / `root_scope`,
+  using `NodeScope`'s infallible `add` / `add_with` / `child`, signal and
+  state-sync helpers (`on`, `forward`, `sync` / `sync_prop` via
+  `ValueControl<T>`), derived property helpers (`map`, `combine`, `bind_mapped`,
+  `bind_layout_mapped`), `place(gem)`, and `sync_children(items, key_fn,
+  mount_fn)` (bindings and subscriptions are automatically scoped to each node's
+  lifetime via `retain_for`). Do not keep live widget values outside the runtime
+  after moving them in.
+- Prefer semantic theme-aware `Text` constructors (`Text::body`, `Text::label`,
+  `Text::heading`, `Text::caption`, `Text::muted`) over hardcoded
+  `TextStyle::new(size, Color::BLACK)` so labels follow `LightTheme`,
+  `DarkTheme`, and `SystemTheme` automatically; use `Text::styled` when you need
+  full manual `TextStyle` control.
+- For conditional subtrees without recreating widgets, use `Visibility` (alias
+  `Show`) over `Property<bool>` or `Switcher` over `Property<usize>`; for
+  dynamic keyed lists of cards/tags/tabs, use `UiRuntime::sync_children` /
+  `NodeScope::sync_children`.
 - Tree edits keep handles stable: `insert_child(parent, index, widget)` inserts
   at a clamped position, `move_child(node, new_parent, index)` reparents or
   reorders a whole subtree preserving every `WidgetId`, focus, and bindings,
@@ -29,8 +42,9 @@ application state -> widgets -> layout -> input -> paint -> DisplayList -> rende
 - The tree, widgets, signals, and subscriptions are **single-threaded** and
   UI-thread-local. They are not `Send`/`Sync` and must not be touched from a
   worker thread. Run owned work on `drawen::tasks::TaskPool` and deliver owned
-  data to the UI thread through `drawen::tasks::UiDispatcher`; mutate state in
-  the event loop.
+  data to the UI thread through `drawen::tasks::UiDispatcher` (use
+  `UiDispatcher::unbound()` with `RuntimeApp::with_dispatcher` so the waker is
+  attached and messages are drained automatically).
 - Widgets do not call platform APIs, open windows, spawn threads, or start
   timers. They emit typed signals and use `EventContext` requests. The
   application or `drawen-platform-winit` performs the platform action.
@@ -39,11 +53,13 @@ application state -> widgets -> layout -> input -> paint -> DisplayList -> rende
   -> redraw, `redraw -> runtime.paint_display_list()`, `CloseRequested -> Exit`.
   For ordinary apps, `drawen::platform::RuntimeApp` (also in `drawen::prelude`)
   implements `WindowApplication` over a `UiRuntime` out of the box (including
-  `presentation_changed`, `motion_preference_changed`, `frame_damage`, `tick`,
-  `next_frame_in`, `ime_cursor_area`, clipboard attachment, and optional
-  `with_system_theme` / `with_event_handler` hooks). Use
-  `constraints.available_size()` and `Size::new_clamped(w, h)` to avoid manual
-  `is_finite()` checks and `.expect(...)` boilerplate.
+  `with_dispatcher`, `with_system_theme`, `with_event_handler`,
+  `with_color_scheme_handler`, and `with_*_handler` capability hooks). When an
+  app owns a custom struct and only needs to override 1–2 callbacks, implement
+  `AppHost` and wrap it in `HostedApp::new(...)` instead of rewriting
+  `WindowApplication`. Use `constraints.available_size()` and
+  `Size::new_clamped(w, h)` to avoid manual `is_finite()` checks and
+  `.expect(...)` boilerplate.
 
 ## State, intent, and builders
 

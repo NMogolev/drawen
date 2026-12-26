@@ -8,17 +8,36 @@ Non-negotiables:
 - Application code uses the `drawen` facade (`use drawen::prelude::*;` covers
   common types without shadowing `std::boxed::Box`); add `drawen-platform-winit`
   for a native window, and use `RuntimeApp` for standard `WindowApplication`
-  lifecycle forwarding (`UiRuntime::resize`, `paint_display_list`,
-  `Constraints::available_size`, `Size::new_clamped` reduce manual boilerplate).
-  Build and configure subtrees inline with `UiRuntime::mount` / `append_with`
-  (`NodeScope`). Do not import `drawen-ui`, `drawen-widgets`, `drawen-core`, or
-  `drawen-render` in ordinary app code.
+  lifecycle forwarding (`with_dispatcher` attaches `WindowWaker` and drains
+  `UiDispatcher::unbound()` queues in `window_event`/`tick`; `with_*_handler`
+  hooks and `AppHost` + `HostedApp` let custom app structs override just 1–2
+  callbacks without rewriting `WindowApplication`). Build trees from the root
+  with `UiRuntime::build` / `build_with_environment` / `root_scope` and
+  infallible `NodeScope` helpers (`add`, `add_with`, `child`, `on`, `forward`,
+  `sync`/`sync_prop` via `ValueControl<T>`, `map`/`combine`/`bind_mapped`,
+  `place`, `sync_children`). Do not import `drawen-ui`, `drawen-widgets`,
+  `drawen-core`, or `drawen-render` in ordinary app code.
 - The widget tree, `Signal`, `Subscription`, and `UiRuntime` are UI-thread-only.
   Never move them to a worker thread.
 - Widgets do not spawn threads or timers and do not call platform APIs. Use
   typed signals, `EventContext` redraw/layout requests,
   `Widget::advance_animation`, and `UiRuntime::next_frame_in`.
-- `Button::new()` takes no label. Append a `Text` child.
+- `Button::new()` takes no label. Append a `Text` child — prefer semantic
+  theme-aware constructors (`Text::body`, `Text::label`, `Text::heading`,
+  `Text::caption`, `Text::muted`, or `Text::themed(text, TextRole::…)`) so text
+  resolves color, size, and weight from the active `Theme` and follows live
+  light/dark/`SystemTheme` switches without DSS overrides; use
+  `with_theme_color`/`with_color`/`with_font_size`/`with_weight`/`with_align`/
+  `with_overflow`/`with_max_lines` for targeted tweaks and `Text::styled` for
+  full manual `TextStyle` control.
+- Conditional visibility and keyed dynamic lists without a VDOM: wrap a
+  conditional child in `Visibility` (alias `Show`) driven by `Property<bool>`,
+  or switch between N mounted children with `Switcher` (`Property<usize>`) —
+  hidden children collapse to `Size::ZERO` and are skipped by paint, hit-test,
+  and focus without recreating widgets. Reconcile small dynamic lists (5–30
+  cards/tags/tabs) with `UiRuntime::sync_children` / `NodeScope::sync_children`
+  by stable key (removes vanished subtrees via `remove_subtree`, reuses and
+  reorders existing nodes in place, mounts new keys via `ChildBuilder`).
 - `Text::styled`/`Text::wrapping` expose a bindable `text()` property — bind it
   with `bind_layout` (text changes the label's size); `set_text` writes the
   same property. Pre-shaped `Text::new(layout)` is fixed and has no property.

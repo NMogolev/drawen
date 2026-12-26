@@ -6,6 +6,64 @@ in the headings because the version itself must stay valid semver; see
 
 ## Unreleased
 
+### Semantic Text, compositional NodeScope, derived properties, extensible RuntimeApp, and dynamic subtrees
+
+- **`drawen-widgets`**:
+  - Added `TextRole` (`Body`, `Label`, `Heading`, `Caption`, `Muted`) and
+    theme-aware semantic constructors on `Text` (`Text::themed`, `Text::body`,
+    `Text::label`, `Text::heading`, `Text::caption`, `Text::muted`, plus
+    `Text::role`), resolving color, font size, and weight against the active
+    `Theme` during layout and paint and following live theme switches without
+    reshaping when font metrics match. Added ergonomic builder overrides
+    (`with_theme_color`, `with_color`, `with_font_size`, `with_weight`,
+    `with_align`, `with_overflow`, `with_max_lines`). `Text::styled` remains
+    unchanged for explicit `TextStyle` control.
+  - Added `Visibility` (aliased as `Show`) and `Switcher` for property-driven
+    conditional visibility and multi-view switching without recreating widgets
+    (hidden children collapse to `Size::ZERO` and are skipped by paint,
+    hit-test, and keyboard focus).
+  - Implemented `ValueControl<T>` for 20 standard value controls (`Checkbox`,
+    `Switch`, `Chip`, `Slider`, `Knob`, `Rating`, `RangeSlider`, `NumberInput`,
+    `TextField`, `TextEdit`, `PasswordField`, `SearchField`, `PinInput`,
+    `MultiSelect`, `DatePicker`, `KeybindInput`, `Sidebar`, `NavigationRail`,
+    `TreeView`, `TreeTable`).
+- **`drawen-ui`**:
+  - Added `UiRuntime::build`, `UiRuntime::build_with_environment`, and
+    `UiRuntime::root_scope` for root-level composition without manual `root`
+    handles or `.expect("root exists")`.
+  - Expanded `NodeScope` with infallible child mounting (`add`, `add_with`,
+    `child`), signal & state-sync shortcuts (`on`, `forward`, `sync_prop`,
+    `sync_layout_prop`, `sync`, `sync_layout` via `ValueControl<T>`), derived
+    property helpers (`map`, `combine`, `bind_mapped`, `bind_layout_mapped`),
+    Stratagem placement (`place`), and keyed child reconciliation
+    (`sync_children`).
+  - Added `UiRuntime::map` and `UiRuntime::combine` (wrapping `Property::map` /
+    `Property::combine` with automatic `retain`), plus `UiRuntime::sync_children`
+    and `ChildBuilder` for keyed child reconciliation (`remove_subtree` for
+    vanished keys, in-place reuse/reorder via `move_child`, `ChildBuilder`
+    mounting for new keys).
+  - Integrated `NodeScope` into `GemContext` (`mount`, `mount_at`, `append_with`,
+    `append_to_with`).
+- **`drawen-tasks`**:
+  - Added `UiDispatcher::unbound()` and `UiDispatcher::attach_wake(...)` so
+    worker senders can be constructed before `WindowApplication::attach_waker`
+    runs.
+- **`drawen` facade & examples**:
+  - Extended `RuntimeApp` with `with_dispatcher` (automatic waker attachment and
+    message draining in `window_event`/`tick`), `drain_dispatchers`, and
+    capability/lifecycle hooks (`with_color_scheme_handler`, `with_waker_handler`,
+    `with_notifier_handler`, `with_file_dialog_handler`, `with_tray_icon_handler`,
+    `with_window_id_handler`, `with_window_manager_handler`).
+  - Added `AppHost` and `HostedApp<H>` in `drawen::platform` and
+    `drawen::prelude` so custom application structs can delegate standard
+    `WindowApplication` boilerplate to `RuntimeApp` and override only specific
+    callbacks.
+  - Re-exported `TextRole`, `ThemeColor`, `ValueControl`, `ChildBuilder`,
+    `Visibility`, `Show`, `Switcher`, `AppHost`, and `HostedApp` in
+    `drawen::prelude`.
+  - Simplified `system_scheme`, `minimal_window`, `bound_app`, `stratagem_app`,
+    and `background_tasks` examples to use these abstractions.
+
 ### API ergonomics and localized property damage
 
 - **`drawen-signals`**:
