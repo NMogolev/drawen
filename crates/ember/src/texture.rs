@@ -467,6 +467,10 @@ impl Texture {
         self.view
     }
 
+    pub(crate) fn context_clone(&self) -> Context {
+        self.context.clone()
+    }
+
     #[cfg(unix)]
     pub(crate) fn context(&self) -> &Context {
         &self.context

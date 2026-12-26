@@ -40,7 +40,7 @@ use ember::{
     TimestampQueryPool,
 };
 
-pub use ember::{Format, PixelRect, PresentMode, PresentStatus};
+pub use ember::{Format, PixelRect, PresentMode, PresentStatus, RenderTarget};
 #[cfg(unix)]
 pub use ember::{
     DRM_FORMAT_MOD_INVALID, DRM_FORMAT_MOD_LINEAR, DmaBufDesc, DmaBufExportLayout, DmaBufPlane,
@@ -586,14 +586,16 @@ enum DamageResolution {
 }
 
 /// Primary render target for one frame: either the retained offscreen
-/// `Target` or a swapchain image rendered directly without an intermediate
-/// copy.
+/// `Target`, a swapchain image, or an arbitrary [`ember::RenderTarget`]
+/// rendered directly without an intermediate copy.
 #[derive(Clone, Copy)]
 struct PrimaryTarget {
     framebuffer: vk::Framebuffer,
     clear_pass: vk::RenderPass,
     load_pass: vk::RenderPass,
     descriptor_set: vk::DescriptorSet,
+    width: u32,
+    height: u32,
 }
 
 /// Executes Drawen display lists on Vulkan through ember.
@@ -668,6 +670,30 @@ impl VulkanRenderer {
             PipelineCache::new(context)?,
             choose_target_format(context)?,
         )
+    }
+
+    /// Creates a renderer whose pipelines and retained target use an explicit
+    /// Vulkan color `format` (for example to match a DRM/KMS scanout buffer or
+    /// offscreen [`RenderTarget`] format without a swapchain).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidSize`] for a zero size, [`Error::UnsupportedFormat`]
+    /// when `format` cannot be used as a color attachment on this device, or an
+    /// error when pipelines or command resources cannot be created.
+    pub fn with_format(
+        context: &Context,
+        width: u32,
+        height: u32,
+        format: vk::Format,
+    ) -> Result<Self> {
+        Self::build(context, width, height, PipelineCache::new(context)?, format)
+    }
+
+    /// The Vulkan pixel format this renderer's pipelines and targets use.
+    #[must_use]
+    pub const fn target_format(&self) -> vk::Format {
+        self.target.format
     }
 
     /// Creates a renderer whose pipelines are seeded from a serialized
@@ -1201,6 +1227,8 @@ impl VulkanRenderer {
             clear_pass: self.target.clear_pass,
             load_pass: self.target.load_pass,
             descriptor_set: self.target.descriptor_set,
+            width: self.width,
+            height: self.height,
         }
     }
 
@@ -1210,10 +1238,29 @@ impl VulkanRenderer {
         scale_factor: f32,
         damage: FrameDamage,
     ) -> DamageResolution {
+        self.resolve_damage_for_size(
+            display_list,
+            scale_factor,
+            damage,
+            self.width,
+            self.height,
+            self.retained,
+        )
+    }
+
+    fn resolve_damage_for_size(
+        &mut self,
+        display_list: &DisplayList,
+        scale_factor: f32,
+        damage: FrameDamage,
+        width: u32,
+        height: u32,
+        has_retained: bool,
+    ) -> DamageResolution {
         self.scratch_damage_rects.clear();
         self.scratch_damage_scissors.clear();
         // Partial damage is only meaningful once a complete frame is retained.
-        if !self.retained {
+        if !has_retained {
             return DamageResolution::Full;
         }
         match damage {
@@ -1224,13 +1271,7 @@ impl VulkanRenderer {
                 // glass surfaces stay preserved in the retained target and are
                 // culled instead of re-blurred.
                 let rect = display_list.expand_damage_rect_for_backdrops(rect);
-                let scissor = Scissor::from_rect(
-                    rect,
-                    Affine::IDENTITY,
-                    scale_factor,
-                    self.width,
-                    self.height,
-                );
+                let scissor = Scissor::from_rect(rect, Affine::IDENTITY, scale_factor, width, height);
                 if scissor.is_empty() {
                     DamageResolution::Skip
                 } else {
@@ -1242,13 +1283,8 @@ impl VulkanRenderer {
             FrameDamage::Regions(mut regions) => {
                 display_list.expand_damage_for_backdrops(&mut regions);
                 for &rect in regions.rects() {
-                    let scissor = Scissor::from_rect(
-                        rect,
-                        Affine::IDENTITY,
-                        scale_factor,
-                        self.width,
-                        self.height,
-                    );
+                    let scissor =
+                        Scissor::from_rect(rect, Affine::IDENTITY, scale_factor, width, height);
                     if !scissor.is_empty() {
                         self.scratch_damage_rects.push(rect);
                         self.scratch_damage_scissors.push(scissor);
@@ -1263,6 +1299,314 @@ impl VulkanRenderer {
             }
             FrameDamage::Full => DamageResolution::Full,
         }
+    }
+
+    /// Waits for all in-flight GPU work submitted by this renderer to complete.
+    ///
+    /// Call this before reading back, exporting, or dropping an externally
+    /// managed [`RenderTarget`] that was rendered to with
+    /// [`Self::render_to_target`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when waiting on a fence or the graphics queue fails.
+    pub fn wait_idle(&mut self) -> Result<()> {
+        self.drain_all()
+    }
+
+    /// Reads back the pixels of `target` as straight sRGBA8 bytes, row-major.
+    ///
+    /// Waits for all in-flight renderer work to finish, copies `target.image()`
+    /// (preserving `target.final_layout()`) into a readback buffer, and
+    /// unpremultiplies sRGB just like [`Self::read_pixels`]. `target` must have
+    /// been created with `TRANSFER_SRC` usage.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the copy or readback fails.
+    pub fn read_target_pixels(
+        &mut self,
+        target: &ember::RenderTarget,
+        ring: &mut StagingRing,
+    ) -> Result<Vec<u8>> {
+        self.drain_all()?;
+        let width = target.width();
+        let height = target.height();
+        let bytes = u64::from(width) * u64::from(height) * 4;
+        let previous = self.readback_buffer.as_ref().map_or(0, Buffer::size);
+        if previous < bytes {
+            let buffer = Buffer::new(
+                &self.context,
+                bytes.max(previous * 2),
+                BufferUsage::TRANSFER_DST,
+                Memory::Readback,
+            )?;
+            self.readback_buffer = Some(buffer);
+        }
+        let Some(readback) = self.readback_buffer.as_ref() else {
+            return Err(Error::InvalidSize);
+        };
+        ring.copy_image_to_buffer_with_layout(
+            target.image(),
+            target.final_layout(),
+            width,
+            height,
+            readback.handle(),
+        )?;
+        ring.wait_idle()?;
+        let len = usize::try_from(bytes).map_err(|_| Error::InvalidSize)?;
+        let mut pixels = vec![0u8; len];
+        readback.read(0, &mut pixels)?;
+        let bgra = matches!(
+            target.format(),
+            vk::Format::B8G8R8A8_SRGB | vk::Format::B8G8R8A8_UNORM
+        );
+        for pixel in pixels.as_chunks_mut::<4>().0 {
+            if bgra {
+                pixel.swap(0, 2);
+            }
+            let alpha = pixel[3];
+            if alpha == 0 || alpha == 255 {
+                continue;
+            }
+            let alpha = f32::from(alpha) / 255.0;
+            for channel in &mut pixel[..3] {
+                let premultiplied = srgb_to_linear(f32::from(*channel) / 255.0);
+                let straight = (premultiplied / alpha).min(1.0);
+                *channel = float_to_byte(linear_to_srgb(straight));
+            }
+        }
+        Ok(pixels)
+    }
+
+    /// Rasterizes `display_list` directly into an arbitrary [`RenderTarget`],
+    /// completely decoupled from `VkSwapchainKHR`.
+    ///
+    /// Suitable for DRM/KMS scanout buffers, offscreen screenshots, and window
+    /// thumbnails/previews of any size without resizing the renderer's own
+    /// retained target.
+    ///
+    /// `target.format()` must match [`Self::target_format`]. Pass
+    /// [`FrameDamage::Full`] for a fresh target, or [`FrameDamage::Region`] /
+    /// [`FrameDamage::Regions`] when `target` already retains a previous frame
+    /// in `target.final_layout()`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidScaleFactor`], [`Error::UnsupportedFormat`] if
+    /// `target.format()` does not match this renderer's pipelines, or any
+    /// display-list or Vulkan error.
+    pub fn render_to_target(
+        &mut self,
+        display_list: &DisplayList,
+        scale_factor: f32,
+        damage: FrameDamage,
+        target: &ember::RenderTarget,
+    ) -> Result<()> {
+        // SAFETY: empty wait/signal slices and null external fence use the
+        // renderer's own internal slot fence.
+        unsafe {
+            self.render_to_target_synced(
+                display_list,
+                scale_factor,
+                damage,
+                target,
+                &[],
+                &[],
+                vk::Fence::null(),
+            )
+        }
+    }
+
+    /// Rasterizes `display_list` into an arbitrary [`RenderTarget`] with
+    /// explicit Vulkan synchronization primitives (wait semaphores, signal
+    /// semaphores, and optional external fence).
+    ///
+    /// Intended for DRM/KMS compositors and interop pipelines that synchronize
+    /// presentation externally instead of through `VkSwapchainKHR`. When
+    /// `external_fence` is `vk::Fence::null()`, the renderer submits with its
+    /// own internal frame-slot fence; otherwise `external_fence` is signaled
+    /// and the renderer drains the queue before reusing that slot.
+    ///
+    /// # Safety
+    ///
+    /// Every semaphore in `wait_semaphores` and `signal_semaphores`, as well as
+    /// `external_fence` (if non-null), must belong to this renderer's device
+    /// and satisfy Vulkan queue-submission synchronization rules.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same errors as [`Self::render_to_target`].
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    pub unsafe fn render_to_target_synced(
+        &mut self,
+        display_list: &DisplayList,
+        scale_factor: f32,
+        damage: FrameDamage,
+        target: &ember::RenderTarget,
+        wait_semaphores: &[(vk::Semaphore, vk::PipelineStageFlags)],
+        signal_semaphores: &[vk::Semaphore],
+        external_fence: vk::Fence,
+    ) -> Result<()> {
+        if !scale_factor.is_finite() || scale_factor <= 0.0 {
+            return Err(Error::InvalidScaleFactor);
+        }
+        if target.format() != self.target.format {
+            return Err(Error::UnsupportedFormat);
+        }
+        let width = target.width();
+        let height = target.height();
+        let resolution = self.resolve_damage_for_size(
+            display_list,
+            scale_factor,
+            damage,
+            width,
+            height,
+            true,
+        );
+        if resolution == DamageResolution::Skip {
+            self.stats.skipped_frames += 1;
+            return Ok(());
+        }
+        if self.swapchain_submit_pending {
+            // SAFETY: the queue belongs to this device.
+            unsafe { self.context.device().queue_wait_idle(self.context.queue()) }?;
+            self.swapchain_submit_pending = false;
+            self.completed_frame = self.frame_counter;
+        }
+        let slot_index = self.next_slot;
+        self.next_slot = (self.next_slot + 1) % FRAMES_IN_FLIGHT;
+        self.slots[slot_index].wait_fence()?;
+        self.collect_slot_gpu_timestamp(slot_index);
+        self.completed_frame = self.completed_frame.max(self.slots[slot_index].last_frame);
+        let commands = self.slots[slot_index].buffer;
+        // SAFETY: `wait_fence` above made this slot's command buffer idle.
+        unsafe {
+            let device = self.context.device();
+            device.reset_command_buffer(commands, vk::CommandBufferResetFlags::empty())?;
+            device.begin_command_buffer(
+                commands,
+                &vk::CommandBufferBeginInfo::default()
+                    .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
+            )?;
+        }
+
+        let has_backdrop = display_list.backdrop_damage_bounds().is_some();
+        let needs_temp_target =
+            has_backdrop && target.final_layout() != vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
+
+        let temp_target = if needs_temp_target {
+            let mut offscreen = Target::new(
+                &self.context,
+                target.format(),
+                width,
+                height,
+                vk::DescriptorSet::null(),
+            )?;
+            offscreen.descriptor_set = self
+                .descriptors
+                .allocate(offscreen.texture.view(), self.image_sampler)?;
+            Some(offscreen)
+        } else {
+            None
+        };
+
+        let primary = if let Some(ref offscreen) = temp_target {
+            PrimaryTarget {
+                framebuffer: offscreen.framebuffer,
+                clear_pass: offscreen.clear_pass,
+                load_pass: offscreen.load_pass,
+                descriptor_set: offscreen.descriptor_set,
+                width,
+                height,
+            }
+        } else {
+            let descriptor_set = if has_backdrop {
+                let set = self
+                    .descriptors
+                    .allocate(target.view(), self.image_sampler)?;
+                self.pending_retired_sets.push(set);
+                set
+            } else {
+                vk::DescriptorSet::null()
+            };
+            PrimaryTarget {
+                framebuffer: target.framebuffer(),
+                clear_pass: target.clear_render_pass(),
+                load_pass: target.load_render_pass(),
+                descriptor_set,
+                width,
+                height,
+            }
+        };
+
+        let partial = resolution == DamageResolution::Partial && temp_target.is_none();
+        if let Err(error) = self.record_frame_into(
+            slot_index,
+            commands,
+            primary,
+            display_list,
+            scale_factor,
+            partial,
+        ) {
+            if let Some(offscreen) = temp_target {
+                self.descriptors.recycle(offscreen.descriptor_set);
+            }
+            // SAFETY: aborting a failed recording before submit leaves the
+            // recorder reset for the next frame.
+            let _ = unsafe { self.context.device().end_command_buffer(commands) };
+            return Err(error);
+        }
+
+        if let Some(offscreen) = temp_target {
+            // SAFETY: `commands` is open outside any render pass and `offscreen`
+            // ended in `SHADER_READ_ONLY_OPTIMAL`.
+            unsafe {
+                record_target_copy(
+                    self.context.device(),
+                    commands,
+                    offscreen.texture.handle(),
+                    target.image(),
+                    target.final_layout(),
+                    width,
+                    height,
+                );
+            }
+            self.slots[slot_index].retired_targets.push(offscreen);
+        }
+
+        let wait_sems: Vec<vk::Semaphore> = wait_semaphores.iter().map(|&(s, _)| s).collect();
+        let wait_stages: Vec<vk::PipelineStageFlags> =
+            wait_semaphores.iter().map(|&(_, st)| st).collect();
+        let use_external_fence = !external_fence.is_null();
+        let fence = if use_external_fence {
+            external_fence
+        } else {
+            self.slots[slot_index].fence
+        };
+        // SAFETY: `record_frame_into` ended all render passes on `commands`,
+        // and caller guarantees external semaphores/fence are valid.
+        unsafe {
+            let device = self.context.device();
+            device.end_command_buffer(commands)?;
+            let command_buffers = [commands];
+            let mut submit = vk::SubmitInfo::default().command_buffers(&command_buffers);
+            if !wait_sems.is_empty() {
+                submit = submit
+                    .wait_semaphores(&wait_sems)
+                    .wait_dst_stage_mask(&wait_stages);
+            }
+            if !signal_semaphores.is_empty() {
+                submit = submit.signal_semaphores(signal_semaphores);
+            }
+            device.queue_submit(self.context.queue(), &[submit], fence)?;
+        }
+        if use_external_fence {
+            self.swapchain_submit_pending = true;
+        } else {
+            self.slots[slot_index].fence_pending = true;
+        }
+        Ok(())
     }
 
     /// Rasterizes `display_list` into the retained offscreen frame.
@@ -1409,7 +1753,8 @@ impl VulkanRenderer {
             self.completed_frame,
             &mut self.slots[slot_index].retired_textures,
         );
-        self.prepared.reset(self.width, self.height, scale_factor);
+        self.prepared
+            .reset(primary.width, primary.height, scale_factor);
         let damage_rects: &[drawen_core::Rect] = if partial {
             &self.scratch_damage_rects
         } else {
@@ -1770,8 +2115,8 @@ impl VulkanRenderer {
                 .render_area(vk::Rect2D {
                     offset: vk::Offset2D::default(),
                     extent: vk::Extent2D {
-                        width: self.width,
-                        height: self.height,
+                        width: primary.width,
+                        height: primary.height,
                     },
                 })
                 .clear_values(&clear_values);
@@ -1781,8 +2126,8 @@ impl VulkanRenderer {
             let viewport = vk::Viewport {
                 x: 0.0,
                 y: 0.0,
-                width: u32_to_f32(self.width),
-                height: u32_to_f32(self.height),
+                width: u32_to_f32(primary.width),
+                height: u32_to_f32(primary.height),
                 min_depth: 0.0,
                 max_depth: 1.0,
             };
@@ -1790,8 +2135,8 @@ impl VulkanRenderer {
             let full_scissor = vk::Rect2D {
                 offset: vk::Offset2D::default(),
                 extent: vk::Extent2D {
-                    width: self.width,
-                    height: self.height,
+                    width: primary.width,
+                    height: primary.height,
                 },
             };
             device.cmd_set_scissor(commands, 0, &[full_scissor]);
@@ -1799,8 +2144,8 @@ impl VulkanRenderer {
                 device,
                 commands,
                 self.pipelines.shape_layout,
-                self.width,
-                self.height,
+                primary.width,
+                primary.height,
             );
             let mut current_pipeline = vk::Pipeline::null();
             let mut current_buffer = vk::Buffer::null();
@@ -1895,8 +2240,8 @@ impl VulkanRenderer {
                                 None => (
                                     primary.framebuffer,
                                     primary.load_pass,
-                                    self.width,
-                                    self.height,
+                                    primary.width,
+                                    primary.height,
                                 ),
                             };
                         let begin = vk::RenderPassBeginInfo::default()
@@ -1980,8 +2325,8 @@ impl VulkanRenderer {
                             None => BackdropParent {
                                 framebuffer: primary.framebuffer,
                                 load_pass: primary.load_pass,
-                                width: self.width,
-                                height: self.height,
+                                width: primary.width,
+                                height: primary.height,
                                 set: primary.descriptor_set,
                             },
                         };
@@ -2416,6 +2761,8 @@ impl VulkanRenderer {
                     clear_pass: frame.clear_render_pass(),
                     load_pass: frame.load_render_pass(),
                     descriptor_set: vk::DescriptorSet::null(),
+                    width: frame.width(),
+                    height: frame.height(),
                 };
                 self.record_frame_into(
                     slot_index,
@@ -2807,6 +3154,79 @@ impl Drop for VulkanRenderer {
         unsafe {
             let _ = self.context.device().device_wait_idle();
         }
+    }
+}
+
+/// Records the layout transitions and image copy from an offscreen target
+/// (in `SHADER_READ_ONLY_OPTIMAL`) into an arbitrary destination image, leaving
+/// the destination in `dst_final_layout`.
+unsafe fn record_target_copy(
+    device: &ash::Device,
+    commands: vk::CommandBuffer,
+    src_target: vk::Image,
+    dst_image: vk::Image,
+    dst_final_layout: vk::ImageLayout,
+    copy_width: u32,
+    copy_height: u32,
+) {
+    let subresource = vk::ImageSubresourceLayers::default()
+        .aspect_mask(vk::ImageAspectFlags::COLOR)
+        .mip_level(0)
+        .base_array_layer(0)
+        .layer_count(1);
+    let region = vk::ImageCopy::default()
+        .src_subresource(subresource)
+        .dst_subresource(subresource)
+        .extent(vk::Extent3D {
+            width: copy_width,
+            height: copy_height,
+            depth: 1,
+        });
+    // SAFETY: caller guarantees `commands` is recording outside a render pass
+    // and both images belong to `device`.
+    unsafe {
+        image_barrier(
+            device,
+            commands,
+            src_target,
+            vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+            vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+            vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+            vk::PipelineStageFlags::TRANSFER,
+            vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
+            vk::AccessFlags::TRANSFER_READ,
+        );
+        image_barrier(
+            device,
+            commands,
+            dst_image,
+            vk::ImageLayout::UNDEFINED,
+            vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+            vk::PipelineStageFlags::TOP_OF_PIPE,
+            vk::PipelineStageFlags::TRANSFER,
+            vk::AccessFlags::empty(),
+            vk::AccessFlags::TRANSFER_WRITE,
+        );
+        let regions = [region];
+        device.cmd_copy_image(
+            commands,
+            src_target,
+            vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+            dst_image,
+            vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+            &regions,
+        );
+        image_barrier(
+            device,
+            commands,
+            dst_image,
+            vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+            dst_final_layout,
+            vk::PipelineStageFlags::TRANSFER,
+            vk::PipelineStageFlags::ALL_COMMANDS,
+            vk::AccessFlags::TRANSFER_WRITE,
+            vk::AccessFlags::MEMORY_READ | vk::AccessFlags::MEMORY_WRITE,
+        );
     }
 }
 

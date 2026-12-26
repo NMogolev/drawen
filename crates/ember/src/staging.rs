@@ -730,6 +730,66 @@ impl StagingRing {
         self.submit(command_buffer, fence, Vec::new(), staged.size)
     }
 
+    /// Copies a 2D image currently in `layout` into `dst` for CPU readback,
+    /// returning it to `layout` afterwards.
+    ///
+    /// Wait for the copy with [`StagingRing::wait_idle`] before reading `dst`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the copy cannot be recorded or submitted.
+    pub fn copy_image_to_buffer_with_layout(
+        &mut self,
+        src: vk::Image,
+        layout: vk::ImageLayout,
+        width: u32,
+        height: u32,
+        dst: vk::Buffer,
+    ) -> Result<()> {
+        let (command_buffer, fence) = self.begin_batch()?;
+        let device = self.context.device();
+        // SAFETY: the command buffer is recording; the image belongs to this
+        // device and is in `layout` per the method contract.
+        unsafe {
+            device.begin_command_buffer(
+                command_buffer,
+                &vk::CommandBufferBeginInfo::default()
+                    .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
+            )?;
+            record_generic_layout_transition(
+                device,
+                command_buffer,
+                src,
+                layout,
+                vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+            );
+            let region = vk::BufferImageCopy::default()
+                .buffer_offset(0)
+                .image_subresource(color_subresource())
+                .image_extent(vk::Extent3D {
+                    width,
+                    height,
+                    depth: 1,
+                });
+            device.cmd_copy_image_to_buffer(
+                command_buffer,
+                src,
+                vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                dst,
+                &[region],
+            );
+            record_generic_layout_transition(
+                device,
+                command_buffer,
+                src,
+                vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                layout,
+            );
+            device.end_command_buffer(command_buffer)?;
+        }
+        self.submit(command_buffer, fence, Vec::new(), 0)
+    }
+
     /// Copies a shader-readable 2D image into `dst` for CPU readback.
     ///
     /// The image is returned to `SHADER_READ_ONLY_OPTIMAL` afterwards, so a

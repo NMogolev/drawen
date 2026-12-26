@@ -1826,6 +1826,134 @@ fn external_texture_dmabuf_import_renders_pixels() {
 }
 
 #[test]
+fn render_to_arbitrary_target_matches_software_reference() {
+    let _gpu = gpu_lock();
+    let Some(context) = context() else { return };
+    let mut renderer = VulkanRenderer::new(&context, WIDTH, HEIGHT).unwrap();
+    let mut ring = StagingRing::new(&context).unwrap();
+
+    // Target has a different size (128x96) than the renderer's retained target (256x192),
+    // exercising the screenshot / window-thumbnail use case without resizing the renderer.
+    let target_format = match renderer.target_format() {
+        ash::vk::Format::B8G8R8A8_SRGB => drawen_vulkan::Format::Bgra8Srgb,
+        _ => drawen_vulkan::Format::Rgba8Srgb,
+    };
+    let target = drawen_vulkan::RenderTarget::new(
+        &context,
+        128,
+        96,
+        target_format,
+        TextureUsage::SAMPLED | TextureUsage::TRANSFER_SRC,
+        ash::vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+    )
+    .unwrap();
+
+    let mut list = DisplayList::new();
+    let mut paint = PaintContext::new(&mut list);
+    paint.fill_rect(rect(0.0, 0.0, 128.0, 96.0), Color::rgba8(20, 24, 34, 255));
+    paint.fill_rounded_rect(
+        rect(16.0, 16.0, 96.0, 64.0),
+        drawen_core::CornerRadii::all(12.0),
+        Color::rgba8(64, 156, 255, 255),
+    );
+
+    renderer
+        .render_to_target(&list, 1.0, FrameDamage::Full, &target)
+        .unwrap();
+    assert_eq!((renderer.width(), renderer.height()), (WIDTH, HEIGHT));
+
+    let actual = renderer.read_target_pixels(&target, &mut ring).unwrap();
+    let mut reference = PixelBuffer::new(128, 96).unwrap();
+    SoftwareRenderer.render(&list, &mut reference).unwrap();
+    assert_parity(&reference, &actual, 128, 96, "arbitrary render target");
+}
+
+#[test]
+fn render_to_raw_vk_image_general_layout_and_damage() {
+    let _gpu = gpu_lock();
+    let Some(context) = context() else { return };
+    let mut renderer = VulkanRenderer::new(&context, WIDTH, HEIGHT).unwrap();
+    let mut ring = StagingRing::new(&context).unwrap();
+
+    let format = match renderer.target_format() {
+        ash::vk::Format::B8G8R8A8_SRGB => drawen_vulkan::Format::Bgra8Srgb,
+        _ => drawen_vulkan::Format::Rgba8Srgb,
+    };
+    // Backed by an independent Texture whose raw VkImage is wrapped via from_raw_image
+    // with GENERAL final layout — mirroring a DRM/KMS scanout buffer.
+    let backing = Texture::new(
+        &context,
+        160,
+        120,
+        format,
+        TextureUsage::RENDER_TARGET | TextureUsage::TRANSFER_SRC | TextureUsage::TRANSFER_DST,
+    )
+    .unwrap();
+    // SAFETY: `backing` outlives `target` in this scope and has COLOR_ATTACHMENT usage.
+    let target = unsafe {
+        drawen_vulkan::RenderTarget::from_raw_image(
+            &context,
+            backing.handle(),
+            renderer.target_format(),
+            160,
+            120,
+            ash::vk::ImageLayout::GENERAL,
+        )
+    }
+    .unwrap();
+
+    // 1. Full render into GENERAL layout.
+    let mut list1 = DisplayList::new();
+    let mut paint = PaintContext::new(&mut list1);
+    paint.fill_rect(rect(0.0, 0.0, 160.0, 120.0), Color::rgba8(18, 22, 30, 255));
+    paint.fill_rect(rect(10.0, 10.0, 40.0, 40.0), Color::rgba8(220, 60, 60, 255));
+    renderer
+        .render_to_target(&list1, 1.0, FrameDamage::Full, &target)
+        .unwrap();
+
+    // 2. Partial damage update directly on the raw VkImage target.
+    let mut list2 = DisplayList::new();
+    let mut paint = PaintContext::new(&mut list2);
+    paint.fill_rect(rect(0.0, 0.0, 160.0, 120.0), Color::rgba8(18, 22, 30, 255));
+    paint.fill_rect(rect(10.0, 10.0, 40.0, 40.0), Color::rgba8(220, 60, 60, 255));
+    paint.fill_rect(rect(80.0, 60.0, 50.0, 40.0), Color::rgba8(40, 200, 110, 255));
+    renderer
+        .render_to_target(
+            &list2,
+            1.0,
+            FrameDamage::Region(rect(80.0, 60.0, 50.0, 40.0)),
+            &target,
+        )
+        .unwrap();
+
+    let actual = renderer.read_target_pixels(&target, &mut ring).unwrap();
+    let mut reference = PixelBuffer::new(160, 120).unwrap();
+    SoftwareRenderer.render(&list2, &mut reference).unwrap();
+    assert_parity(&reference, &actual, 160, 120, "raw VkImage partial damage");
+
+    // 3. Backdrop blur into a GENERAL-layout target (exercises offscreen copy fallback).
+    let mut list3 = DisplayList::new();
+    let mut paint = PaintContext::new(&mut list3);
+    paint.fill_rect(rect(0.0, 0.0, 160.0, 120.0), Color::rgba8(18, 22, 30, 255));
+    paint.fill_rect(rect(20.0, 20.0, 120.0, 80.0), Color::rgba8(240, 120, 40, 255));
+    paint.backdrop_blur(
+        rect(40.0, 30.0, 80.0, 60.0),
+        drawen_core::CornerRadii::all(8.0),
+        6.0,
+    );
+    renderer
+        .render_to_target(&list3, 1.0, FrameDamage::Full, &target)
+        .unwrap();
+    let actual_blur = renderer.read_target_pixels(&target, &mut ring).unwrap();
+    let mut ref_blur = PixelBuffer::new(160, 120).unwrap();
+    SoftwareRenderer.render(&list3, &mut ref_blur).unwrap();
+    assert_parity(&ref_blur, &actual_blur, 160, 120, "raw VkImage backdrop blur");
+
+    renderer.wait_idle().unwrap();
+    drop(target);
+}
+
+#[test]
 #[allow(clippy::too_many_lines)]
 fn window_renderer_first_present_shows_rendered_pixels() {
     use winit::{

@@ -19,6 +19,7 @@ mod dmabuf;
 mod error;
 mod pipeline;
 mod query;
+mod render_target;
 mod sampler;
 mod staging;
 mod swapchain;
@@ -33,6 +34,7 @@ pub use dmabuf::{
 pub use error::{Error, Result};
 pub use pipeline::{PipelineCache, ShaderModule};
 pub use query::TimestampQueryPool;
+pub use render_target::RenderTarget;
 pub use sampler::{AddressMode, Filter, MipmapMode, SamplerCache, SamplerDesc, SamplerStats};
 pub use staging::{Staged, StagingRing, StagingStats};
 pub use swapchain::{FRAMES_IN_FLIGHT, Frame, PresentMode, PresentStatus, Swapchain};
