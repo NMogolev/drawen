@@ -23,6 +23,7 @@ mod render_target;
 mod sampler;
 mod staging;
 mod swapchain;
+mod sync;
 mod texture;
 
 pub use buffer::{Buffer, BufferUsage, Memory};
@@ -40,4 +41,5 @@ pub use render_target::RenderTarget;
 pub use sampler::{AddressMode, Filter, MipmapMode, SamplerCache, SamplerDesc, SamplerStats};
 pub use staging::{Staged, StagingRing, StagingStats};
 pub use swapchain::{FRAMES_IN_FLIGHT, Frame, PresentMode, PresentStatus, Swapchain};
+pub use sync::{SignalSemaphore, SubmitSync, SyncSemaphore, TimelineSemaphore, WaitSemaphore};
 pub use texture::{Format, PixelRect, Texture, TextureUsage};

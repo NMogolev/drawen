@@ -40,7 +40,10 @@ use ember::{
     TimestampQueryPool,
 };
 
-pub use ember::{Format, PixelRect, PresentMode, PresentStatus, RenderTarget};
+pub use ember::{
+    Format, PixelRect, PresentMode, PresentStatus, RenderTarget, SignalSemaphore, SubmitSync,
+    SyncSemaphore, TimelineSemaphore, WaitSemaphore,
+};
 #[cfg(unix)]
 pub use ember::{
     DRM_FORMAT_ABGR8888, DRM_FORMAT_ARGB8888, DRM_FORMAT_MOD_INVALID, DRM_FORMAT_MOD_LINEAR,
@@ -422,6 +425,10 @@ struct FrameSlot {
     retired_textures: Vec<(Texture, vk::DescriptorSet)>,
     retired_targets: Vec<Target>,
     retired_sets: Vec<vk::DescriptorSet>,
+    #[cfg(unix)]
+    sync_wait_sems: Vec<SyncSemaphore>,
+    #[cfg(unix)]
+    sync_signal_sem: Option<SyncSemaphore>,
 }
 
 impl FrameSlot {
@@ -473,6 +480,10 @@ impl FrameSlot {
             retired_textures: Vec::new(),
             retired_targets: Vec::new(),
             retired_sets: Vec::new(),
+            #[cfg(unix)]
+            sync_wait_sems: Vec::new(),
+            #[cfg(unix)]
+            sync_signal_sem: None,
         })
     }
 
@@ -1421,35 +1432,34 @@ impl VulkanRenderer {
     }
 
     /// Rasterizes `display_list` into an arbitrary [`RenderTarget`] with
-    /// explicit Vulkan synchronization primitives (wait semaphores, signal
-    /// semaphores, and optional external fence).
+    /// explicit binary/timeline Vulkan synchronization primitives
+    /// ([`SubmitSync`]).
     ///
-    /// Intended for DRM/KMS compositors and interop pipelines that synchronize
-    /// presentation externally instead of through `VkSwapchainKHR`. When
-    /// `external_fence` is `vk::Fence::null()`, the renderer submits with its
-    /// own internal frame-slot fence; otherwise `external_fence` is signaled
-    /// and the renderer drains the queue before reusing that slot.
+    /// Wait semaphores stall GPU execution at their declared stage (e.g.
+    /// `FRAGMENT_SHADER` before sampling client DMA-BUFs); signal semaphores
+    /// fire once rendering finishes. When `sync.fence` is `vk::Fence::null()`,
+    /// the renderer submits with its own internal frame-slot fence; otherwise
+    /// `sync.fence` is signaled and the renderer drains the queue before
+    /// reusing that slot.
     ///
     /// # Safety
     ///
-    /// Every semaphore in `wait_semaphores` and `signal_semaphores`, as well as
-    /// `external_fence` (if non-null), must belong to this renderer's device
-    /// and satisfy Vulkan queue-submission synchronization rules.
+    /// Every semaphore in `sync.waits` and `sync.signals`, as well as
+    /// `sync.fence` (if non-null), must belong to this renderer's device and
+    /// satisfy Vulkan queue-submission synchronization rules.
     ///
     /// # Errors
     ///
     /// Returns the same errors as [`Self::render_to_target`].
-    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
-    pub unsafe fn render_to_target_synced(
+    #[allow(clippy::too_many_lines)]
+    pub unsafe fn render_to_target_with_sync(
         &mut self,
         display_list: &DisplayList,
         scale_factor: f32,
         damage: FrameDamage,
         target: &ember::RenderTarget,
-        wait_semaphores: &[(vk::Semaphore, vk::PipelineStageFlags)],
-        signal_semaphores: &[vk::Semaphore],
-        external_fence: vk::Fence,
-    ) -> Result<()> {
+        sync: SubmitSync<'_>,
+    ) -> Result<bool> {
         if !scale_factor.is_finite() || scale_factor <= 0.0 {
             return Err(Error::InvalidScaleFactor);
         }
@@ -1468,7 +1478,7 @@ impl VulkanRenderer {
         );
         if resolution == DamageResolution::Skip {
             self.stats.skipped_frames += 1;
-            return Ok(());
+            return Ok(false);
         }
         if self.swapchain_submit_pending {
             // SAFETY: the queue belongs to this device.
@@ -1577,66 +1587,151 @@ impl VulkanRenderer {
             self.slots[slot_index].retired_targets.push(offscreen);
         }
 
-        let wait_sems: Vec<vk::Semaphore> = wait_semaphores.iter().map(|&(s, _)| s).collect();
-        let wait_stages: Vec<vk::PipelineStageFlags> =
-            wait_semaphores.iter().map(|&(_, st)| st).collect();
-        let use_external_fence = !external_fence.is_null();
-        let fence = if use_external_fence {
-            external_fence
-        } else {
-            self.slots[slot_index].fence
-        };
         // SAFETY: `record_frame_into` ended all render passes on `commands`,
-        // and caller guarantees external semaphores/fence are valid.
-        unsafe {
-            let device = self.context.device();
-            device.end_command_buffer(commands)?;
-            let command_buffers = [commands];
-            let mut submit = vk::SubmitInfo::default().command_buffers(&command_buffers);
-            if !wait_sems.is_empty() {
-                submit = submit
-                    .wait_semaphores(&wait_sems)
-                    .wait_dst_stage_mask(&wait_stages);
-            }
-            if !signal_semaphores.is_empty() {
-                submit = submit.signal_semaphores(signal_semaphores);
-            }
-            device.queue_submit(self.context.queue(), &[submit], fence)?;
-        }
-        if use_external_fence {
+        // and caller guarantees `sync` handles are valid.
+        let used_external_fence = unsafe {
+            submit_commands_with_sync(
+                self.context.device(),
+                self.context.queue(),
+                commands,
+                sync,
+                self.slots[slot_index].fence,
+            )?
+        };
+        if used_external_fence {
             self.swapchain_submit_pending = true;
         } else {
             self.slots[slot_index].fence_pending = true;
         }
-        Ok(())
+        Ok(true)
     }
 
-    /// Rasterizes `display_list` into the retained offscreen frame.
+    /// Rasterizes `display_list` into an arbitrary [`RenderTarget`] with
+    /// explicit binary wait/signal semaphores and an optional external fence.
     ///
-    /// [`FrameDamage::Region`] and [`FrameDamage::Regions`] repaint only the
-    /// supplied logical rectangles over the previous frame;
-    /// [`FrameDamage::Unchanged`] skips rasterization entirely. The first frame
-    /// after creation or [`Self::resize`] is always rasterized in full
-    /// regardless of `damage`.
+    /// Convenience wrapper over [`Self::render_to_target_with_sync`].
     ///
-    /// Uses a 2-slot frame ring so CPU preparation of frame N+1 overlaps GPU
-    /// execution of frame N.
+    /// # Safety
+    ///
+    /// Every semaphore in `wait_semaphores` and `signal_semaphores`, as well as
+    /// `external_fence` (if non-null), must belong to this renderer's device
+    /// and satisfy Vulkan queue-submission synchronization rules.
     ///
     /// # Errors
     ///
-    /// Returns an error for invalid geometry, unbalanced paint state,
-    /// unregistered texture identifiers, or commands this milestone does not
-    /// execute yet.
-    ///
-    /// # Panics
-    ///
-    /// Panics if a slot's instance buffer is missing after being ensured.
-    pub fn render(
+    /// Returns the same errors as [`Self::render_to_target`].
+    #[allow(clippy::too_many_arguments)]
+    pub unsafe fn render_to_target_synced(
         &mut self,
         display_list: &DisplayList,
         scale_factor: f32,
         damage: FrameDamage,
+        target: &ember::RenderTarget,
+        wait_semaphores: &[(vk::Semaphore, vk::PipelineStageFlags)],
+        signal_semaphores: &[vk::Semaphore],
+        external_fence: vk::Fence,
     ) -> Result<()> {
+        let waits: Vec<WaitSemaphore> = wait_semaphores
+            .iter()
+            .map(|&(sem, stage)| WaitSemaphore::binary(sem, stage))
+            .collect();
+        let signals: Vec<SignalSemaphore> = signal_semaphores
+            .iter()
+            .map(|&sem| SignalSemaphore::binary(sem))
+            .collect();
+        // SAFETY: caller upholds the same Vulkan sync contract.
+        let _ = unsafe {
+            self.render_to_target_with_sync(
+                display_list,
+                scale_factor,
+                damage,
+                target,
+                SubmitSync {
+                    waits: &waits,
+                    signals: &signals,
+                    fence: external_fence,
+                },
+            )?
+        };
+        Ok(())
+    }
+
+    /// Safe Linux `sync_file` wrapper around [`Self::render_to_target_with_sync`]:
+    /// waits on every client acquire `sync_file` fd in `acquire_fds` before
+    /// fragment sampling, renders `display_list` into `target`, and returns a
+    /// release `sync_file` fd ready for `drmModeAtomicCommit` (`IN_FENCE_FD`)
+    /// or Wayland client release fences.
+    ///
+    /// Returns `Ok(None)` if the frame was skipped (`FrameDamage::Unchanged`)
+    /// or if the GPU already completed before the release fd was exported.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ember::Error::UnsupportedExtension`] if
+    /// `VK_KHR_external_semaphore_fd` is unavailable, or any render/Vulkan
+    /// error.
+    #[cfg(unix)]
+    pub fn render_to_target_with_sync_fds(
+        &mut self,
+        display_list: &DisplayList,
+        scale_factor: f32,
+        damage: FrameDamage,
+        target: &ember::RenderTarget,
+        acquire_fds: &[std::os::fd::BorrowedFd<'_>],
+    ) -> Result<Option<std::os::fd::OwnedFd>> {
+        if !self.context.external_semaphore_fd_supported() {
+            return Err(ember::Error::UnsupportedExtension("VK_KHR_external_semaphore_fd").into());
+        }
+        let slot_index = self.next_slot;
+        self.slots[slot_index].wait_fence()?;
+        let (waits, signal_handle) = self.prepare_slot_sync_fds(slot_index, acquire_fds)?;
+        let signals = [SignalSemaphore::binary(signal_handle)];
+        // SAFETY: wait and signal semaphores belong to `self.slots[slot_index]`
+        // and were made idle by `wait_fence()` above.
+        let submitted = unsafe {
+            self.render_to_target_with_sync(
+                display_list,
+                scale_factor,
+                damage,
+                target,
+                SubmitSync {
+                    waits: &waits,
+                    signals: &signals,
+                    fence: vk::Fence::null(),
+                },
+            )?
+        };
+        if !submitted {
+            return Ok(None);
+        }
+        let Some(signal_sem) = self.slots[slot_index].sync_signal_sem.as_ref() else {
+            return Ok(None);
+        };
+        Ok(signal_sem.export_sync_fd()?)
+    }
+
+    /// Rasterizes `display_list` into the retained offscreen frame with
+    /// explicit binary/timeline Vulkan synchronization ([`SubmitSync`]).
+    ///
+    /// Returns `Ok(true)` if a GPU submit was issued, or `Ok(false)` if the
+    /// frame was skipped (`FrameDamage::Unchanged` or suspended).
+    ///
+    /// # Safety
+    ///
+    /// Every semaphore in `sync.waits` and `sync.signals`, as well as
+    /// `sync.fence` (if non-null), must belong to this renderer's device and
+    /// satisfy Vulkan queue-submission synchronization rules.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same errors as [`Self::render`].
+    pub unsafe fn render_synced(
+        &mut self,
+        display_list: &DisplayList,
+        scale_factor: f32,
+        damage: FrameDamage,
+        sync: SubmitSync<'_>,
+    ) -> Result<bool> {
         if !scale_factor.is_finite() || scale_factor <= 0.0 {
             return Err(Error::InvalidScaleFactor);
         }
@@ -1645,12 +1740,12 @@ impl VulkanRenderer {
         }
         if self.suspended {
             self.stats.skipped_frames += 1;
-            return Ok(());
+            return Ok(false);
         }
         let resolution = self.resolve_damage(display_list, scale_factor, damage);
         if resolution == DamageResolution::Skip {
             self.stats.skipped_frames += 1;
-            return Ok(());
+            return Ok(false);
         }
         if self.swapchain_submit_pending {
             // A previous combined swapchain submit owns its own fence; drain
@@ -1692,19 +1787,131 @@ impl VulkanRenderer {
             let _ = unsafe { self.context.device().end_command_buffer(commands) };
             return Err(error);
         }
-        let fence = self.slots[slot_index].fence;
         // SAFETY: `record_frame_into` ended all render passes on `commands`,
-        // and `fence` was reset in `wait_fence`.
-        unsafe {
-            let device = self.context.device();
-            device.end_command_buffer(commands)?;
-            let command_buffers = [commands];
-            let submits = [vk::SubmitInfo::default().command_buffers(&command_buffers)];
-            device.queue_submit(self.context.queue(), &submits, fence)?;
+        // and caller guarantees `sync` handles are valid.
+        let used_external_fence = unsafe {
+            submit_commands_with_sync(
+                self.context.device(),
+                self.context.queue(),
+                commands,
+                sync,
+                self.slots[slot_index].fence,
+            )?
+        };
+        if used_external_fence {
+            self.swapchain_submit_pending = true;
+        } else {
+            self.slots[slot_index].fence_pending = true;
         }
-        self.slots[slot_index].fence_pending = true;
         self.retained = true;
         self.consecutive_full_frames = 0;
+        Ok(true)
+    }
+
+    /// Safe Linux `sync_file` wrapper around [`Self::render_synced`] for the
+    /// retained offscreen target.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ember::Error::UnsupportedExtension`] if
+    /// `VK_KHR_external_semaphore_fd` is unavailable, or any render/Vulkan
+    /// error.
+    #[cfg(unix)]
+    pub fn render_with_sync_fds(
+        &mut self,
+        display_list: &DisplayList,
+        scale_factor: f32,
+        damage: FrameDamage,
+        acquire_fds: &[std::os::fd::BorrowedFd<'_>],
+    ) -> Result<Option<std::os::fd::OwnedFd>> {
+        if !self.context.external_semaphore_fd_supported() {
+            return Err(ember::Error::UnsupportedExtension("VK_KHR_external_semaphore_fd").into());
+        }
+        let slot_index = self.next_slot;
+        self.slots[slot_index].wait_fence()?;
+        let (waits, signal_handle) = self.prepare_slot_sync_fds(slot_index, acquire_fds)?;
+        let signals = [SignalSemaphore::binary(signal_handle)];
+        // SAFETY: wait and signal semaphores belong to `self.slots[slot_index]`
+        // and were made idle by `wait_fence()` above.
+        let submitted = unsafe {
+            self.render_synced(
+                display_list,
+                scale_factor,
+                damage,
+                SubmitSync {
+                    waits: &waits,
+                    signals: &signals,
+                    fence: vk::Fence::null(),
+                },
+            )?
+        };
+        if !submitted {
+            return Ok(None);
+        }
+        let Some(signal_sem) = self.slots[slot_index].sync_signal_sem.as_ref() else {
+            return Ok(None);
+        };
+        Ok(signal_sem.export_sync_fd()?)
+    }
+
+    #[cfg(unix)]
+    fn prepare_slot_sync_fds(
+        &mut self,
+        slot_index: usize,
+        acquire_fds: &[std::os::fd::BorrowedFd<'_>],
+    ) -> Result<(Vec<WaitSemaphore>, vk::Semaphore)> {
+        let context = &self.context;
+        let slot = &mut self.slots[slot_index];
+        while slot.sync_wait_sems.len() < acquire_fds.len() {
+            slot.sync_wait_sems.push(SyncSemaphore::new(context)?);
+        }
+        let mut waits = Vec::with_capacity(acquire_fds.len());
+        for (sem, &fd) in slot.sync_wait_sems.iter().zip(acquire_fds.iter()) {
+            sem.import_sync_fd(fd)?;
+            waits.push(WaitSemaphore::binary(
+                sem.handle(),
+                vk::PipelineStageFlags::FRAGMENT_SHADER,
+            ));
+        }
+        if slot.sync_signal_sem.is_none() {
+            slot.sync_signal_sem = Some(SyncSemaphore::new_exportable_sync_fd(context)?);
+        }
+        let signal_handle = slot
+            .sync_signal_sem
+            .as_ref()
+            .map_or_else(vk::Semaphore::null, SyncSemaphore::handle);
+        Ok((waits, signal_handle))
+    }
+
+    /// Rasterizes `display_list` into the retained offscreen frame.
+    ///
+    /// [`FrameDamage::Region`] and [`FrameDamage::Regions`] repaint only the
+    /// supplied logical rectangles over the previous frame;
+    /// [`FrameDamage::Unchanged`] skips rasterization entirely. The first frame
+    /// after creation or [`Self::resize`] is always rasterized in full
+    /// regardless of `damage`.
+    ///
+    /// Uses a 2-slot frame ring so CPU preparation of frame N+1 overlaps GPU
+    /// execution of frame N.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for invalid geometry, unbalanced paint state,
+    /// unregistered texture identifiers, or commands this milestone does not
+    /// execute yet.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a slot's instance buffer is missing after being ensured.
+    pub fn render(
+        &mut self,
+        display_list: &DisplayList,
+        scale_factor: f32,
+        damage: FrameDamage,
+    ) -> Result<()> {
+        // SAFETY: empty `SubmitSync::default()` uses only the renderer's own
+        // internal slot fence.
+        let _ = unsafe { self.render_synced(display_list, scale_factor, damage, SubmitSync::default())? };
         Ok(())
     }
 
@@ -3157,6 +3364,71 @@ impl Drop for VulkanRenderer {
             let _ = self.context.device().device_wait_idle();
         }
     }
+}
+
+/// Ends `commands` and submits it to `queue` with optional binary/timeline
+/// wait and signal semaphores. Returns `true` if `sync.fence` (an external
+/// fence) was used instead of `fallback_fence`.
+unsafe fn submit_commands_with_sync(
+    device: &ash::Device,
+    queue: vk::Queue,
+    commands: vk::CommandBuffer,
+    sync: SubmitSync<'_>,
+    fallback_fence: vk::Fence,
+) -> Result<bool> {
+    let wait_sems: Vec<vk::Semaphore> = sync.waits.iter().map(|w| w.semaphore).collect();
+    let wait_stages: Vec<vk::PipelineStageFlags> = sync.waits.iter().map(|w| w.stage).collect();
+    let wait_values: Vec<u64> = sync
+        .waits
+        .iter()
+        .map(|w| w.timeline_value.unwrap_or(0))
+        .collect();
+    let signal_sems: Vec<vk::Semaphore> = sync.signals.iter().map(|s| s.semaphore).collect();
+    let signal_values: Vec<u64> = sync
+        .signals
+        .iter()
+        .map(|s| s.timeline_value.unwrap_or(0))
+        .collect();
+    let has_timeline = sync.waits.iter().any(|w| w.timeline_value.is_some())
+        || sync.signals.iter().any(|s| s.timeline_value.is_some());
+
+    let use_external_fence = !sync.fence.is_null();
+    let fence = if use_external_fence {
+        sync.fence
+    } else {
+        fallback_fence
+    };
+
+    let command_buffers = [commands];
+    let mut timeline_info = has_timeline.then(|| {
+        let mut info = vk::TimelineSemaphoreSubmitInfo::default();
+        if !wait_values.is_empty() {
+            info = info.wait_semaphore_values(&wait_values);
+        }
+        if !signal_values.is_empty() {
+            info = info.signal_semaphore_values(&signal_values);
+        }
+        info
+    });
+    let mut submit = vk::SubmitInfo::default().command_buffers(&command_buffers);
+    if !wait_sems.is_empty() {
+        submit = submit
+            .wait_semaphores(&wait_sems)
+            .wait_dst_stage_mask(&wait_stages);
+    }
+    if !signal_sems.is_empty() {
+        submit = submit.signal_semaphores(&signal_sems);
+    }
+    if let Some(ref mut timeline) = timeline_info {
+        submit = submit.push_next(timeline);
+    }
+    // SAFETY: caller guarantees `commands` is recording outside any render
+    // pass and all semaphore/fence handles belong to `device`.
+    unsafe {
+        device.end_command_buffer(commands)?;
+        device.queue_submit(queue, &[submit], fence)?;
+    }
+    Ok(use_external_fence)
 }
 
 /// Records the layout transitions and image copy from an offscreen target

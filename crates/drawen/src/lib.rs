@@ -856,7 +856,8 @@ pub mod vulkan {
     };
     pub use drawen_vulkan::{
         Error, Format, PixelRect, PresentMode, PresentStatus, RenderTarget, RendererStats,
-        VulkanRenderer, WindowRenderer,
+        SignalSemaphore, SubmitSync, SyncSemaphore, TimelineSemaphore, VulkanRenderer,
+        WaitSemaphore, WindowRenderer,
     };
 }
 

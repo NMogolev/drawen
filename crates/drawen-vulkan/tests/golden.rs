@@ -2038,6 +2038,102 @@ fn render_display_list_directly_into_dmabuf_scanout_target() {
 }
 
 #[test]
+fn render_with_timeline_semaphore_sync() {
+    let _gpu = gpu_lock();
+    let Some(context) = context() else { return };
+    if !context.timeline_semaphore_supported() {
+        return;
+    }
+    let mut renderer = VulkanRenderer::new(&context, WIDTH, HEIGHT).unwrap();
+    let mut ring = StagingRing::new(&context).unwrap();
+
+    let acquire = drawen_vulkan::TimelineSemaphore::new(&context, 0).unwrap();
+    let release = drawen_vulkan::TimelineSemaphore::new(&context, 0).unwrap();
+    // Simulate a client/producer signaling its acquire point before compositor submit.
+    acquire.signal(1).unwrap();
+
+    let list = scene(12.0);
+    let waits = [drawen_vulkan::WaitSemaphore::timeline(
+        acquire.handle(),
+        ash::vk::PipelineStageFlags::FRAGMENT_SHADER,
+        1,
+    )];
+    let signals = [drawen_vulkan::SignalSemaphore::timeline(release.handle(), 1)];
+    // SAFETY: both timeline semaphores belong to `context` and outlive the submit.
+    let submitted = unsafe {
+        renderer
+            .render_synced(
+                &list,
+                1.0,
+                FrameDamage::Full,
+                drawen_vulkan::SubmitSync {
+                    waits: &waits,
+                    signals: &signals,
+                    fence: ash::vk::Fence::null(),
+                },
+            )
+            .unwrap()
+    };
+    assert!(submitted);
+    assert!(release.wait(1, u64::MAX).unwrap());
+    assert_eq!(release.counter_value().unwrap(), 1);
+
+    let actual = renderer.read_pixels(&mut ring).unwrap();
+    let mut reference = PixelBuffer::new(WIDTH, HEIGHT).unwrap();
+    SoftwareRenderer.render(&list, &mut reference).unwrap();
+    assert_parity(&reference, &actual, WIDTH, HEIGHT, "timeline semaphore sync");
+}
+
+#[cfg(unix)]
+#[test]
+fn render_to_target_with_sync_file_fds_roundtrip() {
+    use std::os::fd::AsFd;
+
+    let _gpu = gpu_lock();
+    let Some(context) = context() else { return };
+    if !context.external_semaphore_fd_supported() {
+        return;
+    }
+    let mut renderer = VulkanRenderer::new(&context, WIDTH, HEIGHT).unwrap();
+    let mut ring = StagingRing::new(&context).unwrap();
+    let format = match renderer.target_format() {
+        ash::vk::Format::B8G8R8A8_SRGB => drawen_vulkan::Format::Bgra8Srgb,
+        _ => drawen_vulkan::Format::Rgba8Srgb,
+    };
+    let target = drawen_vulkan::RenderTarget::new(
+        &context,
+        128,
+        96,
+        format,
+        TextureUsage::SAMPLED | TextureUsage::TRANSFER_SRC,
+        ash::vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+    )
+    .unwrap();
+
+    let mut list1 = DisplayList::new();
+    PaintContext::new(&mut list1).fill_rect(rect(0.0, 0.0, 128.0, 96.0), Color::rgba8(20, 40, 80, 255));
+    let release1 = renderer
+        .render_to_target_with_sync_fds(&list1, 1.0, FrameDamage::Full, &target, &[])
+        .unwrap();
+
+    // Chain frame 2 to wait on frame 1's exported sync_file fd (if not already signaled).
+    let mut list2 = DisplayList::new();
+    let mut paint = PaintContext::new(&mut list2);
+    paint.fill_rect(rect(0.0, 0.0, 128.0, 96.0), Color::rgba8(20, 40, 80, 255));
+    paint.fill_rect(rect(32.0, 24.0, 64.0, 48.0), Color::rgba8(240, 180, 40, 255));
+    let acquire_slice: Vec<std::os::fd::BorrowedFd<'_>> =
+        release1.iter().map(AsFd::as_fd).collect();
+    let _release2 = renderer
+        .render_to_target_with_sync_fds(&list2, 1.0, FrameDamage::Full, &target, &acquire_slice)
+        .unwrap();
+
+    let actual = renderer.read_target_pixels(&target, &mut ring).unwrap();
+    let mut reference = PixelBuffer::new(128, 96).unwrap();
+    SoftwareRenderer.render(&list2, &mut reference).unwrap();
+    assert_parity(&reference, &actual, 128, 96, "sync_file fd roundtrip");
+}
+
+#[test]
 #[allow(clippy::too_many_lines)]
 fn window_renderer_first_present_shows_rendered_pixels() {
     use winit::{
