@@ -40,7 +40,7 @@ fn labelled_button() -> Recipe {
             let enabled_property = button.enabled();
             let root = context.append(button)?;
             let text = Text::styled(label, TextStyle::new(14.0, Color::BLACK));
-            let label_property = text.text().expect("styled text is property-driven");
+            let label_property = text.text();
             context.append_to(root, text)?;
 
             // A slot can be a live binding source; the binding lives in the

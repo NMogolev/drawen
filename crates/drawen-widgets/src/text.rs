@@ -128,17 +128,16 @@ impl TextRole {
 /// extend it with Shift and the arrow keys, and copy it with Ctrl+C (Ctrl+A
 /// selects everything). A selectable label still never edits its text.
 ///
-/// The string of a themed, [`Self::styled`], or [`Self::wrapping`] label is a
-/// [`Property`]: bind application state to it with
-/// `runtime.bind_layout(&label.text().expect("styled text"), &state.label)`.
-/// Text changes the label's size, so use `bind_layout`. A binding copy
-/// reshapes on the next layout pass and clears any read-only selection; equal
-/// writes keep the memoized shaping. A label built from a pre-shaped layout
-/// ([`Self::new`]) is fixed and has no property.
+/// The string of a label is a [`Property`]: bind application state to it with
+/// `runtime.bind(&label.text(), &state.label)` or `node.bind_prop(Text::text,
+/// &state.label)`. A binding copy reshapes on the next layout pass and clears
+/// any read-only selection; equal writes keep the memoized shaping. A label
+/// built from a pre-shaped layout ([`Self::new`]) keeps that layout until a
+/// different string is written, at which point it reshapes automatically.
 pub struct Text {
     layout: TextLayout,
     source: Option<TextSource>,
-    content: Option<Property<String>>,
+    content: Property<String>,
     selectable: bool,
     selection: Range<usize>,
     anchor: usize,
@@ -221,10 +220,11 @@ impl Text {
     /// Creates a text widget from a pre-shaped layout.
     #[must_use]
     pub fn new(layout: TextLayout) -> Self {
+        let content = Property::new(layout.text().to_owned());
         Self {
             layout,
             source: None,
-            content: None,
+            content,
             selectable: false,
             selection: 0..0,
             anchor: 0,
@@ -260,7 +260,7 @@ impl Text {
                 font_weight: None,
                 last_layout: None,
             }),
-            content: Some(Property::new(text)),
+            content: Property::new(text),
             selectable: false,
             selection: 0..0,
             anchor: 0,
@@ -343,7 +343,7 @@ impl Text {
                 font_weight: None,
                 last_layout: None,
             }),
-            content: Some(Property::new(text)),
+            content: Property::new(text),
             selectable: false,
             selection: 0..0,
             anchor: 0,
@@ -378,7 +378,7 @@ impl Text {
                 font_weight: None,
                 last_layout: None,
             }),
-            content: Some(Property::new(text)),
+            content: Property::new(text),
             selectable: false,
             selection: 0..0,
             anchor: 0,
@@ -475,35 +475,24 @@ impl Text {
         self
     }
 
-    /// Returns the text property shared with this label, if any.
+    /// Returns the bindable text property shared with this label.
     ///
-    /// [`Self::styled`] and [`Self::wrapping`] expose their string as a
-    /// `Property<String>`: capture it before appending the label and bind
-    /// application state with `runtime.bind_layout`, or write it directly.
-    /// The property's `changed()` fires on every write. A label built from a
-    /// pre-shaped layout ([`Self::new`]) is fixed and returns `None`.
-    #[must_use]
-    pub fn text(&self) -> Option<Property<String>> {
+    /// Pass `Text::text` directly to `NodeScope::bind_prop` /
+    /// `NodeScope::bind_mapped`, or bind it with `runtime.bind(&label.text(),
+    /// &state)`. The property's `changed()` fires on every write. A label built
+    /// from a pre-shaped [`TextLayout`] ([`Self::new`]) keeps that layout until
+    /// a different string is written, at which point it reshapes automatically.
+    pub fn text(&self) -> Property<String> {
         self.content.clone()
     }
 
-    /// Replaces the text of a styled or wrapping label.
+    /// Replaces the text of this label.
     ///
     /// Writes the shared [`Self::text`] property; the new string is shaped on
     /// the next layout pass. Emits `text().changed()` when the value differs
-    /// and clears any read-only selection when it does. Bind the property
-    /// with `runtime.bind_layout` to follow application state — text changes
-    /// the label's size.
-    ///
-    /// # Panics
-    ///
-    /// Panics when the label was built from a pre-shaped [`TextLayout`]
-    /// ([`Self::new`]), which has no string state to update.
+    /// and clears any read-only selection when it does.
     pub fn set_text(&mut self, text: impl Into<String>) {
-        self.content
-            .as_ref()
-            .expect("pre-shaped Text::new(layout) has no text property; use Text::styled")
-            .set(text.into());
+        self.content.set(text.into());
     }
 
     /// Returns the pre-shaped text layout.
@@ -708,17 +697,27 @@ impl Text {
     /// shaped text. Equal values keep the memoized layout; a changed string
     /// reshapes on this pass and clears any read-only selection.
     fn reconcile_text(&mut self) {
-        let Some(source) = &mut self.source else {
-            return;
-        };
-        let Some(property) = &self.content else {
-            return;
-        };
-        // Compare without cloning; only an external write diverges from the
-        // shaped source, and only then do we clone and reshape.
-        if property.with(|stored| stored != &source.text) {
-            source.text = property.get();
-            source.last_layout = None;
+        if let Some(source) = &mut self.source {
+            // Compare without cloning; only an external write diverges from the
+            // shaped source, and only then do we clone and reshape.
+            if self.content.with(|stored| stored != &source.text) {
+                source.text = self.content.get();
+                source.last_layout = None;
+                self.selection = 0..0;
+                self.anchor = 0;
+            }
+        } else if self.content.with(|stored| stored != self.layout.text()) {
+            let color = self.layout.color();
+            self.source = Some(TextSource {
+                text: self.content.get(),
+                shaper: None,
+                style: TextStyle::new(14.0, color),
+                role: Some(TextRole::Body),
+                color: TextColorSource::Explicit(color),
+                font_size: None,
+                font_weight: None,
+                last_layout: None,
+            });
             self.selection = 0..0;
             self.anchor = 0;
         }
@@ -829,9 +828,7 @@ impl Widget for Text {
     }
 
     fn register_properties(&self, properties: &PropertyRegistration<'_>) {
-        if let Some(content) = &self.content {
-            properties.layout(content);
-        }
+        properties.layout(&self.content);
     }
 
     fn layout(
@@ -1303,7 +1300,7 @@ mod tests {
     #[test]
     fn a_watched_text_property_reshapes_on_the_next_frame() {
         let label = Text::styled("short", TextStyle::new(16.0, Color::BLACK));
-        let text = label.text().expect("styled text has a property");
+        let text = label.text();
         let mut runtime = UiRuntime::new(label);
         runtime.watch_layout(&text);
         runtime
@@ -1319,7 +1316,7 @@ mod tests {
     #[test]
     fn a_mounted_label_reshapes_without_an_explicit_watch() {
         let label = Text::styled("short", TextStyle::new(16.0, Color::BLACK));
-        let text = label.text().expect("styled text has a property");
+        let text = label.text();
         let mut runtime = UiRuntime::new(label);
         runtime
             .layout(Constraints::UNBOUNDED)
@@ -1338,7 +1335,7 @@ mod tests {
     fn a_binding_copies_state_into_the_label() {
         let state = Property::new(String::from("idle"));
         let label = Text::styled("idle", TextStyle::new(16.0, Color::BLACK));
-        let text = label.text().expect("styled text has a property");
+        let text = label.text();
         let mut runtime = UiRuntime::new(label);
         let _binding = runtime.bind_layout(&text, &state);
         runtime
@@ -1365,7 +1362,7 @@ mod tests {
             inner: FontdueTextShaper::ubuntu_light(),
         });
         let label = Text::styled("cached", TextStyle::new(16.0, Color::BLACK));
-        let text = label.text().expect("styled text has a property");
+        let text = label.text();
         let mut runtime = UiRuntime::with_environment(label, environment);
         runtime.watch_layout(&text);
         runtime
@@ -1387,24 +1384,36 @@ mod tests {
     }
 
     #[test]
-    fn pre_shaped_text_has_no_property() {
+    fn pre_shaped_text_exposes_property_and_reshapes_on_update() {
         let layout = FontdueTextShaper::ubuntu_light().layout(
             "fixed",
             &TextStyle::new(12.0, Color::BLACK),
             None,
         );
-        assert!(Text::new(layout).text().is_none());
+        let label = Text::new(layout);
+        let prop = label.text();
+        assert_eq!(prop.get(), "fixed");
+
+        let mut runtime = UiRuntime::new(label);
+        runtime
+            .layout(Constraints::UNBOUNDED)
+            .expect("layout succeeds");
+        assert_eq!(painted_text(&mut runtime), "fixed");
+
+        prop.set("updated".to_owned());
+        assert_eq!(painted_text(&mut runtime), "updated");
     }
 
     #[test]
-    #[should_panic(expected = "pre-shaped")]
-    fn set_text_panics_for_pre_shaped_text() {
+    fn set_text_updates_pre_shaped_text_without_panicking() {
         let layout = FontdueTextShaper::ubuntu_light().layout(
             "fixed",
             &TextStyle::new(12.0, Color::BLACK),
             None,
         );
-        Text::new(layout).set_text("nope");
+        let mut label = Text::new(layout);
+        label.set_text("changed");
+        assert_eq!(label.text().get(), "changed");
     }
 }
 
@@ -1660,7 +1669,7 @@ mod selection_tests {
     #[test]
     fn an_external_text_change_clears_the_selection() {
         let label = Text::styled("hello world", TextStyle::new(16.0, Color::BLACK)).selectable();
-        let text = label.text().expect("styled text has a property");
+        let text = label.text();
         let mut runtime = UiRuntime::new(label);
         runtime.watch_layout(&text);
         runtime
@@ -2370,7 +2379,7 @@ mod themed_text_tests {
     fn themed_text_exposes_bindable_property_and_role() {
         let label = Text::caption("Initial");
         assert_eq!(label.role(), Some(TextRole::Caption));
-        let prop = label.text().expect("themed text has a property");
+        let prop = label.text();
         let state = Property::new(String::from("Updated"));
         let mut runtime = UiRuntime::new(label);
         let _binding = runtime.bind_layout(&prop, &state);

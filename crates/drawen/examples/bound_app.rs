@@ -200,8 +200,8 @@ fn build_app() -> RuntimeApp {
             root.add_with(
                 Text::heading("Submissions: 0").with_font_size(24.0),
                 |counter| {
-                    counter.bind_layout_mapped(
-                        |w| w.text().expect("themed text is property-driven"),
+                    counter.bind_mapped(
+                        Text::text,
                         &state.submissions,
                         |count| format!("Submissions: {count}"),
                     );

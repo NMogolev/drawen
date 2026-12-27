@@ -142,10 +142,7 @@ impl StratagemApp {
 
             // A live readout bound to application state, exactly as in bound_app.
             root.add_with(Text::body("Press a toolbar button."), |readout| {
-                readout.bind_layout_prop(
-                    |w| w.text().expect("themed text is property-driven"),
-                    &status,
-                );
+                readout.bind_prop(Text::text, &status);
             });
         });
 

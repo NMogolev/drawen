@@ -7040,7 +7040,7 @@ fn append_inputs_page(
         ),
     );
     bindings.push(runtime.bind_layout(
-        &status_label.text().expect("styled text exposes property"),
+        &status_label.text(),
         drop_status,
     ));
     runtime
