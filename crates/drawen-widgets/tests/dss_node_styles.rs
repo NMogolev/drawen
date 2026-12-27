@@ -143,7 +143,6 @@ fn id_and_class_rules_apply_through_styled() {
     let expected_target = StyleTarget::new("button")
         .with_id("save")
         .with_class("primary")
-        .with_child_position(1, 2)
         .with_parent(&stack);
     assert_eq!(runtime.style_target(styled), Some(&expected_target));
 }

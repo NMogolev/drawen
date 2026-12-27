@@ -132,6 +132,30 @@ impl PropertyDamage {
         }
         targets.drain().collect()
     }
+
+    /// Returns whether any paint or layout damage is currently queued.
+    #[must_use]
+    pub fn has_pending(&self) -> bool {
+        self.has_global()
+            || !self.paint_targets.borrow().is_empty()
+            || !self.layout_targets.borrow().is_empty()
+    }
+
+    /// Returns whether global (non-targeted) paint or layout damage is queued.
+    #[must_use]
+    pub fn has_global(&self) -> bool {
+        self.paint.get() || self.layout.get()
+    }
+
+    /// Visits every opaque target currently queued for paint or layout damage.
+    pub fn for_each_target(&self, mut visit: impl FnMut(u64)) {
+        for &target in self.paint_targets.borrow().iter() {
+            visit(target);
+        }
+        for &target in self.layout_targets.borrow().iter() {
+            visit(target);
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

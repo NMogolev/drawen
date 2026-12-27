@@ -10,8 +10,8 @@ use drawen_core::{
 use drawen_render::{Easing, PaintContext, Progress, TextLayout, TextOverflow, TextStyle};
 use drawen_ui::{
     Accessibility, AccessibilityAction, AccessibilityActions, AccessibilityRole, DssStyle,
-    EventContext, EventStatus, LayoutContext, LayoutResult, Signal, StyleTarget, UiEnvironment,
-    Widget, tint_surface,
+    EventContext, EventStatus, LayoutContext, LayoutResult, Property, PropertyRegistration, Signal,
+    StyleTarget, UiEnvironment, Widget, tint_surface,
 };
 
 use crate::icon::{IconName, paint_glyph};
@@ -195,6 +195,7 @@ struct ToastQueue {
 #[derive(Clone)]
 pub struct ToastHandle {
     queue: Rc<RefCell<ToastQueue>>,
+    revision: Property<u64>,
     shown: Signal<u64>,
     dismissed: Signal<u64>,
     action_clicked: Signal<u64>,
@@ -223,6 +224,7 @@ impl ToastHandle {
             }
             id
         };
+        self.revision.update(|rev| *rev = rev.wrapping_add(1));
         self.shown.emit(&id);
         id
     }
@@ -232,15 +234,29 @@ impl ToastHandle {
     /// Returns whether a toast was removed.
     #[must_use]
     pub fn dismiss(&self, id: u64) -> bool {
-        let mut queue = self.queue.borrow_mut();
-        let before = queue.entries.len();
-        queue.entries.retain(|entry| entry.id != id);
-        queue.entries.len() != before
+        let removed = {
+            let mut queue = self.queue.borrow_mut();
+            let before = queue.entries.len();
+            queue.entries.retain(|entry| entry.id != id);
+            queue.entries.len() != before
+        };
+        if removed {
+            self.revision.update(|rev| *rev = rev.wrapping_add(1));
+        }
+        removed
     }
 
     /// Removes every queued toast.
     pub fn clear(&self) {
-        self.queue.borrow_mut().entries.clear();
+        let had_entries = {
+            let mut queue = self.queue.borrow_mut();
+            let had_entries = !queue.entries.is_empty();
+            queue.entries.clear();
+            had_entries
+        };
+        if had_entries {
+            self.revision.update(|rev| *rev = rev.wrapping_add(1));
+        }
     }
 
     /// Returns the number of queued toasts.
@@ -304,6 +320,7 @@ impl ToastHandle {
 /// oldest when a sixth arrives.
 pub struct ToastHost {
     queue: Rc<RefCell<ToastQueue>>,
+    revision: Property<u64>,
     corner: ToastCorner,
     margin: f32,
     max_width: f32,
@@ -376,6 +393,7 @@ impl ToastHost {
     pub fn new() -> Self {
         Self {
             queue: Rc::new(RefCell::new(ToastQueue::default())),
+            revision: Property::new(0),
             corner: ToastCorner::BottomRight,
             margin: DEFAULT_MARGIN,
             max_width: MAX_WIDTH,
@@ -438,6 +456,7 @@ impl ToastHost {
     pub fn handle(&self) -> ToastHandle {
         ToastHandle {
             queue: Rc::clone(&self.queue),
+            revision: self.revision.clone(),
             shown: self.shown.clone(),
             dismissed: self.dismissed.clone(),
             action_clicked: self.action_clicked.clone(),
@@ -991,6 +1010,10 @@ impl Widget for ToastHost {
 
     fn participates_in_hit_test(&self) -> bool {
         false
+    }
+
+    fn register_properties(&self, registration: &PropertyRegistration) {
+        registration.paint(&self.revision);
     }
 
     fn accessibility(&self) -> Accessibility {

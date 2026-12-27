@@ -2158,6 +2158,7 @@ impl UiRuntime {
                 self.mark_style_dirty(id);
                 self.mark_children_style_dirty(id);
             }
+            self.track_if_animating(id);
             self.invalidate_layout_for(id);
         }
 
@@ -2349,7 +2350,7 @@ impl UiRuntime {
                 }
             }
         };
-        if self.animation_discovery_pending.get() {
+        if self.animation_discovery_pending.get() || self.property_damage.has_global() {
             for (index, slot) in self.nodes.iter().enumerate() {
                 let Some(node) = &slot.node else {
                     continue;
@@ -2372,13 +2373,19 @@ impl UiRuntime {
                     consider(widget, *id);
                 }
             }
+            self.property_damage.for_each_target(|raw| {
+                let id = target_to_widget_id(raw);
+                if let Some(widget) = self.node(id).and_then(|node| node.widget.as_deref()) {
+                    consider(widget, id);
+                }
+            });
         }
         delay
     }
 
     /// Whether a background clock keeps ticking while the window is hidden.
     fn background_animating(&self) -> bool {
-        if self.animation_discovery_pending.get() {
+        if self.animation_discovery_pending.get() || self.property_damage.has_global() {
             let mut any_animating = false;
             for slot in &self.nodes {
                 let Some(widget) = slot.node.as_ref().and_then(|node| node.widget.as_deref())
@@ -2397,11 +2404,28 @@ impl UiRuntime {
             }
             return false;
         }
-        self.animating_widgets.iter().any(|id| {
+        if self.animating_widgets.iter().any(|id| {
             self.node(*id)
                 .and_then(|node| node.widget.as_deref())
                 .is_some_and(|widget| widget.is_animating() && widget.advances_while_hidden())
-        })
+        }) {
+            return true;
+        }
+        let mut found = false;
+        self.property_damage.for_each_target(|raw| {
+            if found {
+                return;
+            }
+            let id = target_to_widget_id(raw);
+            if self
+                .node(id)
+                .and_then(|node| node.widget.as_deref())
+                .is_some_and(|widget| widget.is_animating() && widget.advances_while_hidden())
+            {
+                found = true;
+            }
+        });
+        found
     }
 
     /// Marks that external activity may have changed which widgets animate, so
@@ -4805,11 +4829,11 @@ impl UiRuntime {
             handled = EventStatus::Handled;
         }
         if !capture_stopped && handled.is_handled() {
-            // Drain any property writes performed by the handler so we do not
-            // overwrite localized property damage or explicit `redraw_rects`
-            // with a full-window invalidation.
-            self.drain_property_damage();
+            // Leave queued property damage undrained until the next layout or
+            // paint pass so consecutive events in the same frame (such as a
+            // double-click) keep the current layout for hit testing.
             let already_damaged = had_explicit_damage
+                || self.property_damage.has_pending()
                 || self.paint_invalidation != PaintInvalidation::Clean
                 || self.layout.is_none()
                 || !self.dirty_relayout_boundaries.is_empty();
@@ -13466,7 +13490,10 @@ mod tests {
         let direct_id = direct_id.expect("direct_id");
         let styled_id = styled_id.expect("styled_id");
         assert_eq!(
-            runtime.widget_as::<MinimalWidget>(direct_id).expect("direct").tag,
+            runtime
+                .widget_as::<MinimalWidget>(direct_id)
+                .expect("direct")
+                .tag,
             11
         );
         assert_eq!(
@@ -14866,11 +14893,9 @@ mod tests {
 
     #[test]
     fn list_siblings_share_one_style_cache_entry_without_structural_pseudo_classes() {
-        let env = UiEnvironment::from_dss(
-            crate::DarkTheme,
-            "typed-recorder { background: #223344; }",
-        )
-        .expect("valid DSS");
+        let env =
+            UiEnvironment::from_dss(crate::DarkTheme, "typed-recorder { background: #223344; }")
+                .expect("valid DSS");
         let mut runtime = UiRuntime::build_with_environment(Row::new(), env, |root| {
             for _ in 0..64 {
                 root.add(TypedRecorder);
@@ -14887,7 +14912,11 @@ mod tests {
             "64 identical siblings should share one style cache entry, got {} entries",
             stats.entries
         );
-        assert!(stats.hits >= 63, "expected >=63 cache hits, got {}", stats.hits);
+        assert!(
+            stats.hits >= 63,
+            "expected >=63 cache hits, got {}",
+            stats.hits
+        );
     }
 
     #[test]
