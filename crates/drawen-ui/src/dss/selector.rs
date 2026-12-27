@@ -249,6 +249,49 @@ impl Selector {
     pub const fn specificity(&self) -> (usize, usize, usize) {
         self.specificity
     }
+
+    /// Returns whether this selector uses any structural pseudo-class
+    /// (`:first-child`, `:last-child`, `:only-child`, `:nth-child`).
+    pub(super) fn uses_structural_pseudo_classes(&self) -> bool {
+        self.compounds
+            .iter()
+            .any(CompoundSelector::uses_structural_pseudo_classes)
+    }
+
+    /// Returns whether this selector references semantic accessibility states
+    /// (`:disabled`, `:checked`, `:selected`).
+    pub(super) fn uses_semantic_states(&self) -> bool {
+        self.compounds
+            .iter()
+            .any(CompoundSelector::uses_semantic_states)
+    }
+}
+
+impl CompoundSelector {
+    fn uses_structural_pseudo_classes(&self) -> bool {
+        self.conditions.iter().any(|condition| match condition {
+            Condition::FirstChild
+            | Condition::LastChild
+            | Condition::OnlyChild
+            | Condition::NthChild(_) => true,
+            Condition::Not(inner) | Condition::Is(inner) => inner
+                .iter()
+                .any(CompoundSelector::uses_structural_pseudo_classes),
+            Condition::State(_) => false,
+        })
+    }
+
+    fn uses_semantic_states(&self) -> bool {
+        self.conditions.iter().any(|condition| match condition {
+            Condition::State(
+                PseudoClass::Disabled | PseudoClass::Checked | PseudoClass::Selected,
+            ) => true,
+            Condition::Not(inner) | Condition::Is(inner) => {
+                inner.iter().any(CompoundSelector::uses_semantic_states)
+            }
+            _ => false,
+        })
+    }
 }
 
 /// Style metadata used to match a [`Selector`].

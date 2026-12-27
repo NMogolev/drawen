@@ -5,9 +5,9 @@ use drawen_core::{Constraints, InputEvent, Rect};
 use drawen_render::PaintContext;
 
 use crate::{
-    Accessibility, AccessibilityAction, DssStyle, EventContext, EventStatus, LayoutContext,
-    LayoutResult, Property, PropertyRegistration, Signal, StyleTarget, UiEnvironment, ValueControl,
-    Widget,
+    Accessibility, AccessibilityAction, AccessibilityState, DssStyle, EventContext, EventStatus,
+    LayoutContext, LayoutResult, Property, PropertyRegistration, Signal, StyleTarget, UiEnvironment,
+    ValueControl, Widget,
 };
 
 /// A transparent widget wrapper that adds DSS ids and classes.
@@ -252,6 +252,10 @@ where
 
     fn accessibility(&self) -> Accessibility {
         self.inner.accessibility()
+    }
+
+    fn accessibility_states(&self) -> AccessibilityState {
+        self.inner.accessibility_states()
     }
 
     fn tab_index(&self) -> Option<i32> {

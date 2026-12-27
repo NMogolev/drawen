@@ -5225,7 +5225,10 @@ impl UiRuntime {
                 target = target.with_state(state.clone());
             }
         }
-        if let Some(parent) = node.parent.and_then(|parent| self.node(parent)) {
+        let stylesheet = self.environment.stylesheet();
+        if stylesheet.is_none_or(crate::StyleSheet::uses_structural_pseudo_classes)
+            && let Some(parent) = node.parent.and_then(|parent| self.node(parent))
+        {
             target = target.with_child_position(node.child_index, parent.children.len());
         }
         if self.hovered_nodes.contains(&id) {
@@ -5234,8 +5237,8 @@ impl UiRuntime {
         if self.focused == Some(id) {
             target = target.with_state(PseudoClass::Focus);
         }
-        if self.environment.stylesheet().is_some() {
-            let states = widget.accessibility().states;
+        if stylesheet.is_some_and(crate::StyleSheet::uses_semantic_states) {
+            let states = widget.accessibility_states();
             if states.contains(AccessibilityState::DISABLED) {
                 target = target.with_state(PseudoClass::Disabled);
             }
@@ -14859,6 +14862,32 @@ mod tests {
             1,
             "clean sibling must reuse its cached LayoutResult even with an open overlay"
         );
+    }
+
+    #[test]
+    fn list_siblings_share_one_style_cache_entry_without_structural_pseudo_classes() {
+        let env = UiEnvironment::from_dss(
+            crate::DarkTheme,
+            "typed-recorder { background: #223344; }",
+        )
+        .expect("valid DSS");
+        let mut runtime = UiRuntime::build_with_environment(Row::new(), env, |root| {
+            for _ in 0..64 {
+                root.add(TypedRecorder);
+            }
+        });
+        runtime
+            .layout(Constraints::UNBOUNDED)
+            .expect("layout succeeds");
+
+        let stats = runtime.environment().style_cache_stats();
+        // Root + :root + 1 shared entry for all 64 identical siblings.
+        assert!(
+            stats.entries <= 3,
+            "64 identical siblings should share one style cache entry, got {} entries",
+            stats.entries
+        );
+        assert!(stats.hits >= 63, "expected >=63 cache hits, got {}", stats.hits);
     }
 
     #[test]

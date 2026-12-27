@@ -180,6 +180,7 @@ pub struct StyleCacheStats {
 pub struct UiEnvironment {
     theme: Arc<dyn Theme>,
     stylesheet: Option<StyleSheet>,
+    empty_style: Arc<DssStyle>,
     style_cache: RefCell<StyleCache>,
     scale_factor: f32,
     logical_dpi: f32,
@@ -199,6 +200,7 @@ impl UiEnvironment {
         Self {
             theme: Arc::new(theme),
             stylesheet: None,
+            empty_style: Arc::new(DssStyle::default()),
             style_cache: RefCell::new(StyleCache::default()),
             scale_factor: 1.0,
             logical_dpi: DEFAULT_DPI,
@@ -219,6 +221,7 @@ impl UiEnvironment {
         Self {
             theme: Arc::clone(&inner.theme),
             stylesheet: inner.stylesheet.clone(),
+            empty_style: Arc::new(DssStyle::default()),
             style_cache: RefCell::new(StyleCache::default()),
             scale_factor: 1.0,
             logical_dpi: DEFAULT_DPI,
@@ -300,6 +303,9 @@ impl UiEnvironment {
     /// standard widgets.
     #[must_use]
     pub fn style_for(&self, target: &StyleTarget) -> Arc<DssStyle> {
+        let Some(stylesheet) = self.stylesheet.as_ref() else {
+            return Arc::clone(&self.empty_style);
+        };
         // A single mutable borrow spans the hit check, the (pure, non-reentrant)
         // cascade resolve, and the insert. The hit path borrows the key by
         // reference and never clones it; only a miss clones the target to own it
@@ -314,11 +320,7 @@ impl UiEnvironment {
             return style;
         }
         cache.misses += 1;
-        let style = Arc::new(
-            self.stylesheet
-                .as_ref()
-                .map_or_else(DssStyle::default, |stylesheet| stylesheet.resolve(target)),
-        );
+        let style = Arc::new(stylesheet.resolve(target));
         if cache.entries.len() >= STYLE_CACHE_CAPACITY {
             // The capacity is small, so scanning for the oldest access is
             // cheaper than maintaining a second ordered index of targets.
@@ -573,7 +575,9 @@ mod tests {
 
     #[test]
     fn style_cache_evicts_cold_targets_and_keeps_hot_ones() {
-        let environment = UiEnvironment::new(LightTheme);
+        let environment =
+            UiEnvironment::from_dss(LightTheme, "button { background: #112233; }")
+                .expect("valid DSS");
         let hot = StyleTarget::new("button").with_id("hot");
         let first = environment.style_for(&hot);
         for index in 0..(STYLE_CACHE_CAPACITY * 2) {
@@ -586,6 +590,18 @@ mod tests {
         assert!(stats.evictions > 0);
         // The hot target survived the churn: no cold restart re-resolved it.
         assert!(std::sync::Arc::ptr_eq(&first, &environment.style_for(&hot)));
+    }
+
+    #[test]
+    fn style_for_without_stylesheet_bypasses_cache() {
+        let environment = UiEnvironment::new(LightTheme);
+        let a = environment.style_for(&StyleTarget::new("button").with_id("a"));
+        let b = environment.style_for(&StyleTarget::new("button").with_id("b"));
+        assert!(std::sync::Arc::ptr_eq(&a, &b));
+        let stats = environment.style_cache_stats();
+        assert_eq!(stats.entries, 0);
+        assert_eq!(stats.misses, 0);
+        assert_eq!(stats.evictions, 0);
     }
 
     #[test]

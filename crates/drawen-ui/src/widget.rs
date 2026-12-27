@@ -4,9 +4,9 @@ use drawen_core::{Affine, Constraints, InputEvent, Point, Rect, WidgetId};
 use drawen_render::PaintContext;
 
 use crate::{
-    Accessibility, AccessibilityAction, AccessibilityRole, DragEnd, DragEvent, DragPayload,
-    DropEffect, DssStyle, EventContext, EventStatus, FlexParams, FocusStyle, LayoutContext,
-    LayoutResult, Property, PropertyDamage, StyleTarget, UiEnvironment,
+    Accessibility, AccessibilityAction, AccessibilityRole, AccessibilityState, DragEnd, DragEvent,
+    DragPayload, DropEffect, DssStyle, EventContext, EventStatus, FlexParams, FocusStyle,
+    LayoutContext, LayoutResult, Property, PropertyDamage, StyleTarget, UiEnvironment,
 };
 
 pub(crate) fn widget_id_to_target(id: WidgetId) -> u64 {
@@ -391,6 +391,16 @@ pub trait Widget: 'static {
         Accessibility::new(AccessibilityRole::GenericContainer)
     }
 
+    /// Returns this widget's semantic state bits (`DISABLED`, `CHECKED`,
+    /// `MIXED`, `SELECTED`) without allocating a full [`Accessibility`] node.
+    ///
+    /// The runtime queries this during DSS style resolution only when the
+    /// active stylesheet references `:disabled`, `:checked`, or `:selected`.
+    /// The default delegates to `self.accessibility().states`.
+    fn accessibility_states(&self) -> AccessibilityState {
+        self.accessibility().states
+    }
+
     /// Returns the plain text this widget displays, if any.
     ///
     /// The runtime names an unlabeled focusable control from its label
@@ -625,6 +635,10 @@ where
 
     fn accessibility(&self) -> Accessibility {
         (**self).accessibility()
+    }
+
+    fn accessibility_states(&self) -> AccessibilityState {
+        (**self).accessibility_states()
     }
 
     fn accessible_text(&self) -> Option<String> {

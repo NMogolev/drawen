@@ -25,6 +25,86 @@ use std::{collections::HashMap, str::FromStr};
 use parser::ParsedRule;
 use variables::CustomProperties;
 
+/// Rule index bucketed by the rightmost compound's most selective key
+/// (`id > first class > type > universal`), plus a separate `:root` bucket.
+///
+/// Every rule lives in exactly one bucket as `(cascade_rank, rule_index)`, so
+/// resolving a target only inspects rules that could plausibly match and never
+/// visits the same rule twice.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct RuleIndex {
+    root: Vec<(usize, usize)>,
+    by_id: HashMap<String, Vec<(usize, usize)>>,
+    by_class: HashMap<String, Vec<(usize, usize)>>,
+    by_type: HashMap<String, Vec<(usize, usize)>>,
+    universal: Vec<(usize, usize)>,
+    is_empty: bool,
+}
+
+impl RuleIndex {
+    fn from_cascade(cascade: &[usize], rules: &[StyleRule]) -> Self {
+        let mut index = Self {
+            is_empty: cascade.is_empty(),
+            ..Self::default()
+        };
+        for (rank, &rule_index) in cascade.iter().enumerate() {
+            let selector = &rules[rule_index].selector;
+            if selector.is_root {
+                index.root.push((rank, rule_index));
+            } else if let Some(subject) = selector.compounds.last() {
+                if let Some(id) = &subject.id {
+                    index.by_id.entry(id.clone()).or_default().push((rank, rule_index));
+                } else if let Some(class) = subject.classes.first() {
+                    index
+                        .by_class
+                        .entry(class.clone())
+                        .or_default()
+                        .push((rank, rule_index));
+                } else if let Some(type_name) = &subject.type_name {
+                    index
+                        .by_type
+                        .entry(type_name.clone())
+                        .or_default()
+                        .push((rank, rule_index));
+                } else {
+                    index.universal.push((rank, rule_index));
+                }
+            } else {
+                index.universal.push((rank, rule_index));
+            }
+        }
+        index
+    }
+
+    fn collect_candidates(&self, target: &StyleTarget, out: &mut Vec<(usize, usize)>) {
+        out.clear();
+        if self.is_empty {
+            return;
+        }
+        if target.is_root {
+            out.extend_from_slice(&self.root);
+            return;
+        }
+        out.extend_from_slice(&self.universal);
+        if let Some(type_name) = &target.type_name
+            && let Some(bucket) = self.by_type.get(type_name)
+        {
+            out.extend_from_slice(bucket);
+        }
+        if let Some(id) = &target.id
+            && let Some(bucket) = self.by_id.get(id)
+        {
+            out.extend_from_slice(bucket);
+        }
+        for class in &target.classes {
+            if let Some(bucket) = self.by_class.get(class) {
+                out.extend_from_slice(bucket);
+            }
+        }
+        out.sort_unstable_by_key(|&(rank, _)| rank);
+    }
+}
+
 /// A parsed DSS stylesheet.
 ///
 /// DSS uses a deliberately small CSS-compatible subset for UI styling. It
@@ -36,13 +116,15 @@ use variables::CustomProperties;
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct StyleSheet {
     rules: Vec<StyleRule>,
-    /// Rule indices sorted by `(specificity, source order)` once at parse time.
-    ///
-    /// Keeping this index avoids sorting and allocating on every node style
-    /// resolution. The public rule list remains in source order.
-    cascade: Vec<usize>,
-    /// Important declarations, applied after every normal declaration.
-    cascade_important: Vec<usize>,
+    /// Indexed normal-layer rules ordered by `(specificity, source order)`.
+    normal_index: RuleIndex,
+    /// Indexed `!important` rules applied after every normal declaration.
+    important_index: RuleIndex,
+    /// True when any rule uses `:first-child`, `:last-child`, `:only-child`, or
+    /// `:nth-child`.
+    uses_structural_pseudo_classes: bool,
+    /// True when any rule references `:disabled`, `:checked`, or `:selected`.
+    uses_semantic_states: bool,
 }
 
 impl StyleSheet {
@@ -94,8 +176,10 @@ impl StyleSheet {
         }
         let mut stylesheet = Self {
             rules,
-            cascade: Vec::new(),
-            cascade_important: Vec::new(),
+            normal_index: RuleIndex::default(),
+            important_index: RuleIndex::default(),
+            uses_structural_pseudo_classes: false,
+            uses_semantic_states: false,
         };
         stylesheet.rebuild_cascade();
         Ok(stylesheet)
@@ -107,6 +191,21 @@ impl StyleSheet {
         &self.rules
     }
 
+    /// Returns whether any rule in this stylesheet uses structural
+    /// pseudo-classes (`:first-child`, `:last-child`, `:only-child`,
+    /// `:nth-child`).
+    #[must_use]
+    pub const fn uses_structural_pseudo_classes(&self) -> bool {
+        self.uses_structural_pseudo_classes
+    }
+
+    /// Returns whether any rule in this stylesheet references semantic states
+    /// (`:disabled`, `:checked`, `:selected`).
+    #[must_use]
+    pub const fn uses_semantic_states(&self) -> bool {
+        self.uses_semantic_states
+    }
+
     /// Resolves all matching rules for `target` using CSS specificity and
     /// source order.
     ///
@@ -116,7 +215,9 @@ impl StyleSheet {
     #[must_use]
     pub fn resolve(&self, target: &StyleTarget) -> DssStyle {
         let mut resolved = DssStyle::default();
-        for &index in &self.cascade {
+        let mut candidates = Vec::new();
+        self.normal_index.collect_candidates(target, &mut candidates);
+        for &(_, index) in &candidates {
             let rule = &self.rules[index];
             if rule.selector.matches(target) {
                 resolved.apply(&rule.style);
@@ -124,10 +225,14 @@ impl StyleSheet {
         }
         // `!important` declarations form a second cascade layer: no normal
         // declaration can override them, regardless of specificity.
-        for &index in &self.cascade_important {
-            let rule = &self.rules[index];
-            if rule.selector.matches(target) {
-                resolved.apply(&rule.important);
+        if !self.important_index.is_empty {
+            self.important_index
+                .collect_candidates(target, &mut candidates);
+            for &(_, index) in &candidates {
+                let rule = &self.rules[index];
+                if rule.selector.matches(target) {
+                    resolved.apply(&rule.important);
+                }
             }
         }
         resolved
@@ -136,7 +241,11 @@ impl StyleSheet {
     fn rebuild_cascade(&mut self) {
         let mut normal = Vec::new();
         let mut important = Vec::new();
+        let mut uses_structural = false;
+        let mut uses_semantic = false;
         for (index, rule) in self.rules.iter().enumerate() {
+            uses_structural |= rule.selector.uses_structural_pseudo_classes();
+            uses_semantic |= rule.selector.uses_semantic_states();
             if !rule.style.is_empty() {
                 normal.push(index);
             }
@@ -152,8 +261,10 @@ impl StyleSheet {
         };
         sort(&mut normal, &self.rules);
         sort(&mut important, &self.rules);
-        self.cascade = normal;
-        self.cascade_important = important;
+        self.normal_index = RuleIndex::from_cascade(&normal, &self.rules);
+        self.important_index = RuleIndex::from_cascade(&important, &self.rules);
+        self.uses_structural_pseudo_classes = uses_structural;
+        self.uses_semantic_states = uses_semantic;
     }
 
     /// Resolves the sheet into a [`Theme`](crate::Theme) while preserving
