@@ -7,13 +7,14 @@
 //! on which font was selected.
 
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     fmt,
     sync::{Arc, Mutex, OnceLock},
 };
 
 use ab_glyph::{Font as AbGlyphFont, FontVec, GlyphId, PxScale};
 use fontdue::{Font as FontdueFont, FontSettings};
+use harfrust::{FontRef, ShaperData};
 
 /// The logical dots per inch used when a point size is resolved without an
 /// explicit DPI value.
@@ -447,9 +448,10 @@ pub struct FontFace {
     data: Arc<[u8]>,
     index: u32,
     glyph_rasters: Arc<Mutex<GlyphRasterCache>>,
-    /// Whether this face was loaded by the lazy system fallback scan. Such
-    /// faces are whole system font files; layouts referencing them must not
-    /// be cached, or they would pin evicted files in memory forever.
+    /// Lazily initialized `HarfRust` shaping tables, shared across every clone of
+    /// this face so `shape_font_run` does not re-parse OpenType tables per run.
+    shaper_data: Arc<OnceLock<Option<ShaperData>>>,
+    /// Whether this face was loaded by the lazy system fallback scan.
     system_fallback: bool,
 }
 
@@ -564,6 +566,7 @@ impl FontFace {
             data: Arc::from(data),
             index,
             glyph_rasters: Arc::new(Mutex::new(GlyphRasterCache::default())),
+            shaper_data: Arc::new(OnceLock::new()),
             system_fallback: false,
         }
     }
@@ -589,6 +592,7 @@ impl FontFace {
             data: empty_font_data(),
             index,
             glyph_rasters: Arc::new(Mutex::new(GlyphRasterCache::default())),
+            shaper_data: Arc::new(OnceLock::new()),
             system_fallback: false,
         })
     }
@@ -602,6 +606,24 @@ impl FontFace {
     /// Whether this face was loaded by the lazy system fallback scan.
     pub(crate) const fn is_system_fallback(&self) -> bool {
         self.system_fallback
+    }
+
+    /// Returns this face's lazily cached `HarfRust` [`ShaperData`], building it
+    /// once from the underlying font bytes on first use.
+    pub(crate) fn shaper_data(&self) -> Option<&ShaperData> {
+        self.shaper_data
+            .get_or_init(|| {
+                FontRef::from_index(&self.data, self.index)
+                    .ok()
+                    .map(|font_ref| ShaperData::new(&font_ref))
+            })
+            .as_ref()
+    }
+
+    /// Returns a compact identity key `(content_hash, collection_index)`
+    /// matching [`Self::same_face`] in O(1).
+    fn identity_key(&self) -> (u64, u32) {
+        (self.content_hash(), self.index)
     }
 
     /// Returns Drawen's bundled Ubuntu Light font.
@@ -1371,7 +1393,7 @@ pub struct GlyphRasterCacheStats {
 /// [`Self::discover_system_fallbacks`].
 #[derive(Clone, Debug, Default)]
 pub struct FontDatabase {
-    faces: Vec<FontFace>,
+    faces: Arc<Vec<FontFace>>,
     default_face: Option<usize>,
     system: Option<Arc<SystemFallback>>,
 }
@@ -1440,11 +1462,10 @@ struct SystemFallbackCache {
     loaded: HashMap<fontdb::ID, FontFace>,
     loaded_order: VecDeque<fontdb::ID>,
     loaded_bytes: usize,
-    /// Coverage answers are keyed by the Han preference too, so a character
-    /// resolved for a Japanese locale never serves a Chinese request. Non-Han
-    /// characters normalize to `HanPreference::Default` and share one entry
-    /// across locales.
-    coverage: HashMap<(char, HanPreference), Option<fontdb::ID>>,
+    /// Coverage answers are keyed by `(char, weight, style, han)` so requests
+    /// with distinct weights, styles, or Han locale preferences resolve
+    /// independently. Non-Han characters normalize to `HanPreference::Default`.
+    coverage: HashMap<(char, FontWeight, FontStyle, HanPreference), Option<fontdb::ID>>,
 }
 
 impl SystemFontSet {
@@ -1493,7 +1514,8 @@ impl SystemFontSet {
         } else {
             HanPreference::Default
         };
-        let cached = self.lock_cache().coverage.get(&(character, han)).copied();
+        let coverage_key = (character, weight, style, han);
+        let cached = self.lock_cache().coverage.get(&coverage_key).copied();
         match cached {
             Some(Some(id)) => {
                 if let Some(face) = self.loaded_face(id) {
@@ -1560,7 +1582,7 @@ impl SystemFontSet {
         let mut cache = self.lock_cache();
         cache
             .coverage
-            .insert((character, han), found.as_ref().map(|(id, _)| *id));
+            .insert(coverage_key, found.as_ref().map(|(id, _)| *id));
         drop(cache);
         found.map(|(_, face)| face)
     }
@@ -1837,8 +1859,9 @@ impl FontDatabase {
     ///
     /// The first registered face becomes the default.
     pub fn add_face(&mut self, face: FontFace) -> usize {
-        let index = self.faces.len();
-        self.faces.push(face);
+        let faces = Arc::make_mut(&mut self.faces);
+        let index = faces.len();
+        faces.push(face);
         if self.default_face.is_none() {
             self.default_face = Some(index);
         }
@@ -1887,7 +1910,7 @@ impl FontDatabase {
     #[must_use]
     pub fn families(&self) -> Vec<&str> {
         let mut families = Vec::new();
-        for face in &self.faces {
+        for face in self.faces.iter() {
             let name = face.family().as_str();
             if !families
                 .iter()
@@ -1943,10 +1966,11 @@ impl FontDatabase {
     /// when the database contains a face.
     #[must_use]
     pub fn resolve(&self, font: &Font) -> Vec<FontFace> {
-        let mut resolved = Vec::new();
+        let mut resolved = Vec::with_capacity(self.faces.len());
+        let mut seen = HashSet::with_capacity(self.faces.len());
         for family in font.families() {
             if let Some(face) = self.best_face(family, font.weight(), font.style()) {
-                push_unique(&mut resolved, face);
+                push_unique(&mut resolved, &mut seen, face);
             }
         }
         if resolved.is_empty()
@@ -1955,10 +1979,10 @@ impl FontDatabase {
             let face = self
                 .best_face(default.family(), font.weight(), font.style())
                 .unwrap_or_else(|| default.clone());
-            push_unique(&mut resolved, face);
+            push_unique(&mut resolved, &mut seen, face);
         }
-        for face in &self.faces {
-            push_unique(&mut resolved, face.clone());
+        for face in self.faces.iter() {
+            push_unique(&mut resolved, &mut seen, face.clone());
         }
         resolved
     }
@@ -1991,21 +2015,28 @@ impl FontDatabase {
             return faces;
         }
 
+        let mut seen_missing = HashSet::<char>::new();
         let mut missing = Vec::<char>::new();
         for character in text.chars() {
-            if is_ignorable_for_coverage(character) || missing.contains(&character) {
+            if is_ignorable_for_coverage(character) || seen_missing.contains(&character) {
                 continue;
             }
             if faces.iter().any(|face| face.has_glyph(character)) {
                 continue;
             }
+            seen_missing.insert(character);
             missing.push(character);
         }
+        if missing.is_empty() {
+            return faces;
+        }
+        let mut seen_faces: HashSet<(u64, u32)> =
+            faces.iter().map(FontFace::identity_key).collect();
         for character in missing {
             if let Some(face) =
                 self.fallback_face_with_locale(character, font.weight(), font.style(), locale)
             {
-                push_unique(&mut faces, face);
+                push_unique(&mut faces, &mut seen_faces, face);
             }
         }
         faces
@@ -2030,8 +2061,8 @@ impl FontDatabase {
     }
 }
 
-fn push_unique(faces: &mut Vec<FontFace>, face: FontFace) {
-    if !faces.iter().any(|existing| existing.same_face(&face)) {
+fn push_unique(faces: &mut Vec<FontFace>, seen: &mut HashSet<(u64, u32)>, face: FontFace) {
+    if seen.insert(face.identity_key()) {
         faces.push(face);
     }
 }

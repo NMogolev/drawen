@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     hash::{DefaultHasher, Hash, Hasher},
     num::NonZeroUsize,
     ops::Range,
@@ -11,8 +11,7 @@ use std::{
 
 use drawen_core::{Color, Point, Rect, Size};
 use harfrust::{
-    BufferClusterLevel, Direction, FontRef, GlyphBuffer, Language, ShapeOptions, ShaperData,
-    UnicodeBuffer,
+    BufferClusterLevel, Direction, FontRef, GlyphBuffer, Language, ShapeOptions, UnicodeBuffer,
 };
 use unicode_bidi::{Level, ParagraphBidiInfo};
 use unicode_segmentation::UnicodeSegmentation;
@@ -1330,14 +1329,73 @@ fn rich_layout_hash(query: &TextLayoutQuery<'_>, spans: &[TextSpan], icons: &[Te
     hasher.finish()
 }
 
-/// Bounded layout cache: hash buckets resolve borrowed queries in O(1), and a
-/// per-entry recency stamp drives least-recently-used eviction under the entry
-/// cap and byte budget. A hit only writes a stamp, so the visible working set of
-/// an editor or messenger stays resident instead of thrashing the way a FIFO
-/// queue does. Collisions share a bucket and are resolved by full key comparison.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum CacheKind {
+    Plain,
+    Rich,
+}
+
+#[derive(Debug)]
+struct RichLayoutKey {
+    base: TextLayoutKey,
+    spans: Vec<TextSpan>,
+    icons: Vec<(usize, u32, u32)>,
+}
+
+impl RichLayoutKey {
+    fn from_query(query: &TextLayoutQuery<'_>, spans: &[TextSpan], icons: &[TextIcon]) -> Self {
+        Self {
+            base: TextLayoutKey {
+                text: query.text.to_owned(),
+                font: query.style.font().clone(),
+                width: query.width,
+                dpi: query.dpi,
+                generation: query.generation,
+                align: query.style.align(),
+                line_height: query.style.line_height(),
+                letter_spacing: query.letter_spacing,
+                tracking: query.style.tracking(),
+                cap_height_centering: query.style.cap_height_centering(),
+                grid_snap: query.style.grid_snap(),
+                overflow: query.style.overflow(),
+                max_lines: query.style.max_lines().and_then(NonZeroUsize::new),
+            },
+            spans: spans.to_vec(),
+            icons: icons
+                .iter()
+                .map(|icon| (icon.byte, icon.size.width().to_bits(), icon.size.height().to_bits()))
+                .collect(),
+        }
+    }
+
+    fn matches(&self, query: &TextLayoutQuery<'_>, spans: &[TextSpan], icons: &[TextIcon]) -> bool {
+        self.base.matches(query)
+            && self.spans == spans
+            && self.icons.len() == icons.len()
+            && self.icons.iter().zip(icons).all(|(&(b, w, h), icon)| {
+                b == icon.byte
+                    && w == icon.size.width().to_bits()
+                    && h == icon.size.height().to_bits()
+            })
+    }
+
+    fn retained_bytes(&self) -> usize {
+        self.base.text.capacity()
+            + self.spans.capacity() * std::mem::size_of::<TextSpan>()
+            + self.icons.capacity() * std::mem::size_of::<(usize, u32, u32)>()
+    }
+}
+
+/// Bounded layout cache: hash buckets resolve borrowed queries in O(1), and an
+/// append-only recency queue drives O(1) amortized LRU eviction under the entry
+/// cap and byte budget.
 #[derive(Debug, Default)]
 struct TextLayoutCache {
     buckets: HashMap<u64, Vec<(TextLayoutKey, Arc<TextLayout>, u64)>>,
+    rich_buckets: HashMap<u64, Vec<(RichLayoutKey, Arc<TextLayout>, u64)>>,
+    /// `(kind, hash, stamp)` pushed on every insert and hit; stale stamps are
+    /// skipped lazily during eviction so eviction stays amortized O(1).
+    lru: VecDeque<(CacheKind, u64, u64)>,
     clock: u64,
     entries: usize,
     bytes: usize,
@@ -1347,46 +1405,100 @@ struct TextLayoutCache {
 }
 
 impl TextLayoutCache {
-    /// Resolves a query and marks the matching entry most recently used.
+    /// Resolves a plain query and marks the matching entry most recently used.
     fn get(&mut self, hash: u64, query: &TextLayoutQuery<'_>) -> Option<&Arc<TextLayout>> {
         let bucket = self.buckets.get_mut(&hash)?;
-        let entry = bucket.iter_mut().find(|(key, _, _)| key.matches(query))?;
+        let idx = bucket.iter().position(|(key, _, _)| key.matches(query))?;
         self.clock = self.clock.saturating_add(1);
-        entry.2 = self.clock;
-        Some(&entry.1)
+        let stamp = self.clock;
+        bucket[idx].2 = stamp;
+        self.lru.push_back((CacheKind::Plain, hash, stamp));
+        self.maybe_compact_lru();
+        Some(&self.buckets.get(&hash)?[idx].1)
     }
 
-    /// Evicts least-recently-used entries until both the entry count and the
-    /// retained byte budget can accept `incoming_bytes` more. The scan is bounded
-    /// by the entry cap and only runs under pressure; warm hits never scan.
+    /// Resolves a rich-text query and marks the matching entry most recently used.
+    fn get_rich(
+        &mut self,
+        hash: u64,
+        query: &TextLayoutQuery<'_>,
+        spans: &[TextSpan],
+        icons: &[TextIcon],
+    ) -> Option<&Arc<TextLayout>> {
+        let bucket = self.rich_buckets.get_mut(&hash)?;
+        let idx = bucket
+            .iter()
+            .position(|(key, _, _)| key.matches(query, spans, icons))?;
+        self.clock = self.clock.saturating_add(1);
+        let stamp = self.clock;
+        bucket[idx].2 = stamp;
+        self.lru.push_back((CacheKind::Rich, hash, stamp));
+        self.maybe_compact_lru();
+        Some(&self.rich_buckets.get(&hash)?[idx].1)
+    }
+
+    fn maybe_compact_lru(&mut self) {
+        let limit = self.entries.saturating_mul(4).max(64);
+        if self.lru.len() <= limit {
+            return;
+        }
+        let buckets = &self.buckets;
+        let rich_buckets = &self.rich_buckets;
+        self.lru.retain(|&(kind, hash, stamp)| match kind {
+            CacheKind::Plain => buckets
+                .get(&hash)
+                .is_some_and(|b| b.iter().any(|(_, _, s)| *s == stamp)),
+            CacheKind::Rich => rich_buckets
+                .get(&hash)
+                .is_some_and(|b| b.iter().any(|(_, _, s)| *s == stamp)),
+        });
+    }
+
+    /// Evicts least-recently-used entries in amortized O(1) per eviction until
+    /// both the entry count and the retained byte budget accept `incoming_bytes`.
     fn make_room(&mut self, incoming_bytes: usize) {
         while self.entries > 0
             && (self.entries >= TEXT_LAYOUT_CACHE_CAPACITY
                 || self.bytes.saturating_add(incoming_bytes) > TEXT_LAYOUT_CACHE_BYTE_BUDGET)
         {
-            let mut victim = None;
-            let mut oldest = u64::MAX;
-            for (&hash, bucket) in &self.buckets {
-                for (index, entry) in bucket.iter().enumerate() {
-                    if entry.2 < oldest {
-                        oldest = entry.2;
-                        victim = Some((hash, index));
+            let Some((kind, hash, stamp)) = self.lru.pop_front() else {
+                break;
+            };
+            match kind {
+                CacheKind::Plain => {
+                    let Some(bucket) = self.buckets.get_mut(&hash) else {
+                        continue;
+                    };
+                    let Some(index) = bucket.iter().position(|(_, _, s)| *s == stamp) else {
+                        continue;
+                    };
+                    let (key, layout, _) = bucket.remove(index);
+                    self.bytes = self
+                        .bytes
+                        .saturating_sub(key.text.capacity() + layout.retained_bytes());
+                    self.entries -= 1;
+                    self.evictions = self.evictions.saturating_add(1);
+                    if bucket.is_empty() {
+                        self.buckets.remove(&hash);
                     }
                 }
-            }
-            let (hash, index) = victim.expect("a non-empty cache yields a victim");
-            let bucket = self
-                .buckets
-                .get_mut(&hash)
-                .expect("a scanned hash retains a bucket");
-            let (key, layout, _) = bucket.remove(index);
-            self.bytes = self
-                .bytes
-                .saturating_sub(key.text.capacity() + layout.retained_bytes());
-            self.entries -= 1;
-            self.evictions = self.evictions.saturating_add(1);
-            if bucket.is_empty() {
-                self.buckets.remove(&hash);
+                CacheKind::Rich => {
+                    let Some(bucket) = self.rich_buckets.get_mut(&hash) else {
+                        continue;
+                    };
+                    let Some(index) = bucket.iter().position(|(_, _, s)| *s == stamp) else {
+                        continue;
+                    };
+                    let (key, layout, _) = bucket.remove(index);
+                    self.bytes = self
+                        .bytes
+                        .saturating_sub(key.retained_bytes() + layout.retained_bytes());
+                    self.entries -= 1;
+                    self.evictions = self.evictions.saturating_add(1);
+                    if bucket.is_empty() {
+                        self.rich_buckets.remove(&hash);
+                    }
+                }
             }
         }
     }
@@ -1397,10 +1509,23 @@ impl TextLayoutCache {
         self.bytes = self.bytes.saturating_add(bytes);
         self.entries += 1;
         self.clock = self.clock.saturating_add(1);
-        self.buckets
+        let stamp = self.clock;
+        self.buckets.entry(hash).or_default().push((key, layout, stamp));
+        self.lru.push_back((CacheKind::Plain, hash, stamp));
+    }
+
+    fn insert_rich(&mut self, hash: u64, key: RichLayoutKey, layout: Arc<TextLayout>) {
+        let bytes = key.retained_bytes() + layout.retained_bytes();
+        self.make_room(bytes);
+        self.bytes = self.bytes.saturating_add(bytes);
+        self.entries += 1;
+        self.clock = self.clock.saturating_add(1);
+        let stamp = self.clock;
+        self.rich_buckets
             .entry(hash)
             .or_default()
-            .push((key, layout, self.clock));
+            .push((key, layout, stamp));
+        self.lru.push_back((CacheKind::Rich, hash, stamp));
     }
 }
 
@@ -1689,9 +1814,32 @@ impl FontdueTextShaper {
             generation: self.layout_generation,
             letter_spacing: normalized_spacing_bits(style.letter_spacing),
         };
+        let hash = rich_layout_hash(&query, spans, icons);
+        {
+            let mut cache = self
+                .layouts
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(layout) = cache.get_rich(hash, &query, spans, icons).map(Arc::clone) {
+                cache.hits = cache.hits.saturating_add(1);
+                return layout.as_ref().clone().with_color(style.color());
+            }
+        }
         let mut shaped = self.shape(text, style, width, spans, icons);
-        shaped.identity = rich_layout_hash(&query, spans, icons);
-        shaped
+        shaped.identity = hash;
+        let layout = Arc::new(shaped);
+        let mut cache = self
+            .layouts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        cache.misses = cache.misses.saturating_add(1);
+        if let Some(existing) = cache.get_rich(hash, &query, spans, icons).map(Arc::clone) {
+            cache.hits = cache.hits.saturating_add(1);
+            return existing.as_ref().clone().with_color(style.color());
+        }
+        let key = RichLayoutKey::from_query(&query, spans, icons);
+        cache.insert_rich(hash, key, Arc::clone(&layout));
+        layout.as_ref().clone().with_color(style.color())
     }
 }
 
@@ -1723,24 +1871,13 @@ impl FontdueTextShaper {
                 return layout.as_ref().clone().with_color(style.color());
             }
         }
-        let shaped = self.shape(text, style, width, &[], &[]);
+        let mut shaped = self.shape(text, style, width, &[], &[]);
         if shaped
             .glyph_runs()
             .iter()
             .any(|run| run.font().is_system_fallback())
         {
-            // System fallback faces are whole font files owned by the bounded
-            // fallback cache. Caching this layout would pin evicted files in
-            // memory forever, so it stays uncached; a content-hash identity
-            // keeps renderer bitmap caches stable across repaints instead.
-            let mut layout = shaped;
-            layout.identity = hash;
-            let mut cache = self
-                .layouts
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            cache.misses = cache.misses.saturating_add(1);
-            return layout.with_color(style.color());
+            shaped.identity = hash;
         }
         let layout = Arc::new(shaped);
         let mut cache = self
@@ -2709,7 +2846,9 @@ fn shape_font_run(
     let Ok(font_ref) = FontRef::from_index(face.data(), face.index()) else {
         return (Vec::new(), 0.0);
     };
-    let data = ShaperData::new(&font_ref);
+    let Some(data) = face.shaper_data() else {
+        return (Vec::new(), 0.0);
+    };
     let shaper = data.shaper(&font_ref).build();
     let mut buffer = UnicodeBuffer::new();
     buffer.push_str(text);
@@ -3627,7 +3766,7 @@ mod tests {
     }
 
     #[test]
-    fn system_fallback_layouts_stay_uncached_with_a_stable_identity() {
+    fn system_fallback_layouts_are_cached_with_a_stable_identity() {
         let bytes = include_bytes!("../assets/Ubuntu-Light.ttf");
         let lazy = FontFace::lazy_from_bytes_with_descriptor(
             bytes.to_vec(),
@@ -3639,19 +3778,31 @@ mod tests {
         let shaper = FontdueTextShaper::with_fallbacks(lazy, []);
         let style = TextStyle::new(16.0, Color::BLACK);
 
-        // Fallback faces are whole font files owned by the bounded fallback
-        // cache; a cached layout would pin evicted files forever. The layout
-        // must therefore stay out of the cache yet keep a content-stable
-        // identity so renderer bitmap caches still hit across repaints.
+        // Fallback layouts are now retained in the bounded TextLayoutCache and
+        // still keep a content-stable identity across repaints.
         let first = shaper.layout("Drawen", &style, None);
         let second = shaper.layout("Drawen", &style, None);
         assert_eq!(first.identity(), second.identity());
-        assert_eq!(shaper.cache_stats().entries, 0);
+        assert_eq!(shaper.cache_stats().entries, 1);
+        assert_eq!(shaper.cache_stats().hits, 1);
 
         let other = shaper.layout("Other text", &style, None);
         assert_ne!(first.identity(), other.identity());
         let wrapped = shaper.layout("Drawen", &style, Some(20.0));
         assert_ne!(first.identity(), wrapped.identity());
+    }
+
+    #[test]
+    fn rich_text_layouts_hit_the_bounded_cache() {
+        let shaper = FontdueTextShaper::bundled();
+        let style = TextStyle::new(16.0, Color::BLACK);
+        let spans = [TextSpan::colored(0..6, Color::rgb(1.0, 0.0, 0.0))];
+
+        let first = shaper.layout_rich("Drawen rich", &style, None, &spans);
+        let second = shaper.layout_rich("Drawen rich", &style, None, &spans);
+        assert_eq!(first.identity(), second.identity());
+        assert_eq!(shaper.cache_stats().entries, 1);
+        assert_eq!(shaper.cache_stats().hits, 1);
     }
 
     #[test]
