@@ -199,6 +199,13 @@ impl Size {
         }
     }
 
+    /// Shorthand for [`Self::new_clamped`]: creates a non-negative size,
+    /// clamping negative or NaN extents to `0.0`.
+    #[must_use]
+    pub fn wh(width: f32, height: f32) -> Self {
+        Self::new_clamped(width, height)
+    }
+
     /// Returns the horizontal extent.
     #[must_use]
     pub const fn width(self) -> f32 {

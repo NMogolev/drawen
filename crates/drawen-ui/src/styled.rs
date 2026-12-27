@@ -123,11 +123,16 @@ where
     }
 
     fn as_any(&self) -> &dyn std::any::Any {
-        self.inner.as_any()
+        let inner = self.inner.as_any();
+        if inner.is::<()>() { &self.inner } else { inner }
     }
 
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
-        self.inner.as_any_mut()
+        if self.inner.as_any().is::<()>() {
+            &mut self.inner
+        } else {
+            self.inner.as_any_mut()
+        }
     }
 
     fn style_target(&self) -> StyleTarget {

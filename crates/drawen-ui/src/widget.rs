@@ -77,25 +77,30 @@ impl<'a> PropertyRegistration<'a> {
 /// [`LayoutResult`] remain retained but are excluded from painting, hit testing,
 /// and focus traversal. This permits virtualized containers to measure only the
 /// currently visible range.
-pub trait Widget {
+pub trait Widget: 'static {
     /// Lays out this widget and positions its direct runtime-owned children.
     fn layout(&mut self, context: &mut LayoutContext<'_>, constraints: Constraints)
     -> LayoutResult;
 
     /// Returns this widget as [`Any`] for runtime downcasting.
     ///
-    /// Implementations return `self`. The runtime exposes the typed form as
-    /// [`crate::UiRuntime::widget_as`] and [`crate::UiRuntime::widget_mut_as`];
-    /// wrapper widgets forward to the inner widget so a downcast reaches the
-    /// widget an application actually configured.
-    fn as_any(&self) -> &dyn Any;
+    /// Ordinary widgets mounted in [`crate::UiRuntime`] do not need to
+    /// override this: the runtime automatically supports downcasting to the
+    /// concrete mounted type. Wrapper widgets such as [`crate::Styled`] and
+    /// [`Box`] override it to forward downcasts to their inner widget.
+    fn as_any(&self) -> &dyn Any {
+        &()
+    }
 
     /// Returns this widget as mutable [`Any`] for runtime downcasting.
     ///
-    /// Implementations return `self`; wrapper widgets forward to the inner
-    /// widget. Prefer [`crate::UiRuntime::widget_mut_as`], which also
-    /// invalidates the retained layout.
-    fn as_any_mut(&mut self) -> &mut dyn Any;
+    /// Ordinary widgets mounted in [`crate::UiRuntime`] do not need to
+    /// override this; wrapper widgets override it to forward mutable downcasts
+    /// to their inner widget. Prefer [`crate::UiRuntime::widget_mut_as`],
+    /// which also invalidates the retained layout.
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        &mut [] as &mut [(); 0]
+    }
 
     /// Returns the style metadata used to resolve this node's DSS cascade.
     ///

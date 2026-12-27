@@ -1308,6 +1308,21 @@ impl<W: Widget + 'static> NodeScope<'_, W> {
         self.runtime.append_with(self.id, child, configure)
     }
 
+    /// Watches `property` so each changed value invalidates retained paint.
+    pub fn watch<T: Clone + PartialEq + 'static>(&mut self, property: &Property<T>) -> &mut Self {
+        self.runtime.watch(property);
+        self
+    }
+
+    /// Watches `property` so each changed value invalidates layout and paint.
+    pub fn watch_layout<T: Clone + PartialEq + 'static>(
+        &mut self,
+        property: &Property<T>,
+    ) -> &mut Self {
+        self.runtime.watch_layout(property);
+        self
+    }
+
     /// Creates a one-way paint binding and ties it to this node's lifetime.
     pub fn bind<T: Clone + PartialEq + 'static>(
         &mut self,
@@ -13300,6 +13315,72 @@ mod tests {
                 .is_some()
         );
         assert!(runtime.widget_as::<WrappedTestWidget>(nested_id).is_some());
+    }
+
+    #[test]
+    fn node_scope_watch_and_default_widget_as_any_work_without_boilerplate() {
+        struct MinimalWidget {
+            tag: u32,
+        }
+
+        // No `as_any` or `as_any_mut` override needed.
+        impl Widget for MinimalWidget {
+            fn layout(&mut self, _: &mut LayoutContext<'_>, _: Constraints) -> LayoutResult {
+                LayoutResult::new(size(10.0, 10.0))
+            }
+
+            fn paint(&self, _: &mut PaintContext<'_>, _: &UiEnvironment, _: Rect) {}
+        }
+
+        let watched_paint = Property::new(1_u32);
+        let watched_layout = Property::new(2_u32);
+        let (mut direct_id, mut styled_id) = (None, None);
+
+        let mut runtime = UiRuntime::build(Row::new(), |root| {
+            root.watch(&watched_paint).watch_layout(&watched_layout);
+            direct_id = Some(root.add_with(MinimalWidget { tag: 1 }, |node| {
+                assert_eq!(node.widget().tag, 1);
+                node.widget_mut().tag = 11;
+            }));
+            styled_id = Some(root.add_with(
+                crate::Styled::new(MinimalWidget { tag: 2 }).with_class("card"),
+                |node| {
+                    assert_eq!(node.widget().tag, 2);
+                    node.widget_mut().tag = 22;
+                },
+            ));
+        });
+
+        let direct_id = direct_id.expect("direct_id");
+        let styled_id = styled_id.expect("styled_id");
+        assert_eq!(
+            runtime.widget_as::<MinimalWidget>(direct_id).expect("direct").tag,
+            11
+        );
+        assert_eq!(
+            runtime
+                .widget_as::<MinimalWidget>(styled_id)
+                .expect("styled inner")
+                .tag,
+            22
+        );
+        assert_eq!(
+            runtime
+                .widget_mut_as::<MinimalWidget>(styled_id)
+                .expect("styled inner mut")
+                .tag,
+            22
+        );
+
+        runtime
+            .layout(Constraints::UNBOUNDED)
+            .expect("layout succeeds");
+        let _ = runtime.take_redraw_request();
+
+        watched_paint.set(10);
+        assert!(runtime.take_redraw_request());
+        watched_layout.set(20);
+        assert!(runtime.take_redraw_request());
     }
 
     #[test]

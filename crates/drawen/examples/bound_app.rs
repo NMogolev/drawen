@@ -143,7 +143,6 @@ impl Widget for FormView {
 #[allow(clippy::too_many_lines)]
 fn build_app() -> RuntimeApp {
     let state = Rc::new(FormState::new());
-    let mut is_valid_prop = None;
     let runtime = UiRuntime::build(
         FormView {
             state: Rc::clone(&state),
@@ -153,7 +152,10 @@ fn build_app() -> RuntimeApp {
             let is_valid = root.combine(&state.name, &state.agreed, |name, agreed| {
                 !name.trim().is_empty() && *agreed
             });
-            is_valid_prop = Some(is_valid.clone());
+            // Watch properties read directly by `FormView::paint`.
+            root.watch(&is_valid)
+                .watch(&state.quantity)
+                .watch(&state.span);
 
             // Widget signals forward straight into state properties, and `add_with`
             // configures children and scopes bindings/subscriptions to each node.
@@ -183,7 +185,7 @@ fn build_app() -> RuntimeApp {
                 },
             );
 
-            root.add_with(Button::new(), |button| {
+            root.add_with(Button::labeled("Submit"), |button| {
                 button
                     .bind_prop(Button::enabled, &is_valid)
                     .on(Button::activated, {
@@ -192,7 +194,6 @@ fn build_app() -> RuntimeApp {
                             state.submissions.set(state.submissions.get() + 1);
                         }
                     });
-                button.add(Text::label("Submit"));
             });
 
             // A live label derived directly from `state.submissions`: no
@@ -210,10 +211,5 @@ fn build_app() -> RuntimeApp {
         },
     );
 
-    // Watch properties read directly by `FormView::paint`.
-    runtime.watch(is_valid_prop.as_ref().expect("is_valid created"));
-    runtime.watch(&state.quantity);
-    runtime.watch(&state.span);
-
-    RuntimeApp::new("Drawen bindings", Size::new_clamped(480.0, 400.0), runtime)
+    RuntimeApp::new("Drawen bindings", Size::wh(480.0, 400.0), runtime)
 }

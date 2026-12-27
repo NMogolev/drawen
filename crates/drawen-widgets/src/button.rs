@@ -12,6 +12,8 @@ use drawen_ui::{
     SurfaceStyle, UiEnvironment, Widget,
 };
 
+use crate::Text;
+
 /// Locally overridable visual properties for a [`Button`].
 ///
 /// Missing values are resolved from the runtime theme. The surface's `padding`,
@@ -34,6 +36,8 @@ pub struct ButtonStyle {
 /// the button node before layout.
 pub struct Button {
     style: ButtonStyle,
+    label: Option<Text>,
+    label_bounds: Option<Rect>,
     activated: Signal<()>,
     enabled: Property<bool>,
     selected: Property<bool>,
@@ -55,6 +59,8 @@ impl Button {
     pub fn new() -> Self {
         Self {
             style: ButtonStyle::default(),
+            label: None,
+            label_bounds: None,
             activated: Signal::new(),
             enabled: Property::new(true),
             selected: Property::new(false),
@@ -66,6 +72,30 @@ impl Button {
             animation: Duration::ZERO,
             reduced_motion: false,
         }
+    }
+
+    /// Creates a button with an inline theme-aware [`Text::label`] so common
+    /// text buttons do not need a separate child node.
+    ///
+    /// If a runtime child is appended to the button, the child takes
+    /// precedence over the inline label.
+    #[must_use]
+    pub fn labeled(text: impl Into<String>) -> Self {
+        Self::new().with_label(text)
+    }
+
+    /// Attaches or replaces this button's inline [`Text::label`].
+    #[must_use]
+    pub fn with_label(mut self, text: impl Into<String>) -> Self {
+        self.label = Some(Text::label(text));
+        self
+    }
+
+    /// Returns the bindable text property of this button's inline label, if
+    /// created with [`Self::labeled`] or [`Self::with_label`].
+    #[must_use]
+    pub fn label(&self) -> Option<Property<String>> {
+        self.label.as_ref().map(Text::text)
     }
 
     /// Sets the button's normal and pressed background colors.
@@ -245,6 +275,9 @@ impl Widget for Button {
     fn register_properties(&self, properties: &PropertyRegistration<'_>) {
         properties.paint(&self.enabled);
         properties.paint(&self.selected);
+        if let Some(label) = &self.label {
+            label.register_properties(properties);
+        }
     }
 
     fn layout(
@@ -269,12 +302,21 @@ impl Widget for Button {
         );
         let mut children = Vec::new();
         let content_size = if context.child_count() == 1 {
+            self.label_bounds = None;
             let (id, layout) = context
                 .layout_child(0, Constraints::loose(child_max))
                 .expect("runtime child index is valid");
             children.push(ChildLayout::new(id, Point::new(padding.left, padding.top)));
             layout.size()
+        } else if let Some(label) = &mut self.label {
+            let layout = label.layout(context, Constraints::loose(child_max));
+            self.label_bounds = Some(Rect::new(
+                Point::new(padding.left, padding.top),
+                layout.size(),
+            ));
+            layout.size()
         } else {
+            self.label_bounds = None;
             Size::ZERO
         };
         let size = constraints.constrain(size(
@@ -407,6 +449,16 @@ impl Widget for Button {
                 border.color,
             );
         }
+        if let (Some(label), Some(relative)) = (&self.label, self.label_bounds) {
+            let label_rect = Rect::new(
+                Point::new(
+                    bounds.origin.x + relative.origin.x,
+                    bounds.origin.y + relative.origin.y,
+                ),
+                relative.size,
+            );
+            label.paint_styled(context, environment, label_rect, style);
+        }
     }
 
     fn handle_event(&mut self, context: &mut EventContext<'_>, event: &InputEvent) -> EventStatus {
@@ -488,7 +540,12 @@ impl Widget for Button {
         if self.is_selected() {
             states |= AccessibilityState::SELECTED;
         }
-        let accessibility = Accessibility::new(AccessibilityRole::Button).with_states(states);
+        let mut accessibility = Accessibility::new(AccessibilityRole::Button).with_states(states);
+        if self.label_bounds.is_some()
+            && let Some(label) = &self.label
+        {
+            accessibility = accessibility.with_label(label.text().get());
+        }
         if self.is_enabled() {
             accessibility.with_actions(AccessibilityActions::FOCUS | AccessibilityActions::CLICK)
         } else {
@@ -1122,6 +1179,36 @@ mod tests {
                 .any(|command| matches!(command, DisplayCommand::Transform { .. })),
             "released button settles back to identity"
         );
+    }
+
+    #[test]
+    fn labeled_button_sizes_paints_and_exposes_accessibility_name() {
+        let mut runtime = UiRuntime::new(Button::labeled("Save"));
+        runtime
+            .layout(Constraints::UNBOUNDED)
+            .expect("labeled button layout succeeds");
+        let bounds = runtime.bounds(runtime.root()).expect("root has bounds");
+        assert!(bounds.size.width() > 20.0);
+        assert!(bounds.size.height() > 16.0);
+
+        let mut list = DisplayList::new();
+        runtime
+            .paint(&mut drawen_render::PaintContext::new(&mut list))
+            .expect("labeled button paint succeeds");
+        assert!(
+            list.commands()
+                .iter()
+                .any(|cmd| matches!(cmd, DisplayCommand::DrawText { .. })),
+            "Button::labeled paints its inline Text label"
+        );
+
+        let button = runtime
+            .widget_as::<Button>(runtime.root())
+            .expect("button widget");
+        assert_eq!(button.accessibility().label.as_deref(), Some("Save"));
+        let label_prop = button.label().expect("inline label property");
+        label_prop.set("Save As...".to_owned());
+        assert!(runtime.take_redraw_request());
     }
 
     fn pointer_move(position: Point) -> InputEvent {
