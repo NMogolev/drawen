@@ -16,6 +16,13 @@ workspace = true
 # that execute scenes enable this through their own `cubex` feature, so a
 # headless build without 3D content never links the scene engine.
 cubex = ["dep:cubex"]
+# Optional static TrueType font packs bundled alongside the default Ubuntu family.
+# Every asset carries its SIL OFL 1.1 / Ubuntu Font Licence text in `assets/fonts/`.
+fonts-sans = []
+fonts-serif = []
+fonts-mono = []
+fonts-display = []
+fonts-all = ["fonts-sans", "fonts-serif", "fonts-mono", "fonts-display"]
 
 [dependencies]
 ab_glyph = "0.2"

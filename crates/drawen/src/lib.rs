@@ -48,6 +48,9 @@
 //! - `agent` enables the LLM agent bridge and [`agent`].
 //! - `agent-serve` enables the bridge's loopback TCP endpoint. It implies
 //!   `agent`.
+//! - `fonts-sans`, `fonts-serif`, `fonts-mono`, `fonts-display`, and
+//!   `fonts-all` enable optional bundled static TrueType font packs (58 extra
+//!   families, 195 faces) alongside the default Ubuntu family.
 //!
 //! `gpu`, `browser`, and `media` are enabled by default; `audio` and
 //! `director` are opt-in. Use `--no-default-features` for a headless build that
@@ -69,6 +72,7 @@ pub use drawen_core::{
 pub use drawen_director::{
     AppLifecycle, DirectorAction, MediaDirector, PlaybackAction, VisibilityPolicy,
 };
+pub use drawen_render::{BundledFontInfo, FontCategory, bundled_font_catalog};
 pub use drawen_ui::{
     Accessibility, AccessibilityAction, AccessibilityActions, AccessibilityRole,
     AccessibilityState, AccessibilityTextSelection, AlignItems, Binding, Border, ChildBuilder,

@@ -1647,6 +1647,64 @@ impl FontDatabase {
         database
     }
 
+    /// Creates a database containing Drawen's bundled Ubuntu family plus every
+    /// optional font pack enabled via Cargo features (`fonts-sans`,
+    /// `fonts-serif`, `fonts-mono`, `fonts-display`, or `fonts-all`).
+    ///
+    /// Ubuntu Regular remains the default face so unqualified requests keep the
+    /// same baseline metrics.
+    #[must_use]
+    pub fn with_all_bundled_fonts() -> Self {
+        let mut database = Self::bundled();
+        database.add_all_bundled_fonts();
+        database
+    }
+
+    /// Registers every optional bundled font pack enabled via Cargo features,
+    /// preserving existing faces and the current default selection.
+    pub fn add_all_bundled_fonts(&mut self) {
+        #[cfg(feature = "fonts-sans")]
+        self.add_sans_fonts();
+        #[cfg(feature = "fonts-serif")]
+        self.add_serif_fonts();
+        #[cfg(feature = "fonts-mono")]
+        self.add_mono_fonts();
+        #[cfg(feature = "fonts-display")]
+        self.add_display_fonts();
+    }
+
+    /// Registers the bundled sans-serif font pack (20 families, static TTFs).
+    ///
+    /// Preserves existing faces and the current default selection.
+    #[cfg(feature = "fonts-sans")]
+    pub fn add_sans_fonts(&mut self) {
+        crate::bundled_fonts::add_sans_fonts(self);
+    }
+
+    /// Registers the bundled serif font pack (13 families, static TTFs).
+    ///
+    /// Preserves existing faces and the current default selection.
+    #[cfg(feature = "fonts-serif")]
+    pub fn add_serif_fonts(&mut self) {
+        crate::bundled_fonts::add_serif_fonts(self);
+    }
+
+    /// Registers the bundled monospace font pack (11 families, static TTFs).
+    ///
+    /// Preserves existing faces and the current default selection.
+    #[cfg(feature = "fonts-mono")]
+    pub fn add_mono_fonts(&mut self) {
+        crate::bundled_fonts::add_mono_fonts(self);
+    }
+
+    /// Registers the bundled display and script font pack (14 families, static TTFs).
+    ///
+    /// Preserves existing faces and the current default selection.
+    #[cfg(feature = "fonts-display")]
+    pub fn add_display_fonts(&mut self) {
+        crate::bundled_fonts::add_display_fonts(self);
+    }
+
     /// Enumerates the operating system's installed fonts and registers the
     /// faces that Drawen can shape and rasterize.
     ///

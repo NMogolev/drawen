@@ -11,6 +11,7 @@
 //! line, caret, hit-testing, and selection geometry. The crate has no platform
 //! or window dependency, so the same contracts work in headless tests.
 
+mod bundled_fonts;
 mod display_list;
 mod easing;
 mod elevation;
@@ -23,6 +24,7 @@ mod tessellate;
 mod text;
 mod text_bitmap;
 
+pub use bundled_fonts::{BundledFontInfo, FontCategory, bundled_font_catalog};
 pub use display_list::{
     BACKDROP_MAX_PASSES, DamageRegion, DisplayCommand, DisplayList, DisplayListStats, FrameDamage,
     MAX_DAMAGE_RECTS, TextureId, backdrop_passes,

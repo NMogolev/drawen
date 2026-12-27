@@ -51,6 +51,12 @@ director = ["dep:drawen-director", "media"]
 agent = ["dep:drawen-agent"]
 # Enables the loopback TCP server in the agent bridge.
 agent-serve = ["agent", "drawen-agent/serve"]
+# Optional bundled font packs (static TTFs with SIL OFL / Ubuntu Font Licence).
+fonts-sans = ["drawen-render/fonts-sans"]
+fonts-serif = ["drawen-render/fonts-serif"]
+fonts-mono = ["drawen-render/fonts-mono"]
+fonts-display = ["drawen-render/fonts-display"]
+fonts-all = ["drawen-render/fonts-all"]
 
 [dependencies]
 cubex = { version = "0.7", path = "../cubex", optional = true }
