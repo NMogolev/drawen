@@ -1,0 +1,55 @@
+[package]
+name = "drawen-os"
+description = "Cross-platform desktop OS services outside the window event loop for Drawen"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords = ["os", "desktop", "paths", "watcher", "gui"]
+categories = ["os", "filesystem", "gui"]
+
+[lints]
+workspace = true
+
+[features]
+default = []
+# Open URLs, files, and reveal items in the system file manager.
+open = ["dep:open"]
+# Native filesystem watching with debouncing and UiDispatcher batching.
+fs-watch = ["dep:notify"]
+# Move files and folders to the OS trash / recycle bin.
+trash = ["dep:trash"]
+# System credential storage (Secret Service, Keychain, Credential Manager).
+secrets = ["dep:keyring"]
+# Register and remove login autostart entries (.desktop, LaunchAgent, Registry Run).
+autostart = []
+# Sleep/display inhibition RAII token and on-demand power/battery status.
+power = ["dep:keepawake"]
+# On-demand CPU, memory, and disk resource snapshots.
+system-info = ["dep:sysinfo"]
+# Enable every optional OS service.
+all = ["open", "fs-watch", "trash", "secrets", "autostart", "power", "system-info"]
+
+[dependencies]
+drawen-tasks = { version = "0.7", path = "../drawen-tasks" }
+keepawake = { version = "0.6", optional = true }
+keyring = { version = "3.6", optional = true }
+notify = { version = "8.2", optional = true }
+open = { version = "5.4", optional = true }
+sysinfo = { version = "0.38", default-features = false, features = ["system", "disk"], optional = true }
+trash = { version = "5.4", optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring = { version = "3.6", optional = true, features = ["sync-secret-service", "crypto-rust"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3.6", optional = true, features = ["apple-native"] }
+
+[target.'cfg(windows)'.dependencies]
+keyring = { version = "3.6", optional = true, features = ["windows-native"] }
+
+[[example]]
+name = "file_watcher"
+required-features = ["fs-watch"]

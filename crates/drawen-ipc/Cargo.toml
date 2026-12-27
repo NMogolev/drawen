@@ -1,0 +1,33 @@
+[package]
+name = "drawen-ipc"
+description = "Local inter-process communication, framing, RPC, and single-instance handoff for Drawen"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords = ["ipc", "socket", "named-pipe", "single-instance", "gui"]
+categories = ["os", "network-programming", "gui"]
+
+[lints]
+workspace = true
+
+[features]
+default = ["local"]
+# Local OS transport: Unix domain sockets on Linux/macOS, named pipes on Windows.
+local = ["dep:interprocess"]
+# JSON codec via serde + serde_json.
+json = ["dep:serde", "dep:serde_json"]
+# UI-thread bridge via drawen-tasks (UiDispatcher / UiSender).
+ui = ["dep:drawen-tasks"]
+
+[dependencies]
+drawen-tasks = { version = "0.7", path = "../drawen-tasks", optional = true }
+interprocess = { version = "2.4", optional = true }
+serde = { version = "1.0.229", features = ["derive"], optional = true }
+serde_json = { version = "1.0.149", optional = true }
+
+[[example]]
+name = "single_instance"
+required-features = ["local"]

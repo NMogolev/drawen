@@ -48,6 +48,13 @@
 //! - `agent` enables the LLM agent bridge and [`agent`].
 //! - `agent-serve` enables the bridge's loopback TCP endpoint. It implies
 //!   `agent`.
+//! - `ipc` enables local inter-process communication, framing, RPC,
+//!   single-instance handoff, UI-thread bridging, and [`ipc`].
+//! - `ipc-json` adds JSON codecs and JSON RPC helpers to [`ipc`].
+//! - `os` enables base desktop OS services (`paths`, `process`, `env`) and
+//!   [`os`]. Opt-in sub-features `os-open`, `os-watch`, `os-trash`,
+//!   `os-secrets`, `os-autostart`, `os-power`, `os-system-info`, and `os-all`
+//!   enable individual platform integrations.
 //! - `fonts-sans`, `fonts-serif`, `fonts-mono`, `fonts-display`, and
 //!   `fonts-all` enable optional bundled static TrueType font packs (58 extra
 //!   families, 195 faces) alongside the default Ubuntu family.
@@ -795,6 +802,23 @@ pub mod tasks {
         CancellationToken, TaskCancelled, TaskContext, TaskHandle, TaskJoinError, TaskPool,
         TaskProgress, UiDispatcher, UiSendError, UiSender,
     };
+}
+
+/// Local inter-process communication, bounded framing, RPC, pub-sub,
+/// single-instance handoff, and [`UiDispatcher`](crate::tasks::UiDispatcher)
+/// bridging. See `docs/IPC.md`.
+#[cfg(feature = "ipc")]
+pub mod ipc {
+    pub use drawen_ipc::*;
+}
+
+/// Cross-platform desktop OS services outside the window event loop
+/// (standard app paths, streaming child processes, OS metadata, plus opt-in
+/// opener, filesystem watcher, trash, secrets, autostart, power, and system
+/// info). See `docs/OS.md`.
+#[cfg(feature = "os")]
+pub mod os {
+    pub use drawen_os::*;
 }
 
 /// Backend-neutral display-list, text-shaping, and motion contracts.

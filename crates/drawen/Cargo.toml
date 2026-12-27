@@ -51,6 +51,28 @@ director = ["dep:drawen-director", "media"]
 agent = ["dep:drawen-agent"]
 # Enables the loopback TCP server in the agent bridge.
 agent-serve = ["agent", "drawen-agent/serve"]
+# Enables local IPC, framing, RPC, single-instance handoff, and `drawen::ipc`.
+ipc = ["dep:drawen-ipc", "drawen-ipc/ui"]
+# Enables JSON codecs and JSON RPC helpers in `drawen::ipc`.
+ipc-json = ["ipc", "drawen-ipc/json"]
+# Enables base desktop OS services (`paths`, `process`, `env`) and `drawen::os`.
+os = ["dep:drawen-os"]
+# Enables opening URLs/files and revealing items in the file manager.
+os-open = ["os", "drawen-os/open"]
+# Enables native debounced filesystem watching (`drawen::os::fs_watch`).
+os-watch = ["os", "drawen-os/fs-watch"]
+# Enables moving files to the OS trash (`drawen::os::trash`).
+os-trash = ["os", "drawen-os/trash"]
+# Enables system credential storage (`drawen::os::secrets`).
+os-secrets = ["os", "drawen-os/secrets"]
+# Enables login autostart registration (`drawen::os::autostart`).
+os-autostart = ["os", "drawen-os/autostart"]
+# Enables RAII sleep inhibition and on-demand power status (`drawen::os::power`).
+os-power = ["os", "drawen-os/power"]
+# Enables on-demand CPU/RAM/disk snapshots (`drawen::os::system_info`).
+os-system-info = ["os", "drawen-os/system-info"]
+# Enables every optional service in `drawen::os`.
+os-all = ["os", "drawen-os/all"]
 # Optional bundled font packs (static TTFs with SIL OFL / Ubuntu Font Licence).
 fonts-sans = ["drawen-render/fonts-sans"]
 fonts-serif = ["drawen-render/fonts-serif"]
@@ -65,6 +87,8 @@ drawen-browser = { version = "0.7", path = "../drawen-browser", optional = true 
 drawen-core = { version = "0.7", path = "../drawen-core" }
 drawen-custom-widget = { version = "0.7", path = "../drawen-custom-widget" }
 drawen-director = { version = "0.7", path = "../drawen-director", optional = true }
+drawen-ipc = { version = "0.7", path = "../drawen-ipc", optional = true }
+drawen-os = { version = "0.7", path = "../drawen-os", optional = true }
 drawen-render = { version = "0.7", path = "../drawen-render" }
 drawen-software = { version = "0.7", path = "../drawen-software" }
 drawen-vulkan = { version = "0.7", path = "../drawen-vulkan", optional = true }

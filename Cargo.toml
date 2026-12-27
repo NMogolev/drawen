@@ -18,6 +18,8 @@ members = [
     "crates/drawen-ui",
     "crates/drawen-widgets",
     "crates/drawen-tasks",
+    "crates/drawen-ipc",
+    "crates/drawen-os",
     "crates/drawen-sql",
     "crates/drawen-sql-gluesql",
     "crates/drawen-agent",
