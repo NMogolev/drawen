@@ -39,18 +39,18 @@ use ember::{
     SamplerCache, SamplerDesc, StagingRing, Texture, TextureUsage, TimestampQueryPool,
 };
 
+#[cfg(unix)]
+pub use ember::{
+    DRM_FORMAT_ABGR8888, DRM_FORMAT_ABGR2101010, DRM_FORMAT_ABGR16161616F, DRM_FORMAT_ARGB8888,
+    DRM_FORMAT_ARGB2101010, DRM_FORMAT_MOD_INVALID, DRM_FORMAT_MOD_LINEAR, DRM_FORMAT_R8,
+    DRM_FORMAT_XBGR8888, DRM_FORMAT_XBGR2101010, DRM_FORMAT_XBGR16161616F, DRM_FORMAT_XRGB8888,
+    DRM_FORMAT_XRGB2101010, DmaBufDesc, DmaBufExportInfo, DmaBufExportLayout, DmaBufExportPlane,
+    DmaBufPlane, DrmModifierProperties, drm_fourcc,
+};
 pub use ember::{
     Filter, Format, PixelRect, PresentMode, PresentStatus, QueuePriority, RenderTarget,
     SignalSemaphore, SubmitSync, SwapchainColorSpace, SyncSemaphore, TimelineSemaphore,
     WaitSemaphore,
-};
-#[cfg(unix)]
-pub use ember::{
-    DRM_FORMAT_ABGR16161616F, DRM_FORMAT_ABGR2101010, DRM_FORMAT_ABGR8888, DRM_FORMAT_ARGB2101010,
-    DRM_FORMAT_ARGB8888, DRM_FORMAT_MOD_INVALID, DRM_FORMAT_MOD_LINEAR, DRM_FORMAT_R8,
-    DRM_FORMAT_XBGR16161616F, DRM_FORMAT_XBGR2101010, DRM_FORMAT_XBGR8888, DRM_FORMAT_XRGB2101010,
-    DRM_FORMAT_XRGB8888, DmaBufDesc, DmaBufExportInfo, DmaBufExportLayout, DmaBufExportPlane,
-    DmaBufPlane, DrmModifierProperties, drm_fourcc,
 };
 pub use error::{Error, Result};
 pub use window::WindowRenderer;
@@ -1253,9 +1253,7 @@ impl VulkanRenderer {
             .external_textures
             .get_mut(&id)
             .and_then(|entry| entry.owned.as_mut())
-            .filter(|tex| {
-                tex.width() == width && tex.height() == height && tex.format() == format
-            })
+            .filter(|tex| tex.width() == width && tex.height() == height && tex.format() == format)
         {
             match damage {
                 None => tex.upload_strided(ring, pixels, stride)?,
@@ -1580,19 +1578,17 @@ impl VulkanRenderer {
         self.drain_all()?;
         let bytes = u64::from(self.width) * u64::from(self.height) * 8;
         let previous = self.readback_buffer.as_ref().map_or(0, Buffer::size);
-        if previous < bytes {
+        let readback = if previous < bytes {
             let buffer = Buffer::new(
                 &self.context,
                 bytes.max(previous * 2),
                 BufferUsage::TRANSFER_DST,
                 Memory::Readback,
             )?;
-            self.readback_buffer = Some(buffer);
-        }
-        let readback = self
-            .readback_buffer
-            .as_ref()
-            .expect("readback buffer was just ensured");
+            self.readback_buffer.insert(buffer)
+        } else {
+            self.readback_buffer.as_ref().ok_or(Error::InvalidSize)?
+        };
         ring.copy_image_to_buffer(
             self.target.texture.handle(),
             self.width,
@@ -1668,7 +1664,8 @@ impl VulkanRenderer {
                 // glass surfaces stay preserved in the retained target and are
                 // culled instead of re-blurred.
                 let rect = display_list.expand_damage_rect_for_backdrops(rect);
-                let scissor = Scissor::from_rect(rect, Affine::IDENTITY, scale_factor, width, height);
+                let scissor =
+                    Scissor::from_rect(rect, Affine::IDENTITY, scale_factor, width, height);
                 if scissor.is_empty() {
                     DamageResolution::Skip
                 } else {
@@ -1879,14 +1876,8 @@ impl VulkanRenderer {
         }
         let width = target.width();
         let height = target.height();
-        let resolution = self.resolve_damage_for_size(
-            display_list,
-            scale_factor,
-            damage,
-            width,
-            height,
-            true,
-        );
+        let resolution =
+            self.resolve_damage_for_size(display_list, scale_factor, damage, width, height, true);
         if resolution == DamageResolution::Skip {
             self.stats.skipped_frames += 1;
             return Ok(false);
@@ -2322,7 +2313,9 @@ impl VulkanRenderer {
     ) -> Result<()> {
         // SAFETY: empty `SubmitSync::default()` uses only the renderer's own
         // internal slot fence.
-        let _ = unsafe { self.render_synced(display_list, scale_factor, damage, SubmitSync::default())? };
+        let _ = unsafe {
+            self.render_synced(display_list, scale_factor, damage, SubmitSync::default())?
+        };
         Ok(())
     }
 
@@ -2676,7 +2669,8 @@ impl VulkanRenderer {
         }
         let encode_start = Instant::now();
         self.stats.last_cpu_prepare_ns =
-            u64::try_from(encode_start.duration_since(prepare_start).as_nanos()).unwrap_or(u64::MAX);
+            u64::try_from(encode_start.duration_since(prepare_start).as_nanos())
+                .unwrap_or(u64::MAX);
         // Reset and write the start GPU timestamp for this frame slot.
         if let Some(pool) = &self.timestamp_pool {
             // SAFETY: `commands` is recording outside any render pass and
@@ -3146,7 +3140,14 @@ impl VulkanRenderer {
                             &[]
                         };
                         let start = u32::try_from(*index).unwrap_or(u32::MAX);
-                        emit_scissored_draw(device, commands, image.scissor, active_damage, 1, start);
+                        emit_scissored_draw(
+                            device,
+                            commands,
+                            image.scissor,
+                            active_damage,
+                            1,
+                            start,
+                        );
                     }
                     PreparedOperation::Gradient(index) => {
                         op_index += 1;
@@ -3631,7 +3632,7 @@ impl VulkanRenderer {
     /// bounds, run the Kawase down/up chain through pooled targets, and
     /// composite the result back through the layer pipeline. Leaves the
     /// parent pass open with its pixels intact.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
     fn encode_backdrop(
         &self,
         commands: vk::CommandBuffer,
@@ -4321,7 +4322,11 @@ fn decode_readback_to_srgba8(raw: &[u8], format: vk::Format) -> Vec<u8> {
                 let b = f16_to_f32(u16::from_le_bytes([px[4], px[5]]));
                 let a = f16_to_f32(u16::from_le_bytes([px[6], px[7]])).clamp(0.0, 1.0);
                 let (sr, sg, sb) = if a > 0.0 {
-                    ((r / a).clamp(0.0, 1.0), (g / a).clamp(0.0, 1.0), (b / a).clamp(0.0, 1.0))
+                    (
+                        (r / a).clamp(0.0, 1.0),
+                        (g / a).clamp(0.0, 1.0),
+                        (b / a).clamp(0.0, 1.0),
+                    )
                 } else {
                     (0.0, 0.0, 0.0)
                 };
@@ -4337,13 +4342,17 @@ fn decode_readback_to_srgba8(raw: &[u8], format: vk::Format) -> Vec<u8> {
             let mut out = Vec::with_capacity(raw.len());
             for px in raw.as_chunks::<4>().0 {
                 let word = u32::from_le_bytes(*px);
-                let c0 = (word & 0x3ff) as f32 / 1023.0;
-                let c1 = ((word >> 10) & 0x3ff) as f32 / 1023.0;
-                let c2 = ((word >> 20) & 0x3ff) as f32 / 1023.0;
-                let a = ((word >> 30) & 0x3) as f32 / 3.0;
+                let c0 = f32::from((word & 0x3ff) as u16) / 1023.0;
+                let c1 = f32::from(((word >> 10) & 0x3ff) as u16) / 1023.0;
+                let c2 = f32::from(((word >> 20) & 0x3ff) as u16) / 1023.0;
+                let a = f32::from(((word >> 30) & 0x3) as u8) / 3.0;
                 let (r, g, b) = if bgr { (c2, c1, c0) } else { (c0, c1, c2) };
                 let (sr, sg, sb) = if a > 0.0 {
-                    ((r / a).clamp(0.0, 1.0), (g / a).clamp(0.0, 1.0), (b / a).clamp(0.0, 1.0))
+                    (
+                        (r / a).clamp(0.0, 1.0),
+                        (g / a).clamp(0.0, 1.0),
+                        (b / a).clamp(0.0, 1.0),
+                    )
                 } else {
                     (0.0, 0.0, 0.0)
                 };
@@ -4397,7 +4406,7 @@ fn f16_to_f32(bits: u16) -> f32 {
                 e -= 1;
             }
             m &= 0x3ff;
-            sign | ((e as u32) << 23) | (m << 13)
+            sign | (e.cast_unsigned() << 23) | (m << 13)
         }
     } else if exp == 31 {
         sign | (0xff << 23) | (mant << 13)

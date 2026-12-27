@@ -123,7 +123,8 @@ impl DrmModifierProperties {
     /// Whether images with this modifier can be sampled in fragment shaders.
     #[must_use]
     pub const fn supports_sampled(self) -> bool {
-        self.features.contains(vk::FormatFeatureFlags::SAMPLED_IMAGE)
+        self.features
+            .contains(vk::FormatFeatureFlags::SAMPLED_IMAGE)
     }
 
     /// Whether images with this modifier can be used as color render targets
@@ -155,7 +156,9 @@ impl Context {
         let mut list = vk::DrmFormatModifierPropertiesListEXT::default();
         let mut props2 = vk::FormatProperties2::default().push_next(&mut list);
         // SAFETY: `physical` belongs to `instance` and `VK_EXT_image_drm_format_modifier` is enabled.
-        unsafe { instance.get_physical_device_format_properties2(physical, vk_format, &mut props2) };
+        unsafe {
+            instance.get_physical_device_format_properties2(physical, vk_format, &mut props2);
+        }
         let count = list.drm_format_modifier_count as usize;
         if count == 0 {
             return Vec::new();
@@ -165,7 +168,9 @@ impl Context {
             .drm_format_modifier_properties(&mut raw);
         let mut props2 = vk::FormatProperties2::default().push_next(&mut list);
         // SAFETY: `raw` has capacity for `count` modifier entries.
-        unsafe { instance.get_physical_device_format_properties2(physical, vk_format, &mut props2) };
+        unsafe {
+            instance.get_physical_device_format_properties2(physical, vk_format, &mut props2);
+        }
         raw.into_iter()
             .map(|entry| DrmModifierProperties {
                 modifier: entry.drm_format_modifier,
@@ -339,9 +344,7 @@ impl Texture {
             .filter(|&modifier| modifier != DRM_FORMAT_MOD_INVALID);
         let use_modifier_ext = match explicit_modifier {
             Some(_) if context.drm_format_modifier_supported() => true,
-            Some(DRM_FORMAT_MOD_LINEAR)
-                if desc.planes.len() == 1 && desc.planes[0].offset == 0 =>
-            {
+            Some(DRM_FORMAT_MOD_LINEAR) if desc.planes.len() == 1 && desc.planes[0].offset == 0 => {
                 false
             }
             Some(_) => {
@@ -616,7 +619,8 @@ impl Texture {
                 return Err(error.into());
             }
         };
-        let texture = Self::from_raw_parts(context, handle, vec![memory], view, format, width, height);
+        let texture =
+            Self::from_raw_parts(context, handle, vec![memory], view, format, width, height);
         Ok((
             texture,
             DmaBufExportLayout {
@@ -876,7 +880,8 @@ fn import_fd_memory(
     let mut import_info = vk::ImportMemoryFdInfoKHR::default()
         .handle_type(vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT)
         .fd(raw_fd);
-    let mut dedicated_info = dedicated.then(|| vk::MemoryDedicatedAllocateInfo::default().image(image));
+    let mut dedicated_info =
+        dedicated.then(|| vk::MemoryDedicatedAllocateInfo::default().image(image));
     let mut alloc_info = vk::MemoryAllocateInfo::default()
         .allocation_size(allocation_size)
         .memory_type_index(memory_type_index)
@@ -906,7 +911,8 @@ fn import_disjoint_planes(
     let mut memories = Vec::with_capacity(planes.len());
     for (index, plane) in planes.iter().enumerate() {
         let aspect = PLANE_ASPECTS[index];
-        let mut plane_req_info = vk::ImagePlaneMemoryRequirementsInfo::default().plane_aspect(aspect);
+        let mut plane_req_info =
+            vk::ImagePlaneMemoryRequirementsInfo::default().plane_aspect(aspect);
         let req_info = vk::ImageMemoryRequirementsInfo2::default()
             .image(image)
             .push_next(&mut plane_req_info);

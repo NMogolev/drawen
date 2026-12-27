@@ -163,8 +163,14 @@ impl fmt::Debug for ContextBuilder {
             .field("has_device_filter", &self.device_filter.is_some())
             .field("require_swapchain", &self.require_swapchain)
             .field("queue_priority", &self.queue_priority)
-            .field("required_device_extensions", &self.required_device_extensions)
-            .field("optional_device_extensions", &self.optional_device_extensions)
+            .field(
+                "required_device_extensions",
+                &self.required_device_extensions,
+            )
+            .field(
+                "optional_device_extensions",
+                &self.optional_device_extensions,
+            )
             .finish()
     }
 }
@@ -433,20 +439,18 @@ impl ContextBuilder {
         if external_semaphore_fd_supported {
             push_unique(ash::khr::external_semaphore_fd::NAME);
         }
-        let timeline_semaphore_supported = has_extension(
-            &available_device_extensions,
-            ash::khr::timeline_semaphore::NAME,
-        ) && supports_timeline_semaphore(&instance, physical_device);
+        let timeline_semaphore_supported =
+            has_extension(
+                &available_device_extensions,
+                ash::khr::timeline_semaphore::NAME,
+            ) && supports_timeline_semaphore(&instance, physical_device);
         if timeline_semaphore_supported {
             push_unique(ash::khr::timeline_semaphore::NAME);
         }
-        let present_wait_supported = has_extension(
-            &available_device_extensions,
-            ash::khr::present_id::NAME,
-        ) && has_extension(
-            &available_device_extensions,
-            ash::khr::present_wait::NAME,
-        ) && supports_present_wait(&instance, physical_device);
+        let present_wait_supported =
+            has_extension(&available_device_extensions, ash::khr::present_id::NAME)
+                && has_extension(&available_device_extensions, ash::khr::present_wait::NAME)
+                && supports_present_wait(&instance, physical_device);
         if present_wait_supported {
             push_unique(ash::khr::present_id::NAME);
             push_unique(ash::khr::present_wait::NAME);
@@ -1027,8 +1031,8 @@ fn create_logical_device(
                 .queue_family_index(queue_family)
                 .queue_priorities(priorities)
                 .push_next(&mut global_priority);
-            let mut timeline_features = vk::PhysicalDeviceTimelineSemaphoreFeaturesKHR::default()
-                .timeline_semaphore(true);
+            let mut timeline_features =
+                vk::PhysicalDeviceTimelineSemaphoreFeaturesKHR::default().timeline_semaphore(true);
             let mut present_id_features =
                 vk::PhysicalDevicePresentIdFeaturesKHR::default().present_id(true);
             let mut present_wait_features =
@@ -1048,7 +1052,7 @@ fn create_logical_device(
             // extension pointers are valid for the duration of the call.
             match unsafe { instance.create_device(physical_device, &device_info, None) } {
                 Ok(device) => return Ok((device, candidate)),
-                Err(vk::Result::ERROR_NOT_PERMITTED_EXT) => continue,
+                Err(vk::Result::ERROR_NOT_PERMITTED_EXT) => {}
                 Err(error) => return Err(error.into()),
             }
         }

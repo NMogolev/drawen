@@ -1083,7 +1083,10 @@ fn text_matches_software_reference() {
     let stats = renderer.stats();
     assert!(stats.text_atlas_bytes > 0, "glyph atlas was allocated");
     assert!(stats.text_atlas_uploads > 0, "glyphs were uploaded");
-    assert!(stats.text_atlas_entries > 0, "individual glyphs were cached");
+    assert!(
+        stats.text_atlas_entries > 0,
+        "individual glyphs were cached"
+    );
 }
 
 #[test]
@@ -1916,7 +1919,10 @@ fn render_to_raw_vk_image_general_layout_and_damage() {
     let mut paint = PaintContext::new(&mut list2);
     paint.fill_rect(rect(0.0, 0.0, 160.0, 120.0), Color::rgba8(18, 22, 30, 255));
     paint.fill_rect(rect(10.0, 10.0, 40.0, 40.0), Color::rgba8(220, 60, 60, 255));
-    paint.fill_rect(rect(80.0, 60.0, 50.0, 40.0), Color::rgba8(40, 200, 110, 255));
+    paint.fill_rect(
+        rect(80.0, 60.0, 50.0, 40.0),
+        Color::rgba8(40, 200, 110, 255),
+    );
     renderer
         .render_to_target(
             &list2,
@@ -1935,7 +1941,10 @@ fn render_to_raw_vk_image_general_layout_and_damage() {
     let mut list3 = DisplayList::new();
     let mut paint = PaintContext::new(&mut list3);
     paint.fill_rect(rect(0.0, 0.0, 160.0, 120.0), Color::rgba8(18, 22, 30, 255));
-    paint.fill_rect(rect(20.0, 20.0, 120.0, 80.0), Color::rgba8(240, 120, 40, 255));
+    paint.fill_rect(
+        rect(20.0, 20.0, 120.0, 80.0),
+        Color::rgba8(240, 120, 40, 255),
+    );
     paint.backdrop_blur(
         rect(40.0, 30.0, 80.0, 60.0),
         drawen_core::CornerRadii::all(8.0),
@@ -1947,7 +1956,13 @@ fn render_to_raw_vk_image_general_layout_and_damage() {
     let actual_blur = renderer.read_target_pixels(&target, &mut ring).unwrap();
     let mut ref_blur = PixelBuffer::new(160, 120).unwrap();
     SoftwareRenderer.render(&list3, &mut ref_blur).unwrap();
-    assert_parity(&ref_blur, &actual_blur, 160, 120, "raw VkImage backdrop blur");
+    assert_parity(
+        &ref_blur,
+        &actual_blur,
+        160,
+        120,
+        "raw VkImage backdrop blur",
+    );
 
     renderer.wait_idle().unwrap();
     drop(target);
@@ -2058,7 +2073,10 @@ fn render_with_timeline_semaphore_sync() {
         ash::vk::PipelineStageFlags::FRAGMENT_SHADER,
         1,
     )];
-    let signals = [drawen_vulkan::SignalSemaphore::timeline(release.handle(), 1)];
+    let signals = [drawen_vulkan::SignalSemaphore::timeline(
+        release.handle(),
+        1,
+    )];
     // SAFETY: both timeline semaphores belong to `context` and outlive the submit.
     let submitted = unsafe {
         renderer
@@ -2081,7 +2099,13 @@ fn render_with_timeline_semaphore_sync() {
     let actual = renderer.read_pixels(&mut ring).unwrap();
     let mut reference = PixelBuffer::new(WIDTH, HEIGHT).unwrap();
     SoftwareRenderer.render(&list, &mut reference).unwrap();
-    assert_parity(&reference, &actual, WIDTH, HEIGHT, "timeline semaphore sync");
+    assert_parity(
+        &reference,
+        &actual,
+        WIDTH,
+        HEIGHT,
+        "timeline semaphore sync",
+    );
 }
 
 #[cfg(unix)]
@@ -2111,7 +2135,8 @@ fn render_to_target_with_sync_file_fds_roundtrip() {
     .unwrap();
 
     let mut list1 = DisplayList::new();
-    PaintContext::new(&mut list1).fill_rect(rect(0.0, 0.0, 128.0, 96.0), Color::rgba8(20, 40, 80, 255));
+    PaintContext::new(&mut list1)
+        .fill_rect(rect(0.0, 0.0, 128.0, 96.0), Color::rgba8(20, 40, 80, 255));
     let release1 = renderer
         .render_to_target_with_sync_fds(&list1, 1.0, FrameDamage::Full, &target, &[])
         .unwrap();
@@ -2120,7 +2145,10 @@ fn render_to_target_with_sync_file_fds_roundtrip() {
     let mut list2 = DisplayList::new();
     let mut paint = PaintContext::new(&mut list2);
     paint.fill_rect(rect(0.0, 0.0, 128.0, 96.0), Color::rgba8(20, 40, 80, 255));
-    paint.fill_rect(rect(32.0, 24.0, 64.0, 48.0), Color::rgba8(240, 180, 40, 255));
+    paint.fill_rect(
+        rect(32.0, 24.0, 64.0, 48.0),
+        Color::rgba8(240, 180, 40, 255),
+    );
     let acquire_slice: Vec<std::os::fd::BorrowedFd<'_>> =
         release1.iter().map(AsFd::as_fd).collect();
     let _release2 = renderer
@@ -2426,7 +2454,7 @@ fn trim_caches_and_release_scratch_targets_reclaim_vram_and_rebuild_cleanly() {
     );
     paint.pop_layer();
     let mut pixels = vec![0u8; 16 * 16 * 4];
-    for (i, px) in pixels.chunks_exact_mut(4).enumerate() {
+    for (i, px) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
         px.copy_from_slice(if (i % 2) == 0 {
             &[220, 80, 60, 255]
         } else {
@@ -2479,7 +2507,10 @@ fn trim_caches_and_release_scratch_targets_reclaim_vram_and_rebuild_cleanly() {
     assert_eq!(before, after);
     if context.timestamps_supported() {
         assert!(renderer.poll_gpu_time_ns().is_some());
-        assert_eq!(renderer.last_gpu_time_ns(), Some(renderer.stats().last_gpu_ns));
+        assert_eq!(
+            renderer.last_gpu_time_ns(),
+            Some(renderer.stats().last_gpu_ns)
+        );
     }
 }
 
@@ -2497,8 +2528,7 @@ fn external_texture_crisp_and_sharp_upscaling() {
     let mut pixels = vec![0u8; 4 * 4 * 4];
     let cols: [u8; 4] = [60, 110, 160, 210];
     for y in 0..4 {
-        for x in 0..4 {
-            let v = cols[x];
+        for (x, &v) in cols.iter().enumerate() {
             let idx = (y * 4 + x) * 4;
             pixels[idx..idx + 4].copy_from_slice(&[v, v, v, 255]);
         }
@@ -2561,6 +2591,7 @@ fn external_texture_crisp_and_sharp_upscaling() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn hdr_scrgb_fp16_and_10bit_formats_sdr_white_level_and_pq_tonemapping() {
     let _guard = gpu_lock();
     let Some(context) = context() else {

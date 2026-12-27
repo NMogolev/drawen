@@ -206,6 +206,7 @@ impl core::ops::BitOr for TextureUsage {
 
 enum TextureMemory {
     Allocated(Allocation),
+    #[cfg(unix)]
     Raw(Vec<vk::DeviceMemory>),
 }
 
@@ -539,6 +540,7 @@ impl Drop for Texture {
                     allocator.free(allocation).map_err(Error::Allocation)
                 });
             }
+            #[cfg(unix)]
             Some(TextureMemory::Raw(memories)) => {
                 let device = self.context.device();
                 for memory in memories {
