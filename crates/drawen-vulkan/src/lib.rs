@@ -40,8 +40,8 @@ use ember::{
 };
 
 pub use ember::{
-    Filter, Format, PixelRect, PresentMode, PresentStatus, RenderTarget, SignalSemaphore,
-    SubmitSync, SyncSemaphore, TimelineSemaphore, WaitSemaphore,
+    Filter, Format, PixelRect, PresentMode, PresentStatus, QueuePriority, RenderTarget,
+    SignalSemaphore, SubmitSync, SyncSemaphore, TimelineSemaphore, WaitSemaphore,
 };
 #[cfg(unix)]
 pub use ember::{

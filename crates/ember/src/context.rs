@@ -68,6 +68,51 @@ impl DrmDeviceProperties {
     }
 }
 
+/// Global GPU queue scheduling priority requested through
+/// `VK_EXT_global_priority` (or `VK_KHR_global_priority`).
+///
+/// Compositors and low-latency overlays request [`Self::High`] (or
+/// [`Self::Realtime`] when running with `CAP_SYS_NICE` / DRM master privilege)
+/// so UI and frame-pacing work preempts a GPU-bound fullscreen game. If the
+/// device does not support global queue priorities or the process lacks
+/// privilege for the requested level, [`ContextBuilder::build`] gracefully
+/// steps down to the highest permitted priority.
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub enum QueuePriority {
+    /// Background / best-effort priority (`VK_QUEUE_GLOBAL_PRIORITY_LOW_EXT`).
+    Low,
+    /// Standard default priority (`VK_QUEUE_GLOBAL_PRIORITY_MEDIUM_EXT`).
+    #[default]
+    Medium,
+    /// Elevated compositor/overlay priority (`VK_QUEUE_GLOBAL_PRIORITY_HIGH_EXT`).
+    High,
+    /// Highest real-time priority (`VK_QUEUE_GLOBAL_PRIORITY_REALTIME_EXT`,
+    /// typically requires `CAP_SYS_NICE` on Linux).
+    Realtime,
+}
+
+impl QueuePriority {
+    const fn to_vk(self) -> vk::QueueGlobalPriorityEXT {
+        match self {
+            Self::Low => vk::QueueGlobalPriorityEXT::LOW,
+            Self::Medium => vk::QueueGlobalPriorityEXT::MEDIUM,
+            Self::High => vk::QueueGlobalPriorityEXT::HIGH,
+            Self::Realtime => vk::QueueGlobalPriorityEXT::REALTIME,
+        }
+    }
+
+    /// Fallback ladder from `self` down to standard priority if the driver
+    /// rejects an elevated priority with `VK_ERROR_NOT_PERMITTED_EXT`.
+    const fn fallback_chain(self) -> &'static [Self] {
+        match self {
+            Self::Realtime => &[Self::Realtime, Self::High, Self::Medium],
+            Self::High => &[Self::High, Self::Medium],
+            Self::Medium => &[Self::Medium],
+            Self::Low => &[Self::Low, Self::Medium],
+        }
+    }
+}
+
 type DevicePredicate = Box<dyn Fn(&ash::Instance, vk::PhysicalDevice) -> bool>;
 
 /// Configures a [`Context`] before creation.
@@ -88,6 +133,7 @@ pub struct ContextBuilder {
     drm_node: Option<DrmNode>,
     device_filter: Option<DevicePredicate>,
     require_swapchain: bool,
+    queue_priority: Option<QueuePriority>,
     required_device_extensions: Vec<&'static CStr>,
     optional_device_extensions: Vec<&'static CStr>,
 }
@@ -99,6 +145,7 @@ impl Default for ContextBuilder {
             drm_node: None,
             device_filter: None,
             require_swapchain: true,
+            queue_priority: None,
             required_device_extensions: Vec::new(),
             optional_device_extensions: Vec::new(),
         }
@@ -113,6 +160,7 @@ impl fmt::Debug for ContextBuilder {
             .field("drm_node", &self.drm_node)
             .field("has_device_filter", &self.device_filter.is_some())
             .field("require_swapchain", &self.require_swapchain)
+            .field("queue_priority", &self.queue_priority)
             .field("required_device_extensions", &self.required_device_extensions)
             .field("optional_device_extensions", &self.optional_device_extensions)
             .finish()
@@ -170,6 +218,22 @@ impl ContextBuilder {
     #[must_use]
     pub fn require_swapchain(mut self, required: bool) -> Self {
         self.require_swapchain = required;
+        self
+    }
+
+    /// Requests a global GPU scheduling priority for the graphics queue via
+    /// `VK_EXT_global_priority` (or `VK_KHR_global_priority`).
+    ///
+    /// Compositors should request [`QueuePriority::High`] (or
+    /// [`QueuePriority::Realtime`] with `CAP_SYS_NICE`) so UI overlays and
+    /// frame pacing are not starved by a GPU-bound fullscreen game. If the
+    /// device lacks the extension or the process lacks privilege
+    /// (`VK_ERROR_NOT_PERMITTED_EXT`), [`Self::build`] gracefully steps down to
+    /// the highest permitted priority; inspect the active level via
+    /// [`Context::queue_priority`].
+    #[must_use]
+    pub fn queue_priority(mut self, priority: QueuePriority) -> Self {
+        self.queue_priority = Some(priority);
         self
     }
 
@@ -306,9 +370,6 @@ impl ContextBuilder {
             };
 
         let priorities = [1.0];
-        let queue_info = vk::DeviceQueueCreateInfo::default()
-            .queue_family_index(queue_family)
-            .queue_priorities(&priorities);
         // SAFETY: `physical_device` was enumerated from `instance`.
         let available_device_extensions =
             match unsafe { instance.enumerate_device_extension_properties(physical_device) } {
@@ -375,6 +436,23 @@ impl ContextBuilder {
         if timeline_semaphore_supported {
             push_unique(ash::khr::timeline_semaphore::NAME);
         }
+        let global_priority_ext = if has_extension(
+            &available_device_extensions,
+            ash::khr::global_priority::NAME,
+        ) {
+            Some(ash::khr::global_priority::NAME)
+        } else if has_extension(
+            &available_device_extensions,
+            ash::ext::global_priority::NAME,
+        ) {
+            Some(ash::ext::global_priority::NAME)
+        } else {
+            None
+        };
+        let global_priority_supported = global_priority_ext.is_some();
+        if let Some(ext_name) = global_priority_ext {
+            push_unique(ext_name);
+        }
 
         // Caller-requested required extensions (already verified by `select_device`)
         // and optional extensions (enabled when advertised).
@@ -389,22 +467,20 @@ impl ContextBuilder {
 
         let device_extensions: Vec<*const i8> =
             enabled_ext_names.iter().map(|name| name.as_ptr()).collect();
-        let mut timeline_features = vk::PhysicalDeviceTimelineSemaphoreFeaturesKHR::default()
-            .timeline_semaphore(true);
-        let mut device_info = vk::DeviceCreateInfo::default()
-            .queue_create_infos(core::slice::from_ref(&queue_info))
-            .enabled_extension_names(&device_extensions);
-        if timeline_semaphore_supported {
-            device_info = device_info.push_next(&mut timeline_features);
-        }
-        // SAFETY: the instance outlives the device; queue, feature, and
-        // extension pointers are valid for the duration of the call.
-        let device = match unsafe { instance.create_device(physical_device, &device_info, None) } {
-            Ok(device) => device,
+        let (device, active_queue_priority) = match create_logical_device(
+            &instance,
+            physical_device,
+            queue_family,
+            &priorities,
+            &device_extensions,
+            timeline_semaphore_supported,
+            self.queue_priority.filter(|_| global_priority_supported),
+        ) {
+            Ok(result) => result,
             Err(error) => {
                 // SAFETY: the device was not created.
                 unsafe { destroy_instance_parts(&instance, debug_messenger) };
-                return Err(error.into());
+                return Err(error);
             }
         };
         let enabled_device_extensions: Vec<CString> = enabled_ext_names
@@ -452,6 +528,8 @@ impl ContextBuilder {
                 queue_family_foreign_supported,
                 external_semaphore_fd_supported,
                 timeline_semaphore_supported,
+                global_priority_supported,
+                queue_priority: active_queue_priority,
                 timestamp_period_ns,
                 timestamps_supported,
                 allocator: RefCell::new(None),
@@ -491,6 +569,8 @@ struct Inner {
     queue_family_foreign_supported: bool,
     external_semaphore_fd_supported: bool,
     timeline_semaphore_supported: bool,
+    global_priority_supported: bool,
+    queue_priority: QueuePriority,
     timestamp_period_ns: f32,
     timestamps_supported: bool,
     /// Created on the first allocation; small blocks that grow on demand keep
@@ -589,6 +669,23 @@ impl Context {
     #[must_use]
     pub fn timeline_semaphore_supported(&self) -> bool {
         self.inner.timeline_semaphore_supported
+    }
+
+    /// Whether `VK_EXT_global_priority` or `VK_KHR_global_priority` is enabled
+    /// on this device.
+    #[must_use]
+    pub fn global_priority_supported(&self) -> bool {
+        self.inner.global_priority_supported
+    }
+
+    /// The active global priority of this context's graphics queue.
+    ///
+    /// Returns [`QueuePriority::Medium`] when no explicit priority was
+    /// requested or when the driver stepped down due to missing extension
+    /// support or privileges.
+    #[must_use]
+    pub fn queue_priority(&self) -> QueuePriority {
+        self.inner.queue_priority
     }
 
     /// Returns whether the Vulkan device extension `name` is enabled on this
@@ -864,6 +961,58 @@ fn supports_timeline_semaphore(instance: &ash::Instance, device: vk::PhysicalDev
     // SAFETY: `device` belongs to `instance` and supports Vulkan 1.1 `get_physical_device_features2`.
     unsafe { instance.get_physical_device_features2(device, &mut features2) };
     timeline.timeline_semaphore == vk::TRUE
+}
+
+fn create_logical_device(
+    instance: &ash::Instance,
+    physical_device: vk::PhysicalDevice,
+    queue_family: u32,
+    priorities: &[f32],
+    device_extensions: &[*const i8],
+    timeline_semaphore_supported: bool,
+    requested_priority: Option<QueuePriority>,
+) -> Result<(ash::Device, QueuePriority)> {
+    if let Some(requested) = requested_priority {
+        for &candidate in requested.fallback_chain() {
+            let mut global_priority = vk::DeviceQueueGlobalPriorityCreateInfoEXT::default()
+                .global_priority(candidate.to_vk());
+            let queue_info = vk::DeviceQueueCreateInfo::default()
+                .queue_family_index(queue_family)
+                .queue_priorities(priorities)
+                .push_next(&mut global_priority);
+            let mut timeline_features = vk::PhysicalDeviceTimelineSemaphoreFeaturesKHR::default()
+                .timeline_semaphore(true);
+            let mut device_info = vk::DeviceCreateInfo::default()
+                .queue_create_infos(core::slice::from_ref(&queue_info))
+                .enabled_extension_names(device_extensions);
+            if timeline_semaphore_supported {
+                device_info = device_info.push_next(&mut timeline_features);
+            }
+            // SAFETY: the instance outlives the device; queue, feature, and
+            // extension pointers are valid for the duration of the call.
+            match unsafe { instance.create_device(physical_device, &device_info, None) } {
+                Ok(device) => return Ok((device, candidate)),
+                Err(vk::Result::ERROR_NOT_PERMITTED_EXT) => continue,
+                Err(error) => return Err(error.into()),
+            }
+        }
+    }
+
+    let queue_info = vk::DeviceQueueCreateInfo::default()
+        .queue_family_index(queue_family)
+        .queue_priorities(priorities);
+    let mut timeline_features =
+        vk::PhysicalDeviceTimelineSemaphoreFeaturesKHR::default().timeline_semaphore(true);
+    let mut device_info = vk::DeviceCreateInfo::default()
+        .queue_create_infos(core::slice::from_ref(&queue_info))
+        .enabled_extension_names(device_extensions);
+    if timeline_semaphore_supported {
+        device_info = device_info.push_next(&mut timeline_features);
+    }
+    // SAFETY: the instance outlives the device; queue, feature, and
+    // extension pointers are valid for the duration of the call.
+    let device = unsafe { instance.create_device(physical_device, &device_info, None) }?;
+    Ok((device, QueuePriority::Medium))
 }
 
 fn has_extension(properties: &[vk::ExtensionProperties], name: &CStr) -> bool {

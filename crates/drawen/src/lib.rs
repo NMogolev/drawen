@@ -858,8 +858,8 @@ pub mod vulkan {
     };
     pub use drawen_vulkan::{
         Error, ExternalColorSpace, ExternalTextureDesc, Filter, Format, PixelRect, PresentMode,
-        PresentStatus, RenderTarget, RendererStats, SignalSemaphore, SubmitSync, SyncSemaphore,
-        TimelineSemaphore, VulkanRenderer, WaitSemaphore, WindowRenderer,
+        PresentStatus, QueuePriority, RenderTarget, RendererStats, SignalSemaphore, SubmitSync,
+        SyncSemaphore, TimelineSemaphore, VulkanRenderer, WaitSemaphore, WindowRenderer,
     };
 }
 

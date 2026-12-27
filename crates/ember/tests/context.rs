@@ -83,3 +83,36 @@ fn context_custom_device_extensions_and_timeline_semaphore() {
         unsafe { base.device().destroy_semaphore(sem, None) };
     }
 }
+
+#[test]
+fn context_queue_global_priority_negotiation_and_fallback() {
+    let default_ctx = match ember::Context::builder().validation(false).build() {
+        Ok(ctx) => ctx,
+        Err(error) if error.is_missing_vulkan() => return,
+        Err(error) => panic!("unexpected context error: {error}"),
+    };
+    assert_eq!(default_ctx.queue_priority(), ember::QueuePriority::Medium);
+    assert_eq!(
+        default_ctx.global_priority_supported(),
+        default_ctx.has_device_extension(ash::khr::global_priority::NAME)
+            || default_ctx.has_device_extension(ash::ext::global_priority::NAME)
+    );
+
+    // Requesting High or Realtime must never fail even without CAP_SYS_NICE:
+    // the builder steps down cleanly to the highest permitted priority.
+    for requested in [
+        ember::QueuePriority::Low,
+        ember::QueuePriority::Medium,
+        ember::QueuePriority::High,
+        ember::QueuePriority::Realtime,
+    ] {
+        let ctx = ember::Context::builder()
+            .validation(false)
+            .queue_priority(requested)
+            .build()
+            .expect("queue_priority must succeed or fall back cleanly");
+        if !ctx.global_priority_supported() {
+            assert_eq!(ctx.queue_priority(), ember::QueuePriority::Medium);
+        }
+    }
+}

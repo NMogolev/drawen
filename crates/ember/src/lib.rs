@@ -27,7 +27,7 @@ mod sync;
 mod texture;
 
 pub use buffer::{Buffer, BufferUsage, Memory};
-pub use context::{Context, ContextBuilder, DrmDeviceProperties, DrmNode};
+pub use context::{Context, ContextBuilder, DrmDeviceProperties, DrmNode, QueuePriority};
 #[cfg(unix)]
 pub use dmabuf::{
     DRM_FORMAT_ABGR8888, DRM_FORMAT_ARGB8888, DRM_FORMAT_MOD_INVALID, DRM_FORMAT_MOD_LINEAR,
