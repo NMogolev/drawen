@@ -62,6 +62,11 @@ fn context_custom_device_extensions_and_timeline_semaphore() {
         base.timeline_semaphore_supported(),
         base.has_device_extension(ash::khr::timeline_semaphore::NAME)
     );
+    assert_eq!(
+        base.present_wait_supported(),
+        base.has_device_extension(ash::khr::present_wait::NAME)
+            && base.has_device_extension(ash::khr::present_id::NAME)
+    );
 
     let missing_req = ember::Context::builder()
         .validation(false)

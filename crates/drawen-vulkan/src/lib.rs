@@ -782,6 +782,7 @@ pub struct VulkanRenderer {
     direct_present_frames: u64,
     clear_color: drawen_core::Color,
     retained: bool,
+    last_gpu_time_ns: Option<u64>,
     stats: RendererStats,
 }
 
@@ -955,6 +956,7 @@ impl VulkanRenderer {
             direct_present_frames: 0,
             clear_color: drawen_core::Color::TRANSPARENT,
             retained: false,
+            last_gpu_time_ns: None,
             stats: RendererStats::default(),
         })
     }
@@ -1324,6 +1326,35 @@ impl VulkanRenderer {
     #[must_use]
     pub const fn context(&self) -> &Context {
         &self.context
+    }
+
+    /// GPU execution time of the most recently completed frame in nanoseconds
+    /// (measured via `VkQueryPool` timestamps), or `None` if timestamps are
+    /// unsupported or no frame has completed yet.
+    ///
+    /// Compositors can combine this with vblank scheduling (and
+    /// `Swapchain::wait_for_present`) to delay composition start until just
+    /// before vblank, reducing input latency without missing frames.
+    #[must_use]
+    pub const fn last_gpu_time_ns(&self) -> Option<u64> {
+        self.last_gpu_time_ns
+    }
+
+    /// Non-blocking poll of any completed GPU timestamp queries across frame
+    /// slots, updating and returning [`Self::last_gpu_time_ns`].
+    pub fn poll_gpu_time_ns(&mut self) -> Option<u64> {
+        if let Some(pool) = &self.timestamp_pool {
+            for slot_index in 0..FRAMES_IN_FLIGHT {
+                if self.slots[slot_index].timestamps_written
+                    && let Some(ns) = pool.read_slot_ns(slot_index)
+                {
+                    self.slots[slot_index].timestamps_written = false;
+                    self.stats.last_gpu_ns = ns;
+                    self.last_gpu_time_ns = Some(ns);
+                }
+            }
+        }
+        self.last_gpu_time_ns
     }
 
     /// A snapshot of activity and buffer occupancy.
@@ -2187,6 +2218,7 @@ impl VulkanRenderer {
                 && let Some(ns) = pool.read_slot_ns(slot_index)
             {
                 self.stats.last_gpu_ns = ns;
+                self.last_gpu_time_ns = Some(ns);
             }
         }
     }

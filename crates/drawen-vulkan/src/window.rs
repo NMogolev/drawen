@@ -251,6 +251,55 @@ impl WindowRenderer {
         self.renderer.stats()
     }
 
+    /// GPU execution time of the most recently completed frame in nanoseconds,
+    /// or `None` if timestamps are unsupported or no frame has completed yet.
+    #[must_use]
+    pub const fn last_gpu_time_ns(&self) -> Option<u64> {
+        self.renderer.last_gpu_time_ns()
+    }
+
+    /// Non-blocking poll of any completed GPU timestamp queries, updating and
+    /// returning [`Self::last_gpu_time_ns`].
+    pub fn poll_gpu_time_ns(&mut self) -> Option<u64> {
+        self.renderer.poll_gpu_time_ns()
+    }
+
+    /// Whether `VK_KHR_present_wait` is active on this window's swapchain.
+    #[must_use]
+    pub fn present_wait_supported(&self) -> bool {
+        self.swapchain.present_wait_supported()
+    }
+
+    /// Monotonic `VkPresentIdKHR` assigned to the most recently presented
+    /// frame (`0` before the first present or when `VK_KHR_present_wait` is
+    /// unavailable).
+    #[must_use]
+    pub const fn last_present_id(&self) -> u64 {
+        self.swapchain.last_present_id()
+    }
+
+    /// Blocks until the display engine begins scanning out `present_id` (or up
+    /// to `timeout_ns` nanoseconds). Returns `Ok(true)` when satisfied or
+    /// `Ok(false)` on timeout.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `VK_KHR_present_wait` is unsupported or the wait
+    /// fails.
+    pub fn wait_for_present(&self, present_id: u64, timeout_ns: u64) -> Result<bool> {
+        Ok(self.swapchain.wait_for_present(present_id, timeout_ns)?)
+    }
+
+    /// Convenience wrapper around [`Self::wait_for_present`] for the most
+    /// recently presented frame.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same errors as [`Self::wait_for_present`].
+    pub fn wait_for_last_present(&self, timeout_ns: u64) -> Result<bool> {
+        Ok(self.swapchain.wait_for_last_present(timeout_ns)?)
+    }
+
     /// Releases transient offscreen scratch targets and staging buffers while
     /// keeping image and glyph caches warm. See
     /// [`VulkanRenderer::release_scratch_targets`].

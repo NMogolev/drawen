@@ -2477,6 +2477,10 @@ fn trim_caches_and_release_scratch_targets_reclaim_vram_and_rebuild_cleanly() {
     renderer.render(&list, 1.0, FrameDamage::Full).unwrap();
     let after = renderer.read_pixels(&mut ring).unwrap();
     assert_eq!(before, after);
+    if context.timestamps_supported() {
+        assert!(renderer.poll_gpu_time_ns().is_some());
+        assert_eq!(renderer.last_gpu_time_ns(), Some(renderer.stats().last_gpu_ns));
+    }
 }
 
 #[test]

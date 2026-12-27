@@ -75,6 +75,9 @@ pub struct Swapchain {
     surface_loader: ash::khr::surface::Instance,
     surface: vk::SurfaceKHR,
     loader: ash::khr::swapchain::Device,
+    present_wait_loader: Option<ash::khr::present_wait::Device>,
+    next_present_id: u64,
+    last_present_id: u64,
     handle: vk::SwapchainKHR,
     format: vk::Format,
     color_space: vk::ColorSpaceKHR,
@@ -157,11 +160,17 @@ impl Swapchain {
         transparent: bool,
     ) -> Result<Self> {
         let (surface_loader, surface) = create_surface(context, display, window)?;
+        let present_wait_loader = context
+            .present_wait_supported()
+            .then(|| ash::khr::present_wait::Device::new(context.instance(), context.device()));
         let mut swapchain = Self {
             context: context.clone(),
             surface_loader,
             surface,
             loader: ash::khr::swapchain::Device::new(context.instance(), context.device()),
+            present_wait_loader,
+            next_present_id: 1,
+            last_present_id: 0,
             handle: vk::SwapchainKHR::null(),
             format: vk::Format::UNDEFINED,
             color_space: vk::ColorSpaceKHR::SRGB_NONLINEAR,
@@ -215,6 +224,59 @@ impl Swapchain {
     #[must_use]
     pub const fn present_mode(&self) -> PresentMode {
         self.present_mode
+    }
+
+    /// Whether `VK_KHR_present_wait` and `VK_KHR_present_id` are active on
+    /// this swapchain.
+    #[must_use]
+    pub fn present_wait_supported(&self) -> bool {
+        self.present_wait_loader.is_some()
+    }
+
+    /// Monotonic `VkPresentIdKHR` assigned to the most recently presented
+    /// frame (`0` before the first present or when `VK_KHR_present_wait` is
+    /// unavailable).
+    #[must_use]
+    pub const fn last_present_id(&self) -> u64 {
+        self.last_present_id
+    }
+
+    /// Blocks until the display engine begins scanning out `present_id` (or up
+    /// to `timeout_ns` nanoseconds), returning `Ok(true)` when satisfied or
+    /// `Ok(false)` on timeout.
+    ///
+    /// Compositors use this alongside GPU timestamp metrics to schedule the
+    /// next frame just before vblank, reducing input latency by up to one full
+    /// frame without tearing.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::UnsupportedExtension`] if `VK_KHR_present_wait` is
+    /// unavailable, or a Vulkan error (e.g. `VK_ERROR_OUT_OF_DATE_KHR`).
+    pub fn wait_for_present(&self, present_id: u64, timeout_ns: u64) -> Result<bool> {
+        let Some(loader) = &self.present_wait_loader else {
+            return Err(Error::UnsupportedExtension("VK_KHR_present_wait"));
+        };
+        if present_id == 0 || self.handle.is_null() {
+            return Ok(true);
+        }
+        // SAFETY: `self.handle` is a live swapchain belonging to this device
+        // and `VK_KHR_present_wait` + its feature bit are enabled.
+        match unsafe { loader.wait_for_present(self.handle, present_id, timeout_ns) } {
+            Ok(()) => Ok(true),
+            Err(vk::Result::TIMEOUT) => Ok(false),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    /// Convenience wrapper around [`Self::wait_for_present`] waiting on
+    /// [`Self::last_present_id`].
+    ///
+    /// # Errors
+    ///
+    /// Returns the same errors as [`Self::wait_for_present`].
+    pub fn wait_for_last_present(&self, timeout_ns: u64) -> Result<bool> {
+        self.wait_for_present(self.last_present_id, timeout_ns)
     }
 
     /// Records a new desired physical size.
@@ -532,6 +594,7 @@ impl Swapchain {
         self.suspended = false;
         self.dirty = false;
         self.suboptimal = false;
+        self.last_present_id = 0;
         Ok(())
     }
 }
@@ -758,10 +821,21 @@ impl Frame<'_> {
         let present_wait = [present_semaphore];
         let present_swapchains = [swapchain.handle];
         let present_indices = [image_index];
-        let present = vk::PresentInfoKHR::default()
+        let present_id = swapchain.present_wait_loader.is_some().then(|| {
+            let id = swapchain.next_present_id;
+            swapchain.next_present_id = swapchain.next_present_id.wrapping_add(1).max(1);
+            id
+        });
+        let present_ids = [present_id.unwrap_or(0)];
+        let mut present_id_info =
+            present_id.map(|_| vk::PresentIdKHR::default().present_ids(&present_ids));
+        let mut present = vk::PresentInfoKHR::default()
             .wait_semaphores(&present_wait)
             .swapchains(&present_swapchains)
             .image_indices(&present_indices);
+        if let Some(ref mut id_info) = present_id_info {
+            present = present.push_next(id_info);
+        }
         // SAFETY: the present semaphore was signaled by the submit above.
         let presented = unsafe {
             swapchain
@@ -770,6 +844,9 @@ impl Frame<'_> {
         };
         let status = match presented {
             Ok(suboptimal_present) => {
+                if let Some(id) = present_id {
+                    swapchain.last_present_id = id;
+                }
                 if suboptimal_present || swapchain.suboptimal {
                     swapchain.dirty = true;
                     PresentStatus::Suboptimal

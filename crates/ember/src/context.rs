@@ -436,6 +436,17 @@ impl ContextBuilder {
         if timeline_semaphore_supported {
             push_unique(ash::khr::timeline_semaphore::NAME);
         }
+        let present_wait_supported = has_extension(
+            &available_device_extensions,
+            ash::khr::present_id::NAME,
+        ) && has_extension(
+            &available_device_extensions,
+            ash::khr::present_wait::NAME,
+        ) && supports_present_wait(&instance, physical_device);
+        if present_wait_supported {
+            push_unique(ash::khr::present_id::NAME);
+            push_unique(ash::khr::present_wait::NAME);
+        }
         let global_priority_ext = if has_extension(
             &available_device_extensions,
             ash::khr::global_priority::NAME,
@@ -474,6 +485,7 @@ impl ContextBuilder {
             &priorities,
             &device_extensions,
             timeline_semaphore_supported,
+            present_wait_supported,
             self.queue_priority.filter(|_| global_priority_supported),
         ) {
             Ok(result) => result,
@@ -528,6 +540,7 @@ impl ContextBuilder {
                 queue_family_foreign_supported,
                 external_semaphore_fd_supported,
                 timeline_semaphore_supported,
+                present_wait_supported,
                 global_priority_supported,
                 queue_priority: active_queue_priority,
                 timestamp_period_ns,
@@ -569,6 +582,7 @@ struct Inner {
     queue_family_foreign_supported: bool,
     external_semaphore_fd_supported: bool,
     timeline_semaphore_supported: bool,
+    present_wait_supported: bool,
     global_priority_supported: bool,
     queue_priority: QueuePriority,
     timestamp_period_ns: f32,
@@ -669,6 +683,13 @@ impl Context {
     #[must_use]
     pub fn timeline_semaphore_supported(&self) -> bool {
         self.inner.timeline_semaphore_supported
+    }
+
+    /// Whether `VK_KHR_present_wait` and `VK_KHR_present_id` (and their
+    /// feature bits) are enabled on this device for exact display-pacing waits.
+    #[must_use]
+    pub fn present_wait_supported(&self) -> bool {
+        self.inner.present_wait_supported
     }
 
     /// Whether `VK_EXT_global_priority` or `VK_KHR_global_priority` is enabled
@@ -963,6 +984,18 @@ fn supports_timeline_semaphore(instance: &ash::Instance, device: vk::PhysicalDev
     timeline.timeline_semaphore == vk::TRUE
 }
 
+fn supports_present_wait(instance: &ash::Instance, device: vk::PhysicalDevice) -> bool {
+    let mut present_id = vk::PhysicalDevicePresentIdFeaturesKHR::default();
+    let mut present_wait = vk::PhysicalDevicePresentWaitFeaturesKHR::default();
+    let mut features2 = vk::PhysicalDeviceFeatures2::default()
+        .push_next(&mut present_id)
+        .push_next(&mut present_wait);
+    // SAFETY: `device` belongs to `instance` and supports Vulkan 1.1 `get_physical_device_features2`.
+    unsafe { instance.get_physical_device_features2(device, &mut features2) };
+    present_id.present_id == vk::TRUE && present_wait.present_wait == vk::TRUE
+}
+
+#[allow(clippy::too_many_arguments)]
 fn create_logical_device(
     instance: &ash::Instance,
     physical_device: vk::PhysicalDevice,
@@ -970,6 +1003,7 @@ fn create_logical_device(
     priorities: &[f32],
     device_extensions: &[*const i8],
     timeline_semaphore_supported: bool,
+    present_wait_supported: bool,
     requested_priority: Option<QueuePriority>,
 ) -> Result<(ash::Device, QueuePriority)> {
     if let Some(requested) = requested_priority {
@@ -982,11 +1016,20 @@ fn create_logical_device(
                 .push_next(&mut global_priority);
             let mut timeline_features = vk::PhysicalDeviceTimelineSemaphoreFeaturesKHR::default()
                 .timeline_semaphore(true);
+            let mut present_id_features =
+                vk::PhysicalDevicePresentIdFeaturesKHR::default().present_id(true);
+            let mut present_wait_features =
+                vk::PhysicalDevicePresentWaitFeaturesKHR::default().present_wait(true);
             let mut device_info = vk::DeviceCreateInfo::default()
                 .queue_create_infos(core::slice::from_ref(&queue_info))
                 .enabled_extension_names(device_extensions);
             if timeline_semaphore_supported {
                 device_info = device_info.push_next(&mut timeline_features);
+            }
+            if present_wait_supported {
+                device_info = device_info
+                    .push_next(&mut present_id_features)
+                    .push_next(&mut present_wait_features);
             }
             // SAFETY: the instance outlives the device; queue, feature, and
             // extension pointers are valid for the duration of the call.
@@ -1003,11 +1046,20 @@ fn create_logical_device(
         .queue_priorities(priorities);
     let mut timeline_features =
         vk::PhysicalDeviceTimelineSemaphoreFeaturesKHR::default().timeline_semaphore(true);
+    let mut present_id_features =
+        vk::PhysicalDevicePresentIdFeaturesKHR::default().present_id(true);
+    let mut present_wait_features =
+        vk::PhysicalDevicePresentWaitFeaturesKHR::default().present_wait(true);
     let mut device_info = vk::DeviceCreateInfo::default()
         .queue_create_infos(core::slice::from_ref(&queue_info))
         .enabled_extension_names(device_extensions);
     if timeline_semaphore_supported {
         device_info = device_info.push_next(&mut timeline_features);
+    }
+    if present_wait_supported {
+        device_info = device_info
+            .push_next(&mut present_id_features)
+            .push_next(&mut present_wait_features);
     }
     // SAFETY: the instance outlives the device; queue, feature, and
     // extension pointers are valid for the duration of the call.
