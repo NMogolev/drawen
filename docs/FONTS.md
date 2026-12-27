@@ -86,6 +86,43 @@ Ubuntu has no semibold cut; `FontWeight::SEMI_BOLD` requests resolve to Medium
 `ubuntu_medium()`, `ubuntu_bold()`, and `ubuntu_light()` expose the individual
 faces.
 
+### Optional bundled font packs
+
+In addition to the always-bundled Ubuntu family, `drawen-render` (and the
+`drawen` facade) ship 58 additional static TrueType families (195 faces) under
+`crates/drawen-render/assets/fonts/`, gated behind additive Cargo features so
+lightweight headless builds pay no binary-size cost:
+
+| Feature | Families | Highlights |
+| --- | ---: | --- |
+| `fonts-sans` | 20 | Inter, Roboto, Open Sans, Lato, Montserrat, Poppins, Fira Sans, IBM Plex Sans, Source Sans 3, Work Sans, Nunito, Raleway, Rubik, PT Sans, DM Sans, Manrope, Plus Jakarta Sans, Outfit, Liberation Sans, Noto Sans |
+| `fonts-serif` | 13 | Merriweather, Playfair Display, Lora, PT Serif, Libre Baskerville, IBM Plex Serif, EB Garamond, Crimson Pro, Source Serif 4, Cormorant Garamond, Bitter, Liberation Serif, Noto Serif |
+| `fonts-mono` | 11 | JetBrains Mono, Fira Code, Source Code Pro, IBM Plex Mono, Space Mono, Inconsolata, Roboto Mono, Ubuntu Mono, Cousine, Liberation Mono, Noto Sans Mono |
+| `fonts-display` | 14 | Oswald, Bebas Neue, Space Grotesk, Barlow, Quicksand, Comfortaa, Josefin Sans, Anton, Abril Fatface, Caveat, Pacifico, Dancing Script, Syne, Archivo |
+| `fonts-all` | 58 | Enables all four packs (59 families / 199 faces including Ubuntu) |
+
+Every asset is stored as a static `.ttf` alongside its license text (SIL OFL
+1.1 or Ubuntu Font Licence 1.0) and is parsed lazily on first access through a
+`OnceLock`:
+
+```rust
+use drawen::{bundled_font_catalog, FontDatabase};
+
+// Ubuntu Regular stays the default face; all enabled packs are registered.
+let database = FontDatabase::with_all_bundled_fonts();
+assert_eq!(database.families().len(), 59);
+
+// Or load packs selectively:
+let mut custom = FontDatabase::bundled();
+custom.add_sans_fonts();
+custom.add_mono_fonts();
+
+// Inspect compiled-in faces and licenses:
+for info in bundled_font_catalog() {
+    println!("{} {:?} {:?} ({})", info.family, info.category, info.weight, info.license);
+}
+```
+
 Register additional faces explicitly when their family, weight, or style should
 differ from the name embedded in the file:
 
