@@ -5310,13 +5310,14 @@ impl UiRuntime {
             self.node_mut(child).expect("child was validated").visible = false;
         }
         for child in result.children() {
+            let target_origin =
+                Point::new(origin.x + child.origin().x, origin.y + child.origin().y);
             let node = self.node_mut(child.id()).expect("child was validated");
             node.visible = child.is_visible();
             node.paint_order = child.paint_order();
-            self.translate_subtree(
-                child.id(),
-                Point::new(origin.x + child.origin().x, origin.y + child.origin().y),
-            );
+            if node.bounds.origin != target_origin {
+                self.translate_subtree(child.id(), target_origin);
+            }
         }
         Ok(())
     }
@@ -5326,18 +5327,34 @@ impl UiRuntime {
             return;
         };
         let old = node.bounds.origin;
-        let child_count = node.children.len();
+        if old == origin {
+            return;
+        }
         let delta = Point::new(origin.x - old.x, origin.y - old.y);
-        self.node_mut(id).expect("node is live").bounds.origin = origin;
+        let node = self.node_mut(id).expect("node is live");
+        node.bounds.origin = origin;
+        if delta == Point::ZERO {
+            return;
+        }
+        let child_count = node.children.len();
         // Moving bounds never reshapes the tree, so walk the child list by
         // index instead of cloning it for every node in the subtree.
         for index in 0..child_count {
             let child = self.node(id).expect("node is live").children[index];
-            let child_origin = self.node(child).expect("child is live").bounds.origin;
-            self.translate_subtree(
-                child,
-                Point::new(child_origin.x + delta.x, child_origin.y + delta.y),
-            );
+            self.translate_subtree_by(child, delta);
+        }
+    }
+
+    fn translate_subtree_by(&mut self, id: WidgetId, delta: Point) {
+        let Some(node) = self.node_mut(id) else {
+            return;
+        };
+        node.bounds.origin.x += delta.x;
+        node.bounds.origin.y += delta.y;
+        let child_count = node.children.len();
+        for index in 0..child_count {
+            let child = self.node(id).expect("node is live").children[index];
+            self.translate_subtree_by(child, delta);
         }
     }
 
