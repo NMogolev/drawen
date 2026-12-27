@@ -26,7 +26,7 @@ mod swapchain;
 mod texture;
 
 pub use buffer::{Buffer, BufferUsage, Memory};
-pub use context::{Context, ContextBuilder};
+pub use context::{Context, ContextBuilder, DrmDeviceProperties, DrmNode};
 #[cfg(unix)]
 pub use dmabuf::{
     DRM_FORMAT_MOD_INVALID, DRM_FORMAT_MOD_LINEAR, DmaBufDesc, DmaBufExportLayout, DmaBufPlane,

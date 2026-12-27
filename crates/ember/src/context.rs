@@ -1,7 +1,8 @@
 //! Vulkan instance, device selection, and the shared graphics queue.
 
 use core::ffi::{CStr, c_void};
-use std::{cell::RefCell, sync::Arc};
+use core::fmt;
+use std::{cell::RefCell, ffi::CString, sync::Arc};
 
 use ash::{Entry, vk};
 use gpu_allocator::{
@@ -30,15 +31,92 @@ const OPTIONAL_INSTANCE_EXTENSIONS: &[&CStr] = &[
 
 const VALIDATION_LAYER: &CStr = c"VK_LAYER_KHRONOS_validation";
 
+/// Major/minor device number pair identifying a Linux DRM primary or render
+/// node (for example `/dev/dri/card0` or `/dev/dri/renderD128`).
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct DrmNode {
+    /// Kernel major device number (typically `226` for DRM).
+    pub major: i64,
+    /// Kernel minor device number (`0..63` for primary, `128..191` for render).
+    pub minor: i64,
+}
+
+impl DrmNode {
+    /// Creates a DRM device node identifier.
+    #[must_use]
+    pub const fn new(major: i64, minor: i64) -> Self {
+        Self { major, minor }
+    }
+}
+
+/// DRM primary and render node identifiers advertised by a Vulkan physical
+/// device through `VK_EXT_physical_device_drm`.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct DrmDeviceProperties {
+    /// Primary node (`cardN`), when the physical device exposes one.
+    pub primary: Option<DrmNode>,
+    /// Render node (`renderDN`), when the physical device exposes one.
+    pub render: Option<DrmNode>,
+}
+
+impl DrmDeviceProperties {
+    /// Returns whether `node` matches either the primary or render node of this
+    /// physical device.
+    #[must_use]
+    pub fn matches(self, node: DrmNode) -> bool {
+        self.primary == Some(node) || self.render == Some(node)
+    }
+}
+
+type DevicePredicate = Box<dyn Fn(&ash::Instance, vk::PhysicalDevice) -> bool>;
+
 /// Configures a [`Context`] before creation.
 ///
 /// Validation is opt-in: it stays off unless the `EMBER_VALIDATION`
 /// environment variable is `1`/`true` or [`ContextBuilder::validation`]
 /// enables it. The Khronos layer adds hundreds of megabytes of host memory,
 /// so frugal defaults keep it out of everyday debug runs.
-#[derive(Clone, Copy, Debug, Default)]
+///
+/// Compositors and interop hosts can pin device selection to a specific Linux
+/// DRM node ([`Self::drm_node`] / [`Self::drm_device`]), supply a custom
+/// physical-device predicate ([`Self::select_device`]), relax swapchain
+/// requirements for pure DRM/KMS outputs ([`Self::require_swapchain`]), and
+/// request additional required or optional Vulkan device extensions
+/// ([`Self::require_device_extension`], [`Self::optional_device_extension`]).
 pub struct ContextBuilder {
     validation: Option<bool>,
+    drm_node: Option<DrmNode>,
+    device_filter: Option<DevicePredicate>,
+    require_swapchain: bool,
+    required_device_extensions: Vec<&'static CStr>,
+    optional_device_extensions: Vec<&'static CStr>,
+}
+
+impl Default for ContextBuilder {
+    fn default() -> Self {
+        Self {
+            validation: None,
+            drm_node: None,
+            device_filter: None,
+            require_swapchain: true,
+            required_device_extensions: Vec::new(),
+            optional_device_extensions: Vec::new(),
+        }
+    }
+}
+
+impl fmt::Debug for ContextBuilder {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ContextBuilder")
+            .field("validation", &self.validation)
+            .field("drm_node", &self.drm_node)
+            .field("has_device_filter", &self.device_filter.is_some())
+            .field("require_swapchain", &self.require_swapchain)
+            .field("required_device_extensions", &self.required_device_extensions)
+            .field("optional_device_extensions", &self.optional_device_extensions)
+            .finish()
+    }
 }
 
 impl ContextBuilder {
@@ -49,6 +127,98 @@ impl ContextBuilder {
     #[must_use]
     pub fn validation(mut self, enabled: bool) -> Self {
         self.validation = Some(enabled);
+        self
+    }
+
+    /// Pins physical-device selection to the GPU matching `node` (either its
+    /// DRM primary node or render node via `VK_EXT_physical_device_drm`).
+    ///
+    /// Essential for DRM/KMS compositors on hybrid iGPU + dGPU machines so
+    /// Vulkan rendering and KMS scanout are guaranteed to use the same GPU.
+    #[must_use]
+    pub fn drm_node(mut self, node: DrmNode) -> Self {
+        self.drm_node = Some(node);
+        self
+    }
+
+    /// Convenience shorthand for [`Self::drm_node`] taking raw kernel
+    /// `(major, minor)` device numbers (e.g. from `stat` on `/dev/dri/renderD128`).
+    #[must_use]
+    pub fn drm_device(mut self, major: i64, minor: i64) -> Self {
+        self.drm_node = Some(DrmNode::new(major, minor));
+        self
+    }
+
+    /// Supplies a custom physical-device predicate evaluated during device
+    /// selection. Only devices for which `predicate` returns `true` are
+    /// considered.
+    #[must_use]
+    pub fn select_device(
+        mut self,
+        predicate: impl Fn(&ash::Instance, vk::PhysicalDevice) -> bool + 'static,
+    ) -> Self {
+        self.device_filter = Some(Box::new(predicate));
+        self
+    }
+
+    /// Controls whether `VK_KHR_swapchain` is required during device selection
+    /// (default: `true`).
+    ///
+    /// Pure DRM/KMS or headless hosts that render into [`crate::RenderTarget`]
+    /// without `VkSwapchainKHR` may pass `false`; when `VK_KHR_swapchain` is
+    /// still advertised by the chosen device, it remains enabled.
+    #[must_use]
+    pub fn require_swapchain(mut self, required: bool) -> Self {
+        self.require_swapchain = required;
+        self
+    }
+
+    /// Marks `name` as a required Vulkan device extension.
+    ///
+    /// Physical devices that do not advertise `name` (or its required feature
+    /// bit, such as `timelineSemaphore` for `VK_KHR_timeline_semaphore`) are
+    /// skipped during device selection; if no device qualifies, [`Self::build`]
+    /// returns [`Error::NoSuitableDevice`].
+    #[must_use]
+    pub fn require_device_extension(mut self, name: &'static CStr) -> Self {
+        if !self.required_device_extensions.contains(&name) {
+            self.required_device_extensions.push(name);
+        }
+        self
+    }
+
+    /// Marks every extension in `names` as a required Vulkan device extension.
+    #[must_use]
+    pub fn require_device_extensions(
+        mut self,
+        names: impl IntoIterator<Item = &'static CStr>,
+    ) -> Self {
+        for name in names {
+            self = self.require_device_extension(name);
+        }
+        self
+    }
+
+    /// Marks `name` as an optional Vulkan device extension: enabled on the
+    /// logical device when advertised by the selected physical device, and
+    /// queried afterwards via [`Context::has_device_extension`].
+    #[must_use]
+    pub fn optional_device_extension(mut self, name: &'static CStr) -> Self {
+        if !self.optional_device_extensions.contains(&name) {
+            self.optional_device_extensions.push(name);
+        }
+        self
+    }
+
+    /// Marks every extension in `names` as an optional Vulkan device extension.
+    #[must_use]
+    pub fn optional_device_extensions(
+        mut self,
+        names: impl IntoIterator<Item = &'static CStr>,
+    ) -> Self {
+        for name in names {
+            self = self.optional_device_extension(name);
+        }
         self
     }
 
@@ -125,14 +295,15 @@ impl ContextBuilder {
             Some((loader, messenger))
         };
 
-        let (physical_device, queue_family, device_name) = match select_device(&instance) {
-            Ok(selected) => selected,
-            Err(error) => {
-                // SAFETY: nothing else was created from this instance yet.
-                unsafe { destroy_instance_parts(&instance, debug_messenger) };
-                return Err(error);
-            }
-        };
+        let (physical_device, queue_family, device_name, drm_properties) =
+            match select_device(&instance, &self) {
+                Ok(selected) => selected,
+                Err(error) => {
+                    // SAFETY: nothing else was created from this instance yet.
+                    unsafe { destroy_instance_parts(&instance, debug_messenger) };
+                    return Err(error);
+                }
+            };
 
         let priorities = [1.0];
         let queue_info = vk::DeviceQueueCreateInfo::default()
@@ -148,7 +319,17 @@ impl ContextBuilder {
                     return Err(error.into());
                 }
             };
-        let mut device_extensions = vec![ash::khr::swapchain::NAME.as_ptr()];
+
+        let mut enabled_ext_names: Vec<&'static CStr> = Vec::new();
+        let mut push_unique = |name: &'static CStr| {
+            if !enabled_ext_names.contains(&name) {
+                enabled_ext_names.push(name);
+            }
+        };
+
+        if has_extension(&available_device_extensions, ash::khr::swapchain::NAME) {
+            push_unique(ash::khr::swapchain::NAME);
+        }
         let dmabuf_supported = has_extension(
             &available_device_extensions,
             ash::khr::external_memory_fd::NAME,
@@ -157,8 +338,8 @@ impl ContextBuilder {
             ash::ext::external_memory_dma_buf::NAME,
         );
         if dmabuf_supported {
-            device_extensions.push(ash::khr::external_memory_fd::NAME.as_ptr());
-            device_extensions.push(ash::ext::external_memory_dma_buf::NAME.as_ptr());
+            push_unique(ash::khr::external_memory_fd::NAME);
+            push_unique(ash::ext::external_memory_dma_buf::NAME);
         }
         let drm_format_modifier_supported = dmabuf_supported
             && has_extension(
@@ -170,21 +351,54 @@ impl ContextBuilder {
                 ash::ext::image_drm_format_modifier::NAME,
             );
         if drm_format_modifier_supported {
-            device_extensions.push(ash::khr::image_format_list::NAME.as_ptr());
-            device_extensions.push(ash::ext::image_drm_format_modifier::NAME.as_ptr());
+            push_unique(ash::khr::image_format_list::NAME);
+            push_unique(ash::ext::image_drm_format_modifier::NAME);
         }
         let queue_family_foreign_supported = has_extension(
             &available_device_extensions,
             ash::ext::queue_family_foreign::NAME,
         );
         if queue_family_foreign_supported {
-            device_extensions.push(ash::ext::queue_family_foreign::NAME.as_ptr());
+            push_unique(ash::ext::queue_family_foreign::NAME);
         }
-        let device_info = vk::DeviceCreateInfo::default()
+        let external_semaphore_fd_supported = has_extension(
+            &available_device_extensions,
+            ash::khr::external_semaphore_fd::NAME,
+        );
+        if external_semaphore_fd_supported {
+            push_unique(ash::khr::external_semaphore_fd::NAME);
+        }
+        let timeline_semaphore_supported = has_extension(
+            &available_device_extensions,
+            ash::khr::timeline_semaphore::NAME,
+        ) && supports_timeline_semaphore(&instance, physical_device);
+        if timeline_semaphore_supported {
+            push_unique(ash::khr::timeline_semaphore::NAME);
+        }
+
+        // Caller-requested required extensions (already verified by `select_device`)
+        // and optional extensions (enabled when advertised).
+        for &name in &self.required_device_extensions {
+            push_unique(name);
+        }
+        for &name in &self.optional_device_extensions {
+            if has_extension(&available_device_extensions, name) {
+                push_unique(name);
+            }
+        }
+
+        let device_extensions: Vec<*const i8> =
+            enabled_ext_names.iter().map(|name| name.as_ptr()).collect();
+        let mut timeline_features = vk::PhysicalDeviceTimelineSemaphoreFeaturesKHR::default()
+            .timeline_semaphore(true);
+        let mut device_info = vk::DeviceCreateInfo::default()
             .queue_create_infos(core::slice::from_ref(&queue_info))
             .enabled_extension_names(&device_extensions);
-        // SAFETY: the instance outlives the device; queue and extension
-        // pointers are valid for the duration of the call.
+        if timeline_semaphore_supported {
+            device_info = device_info.push_next(&mut timeline_features);
+        }
+        // SAFETY: the instance outlives the device; queue, feature, and
+        // extension pointers are valid for the duration of the call.
         let device = match unsafe { instance.create_device(physical_device, &device_info, None) } {
             Ok(device) => device,
             Err(error) => {
@@ -193,6 +407,10 @@ impl ContextBuilder {
                 return Err(error.into());
             }
         };
+        let enabled_device_extensions: Vec<CString> = enabled_ext_names
+            .iter()
+            .map(|name| CString::from(*name))
+            .collect();
         // SAFETY: the queue family and index were advertised by the device.
         let queue = unsafe { device.get_device_queue(queue_family, 0) };
         let debug_utils =
@@ -226,10 +444,14 @@ impl ContextBuilder {
                 queue,
                 queue_family,
                 device_name,
+                drm_properties,
+                enabled_device_extensions,
                 surface_supported,
                 dmabuf_supported,
                 drm_format_modifier_supported,
                 queue_family_foreign_supported,
+                external_semaphore_fd_supported,
+                timeline_semaphore_supported,
                 timestamp_period_ns,
                 timestamps_supported,
                 allocator: RefCell::new(None),
@@ -261,10 +483,14 @@ struct Inner {
     queue: vk::Queue,
     queue_family: u32,
     device_name: String,
+    drm_properties: Option<DrmDeviceProperties>,
+    enabled_device_extensions: Vec<CString>,
     surface_supported: bool,
     dmabuf_supported: bool,
     drm_format_modifier_supported: bool,
     queue_family_foreign_supported: bool,
+    external_semaphore_fd_supported: bool,
+    timeline_semaphore_supported: bool,
     timestamp_period_ns: f32,
     timestamps_supported: bool,
     /// Created on the first allocation; small blocks that grow on demand keep
@@ -349,6 +575,38 @@ impl Context {
     #[must_use]
     pub fn queue_family_foreign_supported(&self) -> bool {
         self.inner.queue_family_foreign_supported
+    }
+
+    /// Whether `VK_KHR_external_semaphore_fd` is enabled on this device (for
+    /// `sync_file` / `drm_syncobj` explicit-sync interop).
+    #[must_use]
+    pub fn external_semaphore_fd_supported(&self) -> bool {
+        self.inner.external_semaphore_fd_supported
+    }
+
+    /// Whether `VK_KHR_timeline_semaphore` (and its `timelineSemaphore`
+    /// feature bit) is enabled on this device (for `wp_linux_drm_syncobj_v1`).
+    #[must_use]
+    pub fn timeline_semaphore_supported(&self) -> bool {
+        self.inner.timeline_semaphore_supported
+    }
+
+    /// Returns whether the Vulkan device extension `name` is enabled on this
+    /// logical device (covering both built-in and caller-requested extensions).
+    #[must_use]
+    pub fn has_device_extension(&self, name: &CStr) -> bool {
+        self.inner
+            .enabled_device_extensions
+            .iter()
+            .any(|enabled| enabled.as_c_str() == name)
+    }
+
+    /// Returns the Linux DRM primary/render node numbers advertised by the
+    /// selected physical device through `VK_EXT_physical_device_drm`, or `None`
+    /// if the extension is not supported.
+    #[must_use]
+    pub fn drm_properties(&self) -> Option<DrmDeviceProperties> {
+        self.inner.drm_properties
     }
 
     /// Whether the graphics queue supports GPU timestamp queries.
@@ -500,13 +758,23 @@ impl Context {
     }
 }
 
-/// Picks the best physical device: discrete GPUs first, then integrated, then
-/// anything else (including software rasterizers) that still satisfies
-/// Vulkan 1.1, a graphics queue, and swapchain support.
-fn select_device(instance: &ash::Instance) -> Result<(vk::PhysicalDevice, u32, String)> {
+/// Picks the best physical device matching `builder`: discrete GPUs first,
+/// then integrated, then anything else (including software rasterizers) that
+/// satisfies Vulkan 1.1, a graphics queue, optional DRM node / custom filter,
+/// and all required device extensions.
+fn select_device(
+    instance: &ash::Instance,
+    builder: &ContextBuilder,
+) -> Result<(vk::PhysicalDevice, u32, String, Option<DrmDeviceProperties>)> {
     // SAFETY: the instance is alive and the calls only read device properties.
     let devices = unsafe { instance.enumerate_physical_devices() }?;
-    let mut best: Option<(u32, vk::PhysicalDevice, u32, String)> = None;
+    let mut best: Option<(
+        u32,
+        vk::PhysicalDevice,
+        u32,
+        String,
+        Option<DrmDeviceProperties>,
+    )> = None;
     for device in devices {
         // SAFETY: `device` was enumerated from this instance.
         let properties = unsafe { instance.get_physical_device_properties(device) };
@@ -526,7 +794,25 @@ fn select_device(instance: &ash::Instance) -> Result<(vk::PhysicalDevice, u32, S
         };
         // SAFETY: `device` was enumerated from this instance.
         let extensions = unsafe { instance.enumerate_device_extension_properties(device) }?;
-        if !has_extension(&extensions, ash::khr::swapchain::NAME) {
+        if builder.require_swapchain && !has_extension(&extensions, ash::khr::swapchain::NAME) {
+            continue;
+        }
+        if builder.required_device_extensions.iter().any(|&required| {
+            !has_extension(&extensions, required)
+                || (required == ash::khr::timeline_semaphore::NAME
+                    && !supports_timeline_semaphore(instance, device))
+        }) {
+            continue;
+        }
+        let drm_props = query_drm_properties(instance, device, &extensions);
+        if let Some(target_node) = builder.drm_node
+            && !drm_props.is_some_and(|props| props.matches(target_node))
+        {
+            continue;
+        }
+        if let Some(filter) = &builder.device_filter
+            && !filter(instance, device)
+        {
             continue;
         }
         let score = match properties.device_type {
@@ -542,11 +828,42 @@ fn select_device(instance: &ash::Instance) -> Result<(vk::PhysicalDevice, u32, S
             .as_ref()
             .is_none_or(|(best_score, ..)| score > *best_score)
         {
-            best = Some((score, device, queue_family, name));
+            best = Some((score, device, queue_family, name, drm_props));
         }
     }
-    best.map(|(_, device, queue_family, name)| (device, queue_family, name))
+    best.map(|(_, device, queue_family, name, drm_props)| (device, queue_family, name, drm_props))
         .ok_or(Error::NoSuitableDevice)
+}
+
+fn query_drm_properties(
+    instance: &ash::Instance,
+    device: vk::PhysicalDevice,
+    extensions: &[vk::ExtensionProperties],
+) -> Option<DrmDeviceProperties> {
+    if !has_extension(extensions, ash::ext::physical_device_drm::NAME) {
+        return None;
+    }
+    let mut drm = vk::PhysicalDeviceDrmPropertiesEXT::default();
+    let mut props2 = vk::PhysicalDeviceProperties2::default().push_next(&mut drm);
+    // SAFETY: `device` belongs to `instance` and advertises `VK_EXT_physical_device_drm`.
+    unsafe { instance.get_physical_device_properties2(device, &mut props2) };
+    let primary = (drm.has_primary == vk::TRUE).then_some(DrmNode {
+        major: drm.primary_major,
+        minor: drm.primary_minor,
+    });
+    let render = (drm.has_render == vk::TRUE).then_some(DrmNode {
+        major: drm.render_major,
+        minor: drm.render_minor,
+    });
+    Some(DrmDeviceProperties { primary, render })
+}
+
+fn supports_timeline_semaphore(instance: &ash::Instance, device: vk::PhysicalDevice) -> bool {
+    let mut timeline = vk::PhysicalDeviceTimelineSemaphoreFeaturesKHR::default();
+    let mut features2 = vk::PhysicalDeviceFeatures2::default().push_next(&mut timeline);
+    // SAFETY: `device` belongs to `instance` and supports Vulkan 1.1 `get_physical_device_features2`.
+    unsafe { instance.get_physical_device_features2(device, &mut features2) };
+    timeline.timeline_semaphore == vk::TRUE
 }
 
 fn has_extension(properties: &[vk::ExtensionProperties], name: &CStr) -> bool {

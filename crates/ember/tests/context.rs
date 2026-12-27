@@ -16,3 +16,70 @@ fn context_creation() {
         Err(error) => panic!("unexpected context error: {error}"),
     }
 }
+
+#[test]
+fn context_drm_node_selection_and_mismatch() {
+    let context = match ember::Context::builder().validation(false).build() {
+        Ok(ctx) => ctx,
+        Err(error) if error.is_missing_vulkan() => return,
+        Err(error) => panic!("unexpected context error: {error}"),
+    };
+    if let Some(props) = context.drm_properties()
+        && let Some(node) = props.render.or(props.primary)
+    {
+        let pinned = ember::Context::builder()
+            .validation(false)
+            .drm_node(node)
+            .require_swapchain(false)
+            .build()
+            .expect("selecting the active DRM node must succeed");
+        assert_eq!(pinned.drm_properties(), Some(props));
+    }
+    let impossible = ember::Context::builder()
+        .validation(false)
+        .drm_device(999, 999)
+        .build();
+    assert!(matches!(impossible, Err(ember::Error::NoSuitableDevice)));
+}
+
+#[test]
+fn context_custom_device_extensions_and_timeline_semaphore() {
+    let base = match ember::Context::builder()
+        .validation(false)
+        .optional_device_extension(c"VK_EXT_does_not_exist_12345")
+        .build()
+    {
+        Ok(ctx) => ctx,
+        Err(error) if error.is_missing_vulkan() => return,
+        Err(error) => panic!("unexpected context error: {error}"),
+    };
+    assert!(!base.has_device_extension(c"VK_EXT_does_not_exist_12345"));
+    assert_eq!(
+        base.external_semaphore_fd_supported(),
+        base.has_device_extension(ash::khr::external_semaphore_fd::NAME)
+    );
+    assert_eq!(
+        base.timeline_semaphore_supported(),
+        base.has_device_extension(ash::khr::timeline_semaphore::NAME)
+    );
+
+    let missing_req = ember::Context::builder()
+        .validation(false)
+        .require_device_extension(c"VK_EXT_does_not_exist_12345")
+        .build();
+    assert!(matches!(missing_req, Err(ember::Error::NoSuitableDevice)));
+
+    // If timeline semaphores are supported, verify the feature bit is actually
+    // enabled by creating a real timeline semaphore on the logical device.
+    if base.timeline_semaphore_supported() {
+        let mut type_info = ash::vk::SemaphoreTypeCreateInfo::default()
+            .semaphore_type(ash::vk::SemaphoreType::TIMELINE)
+            .initial_value(0);
+        let create_info = ash::vk::SemaphoreCreateInfo::default().push_next(&mut type_info);
+        // SAFETY: `base.device()` is live and `VK_KHR_timeline_semaphore` + feature are enabled.
+        let sem = unsafe { base.device().create_semaphore(&create_info, None) }
+            .expect("timeline semaphore creation must succeed");
+        // SAFETY: `sem` is unused and belongs to `base.device()`.
+        unsafe { base.device().destroy_semaphore(sem, None) };
+    }
+}
