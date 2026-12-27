@@ -236,7 +236,7 @@ impl IpcConnection {
             #[cfg(feature = "local")]
             StreamKind::Local(local) => {
                 let deadline = Instant::now() + timeout;
-                local.set_nonblocking(true)?;
+                set_nonblocking_until(local, true, deadline)?;
                 let result = read_frame_nonblocking_until(local, self.frame, deadline);
                 let _ = local.set_nonblocking(false);
                 result
@@ -288,6 +288,43 @@ fn read_frame_nonblocking_until(
 }
 
 #[cfg(feature = "local")]
+fn is_would_block_or_pipe_busy(err: &std::io::Error) -> bool {
+    if err.kind() == std::io::ErrorKind::WouldBlock {
+        return true;
+    }
+    #[cfg(windows)]
+    if err.raw_os_error() == Some(231) {
+        // ERROR_PIPE_BUSY: transient on Windows named pipes while the peer
+        // accepts or transitions pipe state in PIPE_NOWAIT mode.
+        return true;
+    }
+    false
+}
+
+#[cfg(feature = "local")]
+fn set_nonblocking_until(
+    stream: &mut LocalStream,
+    nonblocking: bool,
+    deadline: Instant,
+) -> Result<(), IpcError> {
+    loop {
+        match stream.set_nonblocking(nonblocking) {
+            Ok(()) => return Ok(()),
+            Err(err) if is_would_block_or_pipe_busy(&err) => {
+                let now = Instant::now();
+                if now >= deadline {
+                    return Err(IpcError::Timeout);
+                }
+                let sleep_for = (deadline - now).min(Duration::from_millis(5));
+                thread::sleep(sleep_for);
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(err) => return Err(IpcError::from(err)),
+        }
+    }
+}
+
+#[cfg(feature = "local")]
 fn read_exact_until(
     stream: &mut LocalStream,
     mut buf: &mut [u8],
@@ -297,7 +334,7 @@ fn read_exact_until(
         match stream.read(buf) {
             Ok(0) => return Err(IpcError::ConnectionClosed),
             Ok(n) => buf = &mut buf[n..],
-            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+            Err(err) if is_would_block_or_pipe_busy(&err) => {
                 let now = Instant::now();
                 if now >= deadline {
                     return Err(IpcError::Timeout);
