@@ -96,6 +96,7 @@ mod tests {
             [DisplayCommand::DrawTexture {
                 texture: recorded,
                 destination,
+                ..
             }] if recorded == &texture && destination.origin == Point::ZERO
         ));
     }

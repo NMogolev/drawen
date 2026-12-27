@@ -647,6 +647,42 @@ impl DisplayList {
         self.stats = merge_stats(self.stats, other.stats);
     }
 
+    /// Appends `other` wrapped in a `Save` / `Transform(Affine::translate(offset))` /
+    /// `Restore` scope, enabling cheap multi-layer frame assembly (wallpaper →
+    /// client windows → shell UI surfaces from multiple `UiRuntime`s).
+    ///
+    /// No-op when `other` is empty; omits the transform scope when `offset` is
+    /// [`Point::ZERO`].
+    pub fn append_translated(&mut self, other: &Self, offset: Point) {
+        if other.is_empty() {
+            return;
+        }
+        if offset == Point::ZERO {
+            self.extend_from(other);
+            return;
+        }
+        self.append_transformed(other, Affine::translate(offset.x, offset.y));
+    }
+
+    /// Appends `other` wrapped in a `Save` / `Transform(transform)` / `Restore`
+    /// scope.
+    ///
+    /// No-op when `other` is empty; omits the scope when `transform` is
+    /// [`Affine::IDENTITY`].
+    pub fn append_transformed(&mut self, other: &Self, transform: Affine) {
+        if other.is_empty() {
+            return;
+        }
+        if transform == Affine::IDENTITY {
+            self.extend_from(other);
+            return;
+        }
+        self.push(DisplayCommand::Save);
+        self.push(DisplayCommand::Transform { transform });
+        self.extend_from(other);
+        self.push(DisplayCommand::Restore);
+    }
+
     /// Appends a contiguous slice of commands in recording order.
     ///
     /// Used by retained runtimes to splice unchanged subtrees from a previous
@@ -964,6 +1000,121 @@ fn inflate(rect: Rect, amount: f32) -> Rect {
 }
 
 /// One backend-neutral paint operation.
+/// 90°-step rotation and horizontal flip matching Wayland `wl_output_transform`.
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub enum BufferTransform {
+    /// Identity (no rotation, no flip).
+    #[default]
+    Normal,
+    /// Rotated 90° counter-clockwise.
+    Rotate90,
+    /// Rotated 180°.
+    Rotate180,
+    /// Rotated 270° counter-clockwise (90° clockwise).
+    Rotate270,
+    /// Flipped horizontally around the vertical axis.
+    Flipped,
+    /// Flipped horizontally, then rotated 90° counter-clockwise.
+    Flipped90,
+    /// Flipped horizontally, then rotated 180° (vertical flip).
+    Flipped180,
+    /// Flipped horizontally, then rotated 270° counter-clockwise.
+    Flipped270,
+}
+
+/// Per-draw options for [`DisplayCommand::DrawTexture`] (Wayland client
+/// surfaces, `wp_viewporter` crops, window fade animations, output transforms).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TextureDrawOptions {
+    /// Optional normalized UV crop rectangle in `[0, 1] × [0, 1]` (`None` draws
+    /// the full texture). Use [`Self::with_source_pixels`] for pixel coordinates.
+    pub source: Option<Rect>,
+    /// Per-draw opacity in `0.0..=1.0`, multiplied with the active paint
+    /// opacity without allocating an offscreen layer.
+    pub opacity: f32,
+    /// Buffer rotation/reflection (`wl_output_transform`).
+    pub transform: BufferTransform,
+    /// Optional per-draw opaque override (`Some(true)` forces `alpha = 1.0`,
+    /// `Some(false)` uses texture alpha, `None` inherits the registered texture
+    /// descriptor).
+    pub opaque: Option<bool>,
+    /// Optional per-draw sampling filter override (`None` inherits the
+    /// registered texture descriptor).
+    pub filter: Option<ImageFilter>,
+}
+
+impl Default for TextureDrawOptions {
+    fn default() -> Self {
+        Self {
+            source: None,
+            opacity: 1.0,
+            transform: BufferTransform::Normal,
+            opaque: None,
+            filter: None,
+        }
+    }
+}
+
+impl TextureDrawOptions {
+    /// Sets a normalized UV crop rectangle in `[0, 1] × [0, 1]`.
+    #[must_use]
+    pub const fn with_source(mut self, source: Rect) -> Self {
+        self.source = Some(source);
+        self
+    }
+
+    /// Sets a crop rectangle given in buffer pixel coordinates against a
+    /// texture of `texture_width × texture_height` pixels.
+    #[must_use]
+    pub fn with_source_pixels(
+        mut self,
+        source_pixels: Rect,
+        texture_width: f32,
+        texture_height: f32,
+    ) -> Self {
+        if texture_width > 0.0 && texture_height > 0.0 {
+            let u = source_pixels.origin.x / texture_width;
+            let v = source_pixels.origin.y / texture_height;
+            let w = source_pixels.size.width() / texture_width;
+            let h = source_pixels.size.height() / texture_height;
+            self.source = Some(Rect::new(
+                Point::new(u, v),
+                drawen_core::Size::new_clamped(w, h),
+            ));
+        }
+        self
+    }
+
+    /// Sets per-draw opacity (clamped to `0.0..=1.0`).
+    #[must_use]
+    pub const fn with_opacity(mut self, opacity: f32) -> Self {
+        self.opacity = opacity.clamp(0.0, 1.0);
+        self
+    }
+
+    /// Sets the Wayland-style buffer transform (rotation / horizontal flip).
+    #[must_use]
+    pub const fn with_transform(mut self, transform: BufferTransform) -> Self {
+        self.transform = transform;
+        self
+    }
+
+    /// Overrides whether the texture is treated as opaque (`alpha = 1.0`).
+    #[must_use]
+    pub const fn with_opaque(mut self, opaque: bool) -> Self {
+        self.opaque = Some(opaque);
+        self
+    }
+
+    /// Overrides the sampling filter (`ImageFilter::Nearest` or `Linear`).
+    #[must_use]
+    pub const fn with_filter(mut self, filter: ImageFilter) -> Self {
+        self.filter = Some(filter);
+        self
+    }
+}
+
+/// One retained paint instruction recorded into a [`DisplayList`].
 #[derive(Clone, Debug, PartialEq)]
 pub enum DisplayCommand {
     /// Saves the current clip, transform, and opacity state.
@@ -1259,6 +1410,18 @@ pub enum DisplayCommand {
         texture: TextureId,
         /// Destination rectangle in logical pixels.
         destination: Rect,
+        /// Optional normalized UV crop rectangle in `[0, 1] × [0, 1]` (`None`
+        /// draws the entire texture).
+        source: Option<Rect>,
+        /// Per-draw opacity in `0.0..=1.0`, multiplied with the active layer
+        /// opacity without allocating an offscreen layer.
+        opacity: f32,
+        /// Buffer rotation/reflection (`wl_output_transform`).
+        transform: BufferTransform,
+        /// Optional per-draw opaque override (`Some(true)` forces `alpha = 1.0`).
+        opaque: Option<bool>,
+        /// Optional per-draw sampling filter (`Nearest` or `Linear`).
+        filter: Option<ImageFilter>,
     },
     /// Draws a `CubeX` scene with a backend that understands 3D content.
     ///

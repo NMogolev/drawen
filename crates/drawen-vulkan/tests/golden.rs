@@ -2288,6 +2288,119 @@ fn multi_monitor_targets_share_context_and_external_textures() {
 }
 
 #[test]
+fn draw_texture_options_crop_opacity_transform_and_display_list_splicing() {
+    let _gpu = gpu_lock();
+    let Some(context) = context() else { return };
+    let mut renderer = VulkanRenderer::new(&context, WIDTH, HEIGHT).unwrap();
+    let mut ring = StagingRing::new(&context).unwrap();
+
+    // Build a 16x16 texture with 4 distinct solid 8x8 quadrants:
+    //   TL = red (220, 40, 40), TR = green (40, 220, 40),
+    //   BL = blue (40, 40, 220), BR = yellow (220, 220, 40).
+    let mut quad_pixels = vec![0u8; 16 * 16 * 4];
+    for y in 0..16u32 {
+        for x in 0..16u32 {
+            let color = match (x < 8, y < 8) {
+                (true, true) => [220u8, 40, 40, 255],
+                (false, true) => [40, 220, 40, 255],
+                (true, false) => [40, 40, 220, 255],
+                (false, false) => [220, 220, 40, 255],
+            };
+            let idx = ((y * 16 + x) * 4) as usize;
+            quad_pixels[idx..idx + 4].copy_from_slice(&color);
+        }
+    }
+    let id = TextureId::new(105);
+    renderer
+        .update_external_texture_pixels(
+            id,
+            16,
+            16,
+            drawen_vulkan::Format::Rgba8Unorm,
+            &quad_pixels,
+            16 * 4,
+            None,
+        )
+        .unwrap();
+
+    // 1. Wallpaper layer.
+    let mut wallpaper = DisplayList::new();
+    PaintContext::new(&mut wallpaper)
+        .fill_rect(rect(0.0, 0.0, 256.0, 192.0), Color::rgba8(0, 0, 0, 255));
+
+    // 2. Shell bar layer (to be spliced at offset (0, 160)).
+    let mut bar = DisplayList::new();
+    PaintContext::new(&mut bar)
+        .fill_rect(rect(0.0, 0.0, 256.0, 32.0), Color::rgba8(50, 60, 70, 255));
+
+    // Assemble composite frame: wallpaper -> cropped/transformed/faded textures -> translated bar.
+    let mut frame = DisplayList::new();
+    let mut paint = PaintContext::new(&mut frame);
+    paint.append_display_list(&wallpaper);
+
+    // (a) Source pixel crop: only the bottom-right yellow quadrant [8..16, 8..16].
+    paint.draw_texture_with(
+        id,
+        rect(16.0, 16.0, 32.0, 32.0),
+        drawen_render::TextureDrawOptions::default()
+            .with_source_pixels(rect(8.0, 8.0, 8.0, 8.0), 16.0, 16.0)
+            .with_filter(drawen_render::ImageFilter::Nearest),
+    );
+
+    // (b) Horizontal flip: TL (red) moves to TR, TR (green) moves to TL.
+    paint.draw_texture_with(
+        id,
+        rect(64.0, 16.0, 32.0, 32.0),
+        drawen_render::TextureDrawOptions::default()
+            .with_transform(drawen_render::BufferTransform::Flipped)
+            .with_filter(drawen_render::ImageFilter::Nearest),
+    );
+
+    // (c) Rotate90 (CCW): TL (red) moves to BL, TR (green) moves to TL.
+    paint.draw_texture_with(
+        id,
+        rect(112.0, 16.0, 32.0, 32.0),
+        drawen_render::TextureDrawOptions::default()
+            .with_transform(drawen_render::BufferTransform::Rotate90)
+            .with_filter(drawen_render::ImageFilter::Nearest),
+    );
+
+    // (d) Per-draw opacity 0.5 over black background (yellow quadrant).
+    paint.draw_texture_with(
+        id,
+        rect(160.0, 16.0, 32.0, 32.0),
+        drawen_render::TextureDrawOptions::default()
+            .with_source_pixels(rect(8.0, 8.0, 8.0, 8.0), 16.0, 16.0)
+            .with_opacity(0.5)
+            .with_filter(drawen_render::ImageFilter::Nearest),
+    );
+
+    paint.append_display_list_at(&bar, Point::new(0.0, 160.0));
+
+    renderer.render(&frame, 1.0, FrameDamage::Full).unwrap();
+    let out = renderer.read_pixels(&mut ring).unwrap();
+    let sample = |x: u32, y: u32| -> [u8; 4] {
+        let i = ((y * WIDTH + x) * 4) as usize;
+        [out[i], out[i + 1], out[i + 2], out[i + 3]]
+    };
+
+    // (a) Cropped yellow quadrant.
+    assert_eq!(sample(32, 32), [220, 220, 40, 255]);
+    // (b) Flipped: top-left is green, top-right is red.
+    assert_eq!(sample(70, 22), [40, 220, 40, 255]);
+    assert_eq!(sample(90, 22), [220, 40, 40, 255]);
+    // (c) Rotate90 CCW: top-left is green, bottom-left is red.
+    assert_eq!(sample(118, 22), [40, 220, 40, 255]);
+    assert_eq!(sample(118, 42), [220, 40, 40, 255]);
+    // (d) Opacity 0.5 over black: darker yellow (sRGB linear blend of 0.5).
+    let faded = sample(176, 32);
+    assert!(faded[0] > 140 && faded[0] < 180, "faded R={}", faded[0]);
+    assert!(faded[1] > 140 && faded[1] < 180, "faded G={}", faded[1]);
+    // Spliced shell bar at y = 170.
+    assert_eq!(sample(100, 170), [50, 60, 70, 255]);
+}
+
+#[test]
 #[allow(clippy::too_many_lines)]
 fn window_renderer_first_present_shows_rendered_pixels() {
     use winit::{

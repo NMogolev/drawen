@@ -660,7 +660,8 @@ impl ExternalTextureDesc {
 struct ExternalTexture {
     view: vk::ImageView,
     desc: ExternalTextureDesc,
-    set: Option<vk::DescriptorSet>,
+    set_linear: Option<vk::DescriptorSet>,
+    set_nearest: Option<vk::DescriptorSet>,
     owned: Option<Texture>,
     needs_layout_transition: bool,
 }
@@ -1057,18 +1058,17 @@ impl VulkanRenderer {
     }
 
     fn retire_external(&mut self, old: ExternalTexture) {
-        match (old.owned, old.set) {
-            (Some(texture), Some(set)) => {
-                self.pending_retired_textures.push((texture, set));
-            }
-            (Some(texture), None) => {
-                self.pending_retired_textures
-                    .push((texture, vk::DescriptorSet::null()));
-            }
-            (None, Some(set)) => {
-                self.pending_retired_sets.push(set);
-            }
-            (None, None) => {}
+        let mut first_set = old.set_linear;
+        let second_set = old.set_nearest;
+        if let Some(texture) = old.owned {
+            let primary_set = first_set.take().unwrap_or_else(vk::DescriptorSet::null);
+            self.pending_retired_textures.push((texture, primary_set));
+        }
+        if let Some(set) = first_set {
+            self.pending_retired_sets.push(set);
+        }
+        if let Some(set) = second_set {
+            self.pending_retired_sets.push(set);
         }
     }
 
@@ -1077,20 +1077,16 @@ impl VulkanRenderer {
             && existing.view == view
             && existing.owned.is_none()
         {
-            if existing.desc == desc {
-                return;
-            }
-            if existing.desc.filter == desc.filter {
-                existing.desc = desc;
-                return;
-            }
+            existing.desc = desc;
+            return;
         }
         if let Some(old) = self.external_textures.insert(
             id,
             ExternalTexture {
                 view,
                 desc,
-                set: None,
+                set_linear: None,
+                set_nearest: None,
                 owned: None,
                 needs_layout_transition: false,
             },
@@ -1173,7 +1169,8 @@ impl VulkanRenderer {
             ExternalTexture {
                 view,
                 desc: ExternalTextureDesc::for_format(format),
-                set: None,
+                set_linear: None,
+                set_nearest: None,
                 owned: Some(texture),
                 needs_layout_transition: false,
             },
@@ -1262,7 +1259,8 @@ impl VulkanRenderer {
             ExternalTexture {
                 view,
                 desc: tex_desc,
-                set: None,
+                set_linear: None,
+                set_nearest: None,
                 owned: Some(texture),
                 needs_layout_transition: true,
             },
@@ -2357,12 +2355,24 @@ impl VulkanRenderer {
                     .external_textures
                     .get_mut(&texture.texture)
                     .expect("external textures were validated before encoding");
-                if entry.set.is_none() {
-                    let sampler = match entry.desc.filter {
-                        Filter::Linear => self.image_sampler,
-                        Filter::Nearest => self.text_sampler,
-                    };
-                    entry.set = Some(self.descriptors.allocate(entry.view, sampler)?);
+                let filter = match texture.filter {
+                    Some(drawen_render::ImageFilter::Linear) => Filter::Linear,
+                    Some(drawen_render::ImageFilter::Nearest) => Filter::Nearest,
+                    None => entry.desc.filter,
+                };
+                match filter {
+                    Filter::Linear => {
+                        if entry.set_linear.is_none() {
+                            entry.set_linear =
+                                Some(self.descriptors.allocate(entry.view, self.image_sampler)?);
+                        }
+                    }
+                    Filter::Nearest => {
+                        if entry.set_nearest.is_none() {
+                            entry.set_nearest =
+                                Some(self.descriptors.allocate(entry.view, self.text_sampler)?);
+                        }
+                    }
                 }
             }
         }
@@ -2389,7 +2399,8 @@ impl VulkanRenderer {
             for texture in &self.prepared.textures {
                 let mut instance = texture.instance;
                 if let Some(entry) = self.external_textures.get(&texture.texture) {
-                    instance.tint[0] = if entry.desc.opaque { 1.0 } else { 0.0 };
+                    let opaque = texture.opaque.unwrap_or(entry.desc.opaque);
+                    instance.tint[0] = if opaque { 1.0 } else { 0.0 };
                     instance.tint[1] = match entry.desc.color_space {
                         ExternalColorSpace::PremultipliedSrgb | ExternalColorSpace::Yuv => 0.0,
                         ExternalColorSpace::StraightSrgb => 1.0,
@@ -3012,7 +3023,17 @@ impl VulkanRenderer {
                         let set = self
                             .external_textures
                             .get(&texture.texture)
-                            .and_then(|entry| entry.set)
+                            .and_then(|entry| {
+                                let filter = match texture.filter {
+                                    Some(drawen_render::ImageFilter::Linear) => Filter::Linear,
+                                    Some(drawen_render::ImageFilter::Nearest) => Filter::Nearest,
+                                    None => entry.desc.filter,
+                                };
+                                match filter {
+                                    Filter::Linear => entry.set_linear,
+                                    Filter::Nearest => entry.set_nearest,
+                                }
+                            })
                             .expect("external textures were validated before encoding");
                         if current_pipeline != self.pipelines.external {
                             device.cmd_bind_pipeline(

@@ -692,12 +692,36 @@ impl<'a> PaintContext<'a> {
     /// Records a GPU texture scaled into `destination`.
     ///
     /// `texture` must have been registered with the GPU renderer before the
-    /// display list is rendered.
+    /// display list is rendered. For UV crops, per-window opacity, buffer
+    /// transforms, opaque overrides, or nearest/linear filtering, use
+    /// [`Self::draw_texture_with`].
     pub fn draw_texture(&mut self, texture: TextureId, destination: Rect) {
+        self.draw_texture_with(texture, destination, crate::TextureDrawOptions::default());
+    }
+
+    /// Records a GPU texture scaled into `destination` with extended per-draw
+    /// options (`source` UV crop, `opacity`, `transform`, `opaque`, `filter`).
+    pub fn draw_texture_with(
+        &mut self,
+        texture: TextureId,
+        destination: Rect,
+        options: crate::TextureDrawOptions,
+    ) {
         self.display_list.push(DisplayCommand::DrawTexture {
             texture,
             destination,
+            source: options.source,
+            opacity: options.opacity,
+            transform: options.transform,
+            opaque: options.opaque,
+            filter: options.filter,
         });
+    }
+
+    /// Appends all commands from `list` translated by `offset` (wrapped in
+    /// `Save` / `Transform` / `Restore` when `offset` is non-zero).
+    pub fn append_display_list_at(&mut self, list: &DisplayList, offset: Point) {
+        self.display_list.append_translated(list, offset);
     }
 
     /// Records a `CubeX` scene rendered into `destination`.
@@ -941,8 +965,54 @@ mod tests {
             &[DisplayCommand::DrawTexture {
                 texture,
                 destination: rect,
+                source: None,
+                opacity: 1.0,
+                transform: crate::BufferTransform::Normal,
+                opaque: None,
+                filter: None,
             }]
         );
+    }
+
+    #[test]
+    fn appends_display_lists_with_translation_and_options() {
+        let mut child = DisplayList::new();
+        PaintContext::new(&mut child).fill_rect(
+            Rect::new(Point::ZERO, size(20.0, 10.0)),
+            Color::WHITE,
+        );
+
+        let mut frame = DisplayList::new();
+        let mut paint = PaintContext::new(&mut frame);
+        let opts = crate::TextureDrawOptions::default()
+            .with_source_pixels(Rect::new(Point::new(10.0, 20.0), size(50.0, 40.0)), 100.0, 80.0)
+            .with_opacity(0.5)
+            .with_transform(crate::BufferTransform::Rotate90)
+            .with_opaque(true)
+            .with_filter(crate::ImageFilter::Nearest);
+        paint.draw_texture_with(TextureId::new(3), Rect::new(Point::ZERO, size(50.0, 40.0)), opts);
+        paint.append_display_list_at(&child, Point::new(100.0, 200.0));
+
+        assert_eq!(frame.commands().len(), 5);
+        assert!(matches!(
+            frame.commands()[0],
+            DisplayCommand::DrawTexture {
+                opacity,
+                transform: crate::BufferTransform::Rotate90,
+                opaque: Some(true),
+                filter: Some(crate::ImageFilter::Nearest),
+                source: Some(src),
+                ..
+            } if (opacity - 0.5).abs() < 1e-6
+                && (src.origin.x - 0.1).abs() < 1e-6
+                && (src.origin.y - 0.25).abs() < 1e-6
+                && (src.size.width() - 0.5).abs() < 1e-6
+                && (src.size.height() - 0.5).abs() < 1e-6
+        ));
+        assert!(matches!(frame.commands()[1], DisplayCommand::Save));
+        assert!(matches!(frame.commands()[2], DisplayCommand::Transform { .. }));
+        assert!(matches!(frame.commands()[3], DisplayCommand::FillRect { .. }));
+        assert!(matches!(frame.commands()[4], DisplayCommand::Restore));
     }
 
     #[test]

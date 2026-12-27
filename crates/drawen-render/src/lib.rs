@@ -26,8 +26,9 @@ mod text_bitmap;
 
 pub use bundled_fonts::{BundledFontInfo, FontCategory, bundled_font_catalog};
 pub use display_list::{
-    BACKDROP_MAX_PASSES, DamageRegion, DisplayCommand, DisplayList, DisplayListStats, FrameDamage,
-    MAX_DAMAGE_RECTS, TextureId, backdrop_passes,
+    BACKDROP_MAX_PASSES, BufferTransform, DamageRegion, DisplayCommand, DisplayList,
+    DisplayListStats, FrameDamage, MAX_DAMAGE_RECTS, TextureDrawOptions, TextureId,
+    backdrop_passes,
 };
 pub use easing::{Easing, Progress, Spring, SpringMotion};
 pub use elevation::{ShadowLayer, elevation_layers, elevation_reach};

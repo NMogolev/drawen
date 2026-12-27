@@ -5972,6 +5972,7 @@ impl PreparedFrame {
                 DisplayCommand::DrawTexture {
                     texture,
                     destination,
+                    ..
                 } => {
                     self.add_texture(*texture, *destination)?;
                 }

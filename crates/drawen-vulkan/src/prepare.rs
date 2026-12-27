@@ -12,9 +12,9 @@ use std::sync::Arc;
 
 use drawen_core::{Affine, Color, CornerRadii, Point, Rect, ShapeCorners};
 use drawen_render::{
-    DisplayCommand, DisplayList, Gradient, GradientKind, PathTessellationCache, RasterImage,
-    SubpixelGlyphBitmap, TessellatedPath, TextLayout, TextureId, backdrop_passes,
-    quantize_subpixel,
+    BufferTransform, DisplayCommand, DisplayList, Gradient, GradientKind, ImageFilter,
+    PathTessellationCache, RasterImage, SubpixelGlyphBitmap, TessellatedPath, TextLayout,
+    TextureId, backdrop_passes, quantize_subpixel,
 };
 
 use crate::error::{Error, Result};
@@ -179,6 +179,8 @@ pub(crate) struct PreparedTexture {
     pub texture: TextureId,
     pub instance: QuadInstance,
     pub scissor: Scissor,
+    pub opaque: Option<bool>,
+    pub filter: Option<ImageFilter>,
 }
 
 /// One recorded `PushLayer` scope: everything the encoder needs to switch
@@ -828,8 +830,21 @@ impl PreparedFrame {
                 DisplayCommand::DrawTexture {
                     texture,
                     destination,
+                    source,
+                    opacity,
+                    transform,
+                    opaque,
+                    filter,
                 } => {
-                    self.add_texture(*texture, *destination)?;
+                    self.add_texture(
+                        *texture,
+                        *destination,
+                        *source,
+                        *opacity,
+                        *transform,
+                        *opaque,
+                        *filter,
+                    )?;
                 }
                 #[cfg(feature = "cubex")]
                 DisplayCommand::DrawScene { .. } => {
@@ -1553,30 +1568,56 @@ impl PreparedFrame {
         Ok(())
     }
 
-    /// Records an external texture as a textured quad with unit UVs. The pixels
-    /// live in a texture registered with the renderer; whether the identifier
-    /// resolves is validated at batch time, before any GPU work is encoded.
-    fn add_texture(&mut self, texture: TextureId, destination: Rect) -> Result<()> {
+    /// Records an external texture as a textured quad with optional UV crop,
+    /// per-draw opacity, `wl_output_transform`, opaque override, and filter.
+    #[allow(clippy::too_many_arguments)]
+    fn add_texture(
+        &mut self,
+        texture: TextureId,
+        destination: Rect,
+        source: Option<Rect>,
+        opacity: f32,
+        transform: BufferTransform,
+        opaque: Option<bool>,
+        filter: Option<ImageFilter>,
+    ) -> Result<()> {
         validate_rect(destination)?;
+        if !opacity.is_finite() {
+            return Err(Error::NonFiniteGeometry);
+        }
         if destination.size.width() == 0.0 || destination.size.height() == 0.0 {
             return Ok(());
         }
-        let (origin, xform) = self.physical_quad_xform(
+        let effective_opacity = self.state.opacity * opacity.clamp(0.0, 1.0);
+        if effective_opacity <= 0.0 {
+            return Ok(());
+        }
+        let uv_rect = match source {
+            Some(src) => {
+                validate_rect(src)?;
+                [src.origin.x, src.origin.y, src.size.width(), src.size.height()]
+            }
+            None => [0.0, 0.0, 1.0, 1.0],
+        };
+        let (base_origin, base_xform) = self.physical_quad_xform(
             destination.origin,
             destination.size.width(),
             destination.size.height(),
         );
+        let (origin, xform) = apply_buffer_transform(base_origin, base_xform, transform);
         let instance = QuadInstance {
             origin,
             xform,
-            uv_rect: [0.0, 0.0, 1.0, 1.0],
-            tint: [1.0, 1.0, 1.0, self.state.opacity],
+            uv_rect,
+            tint: [0.0, 0.0, 1.0, effective_opacity],
         };
         let index = self.textures.len();
         self.textures.push(PreparedTexture {
             texture,
             instance,
             scissor: self.scissor(),
+            opaque,
+            filter,
         });
         self.operations.push(PreparedOperation::Texture(index));
         Ok(())
@@ -1747,6 +1788,31 @@ impl GradientRampCache {
 
     pub const fn bytes(&self) -> usize {
         self.bytes
+    }
+}
+
+/// Applies a Wayland-style `BufferTransform` (90°-step rotation / horizontal
+/// flip) to a quad's physical `(origin, xform)` basis vectors so buffer UV
+/// `(0..1, 0..1)` maps onto the transformed destination corners.
+fn apply_buffer_transform(
+    origin: [f32; 2],
+    xform: [f32; 4],
+    transform: BufferTransform,
+) -> ([f32; 2], [f32; 4]) {
+    let ux = [xform[0], xform[2]];
+    let vy = [xform[1], xform[3]];
+    let add = |a: [f32; 2], b: [f32; 2]| [a[0] + b[0], a[1] + b[1]];
+    let neg = |a: [f32; 2]| [-a[0], -a[1]];
+    let pack = |du: [f32; 2], dv: [f32; 2]| [du[0], dv[0], du[1], dv[1]];
+    match transform {
+        BufferTransform::Normal => (origin, xform),
+        BufferTransform::Rotate90 => (add(origin, vy), pack(neg(vy), ux)),
+        BufferTransform::Rotate180 => (add(add(origin, ux), vy), pack(neg(ux), neg(vy))),
+        BufferTransform::Rotate270 => (add(origin, ux), pack(vy, neg(ux))),
+        BufferTransform::Flipped => (add(origin, ux), pack(neg(ux), vy)),
+        BufferTransform::Flipped90 => (add(add(origin, ux), vy), pack(neg(vy), neg(ux))),
+        BufferTransform::Flipped180 => (add(origin, vy), pack(ux, neg(vy))),
+        BufferTransform::Flipped270 => (origin, pack(vy, ux)),
     }
 }
 
