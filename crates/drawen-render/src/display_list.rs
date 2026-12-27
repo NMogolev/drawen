@@ -145,7 +145,7 @@ pub struct DisplayList {
 #[derive(Clone, Debug)]
 enum CommandBuffer {
     Owned(Vec<DisplayCommand>),
-    Shared(Arc<[DisplayCommand]>),
+    Shared(Arc<Vec<DisplayCommand>>),
 }
 
 impl Default for CommandBuffer {
@@ -408,13 +408,24 @@ impl DisplayList {
     /// Removes every recorded command.
     ///
     /// An owned buffer keeps its allocated capacity, so reusing one display
-    /// list across frames does not reallocate. A frozen list releases its
-    /// shared handle and returns to an empty owned buffer.
+    /// list across frames does not reallocate. A uniquely-held frozen list
+    /// unwraps its `Arc<Vec<_>>` and reuses its capacity too; a shared frozen
+    /// list releases its handle and returns to an empty owned buffer.
     pub fn clear(&mut self) {
-        match &mut self.commands {
-            CommandBuffer::Owned(commands) => commands.clear(),
-            CommandBuffer::Shared(_) => self.commands = CommandBuffer::Owned(Vec::new()),
-        }
+        let current = std::mem::replace(&mut self.commands, CommandBuffer::Owned(Vec::new()));
+        self.commands = match current {
+            CommandBuffer::Owned(mut commands) => {
+                commands.clear();
+                CommandBuffer::Owned(commands)
+            }
+            CommandBuffer::Shared(shared) => match Arc::try_unwrap(shared) {
+                Ok(mut commands) => {
+                    commands.clear();
+                    CommandBuffer::Owned(commands)
+                }
+                Err(_) => CommandBuffer::Owned(Vec::new()),
+            },
+        };
         self.bounds = None;
         self.stats = DisplayListStats::EMPTY;
     }
@@ -765,7 +776,7 @@ impl DisplayList {
     pub fn freeze(&mut self) {
         let commands = std::mem::replace(&mut self.commands, CommandBuffer::Owned(Vec::new()));
         self.commands = match commands {
-            CommandBuffer::Owned(commands) => CommandBuffer::Shared(Arc::from(commands)),
+            CommandBuffer::Owned(commands) => CommandBuffer::Shared(Arc::new(commands)),
             shared @ CommandBuffer::Shared(_) => shared,
         };
     }
@@ -781,16 +792,23 @@ impl DisplayList {
         self.owned_commands().push(command);
     }
 
-    /// Returns the owned recording buffer, copying frozen commands once when
-    /// a shared list is about to be mutated.
+    /// Returns the owned recording buffer, unwrapping a uniquely-held shared
+    /// list without copying or cloning frozen commands once when shared.
     fn owned_commands(&mut self) -> &mut Vec<DisplayCommand> {
-        if let CommandBuffer::Shared(shared) = &self.commands {
-            self.commands = CommandBuffer::Owned(shared.to_vec());
+        if matches!(self.commands, CommandBuffer::Shared(_)) {
+            let current = std::mem::replace(&mut self.commands, CommandBuffer::Owned(Vec::new()));
+            self.commands = match current {
+                CommandBuffer::Shared(shared) => match Arc::try_unwrap(shared) {
+                    Ok(commands) => CommandBuffer::Owned(commands),
+                    Err(shared) => CommandBuffer::Owned((*shared).clone()),
+                },
+                owned @ CommandBuffer::Owned(_) => owned,
+            };
         }
         match &mut self.commands {
             CommandBuffer::Owned(commands) => commands,
             CommandBuffer::Shared(_) => {
-                unreachable!("shared commands were just copied to an owned buffer")
+                unreachable!("shared commands were just unwrapped or copied to an owned buffer")
             }
         }
     }
@@ -1327,8 +1345,8 @@ pub enum DisplayCommand {
         from: Point,
         /// End point in logical pixels.
         to: Point,
-        /// Stroke width, cap, join, and dash pattern.
-        stroke: StrokeStyle,
+        /// Stroke width, cap, join, and dash pattern (boxed to keep `DisplayCommand` compact).
+        stroke: Box<StrokeStyle>,
         /// Unpremultiplied sRGBA color.
         color: Color,
     },
@@ -1345,8 +1363,8 @@ pub enum DisplayCommand {
     StrokePath {
         /// Shared vector path geometry.
         path: Arc<Path>,
-        /// Stroke width, cap, join, and dash pattern.
-        stroke: StrokeStyle,
+        /// Stroke width, cap, join, and dash pattern (boxed to keep `DisplayCommand` compact).
+        stroke: Box<StrokeStyle>,
         /// Unpremultiplied sRGBA color.
         color: Color,
     },
@@ -1365,8 +1383,8 @@ pub enum DisplayCommand {
         center: Point,
         /// Radius in logical pixels.
         radius: f32,
-        /// Stroke width, cap, join, and dash pattern.
-        stroke: StrokeStyle,
+        /// Stroke width, cap, join, and dash pattern (boxed to keep `DisplayCommand` compact).
+        stroke: Box<StrokeStyle>,
         /// Unpremultiplied sRGBA color.
         color: Color,
     },
@@ -1381,8 +1399,8 @@ pub enum DisplayCommand {
     StrokeEllipse {
         /// Bounding rectangle in logical pixels.
         rect: Rect,
-        /// Stroke width, cap, join, and dash pattern.
-        stroke: StrokeStyle,
+        /// Stroke width, cap, join, and dash pattern (boxed to keep `DisplayCommand` compact).
+        stroke: Box<StrokeStyle>,
         /// Unpremultiplied sRGBA color.
         color: Color,
     },
@@ -1396,8 +1414,8 @@ pub enum DisplayCommand {
         start_angle: f32,
         /// Angular sweep in radians (clockwise positive).
         sweep_angle: f32,
-        /// Stroke width, cap, join, and dash pattern.
-        stroke: StrokeStyle,
+        /// Stroke width, cap, join, and dash pattern (boxed to keep `DisplayCommand` compact).
+        stroke: Box<StrokeStyle>,
         /// Unpremultiplied sRGBA color.
         color: Color,
     },
@@ -1435,8 +1453,8 @@ pub enum DisplayCommand {
     DrawScene {
         /// Scene to render, shared with the caller.
         scene: Arc<cubex::Scene>,
-        /// Camera that views the scene.
-        camera: cubex::Camera,
+        /// Camera that views the scene (boxed to keep `DisplayCommand` compact).
+        camera: Box<cubex::Camera>,
         /// Destination rectangle in logical pixels.
         destination: Rect,
     },
@@ -1620,7 +1638,7 @@ mod tests {
         }
     }
 
-    fn shared_handle(list: &DisplayList) -> std::sync::Arc<[DisplayCommand]> {
+    fn shared_handle(list: &DisplayList) -> std::sync::Arc<Vec<DisplayCommand>> {
         match &list.commands {
             CommandBuffer::Shared(commands) => std::sync::Arc::clone(commands),
             CommandBuffer::Owned(_) => panic!("expected frozen shared commands"),
@@ -1647,6 +1665,33 @@ mod tests {
         });
         assert_eq!(list.len(), 1);
         assert_eq!(owned_capacity(&list), capacity);
+    }
+
+    #[test]
+    fn display_command_fits_in_a_single_cache_line_and_freeze_clear_reuses_capacity() {
+        assert!(
+            std::mem::size_of::<DisplayCommand>() <= 64,
+            "DisplayCommand grew to {} bytes (> 64)",
+            std::mem::size_of::<DisplayCommand>()
+        );
+
+        let mut list = DisplayList::with_capacity(32);
+        list.push(DisplayCommand::FillRect {
+            rect: rect(),
+            color: Color::BLACK,
+        });
+        let ptr_before = list.commands().as_ptr();
+        list.freeze();
+        assert_eq!(
+            list.commands().as_ptr(),
+            ptr_before,
+            "freeze() must move the Vec into Arc without copying commands"
+        );
+
+        // Clearing a uniquely-held frozen list unwraps the Vec and retains its capacity.
+        list.clear();
+        assert!(list.is_empty());
+        assert!(owned_capacity(&list) >= 32);
     }
 
     #[test]

@@ -621,7 +621,7 @@ impl SoftwareRenderer {
                     camera,
                     destination,
                 } => {
-                    Self::draw_scene(target, scene, *camera, *destination, &state, scale_factor)?;
+                    Self::draw_scene(target, scene, **camera, *destination, &state, scale_factor)?;
                 }
                 DisplayCommand::BackdropBlur {
                     bounds,

@@ -5982,7 +5982,7 @@ impl PreparedFrame {
                     camera,
                     destination,
                 } => {
-                    self.add_scene(Arc::clone(scene), *camera, *destination)?;
+                    self.add_scene(Arc::clone(scene), **camera, *destination)?;
                 }
                 // drawen-render may carry the scene variant while this build
                 // opted out of cubex; the wildcard keeps the executor

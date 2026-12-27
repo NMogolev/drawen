@@ -439,7 +439,7 @@ impl<'a> PaintContext<'a> {
         self.display_list.push(DisplayCommand::DrawLine {
             from,
             to,
-            stroke,
+            stroke: Box::new(stroke),
             color,
         });
     }
@@ -459,7 +459,7 @@ impl<'a> PaintContext<'a> {
     pub fn stroke_path(&mut self, path: Arc<Path>, stroke: StrokeStyle, color: Color) {
         self.display_list.push(DisplayCommand::StrokePath {
             path,
-            stroke,
+            stroke: Box::new(stroke),
             color,
         });
     }
@@ -478,7 +478,7 @@ impl<'a> PaintContext<'a> {
         self.display_list.push(DisplayCommand::StrokeCircle {
             center,
             radius,
-            stroke,
+            stroke: Box::new(stroke),
             color,
         });
     }
@@ -493,7 +493,7 @@ impl<'a> PaintContext<'a> {
     pub fn stroke_ellipse(&mut self, rect: Rect, stroke: StrokeStyle, color: Color) {
         self.display_list.push(DisplayCommand::StrokeEllipse {
             rect,
-            stroke,
+            stroke: Box::new(stroke),
             color,
         });
     }
@@ -513,7 +513,7 @@ impl<'a> PaintContext<'a> {
             radius,
             start_angle,
             sweep_angle,
-            stroke,
+            stroke: Box::new(stroke),
             color,
         });
     }
@@ -742,7 +742,7 @@ impl<'a> PaintContext<'a> {
     ) {
         self.display_list.push(DisplayCommand::DrawScene {
             scene: scene.into(),
-            camera,
+            camera: Box::new(camera),
             destination,
         });
     }
@@ -1036,7 +1036,7 @@ mod tests {
             panic!("expected one scene command");
         };
         assert!(std::sync::Arc::ptr_eq(recorded, &scene));
-        assert_eq!(*recorded_camera, camera);
+        assert_eq!(**recorded_camera, camera);
         assert_eq!(*destination, rect);
         assert_eq!(display_list.stats().scenes, 1);
     }
