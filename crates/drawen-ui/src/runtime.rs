@@ -3583,13 +3583,27 @@ impl UiRuntime {
         // order during layout, but the layer must stay LIFO by open time so a
         // surface opened later paints and hit tests above earlier ones.
         let previous_roots = std::mem::take(&mut self.overlay_roots);
-        let bypass_cache = force_all || !previous_roots.is_empty();
         self.viewport = viewport_for(constraints);
         for slot in &mut self.nodes {
             if let Some(node) = &mut slot.node {
                 node.overlay = None;
-                if bypass_cache {
+                if force_all {
                     node.layout_dirty = true;
+                }
+            }
+        }
+        if !force_all {
+            // Only the branch owning each previously open overlay needs to
+            // re-run layout so it can re-register its overlay entry; clean
+            // sibling subtrees keep their cached LayoutResult.
+            for &overlay_id in &previous_roots {
+                let mut current = Some(overlay_id);
+                while let Some(id) = current {
+                    let Some(node) = self.node_mut(id) else {
+                        break;
+                    };
+                    node.layout_dirty = true;
+                    current = node.parent;
                 }
             }
         }
@@ -4317,7 +4331,6 @@ impl UiRuntime {
         let can_patch_in_place = !self.has_self_dirty_nodes
             && previous.is_unique()
             && self.overlay_roots.is_empty()
-            && self.floating_painters.is_empty()
             && self.drag.is_none();
         let root = self.root;
         if can_patch_in_place {
@@ -4379,12 +4392,14 @@ impl UiRuntime {
         if !ok {
             return false;
         }
-        // Re-record the focus ring tail in place if present or previously
-        // recorded; if its length changed, fall back to splicing.
+        // Re-record the floating + focus-ring tail in place; if its length
+        // changed (e.g. a tooltip appeared/disappeared or focus moved), fall
+        // back to splicing.
         let tail_range = self.cached_tree_command_end..target.len();
         let mut tail = DisplayList::new();
         {
             let mut paint = PaintContext::new(&mut tail);
+            self.paint_floating(&mut paint);
             self.paint_focus_ring(&mut paint);
         }
         tail_range.len() == tail.len() && (tail.is_empty() || target.patch_range(tail_range, &tail))
@@ -4735,29 +4750,37 @@ impl UiRuntime {
             drag_cancel: false,
         };
         let mut handled = EventStatus::Ignored;
+        let mut handled_node: Option<WidgetId> = None;
         let mut capture_stopped = false;
 
         for id in route.iter().take(route.len().saturating_sub(1)) {
-            handled = merge_status(
-                handled,
-                self.dispatch_to(*id, target, EventPhase::Capture, event, &mut effects),
-            );
+            let status = self.dispatch_to(*id, target, EventPhase::Capture, event, &mut effects);
+            if status.is_handled() && handled_node.is_none() {
+                handled_node = Some(*id);
+            }
+            handled = merge_status(handled, status);
             if effects.propagation_stopped {
                 capture_stopped = true;
                 break;
             }
         }
         if !capture_stopped {
-            handled = merge_status(
-                handled,
-                self.dispatch_to(target, target, EventPhase::Target, event, &mut effects),
-            );
+            let status = self.dispatch_to(target, target, EventPhase::Target, event, &mut effects);
+            if status.is_handled() && handled_node.is_none() {
+                handled_node = Some(target);
+            }
+            handled = merge_status(handled, status);
             if !effects.propagation_stopped {
                 for id in route.iter().rev().skip(1) {
-                    handled = merge_status(
-                        handled,
-                        self.dispatch_to(*id, target, EventPhase::Bubble, event, &mut effects),
-                    );
+                    let status =
+                        self.dispatch_to(*id, target, EventPhase::Bubble, event, &mut effects);
+                    if status.is_handled() {
+                        // Prefer the outermost ancestor in the route that
+                        // handled the event so its subtree covers all inner
+                        // handlers.
+                        handled_node = Some(*id);
+                    }
+                    handled = merge_status(handled, status);
                     if effects.propagation_stopped {
                         break;
                     }
@@ -4771,6 +4794,9 @@ impl UiRuntime {
         }
         self.route_buffer = route;
         let tab_consumed = effects.propagation_stopped;
+        let had_explicit_damage = effects.redraw_requested
+            || !effects.redraw_rects.is_empty()
+            || effects.layout_requested;
         self.finish_event(event, effects);
         if let Some(backward) = tab_navigation
             && !tab_consumed
@@ -4779,9 +4805,19 @@ impl UiRuntime {
             handled = EventStatus::Handled;
         }
         if !capture_stopped && handled.is_handled() {
-            // A handler that acted on the event may have changed pixels without
-            // an explicit redraw request; `Ignored` means it did not act.
-            self.invalidate_paint();
+            // Drain any property writes performed by the handler so we do not
+            // overwrite localized property damage or explicit `redraw_rects`
+            // with a full-window invalidation.
+            self.drain_property_damage();
+            let already_damaged = had_explicit_damage
+                || self.paint_invalidation != PaintInvalidation::Clean
+                || self.layout.is_none()
+                || !self.dirty_relayout_boundaries.is_empty();
+            if !already_damaged {
+                // A handler returned `Handled` without an explicit redraw
+                // request or property write; invalidate its subtree locally.
+                self.invalidate_paint_for(handled_node.unwrap_or(target));
+            }
         }
         handled
     }
@@ -7402,7 +7438,7 @@ impl UiRuntime {
         if self.node(id).is_none() {
             return;
         }
-        if self.layout.is_none() || self.all_layouts_dirty || !self.overlay_roots.is_empty() {
+        if self.layout.is_none() || self.all_layouts_dirty {
             self.invalidate_layout();
             return;
         }
@@ -7411,7 +7447,7 @@ impl UiRuntime {
         // re-measure while siblings outside the boundary keep their cached
         // `LayoutResult`.
         let mut current = id;
-        let boundary = loop {
+        let mut boundary = loop {
             let Some(node) = self.node_mut(current) else {
                 self.invalidate_layout();
                 return;
@@ -7429,6 +7465,27 @@ impl UiRuntime {
             };
             current = parent;
         };
+        // If this nested boundary contains an open overlay root, escalate to
+        // the root so overlay anchoring and registration re-run while clean
+        // sibling subtrees still reuse their cached `LayoutResult`.
+        if boundary != self.root
+            && !self.overlay_roots.is_empty()
+            && self
+                .overlay_roots
+                .iter()
+                .any(|&overlay| self.is_descendant_or_self(overlay, boundary))
+        {
+            let mut climb = self.node(boundary).and_then(|node| node.parent);
+            while let Some(ancestor) = climb {
+                let Some(node) = self.node_mut(ancestor) else {
+                    break;
+                };
+                node.layout_dirty = true;
+                node.subtree_layout_dirty = true;
+                climb = node.parent;
+            }
+            boundary = self.root;
+        }
         if boundary == self.root {
             // Re-layout from root, but keep `all_layouts_dirty = false` so
             // clean siblings with unchanged constraints hit their per-node
@@ -14642,6 +14699,165 @@ mod tests {
             checks.get(),
             1,
             "targeted invalidate_paint_for must not trigger an O(N) arena scan"
+        );
+    }
+
+    #[test]
+    fn in_place_partial_paint_works_with_idle_floating_painter_mounted() {
+        struct IdleFloating;
+        impl Widget for IdleFloating {
+            fn layout(&mut self, _: &mut LayoutContext<'_>, _: Constraints) -> LayoutResult {
+                LayoutResult::new(size(10.0, 10.0))
+            }
+            fn paint(&self, _: &mut PaintContext<'_>, _: &UiEnvironment, _: Rect) {}
+            fn paints_floating(&self) -> bool {
+                true
+            }
+        }
+        struct CountedBox(Rc<Cell<usize>>);
+        impl Widget for CountedBox {
+            fn layout(&mut self, _: &mut LayoutContext<'_>, _: Constraints) -> LayoutResult {
+                LayoutResult::new(size(20.0, 20.0))
+            }
+            fn paint(&self, ctx: &mut PaintContext<'_>, _: &UiEnvironment, bounds: Rect) {
+                self.0.set(self.0.get() + 1);
+                ctx.fill_rect(bounds, Color::WHITE);
+            }
+        }
+
+        let (paints_a, paints_b) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+        let mut id_a = None;
+        let mut runtime = UiRuntime::build(Row::new(), |root| {
+            id_a = Some(root.add(CountedBox(Rc::clone(&paints_a))));
+            root.add(CountedBox(Rc::clone(&paints_b)));
+            root.add(IdleFloating);
+        });
+        runtime.set_layout_audit(false);
+        runtime
+            .layout(Constraints::UNBOUNDED)
+            .expect("layout succeeds");
+        let _ = runtime.paint_display_list();
+        assert_eq!((paints_a.get(), paints_b.get()), (1, 1));
+
+        runtime.invalidate_paint_for(id_a.expect("id_a"));
+        let _ = runtime.paint_display_list();
+        assert_eq!(paints_a.get(), 2, "dirty sibling repaints");
+        assert_eq!(paints_b.get(), 1, "clean sibling is skipped");
+        assert!(
+            runtime.stats().last_paint_patched,
+            "partial paint succeeds even with an idle floating painter mounted"
+        );
+    }
+
+    #[test]
+    fn handled_input_event_preserves_localized_damage_and_skips_clean_siblings() {
+        struct RectDamagingWidget {
+            paints: Rc<Cell<usize>>,
+        }
+        impl Widget for RectDamagingWidget {
+            fn layout(&mut self, _: &mut LayoutContext<'_>, _: Constraints) -> LayoutResult {
+                LayoutResult::new(size(40.0, 40.0))
+            }
+            fn paint(&self, ctx: &mut PaintContext<'_>, _: &UiEnvironment, bounds: Rect) {
+                self.paints.set(self.paints.get() + 1);
+                ctx.fill_rect(bounds, Color::WHITE);
+            }
+            fn handle_event(
+                &mut self,
+                ctx: &mut EventContext<'_>,
+                event: &InputEvent,
+            ) -> EventStatus {
+                if matches!(event, InputEvent::PointerDown(_)) {
+                    ctx.request_redraw_in(Rect::new(Point::new(2.0, 2.0), size(10.0, 10.0)));
+                    return EventStatus::Handled;
+                }
+                EventStatus::Ignored
+            }
+        }
+
+        let (paints_a, paints_b) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+        let mut runtime = UiRuntime::build(Row::new(), |root| {
+            root.add(RectDamagingWidget {
+                paints: Rc::clone(&paints_a),
+            });
+            root.add(RectDamagingWidget {
+                paints: Rc::clone(&paints_b),
+            });
+        });
+        runtime.set_layout_audit(false);
+        runtime.environment_mut().set_animations_enabled(false);
+        runtime
+            .layout(Constraints::tight(size(80.0, 40.0)).expect("tight"))
+            .expect("layout succeeds");
+        let _ = runtime.paint_display_list();
+        assert_eq!((paints_a.get(), paints_b.get()), (1, 1));
+
+        let click = InputEvent::PointerDown(drawen_core::PointerEvent {
+            pointer_id: drawen_core::PointerId(0),
+            position: Point::new(10.0, 10.0),
+            button: Some(drawen_core::PointerButton::Primary),
+            buttons: drawen_core::PointerButtons::PRIMARY,
+            modifiers: Modifiers::NONE,
+            ..Default::default()
+        });
+        assert_eq!(runtime.dispatch_event(&click), EventStatus::Handled);
+        let _ = runtime.paint_display_list();
+
+        assert!(
+            matches!(runtime.frame_damage(), FrameDamage::Region(_)),
+            "handled event with redraw_rect must preserve localized Region damage"
+        );
+        assert_eq!(paints_a.get(), 2, "target widget repaints");
+        assert_eq!(paints_b.get(), 1, "clean sibling must not repaint");
+    }
+
+    #[test]
+    fn open_overlay_preserves_layout_cache_for_clean_siblings() {
+        struct CountedLayout(Rc<Cell<usize>>);
+        impl Widget for CountedLayout {
+            fn layout(&mut self, _: &mut LayoutContext<'_>, _: Constraints) -> LayoutResult {
+                self.0.set(self.0.get() + 1);
+                LayoutResult::new(size(30.0, 30.0))
+            }
+            fn paint(&self, _: &mut PaintContext<'_>, _: &UiEnvironment, _: Rect) {}
+        }
+        struct OverlayOwner;
+        impl Widget for OverlayOwner {
+            fn layout(&mut self, ctx: &mut LayoutContext<'_>, _: Constraints) -> LayoutResult {
+                let _ = ctx.layout_child_overlay(
+                    0,
+                    Constraints::loose(size(20.0, 20.0)),
+                    Rect::new(Point::ZERO, size(30.0, 30.0)),
+                    crate::OverlayOptions::default(),
+                );
+                LayoutResult::new(size(30.0, 30.0))
+            }
+            fn paint(&self, _: &mut PaintContext<'_>, _: &UiEnvironment, _: Rect) {}
+        }
+
+        let (clean_layouts, dirty_layouts) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+        let mut dirty_id = None;
+        let mut runtime = UiRuntime::build(Row::new(), |root| {
+            root.add(CountedLayout(Rc::clone(&clean_layouts)));
+            dirty_id = Some(root.add(CountedLayout(Rc::clone(&dirty_layouts))));
+            root.add_with(OverlayOwner, |owner| {
+                owner.add(PaintRecorder);
+            });
+        });
+        runtime.set_layout_audit(false);
+        let tight = Constraints::tight(size(120.0, 40.0)).expect("tight");
+        runtime.layout(tight).expect("initial layout");
+        assert_eq!(runtime.overlay_roots.len(), 1);
+        assert_eq!((clean_layouts.get(), dirty_layouts.get()), (1, 1));
+
+        runtime.invalidate_layout_for(dirty_id.expect("dirty_id"));
+        runtime.layout(tight).expect("second layout");
+        assert_eq!(runtime.overlay_roots.len(), 1, "overlay stays registered");
+        assert_eq!(dirty_layouts.get(), 2, "invalidated sibling re-lays out");
+        assert_eq!(
+            clean_layouts.get(),
+            1,
+            "clean sibling must reuse its cached LayoutResult even with an open overlay"
         );
     }
 
