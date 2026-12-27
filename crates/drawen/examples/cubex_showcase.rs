@@ -12,7 +12,7 @@
 use std::sync::Arc;
 
 use drawen::{
-    Box as DrawenBox, Constraints, CubeXView, Size, UiRuntime,
+    Constraints, Container, CubeXView, Size, UiRuntime,
     cubex::{
         Camera, Color as SceneColor, DirectionalLight, Fog, Material, PointLight, Quat, Sampler,
         Scene, SpotLight, Texture, Transform, Vec3, WrapMode, primitives,
@@ -126,7 +126,7 @@ impl CubeXShowcase {
         .with_label("Rotating 3D scene");
 
         let size = Size::new(960.0, 540.0).expect("initial window size is valid");
-        let mut runtime = UiRuntime::new(DrawenBox::new());
+        let mut runtime = UiRuntime::new(Container::new());
         runtime
             .append_child(runtime.root(), view)
             .expect("root exists");

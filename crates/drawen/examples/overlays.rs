@@ -20,10 +20,10 @@ use std::{
 };
 
 use drawen::{
-    Border, Box, Button, Color, Column, CommandPalette, Constraints, Dialog, Insets, LayoutContext,
-    LayoutResult, Menu, MenuEntry, Modal, OverlayPlacement, Padding, PaletteCommand, Popover,
-    PopoverTrigger, Rect, Row, Size, SizedBox, SplitButton, Subscription, Text, Toast, ToastHost,
-    ToastTone, Tooltip, UiEnvironment, UiRuntime, Widget, WidgetId,
+    Border, Button, Color, Column, CommandPalette, Constraints, Container, Dialog, Insets,
+    LayoutContext, LayoutResult, Menu, MenuEntry, Modal, OverlayPlacement, Padding, PaletteCommand,
+    Popover, PopoverTrigger, Rect, Row, Size, SizedBox, SplitButton, Subscription, Text, Toast,
+    ToastHost, ToastTone, Tooltip, UiEnvironment, UiRuntime, Widget, WidgetId,
     platform::{WindowAction, WindowApplication, WindowEvent, WindowOptions, WindowPresentation},
     render::{DisplayList, FontdueTextShaper, FrameDamage, PaintContext, TextStyle},
 };
@@ -95,10 +95,10 @@ impl OverlayDemo {
         let pending_focus = Rc::new(Cell::new(None));
         let mut subscriptions = Vec::new();
 
-        let mut runtime = UiRuntime::new(Box::new().with_background(Color::WHITE));
+        let mut runtime = UiRuntime::new(Container::new().with_background(Color::WHITE));
         let root = runtime.root();
 
-        let frame = Box::new().with_padding(Insets::new(28.0, 32.0, 28.0, 32.0));
+        let frame = Container::new().with_padding(Insets::new(28.0, 32.0, 28.0, 32.0));
         let frame = runtime
             .append_child(root, frame)
             .expect("root accepts one child");
@@ -408,7 +408,7 @@ fn build_context_menu(
         .append_child(row, popover)
         .expect("row accepts children");
 
-    let anchor = Box::new()
+    let anchor = Container::new()
         .with_background(Color::rgba8(246, 247, 249, 255))
         .with_border(Border::new(1.0, line()))
         .with_corner_radius(6.0)

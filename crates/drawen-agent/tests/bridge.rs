@@ -13,14 +13,14 @@ use std::time::Duration;
 use std::{cell::Cell, rc::Rc};
 
 use drawen::{
-    Box as DrawenBox, Button, Color, Constraints, Size, Subscription, Text, UiRuntime,
+    Button, Color, Constraints, Container, Size, Subscription, Text, UiRuntime,
     agent::{AgentServer, Reply},
     render::TextStyle,
 };
 
 #[test]
 fn agent_process_observes_and_clicks_over_tcp() {
-    let mut runtime = UiRuntime::new(DrawenBox::new());
+    let mut runtime = UiRuntime::new(Container::new());
     let clicks = Rc::new(Cell::new(0_u32));
     let button = Button::new();
     let subscription: Subscription = button.activated().subscribe({

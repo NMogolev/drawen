@@ -19,12 +19,12 @@ use std::io;
 use std::time::Duration;
 
 use drawen::{
-    Box as DrawenBox, Button, Checkbox, Color, Column, Constraints, Size, Subscription, Text,
-    TextField, UiRuntime, agent::AgentServer, render::TextStyle,
+    Button, Checkbox, Color, Column, Constraints, Container, Size, Subscription, Text, TextField,
+    UiRuntime, agent::AgentServer, render::TextStyle,
 };
 
 fn main() -> io::Result<()> {
-    let mut root = DrawenBox::new();
+    let mut root = Container::new();
     root.set_background(Some(Color::WHITE));
     let mut runtime = UiRuntime::new(root);
     let column = runtime

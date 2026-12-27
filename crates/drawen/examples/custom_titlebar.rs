@@ -7,7 +7,7 @@
 //! cross-platform starting point rather than a pixel-perfect macOS title bar.
 
 use drawen::{
-    Badge, BadgeTone, Border, Box as DrawenBox, Card, Color, Column, Constraints, Divider, Insets,
+    Badge, BadgeTone, Border, Card, Color, Column, Constraints, Container, Divider, Insets,
     Padding, Row, Size, SizedBox, Subscription, Switch, Text, TitleBar, TitleBarStyle, UiRuntime,
     WidgetId, WindowChromeState, WindowControl, WindowFrame,
     platform::{
@@ -71,7 +71,7 @@ impl CustomTitleBar {
             .append_child(root, title_bar)
             .expect("window frame exists");
 
-        let content = DrawenBox::new()
+        let content = Container::new()
             .with_background(CANVAS)
             .with_padding(Insets::all(32.0));
         let content = runtime

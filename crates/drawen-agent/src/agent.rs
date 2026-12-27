@@ -360,7 +360,7 @@ mod tests {
     use std::{cell::Cell, rc::Rc};
 
     use drawen::{
-        Box as DrawenBox, Button, Checkbox, Color, Column, Constraints, Size, Subscription, Text,
+        Button, Checkbox, Color, Column, Constraints, Container, Size, Subscription, Text,
         TextField, UiRuntime, render::TextStyle,
     };
 
@@ -374,7 +374,7 @@ mod tests {
     }
 
     fn demo_app() -> Demo {
-        let mut runtime = UiRuntime::new(DrawenBox::new());
+        let mut runtime = UiRuntime::new(Container::new());
         let clicks = Rc::new(Cell::new(0));
         let toggles = Rc::new(Cell::new(false));
         let column = runtime
@@ -612,7 +612,7 @@ mod tests {
 
     #[test]
     fn focus_on_a_disabled_button_is_declined() {
-        let mut runtime = UiRuntime::new(DrawenBox::new());
+        let mut runtime = UiRuntime::new(Container::new());
         let button = Button::new().with_enabled(false);
         let button = runtime
             .append_child(runtime.root(), button)
@@ -711,7 +711,7 @@ mod tests {
 
     #[test]
     fn wait_until_idle_times_out_on_a_live_loop() {
-        let mut runtime = UiRuntime::new(DrawenBox::new());
+        let mut runtime = UiRuntime::new(Container::new());
         runtime
             .append_child(runtime.root(), LiveLoop)
             .expect("root exists");
@@ -732,7 +732,7 @@ mod tests {
 
     #[test]
     fn unicode_names_match_case_insensitively() {
-        let mut runtime = UiRuntime::new(DrawenBox::new());
+        let mut runtime = UiRuntime::new(Container::new());
         let clicks = Rc::new(Cell::new(0_u32));
         let button = Button::new();
         let subscription = button.activated().subscribe({

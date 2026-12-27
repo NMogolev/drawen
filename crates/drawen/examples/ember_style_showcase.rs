@@ -21,29 +21,34 @@ use std::{
 use drawen::{
     Alert, AlertTone, Align, AlignItems, Alignment, AspectRatio, Autocomplete, Avatar,
     AvatarStatus, Background, Badge, BadgeTone, Bar, BarChart, Binding, BottomSheet,
-    Box as DrawenBox, BreadcrumbItem, Breadcrumbs, Button, CalendarHeatmap, Canvas, Card,
-    CardStyle, Center, Checkbox, ChildLayout, Chip, Clipboard, CodeLanguage, CodeView, Color,
-    ColorPicker, ColorSchemePreference, ColorSwatch, CommandPalette, Constraints, ContextMenu,
+    BreadcrumbItem, Breadcrumbs, Button, CalendarHeatmap, Canvas, Card, CardStyle, Center,
+    Checkbox, ChildLayout, Chip, Clipboard, CodeLanguage, CodeView, Color, ColorPicker,
+    ColorSchemePreference, ColorSwatch, CommandPalette, Constraints, Container, ContextMenu,
     CornerRadii, Date, DatePicker, DateRangePicker, DiffMode, DiffView, Divider, DockArea,
     DockAxis, Drawer, DrawerEdge, DropZone, Dropdown, EmptyState, ErrorState, Expander, FileDialog,
     Flexible, Font, FontWeight, Form, FormField, Gauge, GlassSpec, GradientEditor, GradientStop,
     GraphEdge, GraphNode, GraphPort, Grid, Heatmap, Histogram, Icon, IconName, Image, ImageViewer,
-    Insets, Inspector, JsonView, JustifyContent,
-    KeyChord, Keybind, KeybindInput, Knob, LayoutContext, LayoutNode, LayoutResult, Legend,
-    LegendItem, ListView, LogEntry, LogLevel, LogView, MarkdownView, Menu, MenuBar, MenuEntry,
-    MiniMap, MiniMapBand, Modal, MultiSelect, NavigationItem, NavigationRail, NavigationSplitView,
-    NodeGraph, NoopFileDialog,
-    NumberInput, Padding, Pagination, PaletteCommand, PanelId, PasswordField, PatternKind,
-    PieChart, PinInput, Plot, PlotSeries, PlotView, Point, Popover, PopoverTrigger, ProgressBar,
-    Property, PropertyEntry, PropertyValue, RadialProgress, RadioButton, RadioGroup, RangeSlider,
-    Rating, Rect, Row, ScrollView, SearchField, SegmentedControl, SelectionMode, ShapeCorners,
-    Sidebar, Size, SizedBox, Skeleton, Slice, Slider, Spacer, Sparkline, Spinner, SplitAxis,
-    SplitButton, Splitter, Stack, Stepper, StepperStep, Styled, Subscription, SurfaceStyle, Switch,
-    SystemColorScheme, SystemTheme, TabBar, TagInput, Terminal, Text, TextEdit,
-    TextField, Theme, Time, TimePicker, TitleBar, TitleBarStyle, Toast, ToastHandle, ToastHost,
-    ToastTone, Toolbar, Tooltip, TreeNode, TreeTable, TreeTableRow, TreeView, UiEnvironment,
-    UiRuntime, VirtualDataSource, VirtualList, VirtualTable, VirtualTableSource, Waveform, Widget, WindowChromeState,
-    WindowControl, WindowFrame, Wizard, WorkspaceLayout, Wrap,
+    Insets, Inspector, JsonView, JustifyContent, KeyChord, Keybind, KeybindInput, Knob,
+    LayoutContext, LayoutNode, LayoutResult, Legend, LegendItem, ListView, LogEntry, LogLevel,
+    LogView, MarkdownView, Menu, MenuBar, MenuEntry, MiniMap, MiniMapBand, Modal, MultiSelect,
+    NavigationItem, NavigationRail, NavigationSplitView, NodeGraph, NoopFileDialog, NumberInput,
+    Padding, Pagination, PaletteCommand, PanelId, PasswordField, PatternKind, PieChart, PinInput,
+    Plot, PlotSeries, PlotView, Point, Popover, PopoverTrigger, ProgressBar, Property,
+    PropertyEntry, PropertyValue, RadialProgress, RadioButton, RadioGroup, RangeSlider, Rating,
+    Rect, Row, ScrollView, SearchField, SegmentedControl, SelectionMode, ShapeCorners, Sidebar,
+    Size, SizedBox, Skeleton, Slice, Slider, Spacer, Sparkline, Spinner, SplitAxis, SplitButton,
+    Splitter, Stack, Stepper, StepperStep, Styled, Subscription, SurfaceStyle, Switch,
+    SystemColorScheme, SystemTheme, TabBar, TagInput, Terminal, Text, TextEdit, TextField, Theme,
+    Time, TimePicker, TitleBar, TitleBarStyle, Toast, ToastHandle, ToastHost, ToastTone, Toolbar,
+    Tooltip, TreeNode, TreeTable, TreeTableRow, TreeView, UiEnvironment, UiRuntime,
+    VirtualDataSource, VirtualList, VirtualTable, VirtualTableSource, Waveform, Widget,
+    WindowChromeState, WindowControl, WindowFrame, Wizard, WorkspaceLayout, Wrap,
+    custom_widget::{
+        BindingBag, ComponentBuilder, CustomWidget, EventCtx, EventStatus, InputEvent, LayoutCtx,
+        PaintCtx, PressOutcome, PressTracker, PropertyRegistration, PseudoClass, StyleTarget,
+        constrain_size,
+    },
+    paint_glass_surface, paint_glass_surface_with_tint,
     platform::{
         WindowAction, WindowApplication, WindowEvent, WindowOptions, WindowPresentation,
         WindowWaker, action_for,
@@ -54,12 +59,7 @@ use drawen::{
         TextLayout, TextOverflow, TextSpan, TextStyle, Tracking,
     },
     tasks::{TaskHandle, TaskPool, UiDispatcher, UiSender},
-    custom_widget::{
-        BindingBag, ComponentBuilder, CustomWidget, EventCtx, EventStatus, InputEvent, LayoutCtx,
-        PaintCtx, PressOutcome, PressTracker, PropertyRegistration, PseudoClass, StyleTarget,
-        constrain_size,
-    },
-    paint_glass_surface, paint_glass_surface_with_tint, tint_surface,
+    tint_surface,
 };
 
 #[cfg(feature = "media")]
@@ -1121,7 +1121,8 @@ impl EmberStyleShowcase {
         let appearance = Rc::new(RefCell::new(Appearance::default()));
         let scheme = Rc::new(RefCell::new(SystemColorScheme::default()));
         let dirty = Rc::new(Cell::new(false));
-        let liquid_glass_toggle = Property::new(matches!(appearance.borrow().glass, GlassPreset::Crystal));
+        let liquid_glass_toggle =
+            Property::new(matches!(appearance.borrow().glass, GlassPreset::Crystal));
         #[cfg(feature = "agent")]
         let agent_observation_requested = Rc::new(Cell::new(false));
         #[cfg(feature = "agent")]
@@ -1476,7 +1477,6 @@ impl EmberStyleShowcase {
             _ => {}
         }
     }
-
 
     /// Delivers worker results on the UI thread; returns true when anything
     /// arrived. The progress property binding damages the bar by itself.
@@ -4427,7 +4427,9 @@ fn append_appearance_page(
         runtime,
         glass_card,
         FormRow::new("Surface tint alpha")
-            .with_description("Opacity of the elevation-tinted fill layered over the blurred backdrop.")
+            .with_description(
+                "Opacity of the elevation-tinted fill layered over the blurred backdrop.",
+            )
             .with_metric(Metric::GlassTint, Rc::clone(appearance)),
         tint,
     );
@@ -4610,7 +4612,7 @@ fn append_layout_page(runtime: &mut UiRuntime, tabs: drawen::WidgetId) {
         let cell = runtime
             .append_child(
                 row,
-                DrawenBox::new()
+                Container::new()
                     .with_background(color)
                     .with_corner_radius(8.0),
             )
@@ -4640,7 +4642,7 @@ fn append_layout_page(runtime: &mut UiRuntime, tabs: drawen::WidgetId) {
         let cell = runtime
             .append_child(
                 column,
-                DrawenBox::new()
+                Container::new()
                     .with_background(color)
                     .with_corner_radius(6.0),
             )
@@ -4666,7 +4668,7 @@ fn append_layout_page(runtime: &mut UiRuntime, tabs: drawen::WidgetId) {
     let base = runtime
         .append_child(
             overlay,
-            DrawenBox::new()
+            Container::new()
                 .with_background(Color::rgba8(94, 234, 212, 70))
                 .with_corner_radius(8.0),
         )
@@ -4680,7 +4682,7 @@ fn append_layout_page(runtime: &mut UiRuntime, tabs: drawen::WidgetId) {
     let top = runtime
         .append_child(
             inset,
-            DrawenBox::new()
+            Container::new()
                 .with_background(Color::rgba8(167, 139, 250, 255))
                 .with_corner_radius(6.0),
         )
@@ -4711,7 +4713,7 @@ fn append_layout_page(runtime: &mut UiRuntime, tabs: drawen::WidgetId) {
     let aligned = runtime
         .append_child(
             align,
-            DrawenBox::new()
+            Container::new()
                 .with_background(Color::rgba8(251, 191, 36, 255))
                 .with_corner_radius(8.0),
         )
@@ -4733,7 +4735,7 @@ fn append_layout_page(runtime: &mut UiRuntime, tabs: drawen::WidgetId) {
     let outer = runtime
         .append_child(
             padding_demo,
-            DrawenBox::new()
+            Container::new()
                 .with_background(Color::rgba8(128, 140, 160, 60))
                 .with_corner_radius(8.0),
         )
@@ -4744,7 +4746,7 @@ fn append_layout_page(runtime: &mut UiRuntime, tabs: drawen::WidgetId) {
     let inner = runtime
         .append_child(
             padded,
-            DrawenBox::new()
+            Container::new()
                 .with_background(Color::rgba8(94, 234, 212, 255))
                 .with_corner_radius(6.0),
         )
@@ -4834,7 +4836,7 @@ fn append_layout_page(runtime: &mut UiRuntime, tabs: drawen::WidgetId) {
         let cell = runtime
             .append_child(
                 grid,
-                DrawenBox::new()
+                Container::new()
                     .with_background(color)
                     .with_corner_radius(8.0),
             )
@@ -5224,10 +5226,10 @@ fn append_dss_page(runtime: &mut UiRuntime, tabs: drawen::WidgetId) {
     );
 
     let sample = runtime
-        .append_child(card, Styled::new(DrawenBox::new()).with_class("dss-sample"))
+        .append_child(card, Styled::new(Container::new()).with_class("dss-sample"))
         .expect("DSS card exists");
     let direct_child = runtime
-        .append_child(sample, DrawenBox::new())
+        .append_child(sample, Container::new())
         .expect("DSS sample exists");
     let controls = runtime
         .append_child(direct_child, VStack::new(8.0))
@@ -5298,7 +5300,10 @@ fn append_dss_page(runtime: &mut UiRuntime, tabs: drawen::WidgetId) {
         .append_child(glass_bg, Padding::new(Insets::all(20.0)))
         .expect("dss glass bg exists");
     let dss_glass_box = runtime
-        .append_child(glass_pad, Styled::new(DrawenBox::new()).with_class("dss-glass"))
+        .append_child(
+            glass_pad,
+            Styled::new(Container::new()).with_class("dss-glass"),
+        )
         .expect("dss glass pad exists");
     runtime
         .append_child(
@@ -7039,10 +7044,7 @@ fn append_inputs_page(
             runtime.environment().theme().muted_foreground(),
         ),
     );
-    bindings.push(runtime.bind_layout(
-        &status_label.text(),
-        drop_status,
-    ));
+    bindings.push(runtime.bind_layout(&status_label.text(), drop_status));
     runtime
         .append_child(drop_card, status_label)
         .expect("drop card exists");
@@ -7337,7 +7339,7 @@ fn append_surfaces_page(
     let target = runtime
         .append_child(
             target_frame,
-            DrawenBox::new()
+            Container::new()
                 .with_background(Color::rgba(0.5, 0.55, 0.65, 0.16))
                 .with_corner_radius(10.0),
         )
@@ -9927,17 +9929,17 @@ fn append_custom_widget_card(
         let helper = scope.slot(&helper_k)?;
         let kind = scope.slot(&kind_k)?;
         let status_out = scope.slot(&status_k)?;
-        let tile = GlassPulseTile::new(title, helper, kind);
-        let count = tile.count.clone();
+        let widget = GlassPulseTile::new(title, helper, kind);
+        let count = widget.count.clone();
         let count_for_cb = count.clone();
         let status_for_cb = status_out;
-        scope.subscribe(&tile.selected, move |()| {
+        scope.subscribe(&widget.selected, move |()| {
             status_for_cb.set(format!(
                 "Activated \"{title}\" ({helper}) — instance count: {}.",
                 count_for_cb.get()
             ));
         });
-        let id = scope.append_custom(tile)?;
+        let id = scope.append_custom(widget)?;
         Ok((id, count))
     });
 
@@ -9983,9 +9985,7 @@ fn append_custom_widget_card(
             runtime.environment().theme().muted_foreground(),
         ),
     );
-    if let Some(prop) = status_label.text() {
-        bindings.push(runtime.bind_layout(&prop, &status));
-    }
+    bindings.push(runtime.bind_layout(&status_label.text(), &status));
     runtime
         .append_child(card, status_label)
         .expect("custom widget card exists");
@@ -10020,17 +10020,25 @@ fn append_studio_page(
             .with_width(168.0)
             .with_color(Color::rgba8(99, 102, 241, 255))
             .with_port(GraphPort::input(20, "Image").with_color(Color::rgba8(94, 234, 212, 255)))
-            .with_port(GraphPort::output(21, "Blurred").with_color(Color::rgba8(165, 180, 252, 255))),
+            .with_port(
+                GraphPort::output(21, "Blurred").with_color(Color::rgba8(165, 180, 252, 255)),
+            ),
         GraphNode::new(3, "SDF Corners", Point::new(248.0, 146.0))
             .with_width(168.0)
             .with_color(Color::rgba8(236, 72, 153, 255))
-            .with_port(GraphPort::output(30, "Normal").with_color(Color::rgba8(249, 168, 212, 255))),
+            .with_port(
+                GraphPort::output(30, "Normal").with_color(Color::rgba8(249, 168, 212, 255)),
+            ),
         GraphNode::new(4, "Liquid Glass", Point::new(476.0, 68.0))
             .with_width(176.0)
             .with_color(Color::rgba8(56, 189, 248, 255))
-            .with_port(GraphPort::input(40, "Backdrop").with_color(Color::rgba8(165, 180, 252, 255)))
+            .with_port(
+                GraphPort::input(40, "Backdrop").with_color(Color::rgba8(165, 180, 252, 255)),
+            )
             .with_port(GraphPort::input(41, "SDF").with_color(Color::rgba8(249, 168, 212, 255)))
-            .with_port(GraphPort::output(42, "Composite").with_color(Color::rgba8(251, 191, 36, 255))),
+            .with_port(
+                GraphPort::output(42, "Composite").with_color(Color::rgba8(251, 191, 36, 255)),
+            ),
         GraphNode::new(5, "Swapchain Out", Point::new(712.0, 84.0))
             .with_width(160.0)
             .with_color(Color::rgba8(245, 158, 11, 255))
@@ -10068,7 +10076,9 @@ fn append_studio_page(
         let graph_status = graph_status.clone();
         move |selected| {
             let text = match selected {
-                Some(id) => format!("Selected node #{id} · drag to reposition or drag between ports to connect."),
+                Some(id) => format!(
+                    "Selected node #{id} · drag to reposition or drag between ports to connect."
+                ),
                 None => "Select or drag a node to inspect the pipeline.".to_owned(),
             };
             graph_status.set(text);
@@ -10087,9 +10097,7 @@ fn append_studio_page(
             runtime.environment().theme().muted_foreground(),
         ),
     );
-    if let Some(prop) = graph_label.text() {
-        bindings.push(runtime.bind_layout(&prop, &graph_status));
-    }
+    bindings.push(runtime.bind_layout(&graph_label.text(), &graph_status));
     runtime
         .append_child(graph_card, graph_label)
         .expect("graph card exists");

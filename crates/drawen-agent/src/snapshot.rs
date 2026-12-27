@@ -378,7 +378,7 @@ mod tests {
     use super::Snapshot;
 
     fn button_app() -> UiRuntime {
-        let mut runtime = UiRuntime::new(drawen::Box::new());
+        let mut runtime = UiRuntime::new(drawen::Container::new());
         let button = runtime
             .append_child(runtime.root(), Button::new())
             .expect("root exists");
@@ -410,7 +410,7 @@ mod tests {
 
     #[test]
     fn a_budget_truncates_and_reports_the_full_total() {
-        let mut runtime = UiRuntime::new(drawen::Box::new());
+        let mut runtime = UiRuntime::new(drawen::Container::new());
         let column = runtime
             .append_child(runtime.root(), Column::new())
             .expect("root exists");

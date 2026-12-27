@@ -8,7 +8,7 @@
 //! `cargo run -p drawen --example ember_minimal_window --no-default-features --features gpu-vulkan`.
 
 use drawen::{
-    Box as DrawenBox, Button, Color, Constraints, Size, Subscription, Text, UiRuntime,
+    Button, Color, Constraints, Container, Size, Subscription, Text, UiRuntime,
     platform::{WindowAction, WindowApplication, WindowEvent, WindowOptions, WindowPresentation},
     render::{DisplayList, FrameDamage, PaintContext, TextStyle},
 };
@@ -28,7 +28,7 @@ struct MinimalWindow {
 
 impl MinimalWindow {
     fn new() -> Self {
-        let mut root = DrawenBox::new();
+        let mut root = Container::new();
         root.set_background(Some(Color::WHITE));
         let size = Size::new(480.0, 280.0).expect("window size is valid");
         let mut runtime = UiRuntime::new(root);

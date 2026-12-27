@@ -3,7 +3,7 @@
 use std::{cell::Cell, path::PathBuf, rc::Rc};
 
 use drawen::{
-    Box as DrawenBox, Button, Color, Constraints, InputEvent, Modifiers, Point, PointerButton,
+    Button, Color, Constraints, Container, InputEvent, Modifiers, Point, PointerButton,
     PointerButtons, PointerEvent, PointerId, Size, Text, UiRuntime,
     render::{DisplayList, FontdueTextShaper, PaintContext, TextStyle},
     software::{PixelBuffer, SoftwareRenderer},
@@ -26,7 +26,7 @@ fn main() -> Result<(), std::boxed::Box<dyn std::error::Error>> {
         move |()| click_count.set(click_count.get() + 1)
     });
 
-    let mut root = DrawenBox::new();
+    let mut root = Container::new();
     root.set_background(Some(Color::WHITE));
     let mut runtime = UiRuntime::new(root);
     let button = runtime.append_child(runtime.root(), button)?;
