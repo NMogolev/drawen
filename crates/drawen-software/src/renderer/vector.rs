@@ -320,12 +320,12 @@ fn sample_image(
         ]
     };
     match filter {
-        ImageFilter::Nearest => {
+        ImageFilter::Nearest | ImageFilter::Crisp => {
             let ix = (src_x.floor() as i64).clamp(0, i64::from(last_x)) as usize;
             let iy = (src_y.floor() as i64).clamp(0, i64::from(last_y)) as usize;
             sample(ix, iy)
         }
-        ImageFilter::Linear => {
+        ImageFilter::Linear | ImageFilter::Sharp => {
             let fx = (src_x - 0.5).clamp(0.0, last_x as f32);
             let fy = (src_y - 0.5).clamp(0.0, last_y as f32);
             let x0 = fx.floor() as usize;

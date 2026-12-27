@@ -38,7 +38,7 @@ pub enum FillRule {
     EvenOdd,
 }
 
-/// Filtering mode used when scaling raster images.
+/// Filtering mode used when scaling raster images and external textures.
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
 pub enum ImageFilter {
     /// Smooth bilinear interpolation (default).
@@ -46,6 +46,13 @@ pub enum ImageFilter {
     Linear,
     /// Crisp nearest-neighbor sampling (pixel art, sprites, zoomed inspection).
     Nearest,
+    /// Anti-aliased pixel-art crisp scaling (sharp-bilinear): keeps texel
+    /// interiors flat like [`Self::Nearest`] while anti-aliasing only the
+    /// 1-pixel boundary between texels on non-integer scales.
+    Crisp,
+    /// 1-pass Contrast Adaptive Sharpening (CAS-style 5-tap sharpening) over
+    /// bilinear sampling for crisp upscaling of lower-resolution game frames.
+    Sharp,
 }
 
 /// Stroke parameters for lines, paths, circles, ellipses, and arcs.

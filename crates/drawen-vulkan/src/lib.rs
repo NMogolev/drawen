@@ -579,9 +579,23 @@ pub enum ExternalColorSpace {
     Yuv,
 }
 
+/// Shader-level upscaling mode for registered external textures.
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub enum ExternalUpscale {
+    /// Standard hardware sampling (`Filter::Linear` or `Filter::Nearest`).
+    #[default]
+    Default,
+    /// Anti-aliased pixel-art crisp scaling (sharp-bilinear): keeps texel
+    /// interiors flat while anti-aliasing only the 1-screen-pixel boundary.
+    Crisp,
+    /// 1-pass Contrast Adaptive Sharpening (CAS-style 5-tap sharpening) over
+    /// bilinear sampling.
+    Sharp,
+}
+
 /// Format, alpha, and sampling metadata for an external texture registered
 /// under a [`TextureId`].
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ExternalTextureDesc {
     /// Color space and premultiplication convention.
     pub color_space: ExternalColorSpace,
@@ -592,6 +606,11 @@ pub struct ExternalTextureDesc {
     pub opaque: bool,
     /// Magnification/minification filter (`Filter::Linear` by default).
     pub filter: Filter,
+    /// Optional shader-level upscaling filter (`Default`, `Crisp`, or `Sharp`).
+    pub upscale: ExternalUpscale,
+    /// Contrast-adaptive sharpening strength in `0.0..=1.0` when `Sharp`
+    /// upscaling is active (default: `0.5`).
+    pub sharpness: f32,
     /// Optional Vulkan YCbCr conversion handle (`vk::SamplerYcbcrConversion::null()`
     /// for RGB textures), reserved for future NV12/YUV DMA-BUF planes.
     pub ycbcr_conversion: vk::SamplerYcbcrConversion,
@@ -603,6 +622,8 @@ impl Default for ExternalTextureDesc {
             color_space: ExternalColorSpace::PremultipliedSrgb,
             opaque: false,
             filter: Filter::Linear,
+            upscale: ExternalUpscale::Default,
+            sharpness: 0.5,
             ycbcr_conversion: vk::SamplerYcbcrConversion::null(),
         }
     }
@@ -652,6 +673,21 @@ impl ExternalTextureDesc {
     #[must_use]
     pub const fn with_filter(mut self, filter: Filter) -> Self {
         self.filter = filter;
+        self
+    }
+
+    /// Sets the shader-level upscaling filter (`Default`, `Crisp`, or `Sharp`).
+    #[must_use]
+    pub const fn with_upscale(mut self, upscale: ExternalUpscale) -> Self {
+        self.upscale = upscale;
+        self
+    }
+
+    /// Sets the Contrast Adaptive Sharpening strength (`0.0..=1.0`) used when
+    /// [`ExternalUpscale::Sharp`] or `ImageFilter::Sharp` is active.
+    #[must_use]
+    pub const fn with_sharpness(mut self, sharpness: f32) -> Self {
+        self.sharpness = sharpness.clamp(0.0, 1.0);
         self
     }
 
@@ -2446,9 +2482,16 @@ impl VulkanRenderer {
                     .get_mut(&texture.texture)
                     .expect("external textures were validated before encoding");
                 let filter = match texture.filter {
-                    Some(drawen_render::ImageFilter::Linear) => Filter::Linear,
+                    Some(
+                        drawen_render::ImageFilter::Linear
+                        | drawen_render::ImageFilter::Crisp
+                        | drawen_render::ImageFilter::Sharp,
+                    ) => Filter::Linear,
                     Some(drawen_render::ImageFilter::Nearest) => Filter::Nearest,
-                    None => entry.desc.filter,
+                    None => match entry.desc.upscale {
+                        ExternalUpscale::Crisp | ExternalUpscale::Sharp => Filter::Linear,
+                        ExternalUpscale::Default => entry.desc.filter,
+                    },
                 };
                 match filter {
                     Filter::Linear => {
@@ -2495,6 +2538,20 @@ impl VulkanRenderer {
                         ExternalColorSpace::PremultipliedSrgb | ExternalColorSpace::Yuv => 0.0,
                         ExternalColorSpace::StraightSrgb => 1.0,
                         ExternalColorSpace::Linear => 2.0,
+                    };
+                    let upscale = match texture.filter {
+                        Some(drawen_render::ImageFilter::Crisp) => ExternalUpscale::Crisp,
+                        Some(drawen_render::ImageFilter::Sharp) => ExternalUpscale::Sharp,
+                        Some(
+                            drawen_render::ImageFilter::Linear
+                            | drawen_render::ImageFilter::Nearest,
+                        ) => ExternalUpscale::Default,
+                        None => entry.desc.upscale,
+                    };
+                    instance.tint[2] = match upscale {
+                        ExternalUpscale::Default => 0.0,
+                        ExternalUpscale::Crisp => -1.0,
+                        ExternalUpscale::Sharp => entry.desc.sharpness.clamp(0.05, 1.0),
                     };
                 }
                 self.prepared.quad_instances.push(instance);
@@ -3115,9 +3172,18 @@ impl VulkanRenderer {
                             .get(&texture.texture)
                             .and_then(|entry| {
                                 let filter = match texture.filter {
-                                    Some(drawen_render::ImageFilter::Linear) => Filter::Linear,
+                                    Some(
+                                        drawen_render::ImageFilter::Linear
+                                        | drawen_render::ImageFilter::Crisp
+                                        | drawen_render::ImageFilter::Sharp,
+                                    ) => Filter::Linear,
                                     Some(drawen_render::ImageFilter::Nearest) => Filter::Nearest,
-                                    None => entry.desc.filter,
+                                    None => match entry.desc.upscale {
+                                        ExternalUpscale::Crisp | ExternalUpscale::Sharp => {
+                                            Filter::Linear
+                                        }
+                                        ExternalUpscale::Default => entry.desc.filter,
+                                    },
                                 };
                                 match filter {
                                     Filter::Linear => entry.set_linear,

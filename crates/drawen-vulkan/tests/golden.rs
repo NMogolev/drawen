@@ -2484,6 +2484,83 @@ fn trim_caches_and_release_scratch_targets_reclaim_vram_and_rebuild_cleanly() {
 }
 
 #[test]
+fn external_texture_crisp_and_sharp_upscaling() {
+    let _guard = gpu_lock();
+    let Some(context) = context() else {
+        return;
+    };
+    let mut renderer = VulkanRenderer::new(&context, WIDTH, HEIGHT).unwrap();
+    let mut ring = StagingRing::new(&context).unwrap();
+
+    // 4×4 texture with dark left half (80), bright right half (200), and a mid-gray ramp in the middle
+    // so both Crisp (flat texel interiors) and Sharp/CAS (local contrast boost) are clearly measurable.
+    let mut pixels = vec![0u8; 4 * 4 * 4];
+    let cols: [u8; 4] = [60, 110, 160, 210];
+    for y in 0..4 {
+        for x in 0..4 {
+            let v = cols[x];
+            let idx = (y * 4 + x) * 4;
+            pixels[idx..idx + 4].copy_from_slice(&[v, v, v, 255]);
+        }
+    }
+    let id = TextureId::new(77);
+    renderer
+        .update_external_texture_pixels(id, 4, 4, Format::Rgba8Unorm, &pixels, 4 * 4, None)
+        .unwrap();
+
+    let mut list = DisplayList::new();
+    let mut paint = PaintContext::new(&mut list);
+    // Draw three 64×64 upscaled views side by side: Linear, Crisp, Sharp.
+    paint.draw_texture_with(
+        id,
+        rect(0.0, 0.0, 64.0, 64.0),
+        drawen_render::TextureDrawOptions::default()
+            .with_filter(drawen_render::ImageFilter::Linear),
+    );
+    paint.draw_texture_with(
+        id,
+        rect(64.0, 0.0, 64.0, 64.0),
+        drawen_render::TextureDrawOptions::default().with_filter(drawen_render::ImageFilter::Crisp),
+    );
+    paint.draw_texture_with(
+        id,
+        rect(128.0, 0.0, 64.0, 64.0),
+        drawen_render::TextureDrawOptions::default().with_filter(drawen_render::ImageFilter::Sharp),
+    );
+
+    renderer.render(&list, 1.0, FrameDamage::Full).unwrap();
+    let out = renderer.read_pixels(&mut ring).unwrap();
+    let luma = |x: u32, y: u32| -> u8 { out[((y * WIDTH + x) * 4) as usize] };
+
+    // At 16× upscale, texel 1 occupies x in [16..32) with center at 24.
+    // Near x = 18 (inside texel 1, away from center), Linear blends toward texel 0 (60),
+    // while Crisp stays flat at texel 1's exact value (110).
+    let linear_edge = luma(18, 32);
+    let crisp_edge = luma(64 + 18, 32);
+    assert!(
+        crisp_edge.abs_diff(110) <= 1,
+        "Crisp interior should stay flat at ~110, got {crisp_edge}"
+    );
+    assert!(
+        linear_edge < crisp_edge.saturating_sub(5),
+        "Linear ({linear_edge}) should blur more than Crisp ({crisp_edge}) away from texel center"
+    );
+
+    // Sharp (CAS) increases local contrast across the step between texel 1 (110) and texel 2 (160)
+    // compared to Linear, while staying in valid [0, 255].
+    let linear_lo = luma(28, 32);
+    let linear_hi = luma(36, 32);
+    let sharp_lo = luma(128 + 28, 32);
+    let sharp_hi = luma(128 + 36, 32);
+    let linear_delta = linear_hi.saturating_sub(linear_lo);
+    let sharp_delta = sharp_hi.saturating_sub(sharp_lo);
+    assert!(
+        sharp_delta >= linear_delta,
+        "Sharp CAS delta ({sharp_delta}: {sharp_lo}..{sharp_hi}) should be >= Linear delta ({linear_delta}: {linear_lo}..{linear_hi})"
+    );
+}
+
+#[test]
 #[allow(clippy::too_many_lines)]
 fn window_renderer_first_present_shows_rendered_pixels() {
     use winit::{
