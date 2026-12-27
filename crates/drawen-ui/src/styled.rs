@@ -1,3 +1,4 @@
+use std::ops::{Deref, DerefMut};
 use std::time::Duration;
 
 use drawen_core::{Constraints, InputEvent, Rect};
@@ -5,7 +6,8 @@ use drawen_render::PaintContext;
 
 use crate::{
     Accessibility, AccessibilityAction, DssStyle, EventContext, EventStatus, LayoutContext,
-    LayoutResult, PropertyRegistration, StyleTarget, UiEnvironment, Widget,
+    LayoutResult, Property, PropertyRegistration, Signal, StyleTarget, UiEnvironment, ValueControl,
+    Widget,
 };
 
 /// A transparent widget wrapper that adds DSS ids and classes.
@@ -68,6 +70,34 @@ impl<W> Styled<W> {
     #[must_use]
     pub fn into_inner(self) -> W {
         self.inner
+    }
+}
+
+impl<W> Deref for Styled<W> {
+    type Target = W;
+
+    fn deref(&self) -> &Self::Target {
+        &self.inner
+    }
+}
+
+impl<W> DerefMut for Styled<W> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.inner
+    }
+}
+
+impl<T, W> ValueControl<T> for Styled<W>
+where
+    T: Clone + PartialEq + 'static,
+    W: ValueControl<T>,
+{
+    fn value_property(&self) -> Property<T> {
+        self.inner.value_property()
+    }
+
+    fn value_changed(&self) -> Signal<T> {
+        self.inner.value_changed()
     }
 }
 

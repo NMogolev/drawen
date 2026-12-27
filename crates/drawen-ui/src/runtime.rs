@@ -705,9 +705,33 @@ struct ArenaSlot {
     node: Option<Node>,
 }
 
+/// Private trait stored behind `Box<dyn StoredWidget>` in each arena [`Node`]
+/// so the runtime can downcast to *both* the concrete mounted type (e.g.
+/// `Styled<Button>`, `Box<Button>`) and the inner type forwarded by
+/// [`Widget::as_any`] (e.g. `Button`).
+trait StoredWidget: Widget + Any {
+    fn as_widget_mut(&mut self) -> &mut (dyn Widget + 'static);
+    fn as_concrete_any(&self) -> &dyn Any;
+    fn as_concrete_any_mut(&mut self) -> &mut dyn Any;
+}
+
+impl<W: Widget + 'static> StoredWidget for W {
+    fn as_widget_mut(&mut self) -> &mut (dyn Widget + 'static) {
+        self
+    }
+
+    fn as_concrete_any(&self) -> &dyn Any {
+        self
+    }
+
+    fn as_concrete_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+}
+
 #[allow(clippy::struct_excessive_bools)]
 struct Node {
-    widget: Option<Box<dyn Widget>>,
+    widget: Option<Box<dyn StoredWidget>>,
     parent: Option<WidgetId>,
     children: Vec<WidgetId>,
     /// Position among the parent's children, maintained on append and removal
@@ -1089,6 +1113,20 @@ pub trait ValueControl<T: Clone + PartialEq + 'static> {
     fn value_changed(&self) -> Signal<T>;
 }
 
+impl<T, W> ValueControl<T> for Box<W>
+where
+    T: Clone + PartialEq + 'static,
+    W: ValueControl<T> + ?Sized,
+{
+    fn value_property(&self) -> Property<T> {
+        (**self).value_property()
+    }
+
+    fn value_changed(&self) -> Signal<T> {
+        (**self).value_changed()
+    }
+}
+
 /// Borrowed configuration handle for a newly mounted widget of type `W`.
 ///
 /// Returned by [`UiRuntime::mount`], [`UiRuntime::root_scope`], and
@@ -1113,12 +1151,15 @@ impl<W: Widget + 'static> NodeScope<'_, W> {
 
     /// Returns shared typed access to the mounted widget.
     ///
+    /// Works for both concrete widgets and transparent wrappers such as
+    /// [`crate::Styled`] and [`Box`] that forward [`Widget::as_any`] to an
+    /// inner widget.
+    ///
     /// # Panics
     ///
-    /// Panics if `W`'s `as_any()` implementation does not downcast to `W` (for
-    /// example, a wrapper like `Styled<T>` that forwards `as_any` to `T` — use
-    /// [`Self::widget_as`] for the inner type or apply classes directly with
-    /// [`Self::add_class`]).
+    /// Panics only if this scope's node was removed from the runtime, or if
+    /// [`UiRuntime::root_scope`] was called with a type `W` that matches
+    /// neither the root widget's concrete type nor its `as_any()` target.
     #[must_use]
     pub fn widget(&self) -> &W {
         self.runtime
@@ -1131,7 +1172,7 @@ impl<W: Widget + 'static> NodeScope<'_, W> {
     ///
     /// # Panics
     ///
-    /// Panics under the same condition as [`Self::widget`].
+    /// Panics under the same conditions as [`Self::widget`].
     pub fn widget_mut(&mut self) -> &mut W {
         self.runtime
             .widget_mut_as::<W>(self.id)
@@ -1472,10 +1513,7 @@ impl<W: Widget + 'static> NodeScope<'_, W> {
 
     /// Creates a handle from the mounted widget (such as a signal subscription
     /// or `forward_to`) and ties it to this node's lifetime.
-    pub fn retain_with<S: Into<Subscription>>(
-        &mut self,
-        make: impl FnOnce(&W) -> S,
-    ) -> &mut Self {
+    pub fn retain_with<S: Into<Subscription>>(&mut self, make: impl FnOnce(&W) -> S) -> &mut Self {
         let handle = make(self.widget());
         self.retain(handle)
     }
@@ -3303,7 +3341,7 @@ impl UiRuntime {
     fn resolved_focus_style(&self, node: &Node) -> FocusStyle {
         node.focus_style
             .or(node.style.focus_style)
-            .or_else(|| node.widget.as_ref().and_then(Widget::focus_style))
+            .or_else(|| node.widget.as_deref().and_then(Widget::focus_style))
             .unwrap_or_else(|| self.environment.theme().focus_style())
     }
 
@@ -3323,20 +3361,23 @@ impl UiRuntime {
     pub fn widget_mut(&mut self, node: WidgetId) -> Option<&mut (dyn Widget + 'static)> {
         self.mark_style_dirty(node);
         self.invalidate_layout_for(node);
-        self.node_mut(node)?.widget.as_deref_mut()
+        self.node_mut(node)?
+            .widget
+            .as_deref_mut()
+            .map(StoredWidget::as_widget_mut)
     }
 
     /// Returns a live node's widget downcast to `T`, without invalidating.
     ///
     /// Returns `None` when the handle is stale or the widget is not a `T`.
-    /// Wrappers such as [`crate::Styled`] forward the downcast to the inner
-    /// widget, so `widget_as::<Button>` also finds a `Styled<Button>`.
+    /// Matches both the concrete mounted type (such as `Styled<Button>`) and
+    /// the inner type forwarded by [`Widget::as_any`] (such as `Button`).
     pub fn widget_as<T: Widget + 'static>(&self, node: WidgetId) -> Option<&T> {
-        self.node(node)?
-            .widget
-            .as_deref()?
-            .as_any()
+        let widget = self.node(node)?.widget.as_deref()?;
+        widget
+            .as_concrete_any()
             .downcast_ref::<T>()
+            .or_else(|| widget.as_any().downcast_ref::<T>())
     }
 
     /// Returns mutable access to a live node's widget downcast to `T`.
@@ -3344,16 +3385,17 @@ impl UiRuntime {
     /// Like [`Self::widget_mut`], this invalidates the retained layout even
     /// when the handle is stale or the downcast fails, so a setter called
     /// through it always repaints. Returns `None` when the handle is stale or
-    /// the widget is not a `T`; wrappers forward the downcast to the inner
-    /// widget.
+    /// the widget is not a `T`; matches both the concrete mounted type and the
+    /// inner type forwarded by [`Widget::as_any_mut`].
     pub fn widget_mut_as<T: Widget + 'static>(&mut self, node: WidgetId) -> Option<&mut T> {
         self.mark_style_dirty(node);
         self.invalidate_layout_for(node);
-        self.node_mut(node)?
-            .widget
-            .as_deref_mut()?
-            .as_any_mut()
-            .downcast_mut::<T>()
+        let widget = self.node_mut(node)?.widget.as_deref_mut()?;
+        if widget.as_concrete_any().is::<T>() {
+            widget.as_concrete_any_mut().downcast_mut::<T>()
+        } else {
+            widget.as_any_mut().downcast_mut::<T>()
+        }
     }
 
     /// Returns mutable access to the root widget and invalidates the retained layout.
@@ -7110,10 +7152,9 @@ impl UiRuntime {
         }
     }
 
-    fn insert_node(&mut self, widget: Box<dyn Widget>, parent: Option<WidgetId>) -> WidgetId {
+    fn insert_node(&mut self, widget: Box<dyn StoredWidget>, parent: Option<WidgetId>) -> WidgetId {
         let id = if let Some(index) = self.free_slots.pop() {
-            let generation =
-                self.nodes[usize::try_from(index).expect("u32 fits usize")].generation;
+            let generation = self.nodes[usize::try_from(index).expect("u32 fits usize")].generation;
             WidgetId::new(index, generation)
         } else {
             let index =
@@ -12592,9 +12633,7 @@ mod tests {
         assert_eq!(received.get(), 3);
 
         // Removing an ancestor disconnects the descendant's retained handles.
-        runtime
-            .remove_subtree(branch_b)
-            .expect("remove branch_b");
+        runtime.remove_subtree(branch_b).expect("remove branch_b");
         source.set(12);
         signal.emit(&8);
         assert_eq!(target.get(), 7);
@@ -12953,8 +12992,10 @@ mod tests {
                 },
                 |node| {
                     let clicks = Rc::clone(&clicks);
-                    node.sync(&state)
-                        .on(|w| w.clicked.clone(), move |()| clicks.set(clicks.get() + 1));
+                    node.sync(&state).on(
+                        |w| w.clicked.clone(),
+                        move |()| clicks.set(clicks.get() + 1),
+                    );
                     node.add(PaintRecorder);
                 },
             );
@@ -13014,6 +13055,187 @@ mod tests {
         assert_eq!(clicks.get(), 1);
     }
 
+    struct WrappedTestWidget {
+        value: Property<u32>,
+        extra: Property<bool>,
+        changed: drawen_signals::Signal<u32>,
+        clicked: drawen_signals::Signal<()>,
+        tag: u32,
+    }
+
+    impl WrappedTestWidget {
+        fn new(
+            changed: &drawen_signals::Signal<u32>,
+            clicked: &drawen_signals::Signal<()>,
+        ) -> Self {
+            Self {
+                value: Property::new(0_u32),
+                extra: Property::new(false),
+                changed: changed.clone(),
+                clicked: clicked.clone(),
+                tag: 0,
+            }
+        }
+    }
+
+    impl Widget for WrappedTestWidget {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+
+        fn register_properties(&self, properties: &PropertyRegistration<'_>) {
+            properties.paint(&self.value);
+            properties.paint(&self.extra);
+        }
+
+        fn layout(&mut self, _: &mut LayoutContext<'_>, _: Constraints) -> LayoutResult {
+            LayoutResult::new(size(20.0, 20.0))
+        }
+
+        fn paint(&self, _: &mut PaintContext<'_>, _: &UiEnvironment, _: Rect) {}
+    }
+
+    impl super::ValueControl<u32> for WrappedTestWidget {
+        fn value_property(&self) -> Property<u32> {
+            self.value.clone()
+        }
+
+        fn value_changed(&self) -> drawen_signals::Signal<u32> {
+            self.changed.clone()
+        }
+    }
+
+    #[test]
+    fn node_scope_works_with_styled_wrapper() {
+        let (state, flag) = (Property::new(10_u32), Property::new(true));
+        let (changed, clicked) = (drawen_signals::Signal::new(), drawen_signals::Signal::new());
+        let clicks = Rc::new(Cell::new(0_u32));
+        let mut styled_id = None;
+
+        let mut runtime = UiRuntime::build(Row::new(), |root| {
+            styled_id = Some(
+                root.add_with(
+                    crate::Styled::new(WrappedTestWidget::new(&changed, &clicked))
+                        .with_class("primary"),
+                    |node| {
+                        let clicks = Rc::clone(&clicks);
+                        node.sync(&state).bind_prop(|w| w.extra.clone(), &flag).on(
+                            |w| w.clicked.clone(),
+                            move |()| clicks.set(clicks.get() + 1),
+                        );
+                        assert_eq!(node.widget().value.get(), 10);
+                        node.widget_mut().tag = 7;
+                    },
+                ),
+            );
+        });
+
+        let styled_id = styled_id.expect("styled_id set");
+        assert_eq!(
+            runtime
+                .widget_as::<crate::Styled<WrappedTestWidget>>(styled_id)
+                .expect("Styled")
+                .tag,
+            7
+        );
+        assert_eq!(
+            runtime
+                .widget_as::<WrappedTestWidget>(styled_id)
+                .expect("inner")
+                .tag,
+            7
+        );
+        assert!(
+            runtime
+                .widget_mut_as::<crate::Styled<WrappedTestWidget>>(styled_id)
+                .is_some()
+        );
+        assert!(
+            runtime
+                .widget_mut_as::<WrappedTestWidget>(styled_id)
+                .is_some()
+        );
+
+        state.set(25);
+        flag.set(false);
+        let inner = runtime
+            .widget_as::<WrappedTestWidget>(styled_id)
+            .expect("inner");
+        assert_eq!(inner.value.get(), 25);
+        assert!(!inner.extra.get());
+        changed.emit(&99);
+        assert_eq!(state.get(), 99);
+        clicked.emit(&());
+        assert_eq!(clicks.get(), 1);
+    }
+
+    #[test]
+    fn node_scope_works_with_boxed_and_nested_styled_wrappers() {
+        let (boxed_state, boxed_changed) = (Property::new(5_u32), drawen_signals::Signal::new());
+        let nested_clicked = drawen_signals::Signal::new();
+        let nested_clicks = Rc::new(Cell::new(0_u32));
+        let (mut boxed_id, mut nested_id) = (None, None);
+
+        let runtime = UiRuntime::build(Row::new(), |root| {
+            boxed_id = Some(root.add_with(
+                Box::new(WrappedTestWidget::new(
+                    &boxed_changed,
+                    &drawen_signals::Signal::new(),
+                )),
+                |node| {
+                    node.sync(&boxed_state);
+                    assert_eq!(node.widget().value.get(), 5);
+                },
+            ));
+            nested_id = Some(
+                root.add_with(
+                    crate::Styled::new(
+                        crate::Styled::new(WrappedTestWidget::new(
+                            &drawen_signals::Signal::new(),
+                            &nested_clicked,
+                        ))
+                        .with_class("inner"),
+                    )
+                    .with_class("outer"),
+                    |node| {
+                        let nested_clicks = Rc::clone(&nested_clicks);
+                        node.on(
+                            |w| w.clicked.clone(),
+                            move |()| {
+                                nested_clicks.set(nested_clicks.get() + 1);
+                            },
+                        );
+                    },
+                ),
+            );
+        });
+
+        let boxed_id = boxed_id.expect("boxed_id set");
+        let nested_id = nested_id.expect("nested_id set");
+
+        boxed_changed.emit(&33);
+        assert_eq!(boxed_state.get(), 33);
+        assert!(
+            runtime
+                .widget_as::<Box<WrappedTestWidget>>(boxed_id)
+                .is_some()
+        );
+        assert!(runtime.widget_as::<WrappedTestWidget>(boxed_id).is_some());
+
+        nested_clicked.emit(&());
+        assert_eq!(nested_clicks.get(), 1);
+        assert!(
+            runtime
+                .widget_as::<crate::Styled<crate::Styled<WrappedTestWidget>>>(nested_id)
+                .is_some()
+        );
+        assert!(runtime.widget_as::<WrappedTestWidget>(nested_id).is_some());
+    }
+
     #[test]
     fn runtime_and_node_scope_derived_properties_update_and_cleanup() {
         struct DisplayWidget {
@@ -13055,12 +13277,8 @@ mod tests {
                     enabled: Property::new(false),
                 },
                 |node| {
-                    node.bind_layout_mapped(
-                        |w| w.label.clone(),
-                        &count,
-                        |n| format!("Count: {n}"),
-                    )
-                    .bind_mapped(|w| w.enabled.clone(), &valid, |v| *v);
+                    node.bind_layout_mapped(|w| w.label.clone(), &count, |n| format!("Count: {n}"))
+                        .bind_mapped(|w| w.enabled.clone(), &valid, |v| *v);
                 },
             ));
         });
@@ -13176,20 +13394,33 @@ mod tests {
 
         // Re-syncing identical keys in identical order mounts nothing and keeps all IDs.
         runtime
-            .sync_children(root, ["a", "b", "c"], |k| *k, |parent, key| {
-                mounts.set(mounts.get() + 1);
-                parent.add(KeyedLeaf { key })
-            })
+            .sync_children(
+                root,
+                ["a", "b", "c"],
+                |k| *k,
+                |parent, key| {
+                    mounts.set(mounts.get() + 1);
+                    parent.add(KeyedLeaf { key })
+                },
+            )
             .expect("sync succeeds");
         assert_eq!(mounts.get(), 3);
-        assert_eq!(runtime.children(root).expect("root"), initial_ids.as_slice());
+        assert_eq!(
+            runtime.children(root).expect("root"),
+            initial_ids.as_slice()
+        );
 
         // Reorder [c, a], drop b, insert d at index 1 -> [c, d, a].
         runtime
-            .sync_children(root, ["c", "d", "a"], |k| *k, |parent, key| {
-                mounts.set(mounts.get() + 1);
-                parent.add(KeyedLeaf { key })
-            })
+            .sync_children(
+                root,
+                ["c", "d", "a"],
+                |k| *k,
+                |parent, key| {
+                    mounts.set(mounts.get() + 1);
+                    parent.add(KeyedLeaf { key })
+                },
+            )
             .expect("sync succeeds");
         assert_eq!(mounts.get(), 4, "only new key `d` should be mounted");
 
