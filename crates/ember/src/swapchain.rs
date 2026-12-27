@@ -47,6 +47,24 @@ impl PresentMode {
     }
 }
 
+/// Desired swapchain color space and bit-depth preference.
+///
+/// Requesting an HDR mode selects the matching surface format + Vulkan color
+/// space when advertised by the display (`VK_EXT_swapchain_colorspace`),
+/// falling back cleanly to 8-bit sRGB otherwise.
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub enum SwapchainColorSpace {
+    /// Standard 8-bit sRGB (`B8G8R8A8_SRGB` / `R8G8B8A8_SRGB` + `SRGB_NONLINEAR`).
+    #[default]
+    Srgb,
+    /// 10-bit HDR10 PQ (`A2B10G10R10_UNORM_PACK32` / `A2R10G10B10_UNORM_PACK32`
+    /// + `VK_COLOR_SPACE_HDR10_ST2084_EXT`). Falls back to `Srgb`.
+    Hdr10Pq,
+    /// 16-bit half-float scRGB linear HDR (`R16G16B16A16_SFLOAT` +
+    /// `VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT`). Falls back to `Srgb`.
+    ScRgbLinear,
+}
+
 /// What happened to a presented frame.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PresentStatus {
@@ -93,6 +111,7 @@ pub struct Swapchain {
     desired: vk::Extent2D,
     desired_present_mode: PresentMode,
     present_mode: PresentMode,
+    desired_color_space: SwapchainColorSpace,
     transparent: bool,
     composite_alpha: vk::CompositeAlphaFlagsKHR,
     suspended: bool,
@@ -186,6 +205,7 @@ impl Swapchain {
             desired: vk::Extent2D { width, height },
             desired_present_mode: PresentMode::Fifo,
             present_mode: PresentMode::Fifo,
+            desired_color_space: SwapchainColorSpace::Srgb,
             transparent,
             composite_alpha: vk::CompositeAlphaFlagsKHR::OPAQUE,
             suspended: true,
@@ -224,6 +244,33 @@ impl Swapchain {
     #[must_use]
     pub const fn present_mode(&self) -> PresentMode {
         self.present_mode
+    }
+
+    /// Requests a swapchain color space (`Srgb`, `Hdr10Pq`, or `ScRgbLinear`).
+    /// The swapchain recreates lazily on the next acquire when the preference
+    /// changes, falling back to sRGB if the surface does not advertise the
+    /// requested HDR format/color-space pair.
+    pub fn set_color_space(&mut self, color_space: SwapchainColorSpace) {
+        if self.desired_color_space != color_space {
+            self.desired_color_space = color_space;
+            self.dirty = true;
+        }
+    }
+
+    /// The active Vulkan color space negotiated with the surface.
+    #[must_use]
+    pub const fn color_space(&self) -> vk::ColorSpaceKHR {
+        self.color_space
+    }
+
+    /// High-level classification of the active swapchain color space.
+    #[must_use]
+    pub fn swapchain_color_space(&self) -> SwapchainColorSpace {
+        match self.color_space {
+            vk::ColorSpaceKHR::HDR10_ST2084_EXT => SwapchainColorSpace::Hdr10Pq,
+            vk::ColorSpaceKHR::EXTENDED_SRGB_LINEAR_EXT => SwapchainColorSpace::ScRgbLinear,
+            _ => SwapchainColorSpace::Srgb,
+        }
     }
 
     /// Whether `VK_KHR_present_wait` and `VK_KHR_present_id` are active on
@@ -407,6 +454,7 @@ impl Swapchain {
             &self.surface_loader,
             self.context.physical_device(),
             self.surface,
+            self.desired_color_space,
         )?;
         self.format = format;
         self.color_space = color_space;
@@ -467,6 +515,7 @@ impl Swapchain {
             &self.surface_loader,
             self.context.physical_device(),
             self.surface,
+            self.desired_color_space,
         )?;
         if format != self.format {
             let render_pass = create_render_pass(device, format, false)?;
@@ -901,25 +950,47 @@ impl Drop for Frame<'_> {
     }
 }
 
-/// Prefers an sRGB format so shader output matches the wgpu executor's color
-/// pipeline; falls back to the first advertised format.
+/// Picks the best surface `(format, color_space)` matching `desired`, falling
+/// back to 8-bit sRGB and finally the first advertised format.
 fn choose_format(
     loader: &ash::khr::surface::Instance,
     physical: vk::PhysicalDevice,
     surface: vk::SurfaceKHR,
+    desired: SwapchainColorSpace,
 ) -> Result<(vk::Format, vk::ColorSpaceKHR)> {
     // SAFETY: the surface belongs to the physical device's instance.
     let formats = unsafe { loader.get_physical_device_surface_formats(physical, surface) }?;
-    let preferred = formats.iter().find(|format| {
-        matches!(
-            format.format,
-            vk::Format::B8G8R8A8_SRGB | vk::Format::R8G8B8A8_SRGB
-        ) && format.color_space == vk::ColorSpaceKHR::SRGB_NONLINEAR
-    });
-    let chosen = preferred
-        .or_else(|| formats.first())
-        .ok_or(Error::NoSurfaceFormat)?;
-    Ok((chosen.format, chosen.color_space))
+    select_surface_format(&formats, desired).ok_or(Error::NoSurfaceFormat)
+}
+
+fn select_surface_format(
+    formats: &[vk::SurfaceFormatKHR],
+    desired: SwapchainColorSpace,
+) -> Option<(vk::Format, vk::ColorSpaceKHR)> {
+    let hdr_match = match desired {
+        SwapchainColorSpace::ScRgbLinear => formats.iter().find(|f| {
+            f.format == vk::Format::R16G16B16A16_SFLOAT
+                && f.color_space == vk::ColorSpaceKHR::EXTENDED_SRGB_LINEAR_EXT
+        }),
+        SwapchainColorSpace::Hdr10Pq => formats.iter().find(|f| {
+            matches!(
+                f.format,
+                vk::Format::A2B10G10R10_UNORM_PACK32 | vk::Format::A2R10G10B10_UNORM_PACK32
+            ) && f.color_space == vk::ColorSpaceKHR::HDR10_ST2084_EXT
+        }),
+        SwapchainColorSpace::Srgb => None,
+    };
+    let chosen = hdr_match
+        .or_else(|| {
+            formats.iter().find(|f| {
+                matches!(
+                    f.format,
+                    vk::Format::B8G8R8A8_SRGB | vk::Format::R8G8B8A8_SRGB
+                ) && f.color_space == vk::ColorSpaceKHR::SRGB_NONLINEAR
+            })
+        })
+        .or_else(|| formats.first())?;
+    Some((chosen.format, chosen.color_space))
 }
 
 /// Creates the platform surface for a native window.
@@ -1114,7 +1185,59 @@ fn select_present_mode(supported: &[vk::PresentModeKHR], desired: PresentMode) -
 mod tests {
     use ash::vk;
 
-    use super::{PresentMode, select_composite_alpha, select_present_mode};
+    use super::{
+        PresentMode, SwapchainColorSpace, select_composite_alpha, select_present_mode,
+        select_surface_format,
+    };
+
+    #[test]
+    fn select_surface_format_prefers_hdr_when_requested_and_falls_back_to_srgb() {
+        let formats = [
+            vk::SurfaceFormatKHR {
+                format: vk::Format::B8G8R8A8_SRGB,
+                color_space: vk::ColorSpaceKHR::SRGB_NONLINEAR,
+            },
+            vk::SurfaceFormatKHR {
+                format: vk::Format::A2B10G10R10_UNORM_PACK32,
+                color_space: vk::ColorSpaceKHR::HDR10_ST2084_EXT,
+            },
+            vk::SurfaceFormatKHR {
+                format: vk::Format::R16G16B16A16_SFLOAT,
+                color_space: vk::ColorSpaceKHR::EXTENDED_SRGB_LINEAR_EXT,
+            },
+        ];
+        assert_eq!(
+            select_surface_format(&formats, SwapchainColorSpace::Srgb),
+            Some((vk::Format::B8G8R8A8_SRGB, vk::ColorSpaceKHR::SRGB_NONLINEAR))
+        );
+        assert_eq!(
+            select_surface_format(&formats, SwapchainColorSpace::Hdr10Pq),
+            Some((
+                vk::Format::A2B10G10R10_UNORM_PACK32,
+                vk::ColorSpaceKHR::HDR10_ST2084_EXT
+            ))
+        );
+        assert_eq!(
+            select_surface_format(&formats, SwapchainColorSpace::ScRgbLinear),
+            Some((
+                vk::Format::R16G16B16A16_SFLOAT,
+                vk::ColorSpaceKHR::EXTENDED_SRGB_LINEAR_EXT
+            ))
+        );
+
+        let sdr_only = [vk::SurfaceFormatKHR {
+            format: vk::Format::R8G8B8A8_SRGB,
+            color_space: vk::ColorSpaceKHR::SRGB_NONLINEAR,
+        }];
+        assert_eq!(
+            select_surface_format(&sdr_only, SwapchainColorSpace::Hdr10Pq),
+            Some((vk::Format::R8G8B8A8_SRGB, vk::ColorSpaceKHR::SRGB_NONLINEAR))
+        );
+        assert_eq!(
+            select_surface_format(&sdr_only, SwapchainColorSpace::ScRgbLinear),
+            Some((vk::Format::R8G8B8A8_SRGB, vk::ColorSpaceKHR::SRGB_NONLINEAR))
+        );
+    }
 
     #[test]
     fn select_present_mode_honors_preference_with_safe_fallback() {

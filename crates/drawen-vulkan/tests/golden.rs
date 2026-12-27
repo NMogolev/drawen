@@ -2561,6 +2561,168 @@ fn external_texture_crisp_and_sharp_upscaling() {
 }
 
 #[test]
+fn hdr_scrgb_fp16_and_10bit_formats_sdr_white_level_and_pq_tonemapping() {
+    let _guard = gpu_lock();
+    let Some(context) = context() else {
+        return;
+    };
+
+    // 1. Verify DRM fourcc and VkFormat roundtrips for 10-bit and FP16 formats.
+    assert_eq!(Format::Rgb10a2Unorm.bytes_per_texel(), 4);
+    assert_eq!(Format::Rgba16Float.bytes_per_texel(), 8);
+    assert_eq!(
+        Format::from_vk(Format::Rgb10a2Unorm.to_vk()),
+        Some(Format::Rgb10a2Unorm)
+    );
+    assert_eq!(
+        Format::from_vk(Format::Rgba16Float.to_vk()),
+        Some(Format::Rgba16Float)
+    );
+    #[cfg(unix)]
+    {
+        assert_eq!(
+            Format::from_drm_fourcc(ember::DRM_FORMAT_ABGR2101010),
+            Some(Format::Rgb10a2Unorm)
+        );
+        assert_eq!(
+            Format::from_drm_fourcc(ember::DRM_FORMAT_ABGR16161616F),
+            Some(Format::Rgba16Float)
+        );
+        assert_eq!(
+            Format::Rgba16Float.drm_fourcc(),
+            ember::DRM_FORMAT_ABGR16161616F
+        );
+    }
+
+    let mut ring = StagingRing::new(&context).unwrap();
+
+    // 2. Render SDR UI + HDR scRGB + HDR10 PQ external textures into an FP16 scRGB HDR target.
+    let mut hdr_renderer = VulkanRenderer::with_format(
+        &context,
+        WIDTH,
+        HEIGHT,
+        ash::vk::Format::R16G16B16A16_SFLOAT,
+    )
+    .unwrap();
+    assert!(hdr_renderer.is_hdr_target());
+    hdr_renderer.set_sdr_white_level(0.5);
+    assert!((hdr_renderer.sdr_white_level() - 0.5).abs() < 1e-6);
+
+    // Build a 4×4 FP16 scRGB texture with linear RGB = 4.0 (320 nits, HDR highlight).
+    // IEEE-754 binary16 for 4.0 is 0x4400; 1.0 is 0x3C00.
+    let fp16_4: [u8; 2] = 0x4400u16.to_le_bytes();
+    let fp16_1: [u8; 2] = 0x3C00u16.to_le_bytes();
+    let mut scrgb_bytes = Vec::with_capacity(4 * 4 * 8);
+    for _ in 0..(4 * 4) {
+        scrgb_bytes.extend_from_slice(&fp16_4);
+        scrgb_bytes.extend_from_slice(&fp16_4);
+        scrgb_bytes.extend_from_slice(&fp16_4);
+        scrgb_bytes.extend_from_slice(&fp16_1);
+    }
+    let scrgb_id = TextureId::new(101);
+    hdr_renderer
+        .update_external_texture_pixels(
+            scrgb_id,
+            4,
+            4,
+            Format::Rgba16Float,
+            &scrgb_bytes,
+            4 * 8,
+            None,
+        )
+        .unwrap();
+
+    // Build a 4×4 10-bit PQ ST2084 texture (code 768/1023 ≈ 0.751 -> ~1000 nits ≈ 12.5 scRGB).
+    let pq_code = 768u32;
+    let pq_word: u32 = (3u32 << 30) | (pq_code << 20) | (pq_code << 10) | pq_code;
+    let mut pq_bytes = Vec::with_capacity(4 * 4 * 4);
+    for _ in 0..(4 * 4) {
+        pq_bytes.extend_from_slice(&pq_word.to_le_bytes());
+    }
+    let mut pq_tex = Texture::new(
+        &context,
+        4,
+        4,
+        Format::Rgb10a2Unorm,
+        TextureUsage::SAMPLED | TextureUsage::TRANSFER_DST,
+    )
+    .unwrap();
+    pq_tex.upload(&mut ring, &pq_bytes).unwrap();
+    ring.wait_idle().unwrap();
+    let pq_id = TextureId::new(102);
+    hdr_renderer.register_texture_with_desc(
+        pq_id,
+        &pq_tex,
+        drawen_vulkan::ExternalTextureDesc::opaque()
+            .with_color_space(drawen_vulkan::ExternalColorSpace::PqSt2084),
+    );
+
+    let mut list = DisplayList::new();
+    let mut paint = PaintContext::new(&mut list);
+    // SDR UI white bar on the left: should be dimmed to 0.5 by sdr_white_level.
+    paint.fill_rect(rect(0.0, 0.0, 64.0, 64.0), Color::WHITE);
+    // scRGB HDR surface in the middle: should remain 4.0 (unaffected by sdr_white_level).
+    paint.draw_texture(scrgb_id, rect(64.0, 0.0, 64.0, 64.0));
+    // PQ ST2084 HDR10 surface on the right: should decode to ~12.5 scRGB.
+    paint.draw_texture(pq_id, rect(128.0, 0.0, 64.0, 64.0));
+
+    hdr_renderer.render(&list, 1.0, FrameDamage::Full).unwrap();
+    let linear = hdr_renderer.read_pixels_linear_f32(&mut ring).unwrap();
+    let px = |x: u32, y: u32| linear[(y * WIDTH + x) as usize];
+
+    let ui_px = px(32, 32);
+    assert!(
+        (ui_px[0] - 0.5).abs() < 0.02,
+        "SDR UI should be scaled by sdr_white_level=0.5, got {ui_px:?}"
+    );
+    let scrgb_px = px(96, 32);
+    assert!(
+        (scrgb_px[0] - 4.0).abs() < 0.05,
+        "scRGB HDR surface should preserve 4.0 linear, got {scrgb_px:?}"
+    );
+    let pq_px = px(160, 32);
+    assert!(
+        pq_px[0] > 10.0 && pq_px[0] < 16.0,
+        "PQ ST2084 ~0.75 should decode to ~12.5 scRGB (~1000 nits), got {pq_px:?}"
+    );
+
+    // 3. Composite the same HDR10 PQ surface onto an SDR sRGB target -> soft tone-mapping into (0.7, 1.0).
+    let mut sdr_renderer = VulkanRenderer::new(&context, WIDTH, HEIGHT).unwrap();
+    sdr_renderer.register_texture_with_desc(
+        pq_id,
+        &pq_tex,
+        drawen_vulkan::ExternalTextureDesc::opaque()
+            .with_color_space(drawen_vulkan::ExternalColorSpace::PqSt2084),
+    );
+    let mut sdr_list = DisplayList::new();
+    let mut sdr_paint = PaintContext::new(&mut sdr_list);
+    sdr_paint.draw_texture(pq_id, rect(0.0, 0.0, 64.0, 64.0));
+    sdr_renderer
+        .render(&sdr_list, 1.0, FrameDamage::Full)
+        .unwrap();
+    let sdr_out = sdr_renderer.read_pixels(&mut ring).unwrap();
+    let tonemapped_r = sdr_out[((32 * WIDTH + 32) * 4) as usize];
+    assert!(
+        tonemapped_r >= 220,
+        "Tone-mapped ~1000 nit PQ highlight on SDR should be bright without wrapping, got {tonemapped_r}"
+    );
+
+    // 4. Render directly into a 10-bit A2B10G10R10_UNORM_PACK32 target.
+    let mut tenbit_renderer = VulkanRenderer::with_format(
+        &context,
+        WIDTH,
+        HEIGHT,
+        ash::vk::Format::A2B10G10R10_UNORM_PACK32,
+    )
+    .unwrap();
+    tenbit_renderer
+        .render(&scene(12.0), 1.0, FrameDamage::Full)
+        .unwrap();
+    let tenbit_out = tenbit_renderer.read_pixels(&mut ring).unwrap();
+    assert_eq!(tenbit_out.len(), (WIDTH * HEIGHT * 4) as usize);
+}
+
+#[test]
 #[allow(clippy::too_many_lines)]
 fn window_renderer_first_present_shows_rendered_pixels() {
     use winit::{

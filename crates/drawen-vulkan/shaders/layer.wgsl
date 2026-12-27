@@ -3,6 +3,8 @@
 
 struct PushConstants {
     inv_target_size: vec2<f32>,
+    sdr_white_level: f32,
+    hdr_output: f32,
 };
 
 var<immediate> pc: PushConstants;

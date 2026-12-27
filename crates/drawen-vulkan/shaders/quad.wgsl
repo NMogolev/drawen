@@ -11,6 +11,8 @@
 
 struct PushConstants {
     inv_target_size: vec2<f32>,
+    sdr_white_level: f32,
+    hdr_output: f32,
 };
 
 var<immediate> pc: PushConstants;
@@ -65,5 +67,5 @@ fn fragment(input: VertexOutput) -> @location(0) vec4<f32> {
     if (alpha <= 0.0) {
         return vec4(0.0);
     }
-    return vec4(srgb_to_linear(sample.rgb * input.tint.rgb) * alpha, alpha);
+    return vec4(srgb_to_linear(sample.rgb * input.tint.rgb) * pc.sdr_white_level * alpha, alpha);
 }

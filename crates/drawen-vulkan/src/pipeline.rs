@@ -72,13 +72,14 @@ impl Pipelines {
         cache: vk::PipelineCache,
     ) -> Result<Self> {
         let device = context.device();
-        // Both pipeline layouts declare the same 8-byte VERTEX push constant
-        // range (`inv_target_size: vec2<f32>`), so one push per render pass
-        // stays valid across every pipeline bind.
+        // Both pipeline layouts declare the same 16-byte VERTEX|FRAGMENT push
+        // constant range (`inv_target_size: vec2<f32>`, `sdr_white_level: f32`,
+        // `hdr_output: f32`), so one push per render pass stays valid across
+        // every pipeline bind.
         let push_constant_ranges = [vk::PushConstantRange::default()
-            .stage_flags(vk::ShaderStageFlags::VERTEX)
+            .stage_flags(vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT)
             .offset(0)
-            .size(u32::try_from(core::mem::size_of::<[f32; 2]>()).unwrap_or(u32::MAX))];
+            .size(u32::try_from(core::mem::size_of::<[f32; 4]>()).unwrap_or(u32::MAX))];
         let shape_words = shader_words(SHAPE_SPIRV);
         let shape_module = create_module(device, &shape_words)?;
         let shape_layout_info =

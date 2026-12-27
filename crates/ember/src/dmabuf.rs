@@ -41,10 +41,23 @@ pub const DRM_FORMAT_XRGB8888: u32 = drm_fourcc(b'X', b'R', b'2', b'4');
 pub const DRM_FORMAT_ABGR8888: u32 = drm_fourcc(b'A', b'B', b'2', b'4');
 /// DRM fourcc `XB24` (32-bit RGBX in little-endian memory, opaque alpha).
 pub const DRM_FORMAT_XBGR8888: u32 = drm_fourcc(b'X', b'B', b'2', b'4');
+/// DRM fourcc `AR30` (32-bit 10-bit BGR + 2-bit alpha, `A2R10G10B10_UNORM_PACK32`).
+pub const DRM_FORMAT_ARGB2101010: u32 = drm_fourcc(b'A', b'R', b'3', b'0');
+/// DRM fourcc `XR30` (32-bit 10-bit BGRX, opaque alpha).
+pub const DRM_FORMAT_XRGB2101010: u32 = drm_fourcc(b'X', b'R', b'3', b'0');
+/// DRM fourcc `AB30` (32-bit 10-bit RGB + 2-bit alpha, `A2B10G10R10_UNORM_PACK32`).
+pub const DRM_FORMAT_ABGR2101010: u32 = drm_fourcc(b'A', b'B', b'3', b'0');
+/// DRM fourcc `XB30` (32-bit 10-bit RGBX, opaque alpha).
+pub const DRM_FORMAT_XBGR2101010: u32 = drm_fourcc(b'X', b'B', b'3', b'0');
+/// DRM fourcc `AB4H` (64-bit half-float RGBA, `R16G16B16A16_SFLOAT`, scRGB HDR).
+pub const DRM_FORMAT_ABGR16161616F: u32 = drm_fourcc(b'A', b'B', b'4', b'H');
+/// DRM fourcc `XB4H` (64-bit half-float RGBX, opaque alpha).
+pub const DRM_FORMAT_XBGR16161616F: u32 = drm_fourcc(b'X', b'B', b'4', b'H');
 
 impl Format {
-    /// Maps a Linux DRM fourcc to the matching UNORM [`Format`] suitable for
-    /// sampling external surfaces (`wl_shm`, `zwp_linux_dmabuf_v1`, video).
+    /// Maps a Linux DRM fourcc to the matching UNORM/float [`Format`] suitable
+    /// for sampling external surfaces (`wl_shm`, `zwp_linux_dmabuf_v1`, video,
+    /// and 10-bit / 16-bit float HDR game buffers).
     #[must_use]
     pub const fn from_drm_fourcc(fourcc: u32) -> Option<Self> {
         match fourcc {
@@ -53,6 +66,12 @@ impl Format {
             DRM_FORMAT_XRGB8888 => Some(Self::Bgrx8Unorm),
             DRM_FORMAT_ABGR8888 => Some(Self::Rgba8Unorm),
             DRM_FORMAT_XBGR8888 => Some(Self::Rgbx8Unorm),
+            DRM_FORMAT_ARGB2101010 => Some(Self::Bgr10a2Unorm),
+            DRM_FORMAT_XRGB2101010 => Some(Self::Bgrx10a2Unorm),
+            DRM_FORMAT_ABGR2101010 => Some(Self::Rgb10a2Unorm),
+            DRM_FORMAT_XBGR2101010 => Some(Self::Rgbx10a2Unorm),
+            DRM_FORMAT_ABGR16161616F => Some(Self::Rgba16Float),
+            DRM_FORMAT_XBGR16161616F => Some(Self::Rgbx16Float),
             _ => None,
         }
     }
@@ -77,6 +96,12 @@ impl Format {
             Self::Bgra8Unorm | Self::Bgra8Srgb => DRM_FORMAT_ARGB8888,
             Self::Rgbx8Unorm => DRM_FORMAT_XBGR8888,
             Self::Bgrx8Unorm => DRM_FORMAT_XRGB8888,
+            Self::Rgb10a2Unorm => DRM_FORMAT_ABGR2101010,
+            Self::Rgbx10a2Unorm => DRM_FORMAT_XBGR2101010,
+            Self::Bgr10a2Unorm => DRM_FORMAT_ARGB2101010,
+            Self::Bgrx10a2Unorm => DRM_FORMAT_XRGB2101010,
+            Self::Rgba16Float => DRM_FORMAT_ABGR16161616F,
+            Self::Rgbx16Float => DRM_FORMAT_XBGR16161616F,
         }
     }
 }

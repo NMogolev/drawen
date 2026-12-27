@@ -30,9 +30,11 @@ pub use buffer::{Buffer, BufferUsage, Memory};
 pub use context::{Context, ContextBuilder, DrmDeviceProperties, DrmNode, QueuePriority};
 #[cfg(unix)]
 pub use dmabuf::{
-    DRM_FORMAT_ABGR8888, DRM_FORMAT_ARGB8888, DRM_FORMAT_MOD_INVALID, DRM_FORMAT_MOD_LINEAR,
-    DRM_FORMAT_R8, DRM_FORMAT_XBGR8888, DRM_FORMAT_XRGB8888, DmaBufDesc, DmaBufExportInfo,
-    DmaBufExportLayout, DmaBufExportPlane, DmaBufPlane, DrmModifierProperties, drm_fourcc,
+    DRM_FORMAT_ABGR16161616F, DRM_FORMAT_ABGR2101010, DRM_FORMAT_ABGR8888, DRM_FORMAT_ARGB2101010,
+    DRM_FORMAT_ARGB8888, DRM_FORMAT_MOD_INVALID, DRM_FORMAT_MOD_LINEAR, DRM_FORMAT_R8,
+    DRM_FORMAT_XBGR16161616F, DRM_FORMAT_XBGR2101010, DRM_FORMAT_XBGR8888, DRM_FORMAT_XRGB2101010,
+    DRM_FORMAT_XRGB8888, DmaBufDesc, DmaBufExportInfo, DmaBufExportLayout, DmaBufExportPlane,
+    DmaBufPlane, DrmModifierProperties, drm_fourcc,
 };
 pub use error::{Error, Result};
 pub use pipeline::{PipelineCache, ShaderModule};
@@ -40,6 +42,8 @@ pub use query::TimestampQueryPool;
 pub use render_target::RenderTarget;
 pub use sampler::{AddressMode, Filter, MipmapMode, SamplerCache, SamplerDesc, SamplerStats};
 pub use staging::{Staged, StagingRing, StagingStats};
-pub use swapchain::{FRAMES_IN_FLIGHT, Frame, PresentMode, PresentStatus, Swapchain};
+pub use swapchain::{
+    FRAMES_IN_FLIGHT, Frame, PresentMode, PresentStatus, Swapchain, SwapchainColorSpace,
+};
 pub use sync::{SignalSemaphore, SubmitSync, SyncSemaphore, TimelineSemaphore, WaitSemaphore};
 pub use texture::{Format, PixelRect, Texture, TextureUsage};

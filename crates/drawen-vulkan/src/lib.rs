@@ -41,13 +41,16 @@ use ember::{
 
 pub use ember::{
     Filter, Format, PixelRect, PresentMode, PresentStatus, QueuePriority, RenderTarget,
-    SignalSemaphore, SubmitSync, SyncSemaphore, TimelineSemaphore, WaitSemaphore,
+    SignalSemaphore, SubmitSync, SwapchainColorSpace, SyncSemaphore, TimelineSemaphore,
+    WaitSemaphore,
 };
 #[cfg(unix)]
 pub use ember::{
-    DRM_FORMAT_ABGR8888, DRM_FORMAT_ARGB8888, DRM_FORMAT_MOD_INVALID, DRM_FORMAT_MOD_LINEAR,
-    DRM_FORMAT_R8, DRM_FORMAT_XBGR8888, DRM_FORMAT_XRGB8888, DmaBufDesc, DmaBufExportInfo,
-    DmaBufExportLayout, DmaBufExportPlane, DmaBufPlane, DrmModifierProperties, drm_fourcc,
+    DRM_FORMAT_ABGR16161616F, DRM_FORMAT_ABGR2101010, DRM_FORMAT_ABGR8888, DRM_FORMAT_ARGB2101010,
+    DRM_FORMAT_ARGB8888, DRM_FORMAT_MOD_INVALID, DRM_FORMAT_MOD_LINEAR, DRM_FORMAT_R8,
+    DRM_FORMAT_XBGR16161616F, DRM_FORMAT_XBGR2101010, DRM_FORMAT_XBGR8888, DRM_FORMAT_XRGB2101010,
+    DRM_FORMAT_XRGB8888, DmaBufDesc, DmaBufExportInfo, DmaBufExportLayout, DmaBufExportPlane,
+    DmaBufPlane, DrmModifierProperties, drm_fourcc,
 };
 pub use error::{Error, Result};
 pub use window::WindowRenderer;
@@ -206,10 +209,7 @@ impl Target {
         usage: TextureUsage,
         descriptor_set: vk::DescriptorSet,
     ) -> Result<Self> {
-        let ember_format = match format {
-            vk::Format::B8G8R8A8_SRGB => ember::Format::Bgra8Srgb,
-            _ => ember::Format::Rgba8Srgb,
-        };
+        let ember_format = Format::from_vk(format).ok_or(Error::UnsupportedFormat)?;
         let texture = Texture::new(context, width, height, ember_format, usage)?;
         let device = context.device();
         let clear_pass = create_render_pass(device, format, false)?;
@@ -343,7 +343,8 @@ impl LayerTargetPool {
         target.descriptor_set = descriptors.allocate(target.texture.view(), sampler)?;
         context.set_object_name(target.texture.handle(), c"ember layer target");
         context.set_object_name(target.framebuffer, c"ember layer framebuffer");
-        let byte_count = u64::from(width) * u64::from(height) * 4;
+        let byte_count =
+            u64::from(width) * u64::from(height) * target.texture.format().bytes_per_texel();
         self.bytes = self.bytes.saturating_add(byte_count);
         self.targets.push(PooledLayerTarget {
             target,
@@ -572,8 +573,18 @@ pub enum ExternalColorSpace {
     PremultipliedSrgb,
     /// Straight (unpremultiplied) sRGB.
     StraightSrgb,
-    /// Premultiplied linear light (for example an offscreen Drawen target).
+    /// Premultiplied linear light (for example an offscreen Drawen target or
+    /// hardware sRGB-decoded texture).
     Linear,
+    /// HDR10 SMPTE ST 2084 PQ encoding (for example a 10-bit `Rgb10a2Unorm`
+    /// HDR game DMA-BUF). Decoded to linear scRGB (`1.0` = 80 nits, peak
+    /// 10,000 nits = `125.0`), and tone-mapped when composited onto an SDR
+    /// target.
+    PqSt2084,
+    /// Extended linear scRGB float HDR (`Rgba16Float`, `1.0` = 80 nits,
+    /// values `> 1.0` represent HDR highlights). Passed straight through on
+    /// HDR targets and tone-mapped on SDR targets.
+    ScRgbLinear,
     /// YUV / YCbCr planar format (reserved for NV12/P010 video DMA-BUFs paired
     /// with a `VkSamplerYcbcrConversion`).
     Yuv,
@@ -640,18 +651,34 @@ impl ExternalTextureDesc {
         }
     }
 
-    /// Derives sensible defaults from an [`ember::Format`]: `Rgbx8Unorm` and
-    /// `Bgrx8Unorm` default to `opaque: true`; sRGB formats default to
-    /// `Linear` (hardware sRGB decode on sample).
+    /// Derives sensible defaults from an [`ember::Format`]: `*x*` formats
+    /// default to `opaque: true`; sRGB formats default to `Linear` (hardware
+    /// sRGB decode on sample); 16-bit float formats default to `ScRgbLinear`.
     #[must_use]
     pub fn for_format(format: Format) -> Self {
         match format {
-            Format::Rgbx8Unorm | Format::Bgrx8Unorm => Self::opaque(),
+            Format::Rgbx8Unorm
+            | Format::Bgrx8Unorm
+            | Format::Rgbx10a2Unorm
+            | Format::Bgrx10a2Unorm => Self::opaque(),
             Format::Rgba8Srgb | Format::Bgra8Srgb => Self {
                 color_space: ExternalColorSpace::Linear,
                 ..Self::default()
             },
-            Format::R8Unorm | Format::Rgba8Unorm | Format::Bgra8Unorm => Self::default(),
+            Format::Rgba16Float => Self {
+                color_space: ExternalColorSpace::ScRgbLinear,
+                ..Self::default()
+            },
+            Format::Rgbx16Float => Self {
+                color_space: ExternalColorSpace::ScRgbLinear,
+                opaque: true,
+                ..Self::default()
+            },
+            Format::R8Unorm
+            | Format::Rgba8Unorm
+            | Format::Bgra8Unorm
+            | Format::Rgb10a2Unorm
+            | Format::Bgr10a2Unorm => Self::default(),
         }
     }
 
@@ -817,6 +844,7 @@ pub struct VulkanRenderer {
     consecutive_full_frames: u32,
     direct_present_frames: u64,
     clear_color: drawen_core::Color,
+    sdr_white_level: f32,
     retained: bool,
     last_gpu_time_ns: Option<u64>,
     stats: RendererStats,
@@ -991,6 +1019,7 @@ impl VulkanRenderer {
             consecutive_full_frames: 0,
             direct_present_frames: 0,
             clear_color: drawen_core::Color::TRANSPARENT,
+            sdr_white_level: 1.0,
             retained: false,
             last_gpu_time_ns: None,
             stats: RendererStats::default(),
@@ -1022,6 +1051,36 @@ impl VulkanRenderer {
     #[must_use]
     pub const fn clear_color(&self) -> drawen_core::Color {
         self.clear_color
+    }
+
+    /// Sets the linear brightness multiplier applied to SDR UI elements and
+    /// SDR external textures (default: `1.0`).
+    ///
+    /// On an scRGB HDR target (`R16G16B16A16_SFLOAT`, where `1.0` = 80 nits),
+    /// setting `sdr_white_level` to `2.5` places SDR UI at 200 nits while HDR
+    /// game surfaces (`PqSt2084` / `ScRgbLinear`) retain their full dynamic
+    /// range; setting it lower (e.g. `0.5`–`1.0`) keeps OSD/shell overlays
+    /// comfortable over an HDR game. Non-finite or non-positive values are
+    /// ignored.
+    pub fn set_sdr_white_level(&mut self, level: f32) {
+        if level.is_finite() && level > 0.0 && (self.sdr_white_level - level).abs() > f32::EPSILON {
+            self.sdr_white_level = level;
+            self.retained = false;
+            self.consecutive_full_frames = 0;
+        }
+    }
+
+    /// Returns the active linear brightness multiplier for SDR content.
+    #[must_use]
+    pub const fn sdr_white_level(&self) -> f32 {
+        self.sdr_white_level
+    }
+
+    /// Whether this renderer's target format is an extended-range linear HDR
+    /// format (`R16G16B16A16_SFLOAT`).
+    #[must_use]
+    pub fn is_hdr_target(&self) -> bool {
+        self.target.format == vk::Format::R16G16B16A16_SFLOAT
     }
 
     /// Records a new physical size; the target is rebuilt lazily on the next
@@ -1473,7 +1532,8 @@ impl VulkanRenderer {
             return Err(Error::NoRetainedFrame);
         }
         self.drain_all()?;
-        let bytes = u64::from(self.width) * u64::from(self.height) * 4;
+        let bpp = self.target.texture.format().bytes_per_texel();
+        let bytes = u64::from(self.width) * u64::from(self.height) * bpp;
         let previous = self.readback_buffer.as_ref().map_or(0, Buffer::size);
         if previous < bytes {
             let buffer = Buffer::new(
@@ -1496,29 +1556,66 @@ impl VulkanRenderer {
         )?;
         ring.wait_idle()?;
         let len = usize::try_from(bytes).map_err(|_| Error::InvalidSize)?;
-        let mut pixels = vec![0u8; len];
-        readback.read(0, &mut pixels)?;
-        // The target stores premultiplied LINEAR color encoded as sRGB, while
-        // the software reference stores straight sRGBA. Recovering straight
-        // color means decoding, dividing by alpha, and re-encoding — dividing
-        // in sRGB space would distort translucent pixels.
-        let bgra = self.target.format == vk::Format::B8G8R8A8_SRGB;
-        for pixel in pixels.as_chunks_mut::<4>().0 {
-            if bgra {
-                pixel.swap(0, 2);
-            }
-            let alpha = pixel[3];
-            if alpha == 0 || alpha == 255 {
-                continue;
-            }
-            let alpha = f32::from(alpha) / 255.0;
-            for channel in &mut pixel[..3] {
-                let premultiplied = srgb_to_linear(f32::from(*channel) / 255.0);
-                let straight = (premultiplied / alpha).min(1.0);
-                *channel = float_to_byte(linear_to_srgb(straight));
-            }
+        let mut raw = vec![0u8; len];
+        readback.read(0, &mut raw)?;
+        Ok(decode_readback_to_srgba8(&raw, self.target.format))
+    }
+
+    /// Reads an `R16G16B16A16_SFLOAT` retained frame back as premultiplied
+    /// linear `f32` RGBA quadruplets (`[r, g, b, a]` per pixel, preserving HDR
+    /// values `> 1.0`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NoRetainedFrame`] if nothing was rasterized yet,
+    /// [`Error::UnsupportedFormat`] if the target is not `R16G16B16A16_SFLOAT`,
+    /// or a copy/readback error.
+    pub fn read_pixels_linear_f32(&mut self, ring: &mut StagingRing) -> Result<Vec<[f32; 4]>> {
+        if !self.retained {
+            return Err(Error::NoRetainedFrame);
         }
-        Ok(pixels)
+        if self.target.format != vk::Format::R16G16B16A16_SFLOAT {
+            return Err(Error::UnsupportedFormat);
+        }
+        self.drain_all()?;
+        let bytes = u64::from(self.width) * u64::from(self.height) * 8;
+        let previous = self.readback_buffer.as_ref().map_or(0, Buffer::size);
+        if previous < bytes {
+            let buffer = Buffer::new(
+                &self.context,
+                bytes.max(previous * 2),
+                BufferUsage::TRANSFER_DST,
+                Memory::Readback,
+            )?;
+            self.readback_buffer = Some(buffer);
+        }
+        let readback = self
+            .readback_buffer
+            .as_ref()
+            .expect("readback buffer was just ensured");
+        ring.copy_image_to_buffer(
+            self.target.texture.handle(),
+            self.width,
+            self.height,
+            readback.handle(),
+        )?;
+        ring.wait_idle()?;
+        let len = usize::try_from(bytes).map_err(|_| Error::InvalidSize)?;
+        let mut raw = vec![0u8; len];
+        readback.read(0, &mut raw)?;
+        Ok(raw
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .map(|px| {
+                [
+                    f16_to_f32(u16::from_le_bytes([px[0], px[1]])),
+                    f16_to_f32(u16::from_le_bytes([px[2], px[3]])),
+                    f16_to_f32(u16::from_le_bytes([px[4], px[5]])),
+                    f16_to_f32(u16::from_le_bytes([px[6], px[7]])),
+                ]
+            })
+            .collect())
     }
 
     fn retained_primary_target(&self) -> PrimaryTarget {
@@ -1677,7 +1774,8 @@ impl VulkanRenderer {
         self.drain_all()?;
         let width = target.width();
         let height = target.height();
-        let bytes = u64::from(width) * u64::from(height) * 4;
+        let bpp = Format::from_vk(target.format()).map_or(4, Format::bytes_per_texel);
+        let bytes = u64::from(width) * u64::from(height) * bpp;
         let previous = self.readback_buffer.as_ref().map_or(0, Buffer::size);
         if previous < bytes {
             let buffer = Buffer::new(
@@ -1700,28 +1798,9 @@ impl VulkanRenderer {
         )?;
         ring.wait_idle()?;
         let len = usize::try_from(bytes).map_err(|_| Error::InvalidSize)?;
-        let mut pixels = vec![0u8; len];
-        readback.read(0, &mut pixels)?;
-        let bgra = matches!(
-            target.format(),
-            vk::Format::B8G8R8A8_SRGB | vk::Format::B8G8R8A8_UNORM
-        );
-        for pixel in pixels.as_chunks_mut::<4>().0 {
-            if bgra {
-                pixel.swap(0, 2);
-            }
-            let alpha = pixel[3];
-            if alpha == 0 || alpha == 255 {
-                continue;
-            }
-            let alpha = f32::from(alpha) / 255.0;
-            for channel in &mut pixel[..3] {
-                let premultiplied = srgb_to_linear(f32::from(*channel) / 255.0);
-                let straight = (premultiplied / alpha).min(1.0);
-                *channel = float_to_byte(linear_to_srgb(straight));
-            }
-        }
-        Ok(pixels)
+        let mut raw = vec![0u8; len];
+        readback.read(0, &mut raw)?;
+        Ok(decode_readback_to_srgba8(&raw, target.format()))
     }
 
     /// Rasterizes `display_list` directly into an arbitrary [`RenderTarget`],
@@ -2538,6 +2617,8 @@ impl VulkanRenderer {
                         ExternalColorSpace::PremultipliedSrgb | ExternalColorSpace::Yuv => 0.0,
                         ExternalColorSpace::StraightSrgb => 1.0,
                         ExternalColorSpace::Linear => 2.0,
+                        ExternalColorSpace::PqSt2084 => 3.0,
+                        ExternalColorSpace::ScRgbLinear => 4.0,
                     };
                     let upscale = match texture.filter {
                         Some(drawen_render::ImageFilter::Crisp) => ExternalUpscale::Crisp,
@@ -2686,12 +2767,18 @@ impl VulkanRenderer {
             &[]
         };
         let device = self.context.device();
+        let sdr_white_level = self.sdr_white_level;
+        let hdr_output = if self.is_hdr_target() { 1.0 } else { 0.0 };
+        let mut clear_rgba = premultiplied_linear_clear(self.clear_color);
+        clear_rgba[0] *= sdr_white_level;
+        clear_rgba[1] *= sdr_white_level;
+        clear_rgba[2] *= sdr_white_level;
         // SAFETY: `commands` is recording outside any render pass; every handle
         // belongs to this device and the framebuffer matches the pass.
         unsafe {
             let clear_values = [vk::ClearValue {
                 color: vk::ClearColorValue {
-                    float32: premultiplied_linear_clear(self.clear_color),
+                    float32: clear_rgba,
                 },
             }];
             let begin = vk::RenderPassBeginInfo::default()
@@ -2729,12 +2816,14 @@ impl VulkanRenderer {
                 },
             };
             device.cmd_set_scissor(commands, 0, &[full_scissor]);
-            push_inv_target_size(
+            push_frame_constants(
                 device,
                 commands,
                 self.pipelines.shape_layout,
                 primary.width,
                 primary.height,
+                sdr_white_level,
+                hdr_output,
             );
             let mut current_pipeline = vk::Pipeline::null();
             let mut current_buffer = vk::Buffer::null();
@@ -2793,12 +2882,14 @@ impl VulkanRenderer {
                             0,
                             &[scissor_rect(Scissor::full(layer.width, layer.height))],
                         );
-                        push_inv_target_size(
+                        push_frame_constants(
                             device,
                             commands,
                             self.pipelines.shape_layout,
                             layer.width,
                             layer.height,
+                            sdr_white_level,
+                            hdr_output,
                         );
                         self.scratch_open_layers.push(layer.target);
                         current_pipeline = vk::Pipeline::null();
@@ -2856,12 +2947,14 @@ impl VulkanRenderer {
                             0,
                             &[scissor_rect(Scissor::full(width, height))],
                         );
-                        push_inv_target_size(
+                        push_frame_constants(
                             device,
                             commands,
                             self.pipelines.quad_layout,
                             width,
                             height,
+                            sdr_white_level,
+                            hdr_output,
                         );
                         device.cmd_bind_pipeline(
                             commands,
@@ -3616,12 +3709,14 @@ impl VulkanRenderer {
                 0,
                 &[scissor_rect(Scissor::full(parent.width, parent.height))],
             );
-            push_inv_target_size(
+            push_frame_constants(
                 device,
                 commands,
                 self.pipelines.quad_layout,
                 parent.width,
                 parent.height,
+                self.sdr_white_level,
+                if self.is_hdr_target() { 1.0 } else { 0.0 },
             );
             device.cmd_bind_pipeline(
                 commands,
@@ -4072,27 +4167,36 @@ fn create_render_pass(
     unsafe { device.create_render_pass(&create_info, None) }.map_err(Into::into)
 }
 
-/// Pushes `[1.0 / width, 1.0 / height]` for the active render target so vertex
-/// shaders convert physical pixel coordinates to NDC without a uniform buffer.
+/// Pushes `[1.0 / width, 1.0 / height, sdr_white_level, hdr_output]` for the
+/// active render target so vertex and fragment shaders convert coordinates and
+/// apply SDR white-level / HDR color management without a uniform buffer.
 /// `shape_layout` and `quad_layout` declare identical push constant ranges, so
 /// one push stays valid across every pipeline in the pass.
-unsafe fn push_inv_target_size(
+#[allow(clippy::too_many_arguments)]
+unsafe fn push_frame_constants(
     device: &ash::Device,
     commands: vk::CommandBuffer,
     layout: vk::PipelineLayout,
     width: u32,
     height: u32,
+    sdr_white_level: f32,
+    hdr_output: f32,
 ) {
-    let inv = [1.0 / u32_to_f32(width), 1.0 / u32_to_f32(height)];
+    let constants = [
+        1.0 / u32_to_f32(width),
+        1.0 / u32_to_f32(height),
+        sdr_white_level,
+        hdr_output,
+    ];
     // SAFETY: the caller guarantees `commands` is recording and `layout`
-    // declares an 8-byte VERTEX push constant range at offset 0.
+    // declares a 16-byte VERTEX|FRAGMENT push constant range at offset 0.
     unsafe {
         device.cmd_push_constants(
             commands,
             layout,
-            vk::ShaderStageFlags::VERTEX,
+            vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
             0,
-            bytemuck::bytes_of(&inv),
+            bytemuck::bytes_of(&constants),
         );
     }
 }
@@ -4205,6 +4309,102 @@ fn premultiplied_linear_clear(color: drawen_core::Color) -> [f32; 4] {
         srgb_to_linear(color.blue.clamp(0.0, 1.0)) * alpha,
         alpha,
     ]
+}
+
+fn decode_readback_to_srgba8(raw: &[u8], format: vk::Format) -> Vec<u8> {
+    match format {
+        vk::Format::R16G16B16A16_SFLOAT => {
+            let mut out = Vec::with_capacity(raw.len() / 2);
+            for px in raw.as_chunks::<8>().0 {
+                let r = f16_to_f32(u16::from_le_bytes([px[0], px[1]]));
+                let g = f16_to_f32(u16::from_le_bytes([px[2], px[3]]));
+                let b = f16_to_f32(u16::from_le_bytes([px[4], px[5]]));
+                let a = f16_to_f32(u16::from_le_bytes([px[6], px[7]])).clamp(0.0, 1.0);
+                let (sr, sg, sb) = if a > 0.0 {
+                    ((r / a).clamp(0.0, 1.0), (g / a).clamp(0.0, 1.0), (b / a).clamp(0.0, 1.0))
+                } else {
+                    (0.0, 0.0, 0.0)
+                };
+                out.push(float_to_byte(linear_to_srgb(sr)));
+                out.push(float_to_byte(linear_to_srgb(sg)));
+                out.push(float_to_byte(linear_to_srgb(sb)));
+                out.push(float_to_byte(a));
+            }
+            out
+        }
+        vk::Format::A2B10G10R10_UNORM_PACK32 | vk::Format::A2R10G10B10_UNORM_PACK32 => {
+            let bgr = format == vk::Format::A2R10G10B10_UNORM_PACK32;
+            let mut out = Vec::with_capacity(raw.len());
+            for px in raw.as_chunks::<4>().0 {
+                let word = u32::from_le_bytes(*px);
+                let c0 = (word & 0x3ff) as f32 / 1023.0;
+                let c1 = ((word >> 10) & 0x3ff) as f32 / 1023.0;
+                let c2 = ((word >> 20) & 0x3ff) as f32 / 1023.0;
+                let a = ((word >> 30) & 0x3) as f32 / 3.0;
+                let (r, g, b) = if bgr { (c2, c1, c0) } else { (c0, c1, c2) };
+                let (sr, sg, sb) = if a > 0.0 {
+                    ((r / a).clamp(0.0, 1.0), (g / a).clamp(0.0, 1.0), (b / a).clamp(0.0, 1.0))
+                } else {
+                    (0.0, 0.0, 0.0)
+                };
+                out.push(float_to_byte(linear_to_srgb(sr)));
+                out.push(float_to_byte(linear_to_srgb(sg)));
+                out.push(float_to_byte(linear_to_srgb(sb)));
+                out.push(float_to_byte(a));
+            }
+            out
+        }
+        _ => {
+            let mut pixels = raw.to_vec();
+            let bgra = matches!(
+                format,
+                vk::Format::B8G8R8A8_SRGB | vk::Format::B8G8R8A8_UNORM
+            );
+            for pixel in pixels.as_chunks_mut::<4>().0 {
+                if bgra {
+                    pixel.swap(0, 2);
+                }
+                let alpha = pixel[3];
+                if alpha == 0 || alpha == 255 {
+                    continue;
+                }
+                let alpha = f32::from(alpha) / 255.0;
+                for channel in &mut pixel[..3] {
+                    let premultiplied = srgb_to_linear(f32::from(*channel) / 255.0);
+                    let straight = (premultiplied / alpha).min(1.0);
+                    *channel = float_to_byte(linear_to_srgb(straight));
+                }
+            }
+            pixels
+        }
+    }
+}
+
+/// Converts an IEEE-754 binary16 half-float bit pattern to `f32`.
+fn f16_to_f32(bits: u16) -> f32 {
+    let sign = u32::from(bits >> 15) << 31;
+    let exp = u32::from((bits >> 10) & 0x1f);
+    let mant = u32::from(bits & 0x3ff);
+    let f32_bits = if exp == 0 {
+        if mant == 0 {
+            sign
+        } else {
+            // Subnormal half-float -> normalize.
+            let mut m = mant;
+            let mut e = 127i32 - 14;
+            while (m & 0x400) == 0 {
+                m <<= 1;
+                e -= 1;
+            }
+            m &= 0x3ff;
+            sign | ((e as u32) << 23) | (m << 13)
+        }
+    } else if exp == 31 {
+        sign | (0xff << 23) | (mant << 13)
+    } else {
+        sign | ((exp + (127 - 15)) << 23) | (mant << 13)
+    };
+    f32::from_bits(f32_bits)
 }
 
 fn srgb_to_linear(value: f32) -> f32 {

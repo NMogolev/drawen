@@ -852,15 +852,17 @@ pub mod vulkan {
     pub use drawen_vulkan::ember;
     #[cfg(unix)]
     pub use drawen_vulkan::{
-        DRM_FORMAT_ABGR8888, DRM_FORMAT_ARGB8888, DRM_FORMAT_MOD_INVALID, DRM_FORMAT_MOD_LINEAR,
-        DRM_FORMAT_R8, DRM_FORMAT_XBGR8888, DRM_FORMAT_XRGB8888, DmaBufDesc, DmaBufExportInfo,
+        DRM_FORMAT_ABGR16161616F, DRM_FORMAT_ABGR2101010, DRM_FORMAT_ABGR8888,
+        DRM_FORMAT_ARGB2101010, DRM_FORMAT_ARGB8888, DRM_FORMAT_MOD_INVALID, DRM_FORMAT_MOD_LINEAR,
+        DRM_FORMAT_R8, DRM_FORMAT_XBGR16161616F, DRM_FORMAT_XBGR2101010, DRM_FORMAT_XBGR8888,
+        DRM_FORMAT_XRGB2101010, DRM_FORMAT_XRGB8888, DmaBufDesc, DmaBufExportInfo,
         DmaBufExportLayout, DmaBufExportPlane, DmaBufPlane, DrmModifierProperties, drm_fourcc,
     };
     pub use drawen_vulkan::{
         Error, ExternalColorSpace, ExternalTextureDesc, ExternalUpscale, Filter, Format, PixelRect,
         PresentMode, PresentStatus, QueuePriority, RenderTarget, RendererStats, SignalSemaphore,
-        SubmitSync, SyncSemaphore, TimelineSemaphore, VulkanRenderer, WaitSemaphore,
-        WindowRenderer,
+        SubmitSync, SwapchainColorSpace, SyncSemaphore, TimelineSemaphore, VulkanRenderer,
+        WaitSemaphore, WindowRenderer,
     };
 }
 

@@ -27,6 +27,8 @@ const OPTIONAL_INSTANCE_EXTENSIONS: &[&CStr] = &[
     // Zero-cost when no debugger/RenderDoc is attached; enables object names
     // and command-buffer labels in both debug and release builds.
     ash::ext::debug_utils::NAME,
+    // Enables HDR10 ST2084 and scRGB extended-linear swapchain color spaces.
+    ash::ext::swapchain_colorspace::NAME,
 ];
 
 const VALIDATION_LAYER: &CStr = c"VK_LAYER_KHRONOS_validation";
@@ -313,6 +315,8 @@ impl ContextBuilder {
         let surface_supported = has_extension(&available_extensions, ash::khr::surface::NAME);
         let debug_utils_supported =
             has_extension(&available_extensions, ash::ext::debug_utils::NAME);
+        let swapchain_colorspace_supported =
+            has_extension(&available_extensions, ash::ext::swapchain_colorspace::NAME);
 
         let mut layers: Vec<*const i8> = Vec::new();
         if requested {
@@ -535,6 +539,7 @@ impl ContextBuilder {
                 drm_properties,
                 enabled_device_extensions,
                 surface_supported,
+                swapchain_colorspace_supported,
                 dmabuf_supported,
                 drm_format_modifier_supported,
                 queue_family_foreign_supported,
@@ -577,6 +582,7 @@ struct Inner {
     drm_properties: Option<DrmDeviceProperties>,
     enabled_device_extensions: Vec<CString>,
     surface_supported: bool,
+    swapchain_colorspace_supported: bool,
     dmabuf_supported: bool,
     drm_format_modifier_supported: bool,
     queue_family_foreign_supported: bool,
@@ -649,6 +655,13 @@ impl Context {
     #[must_use]
     pub fn debug_utils_supported(&self) -> bool {
         self.inner.debug_utils.is_some()
+    }
+
+    /// Whether `VK_EXT_swapchain_colorspace` is enabled on the Vulkan instance
+    /// (allowing `HDR10_ST2084_EXT` and `EXTENDED_SRGB_LINEAR_EXT` swapchains).
+    #[must_use]
+    pub fn swapchain_colorspace_supported(&self) -> bool {
+        self.inner.swapchain_colorspace_supported
     }
 
     /// Whether `VK_KHR_external_memory_fd` and `VK_EXT_external_memory_dma_buf`

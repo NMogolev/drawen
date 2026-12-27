@@ -4,6 +4,8 @@
 
 struct PushConstants {
     inv_target_size: vec2<f32>,
+    sdr_white_level: f32,
+    hdr_output: f32,
 };
 
 var<immediate> pc: PushConstants;
@@ -62,7 +64,7 @@ fn vertex(@builtin(vertex_index) vertex_index: u32, input: InstanceInput) -> Ver
     output.squircle = input.squircle;
     output.stroke_width = input.stroke_width;
     output.color = vec4<f32>(
-        srgb_to_linear(clamp(input.color.rgb, vec3(0.0), vec3(1.0))),
+        srgb_to_linear(clamp(input.color.rgb, vec3(0.0), vec3(1.0))) * pc.sdr_white_level,
         clamp(input.color.a, 0.0, 1.0),
     );
     output.blur = input.blur;

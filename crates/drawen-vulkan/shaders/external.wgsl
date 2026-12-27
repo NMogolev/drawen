@@ -10,6 +10,8 @@
 
 struct PushConstants {
     inv_target_size: vec2<f32>,
+    sdr_white_level: f32,
+    hdr_output: f32,
 };
 
 var<immediate> pc: PushConstants;
@@ -55,6 +57,31 @@ fn srgb_to_linear(color: vec3<f32>) -> vec3<f32> {
         pow((color + vec3(0.055)) / 1.055, vec3(2.4)),
         color > vec3(0.04045),
     );
+}
+
+// SMPTE ST 2084 PQ EOTF -> linear scRGB (1.0 = 80 nits, peak PQ 10000 nits = 125.0).
+fn pq_to_linear_scrgb(pq: vec3<f32>) -> vec3<f32> {
+    let m1 = 0.1593017578125;
+    let m2 = 78.84375;
+    let c1 = 0.8359375;
+    let c2 = 18.8515625;
+    let c3 = 18.6875;
+    let p = pow(max(pq, vec3<f32>(0.0)), vec3<f32>(1.0 / m2));
+    let num = max(p - vec3<f32>(c1), vec3<f32>(0.0));
+    let den = max(vec3<f32>(c2) - vec3<f32>(c3) * p, vec3<f32>(0.000001));
+    return pow(num / den, vec3<f32>(1.0 / m1)) * 125.0;
+}
+
+// Smooth luminance-preserving Reinhard tone-mapping for compositing HDR
+// surfaces onto an SDR render target without harsh highlight clipping.
+fn tonemap_to_sdr(rgb: vec3<f32>) -> vec3<f32> {
+    let clamped = max(rgb, vec3<f32>(0.0));
+    let luma = dot(clamped, vec3<f32>(0.2126, 0.7152, 0.0722));
+    if (luma <= 0.0001) {
+        return vec3<f32>(0.0);
+    }
+    let mapped = luma / (1.0 + luma);
+    return clamp(clamped * (mapped / luma), vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
 fn sample_crisp(uv: vec2<f32>, tex_size: vec2<f32>, fw: vec2<f32>) -> vec4<f32> {
@@ -114,11 +141,28 @@ fn fragment(input: VertexOutput) -> @location(0) vec4<f32> {
     // input.tint.y selects the color-space convention:
     //   0.0 = premultiplied sRGB (default, Wayland ARGB8888 / browser)
     //   1.0 = straight sRGB
-    //   2.0 = premultiplied linear
+    //   2.0 = premultiplied linear SDR
+    //   3.0 = HDR10 PQ ST2084 (10-bit game/video surface)
+    //   4.0 = scRGB extended linear HDR (FP16 surface, 1.0 = 80 nits)
+    if (input.tint.y >= 3.5) {
+        var linear = select(sample.rgb / alpha, sample.rgb, force_opaque);
+        if (pc.hdr_output < 0.5) {
+            linear = tonemap_to_sdr(linear);
+        }
+        return vec4(linear * faded, faded);
+    }
+    if (input.tint.y >= 2.5) {
+        let straight_pq = select(sample.rgb / alpha, sample.rgb, force_opaque);
+        var linear = pq_to_linear_scrgb(straight_pq);
+        if (pc.hdr_output < 0.5) {
+            linear = tonemap_to_sdr(linear);
+        }
+        return vec4(linear * faded, faded);
+    }
     if (input.tint.y >= 1.5) {
         let rgb = select(sample.rgb * input.tint.a, sample.rgb * faded, force_opaque);
-        return vec4(rgb, faded);
+        return vec4(rgb * pc.sdr_white_level, faded);
     }
     let straight = select(sample.rgb / alpha, sample.rgb, force_opaque || input.tint.y >= 0.5);
-    return vec4(srgb_to_linear(straight) * faded, faded);
+    return vec4(srgb_to_linear(straight) * pc.sdr_white_level * faded, faded);
 }

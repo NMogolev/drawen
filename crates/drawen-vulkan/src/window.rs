@@ -22,7 +22,7 @@
 use std::path::{Path, PathBuf};
 
 use drawen_render::{DisplayList, FrameDamage};
-use ember::{Context, PipelineCache, PresentMode, Swapchain};
+use ember::{Context, PipelineCache, PresentMode, Swapchain, SwapchainColorSpace};
 use raw_window_handle::{
     DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, RawDisplayHandle,
     RawWindowHandle, WindowHandle,
@@ -45,6 +45,7 @@ pub struct WindowRenderer {
     desired: (u32, u32),
     transparent: bool,
     desired_present_mode: PresentMode,
+    desired_color_space: SwapchainColorSpace,
     cache_path: Option<PathBuf>,
     device_recoveries: u64,
 }
@@ -155,6 +156,7 @@ impl WindowRenderer {
             desired: (width, height),
             transparent,
             desired_present_mode,
+            desired_color_space: SwapchainColorSpace::Srgb,
             cache_path,
             device_recoveries: 0,
         })
@@ -171,6 +173,38 @@ impl WindowRenderer {
     #[must_use]
     pub const fn present_mode(&self) -> PresentMode {
         self.swapchain.present_mode()
+    }
+
+    /// Requests a swapchain color space (`Srgb`, `Hdr10Pq`, or `ScRgbLinear`).
+    /// Takes effect on the next presented frame, falling back to sRGB if the
+    /// surface does not advertise the requested HDR format/color-space pair.
+    pub fn set_color_space(&mut self, color_space: SwapchainColorSpace) {
+        self.desired_color_space = color_space;
+        self.swapchain.set_color_space(color_space);
+    }
+
+    /// The active Vulkan swapchain color space.
+    #[must_use]
+    pub const fn color_space(&self) -> ash::vk::ColorSpaceKHR {
+        self.swapchain.color_space()
+    }
+
+    /// High-level classification of the active swapchain color space.
+    #[must_use]
+    pub fn swapchain_color_space(&self) -> SwapchainColorSpace {
+        self.swapchain.swapchain_color_space()
+    }
+
+    /// Sets the linear brightness multiplier applied to SDR UI and SDR external
+    /// textures (default: `1.0`). See [`VulkanRenderer::set_sdr_white_level`].
+    pub fn set_sdr_white_level(&mut self, level: f32) {
+        self.renderer.set_sdr_white_level(level);
+    }
+
+    /// Returns the active linear brightness multiplier for SDR content.
+    #[must_use]
+    pub const fn sdr_white_level(&self) -> f32 {
+        self.renderer.sdr_white_level()
     }
 
     /// Sets the background color used to clear the framebuffer before painting.
@@ -340,6 +374,7 @@ impl WindowRenderer {
         let context = Context::new()?;
         let (width, height) = self.desired;
         let clear_color = self.renderer.clear_color();
+        let sdr_white_level = self.renderer.sdr_white_level();
         let mut swapchain = Swapchain::new_with_transparency(
             &context,
             &self.handles,
@@ -349,6 +384,7 @@ impl WindowRenderer {
             self.transparent,
         )?;
         swapchain.set_present_mode(self.desired_present_mode);
+        swapchain.set_color_space(self.desired_color_space);
         let mut renderer = build_renderer(
             &context,
             width,
@@ -357,6 +393,7 @@ impl WindowRenderer {
             self.cache_path.as_deref(),
         )?;
         renderer.set_clear_color(clear_color);
+        renderer.set_sdr_white_level(sdr_white_level);
         self.swapchain = swapchain;
         self.renderer = renderer;
         self.device_recoveries += 1;

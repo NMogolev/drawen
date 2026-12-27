@@ -31,22 +31,60 @@ pub enum Format {
     Rgbx8Unorm,
     /// BGRX bytes (opaque alpha swizzled to 1.0 on sampling; matches `wl_shm` / `DRM_FORMAT_XRGB8888`).
     Bgrx8Unorm,
+    /// 10-bit RGB + 2-bit alpha (`VK_FORMAT_A2B10G10R10_UNORM_PACK32`, `DRM_FORMAT_ABGR2101010`).
+    Rgb10a2Unorm,
+    /// 10-bit RGB + opaque alpha swizzled to 1.0 (`DRM_FORMAT_XBGR2101010`).
+    Rgbx10a2Unorm,
+    /// 10-bit BGR + 2-bit alpha (`VK_FORMAT_A2R10G10B10_UNORM_PACK32`, `DRM_FORMAT_ARGB2101010`).
+    Bgr10a2Unorm,
+    /// 10-bit BGR + opaque alpha swizzled to 1.0 (`DRM_FORMAT_XRGB2101010`).
+    Bgrx10a2Unorm,
+    /// 16-bit half-float RGBA (`VK_FORMAT_R16G16B16A16_SFLOAT`, scRGB / linear HDR, `DRM_FORMAT_ABGR16161616F`).
+    Rgba16Float,
+    /// 16-bit half-float RGBX (opaque alpha swizzled to 1.0, `DRM_FORMAT_XBGR16161616F`).
+    Rgbx16Float,
 }
 
 impl Format {
-    pub(crate) fn to_vk(self) -> vk::Format {
+    /// Converts this format to the corresponding Vulkan `VkFormat`.
+    #[must_use]
+    pub const fn to_vk(self) -> vk::Format {
         match self {
             Self::R8Unorm => vk::Format::R8_UNORM,
             Self::Rgba8Unorm | Self::Rgbx8Unorm => vk::Format::R8G8B8A8_UNORM,
             Self::Rgba8Srgb => vk::Format::R8G8B8A8_SRGB,
             Self::Bgra8Unorm | Self::Bgrx8Unorm => vk::Format::B8G8R8A8_UNORM,
             Self::Bgra8Srgb => vk::Format::B8G8R8A8_SRGB,
+            Self::Rgb10a2Unorm | Self::Rgbx10a2Unorm => vk::Format::A2B10G10R10_UNORM_PACK32,
+            Self::Bgr10a2Unorm | Self::Bgrx10a2Unorm => vk::Format::A2R10G10B10_UNORM_PACK32,
+            Self::Rgba16Float | Self::Rgbx16Float => vk::Format::R16G16B16A16_SFLOAT,
+        }
+    }
+
+    /// Maps a Vulkan `VkFormat` to the matching [`Format`], or `None` if
+    /// outside ember's built-in format set.
+    #[must_use]
+    pub const fn from_vk(format: vk::Format) -> Option<Self> {
+        match format {
+            vk::Format::R8_UNORM => Some(Self::R8Unorm),
+            vk::Format::R8G8B8A8_UNORM => Some(Self::Rgba8Unorm),
+            vk::Format::R8G8B8A8_SRGB => Some(Self::Rgba8Srgb),
+            vk::Format::B8G8R8A8_UNORM => Some(Self::Bgra8Unorm),
+            vk::Format::B8G8R8A8_SRGB => Some(Self::Bgra8Srgb),
+            vk::Format::A2B10G10R10_UNORM_PACK32 => Some(Self::Rgb10a2Unorm),
+            vk::Format::A2R10G10B10_UNORM_PACK32 => Some(Self::Bgr10a2Unorm),
+            vk::Format::R16G16B16A16_SFLOAT => Some(Self::Rgba16Float),
+            _ => None,
         }
     }
 
     pub(crate) fn component_mapping(self) -> vk::ComponentMapping {
         match self {
-            Self::Rgbx8Unorm | Self::Bgrx8Unorm => vk::ComponentMapping {
+            Self::Rgbx8Unorm
+            | Self::Bgrx8Unorm
+            | Self::Rgbx10a2Unorm
+            | Self::Bgrx10a2Unorm
+            | Self::Rgbx16Float => vk::ComponentMapping {
                 r: vk::ComponentSwizzle::IDENTITY,
                 g: vk::ComponentSwizzle::IDENTITY,
                 b: vk::ComponentSwizzle::IDENTITY,
@@ -58,9 +96,10 @@ impl Format {
 
     /// Bytes per texel.
     #[must_use]
-    pub fn bytes_per_texel(self) -> u64 {
+    pub const fn bytes_per_texel(self) -> u64 {
         match self {
             Self::R8Unorm => 1,
+            Self::Rgba16Float | Self::Rgbx16Float => 8,
             _ => 4,
         }
     }

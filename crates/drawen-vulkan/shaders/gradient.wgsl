@@ -12,6 +12,8 @@
 
 struct PushConstants {
     inv_target_size: vec2<f32>,
+    sdr_white_level: f32,
+    hdr_output: f32,
 };
 
 var<immediate> pc: PushConstants;
@@ -154,5 +156,5 @@ fn fragment(input: VertexOutput) -> @location(0) vec4<f32> {
     let dither = ((bayer_index(pixel) + 0.5) / 16.0 - 0.5) / 255.0;
     let dithered = clamp(sample.rgb + vec3(dither), vec3(0.0), vec3(1.0));
     let alpha = clamp(sample.a, 0.0, 1.0) * coverage * input.opacity;
-    return vec4(srgb_to_linear(dithered) * alpha, alpha);
+    return vec4(srgb_to_linear(dithered) * pc.sdr_white_level * alpha, alpha);
 }
