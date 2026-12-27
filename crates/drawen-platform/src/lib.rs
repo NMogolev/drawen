@@ -741,6 +741,19 @@ pub trait WindowApplication {
     /// Handles a translated native event.
     fn window_event(&mut self, event: WindowEvent) -> WindowAction;
 
+    /// Drains any additional [`WindowAction`]s queued during the most recent
+    /// callback.
+    ///
+    /// Use this when a single event produces more than one action — for
+    /// example, both [`WindowAction::SetCursor`] and
+    /// [`WindowAction::RequestRedraw`], or multiple window commands. Platform
+    /// adapters call this immediately after applying the primary
+    /// [`WindowAction`] returned by [`Self::window_event`] and other
+    /// action-returning callbacks. The default returns an empty list.
+    fn take_pending_actions(&mut self) -> Vec<WindowAction> {
+        Vec::new()
+    }
+
     /// Handles a normalized change in the window's presentation state.
     ///
     /// The adapter calls this after it dispatches the individual `Visible`,

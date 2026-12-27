@@ -257,6 +257,7 @@ pub mod platform {
         follow_system_theme: bool,
         waker: Option<WindowWaker>,
         dispatchers: Vec<DispatcherSlot>,
+        pending_actions: Vec<WindowAction>,
         on_event: Option<EventHandler>,
         on_color_scheme: Option<ColorSchemeHandler>,
         on_waker: Option<Box<dyn FnMut(WindowWaker)>>,
@@ -286,6 +287,7 @@ pub mod platform {
                 follow_system_theme: false,
                 waker: None,
                 dispatchers: Vec::new(),
+                pending_actions: Vec::new(),
                 on_event: None,
                 on_color_scheme: None,
                 on_waker: None,
@@ -515,10 +517,24 @@ pub mod platform {
                 }
                 WindowEvent::Input(input) => {
                     let _ = self.runtime.dispatch_event(&input);
-                    if let Some(command) = self.runtime.take_window_commands().into_iter().next() {
-                        return action_for(command);
+                    let mut actions = self
+                        .runtime
+                        .take_window_commands()
+                        .into_iter()
+                        .map(action_for);
+                    let needs_redraw = drained || self.runtime.take_redraw_request();
+                    if let Some(first) = actions.next() {
+                        self.pending_actions.extend(actions);
+                        if needs_redraw
+                            && !matches!(first, WindowAction::RequestRedraw | WindowAction::Exit)
+                            && !self.pending_actions.contains(&WindowAction::RequestRedraw)
+                            && !self.pending_actions.contains(&WindowAction::Exit)
+                        {
+                            self.pending_actions.push(WindowAction::RequestRedraw);
+                        }
+                        return first;
                     }
-                    if self.runtime.take_redraw_request() {
+                    if needs_redraw {
                         WindowAction::RequestRedraw
                     } else {
                         WindowAction::None
@@ -535,6 +551,10 @@ pub mod platform {
             } else {
                 action
             }
+        }
+
+        fn take_pending_actions(&mut self) -> Vec<WindowAction> {
+            std::mem::take(&mut self.pending_actions)
         }
 
         fn presentation_changed(&mut self, presentation: WindowPresentation) -> WindowAction {
@@ -706,6 +726,10 @@ pub mod platform {
                 return action;
             }
             self.0.app_mut().window_event(event)
+        }
+
+        fn take_pending_actions(&mut self) -> Vec<WindowAction> {
+            self.0.app_mut().take_pending_actions()
         }
 
         fn presentation_changed(&mut self, presentation: WindowPresentation) -> WindowAction {
@@ -1211,5 +1235,132 @@ mod tests {
             WindowAction::RequestRedraw
         );
         assert!(hosted.inner().saw_scheme);
+    }
+
+    struct MultiCommandWidget {
+        emit_second_command: bool,
+        request_redraw: bool,
+    }
+
+    impl crate::Widget for MultiCommandWidget {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+
+        fn layout(
+            &mut self,
+            _context: &mut crate::LayoutContext<'_>,
+            constraints: crate::Constraints,
+        ) -> crate::LayoutResult {
+            crate::LayoutResult::new(constraints.constrain(crate::Size::new_clamped(200.0, 200.0)))
+        }
+
+        fn paint(
+            &self,
+            _context: &mut crate::render::PaintContext<'_>,
+            _environment: &crate::UiEnvironment,
+            _bounds: crate::Rect,
+        ) {
+        }
+
+        fn handle_event(
+            &mut self,
+            context: &mut crate::EventContext<'_>,
+            event: &crate::InputEvent,
+        ) -> crate::EventStatus {
+            if matches!(event, crate::InputEvent::PointerMove(_)) {
+                context.request_window_command(crate::WindowCommand::SetCursor(
+                    crate::CursorIcon::Pointer,
+                ));
+                if self.emit_second_command {
+                    context.request_window_command(crate::WindowCommand::Minimize);
+                }
+                if self.request_redraw {
+                    context.request_redraw();
+                }
+                return crate::EventStatus::Handled;
+            }
+            crate::EventStatus::Ignored
+        }
+    }
+
+    struct SimpleHost(crate::platform::RuntimeApp);
+
+    impl crate::platform::AppHost for SimpleHost {
+        fn app(&self) -> &crate::platform::RuntimeApp {
+            &self.0
+        }
+
+        fn app_mut(&mut self) -> &mut crate::platform::RuntimeApp {
+            &mut self.0
+        }
+    }
+
+    #[test]
+    fn runtime_app_preserves_multiple_commands_and_redraw_from_single_input_event() {
+        use crate::{
+            CursorIcon, InputEvent, Modifiers, Point, PointerButtons, PointerEvent, PointerId,
+            PointerType, Size, UiRuntime,
+            platform::{HostedApp, RuntimeApp, WindowAction, WindowApplication, WindowEvent},
+        };
+
+        let pointer_move = || {
+            WindowEvent::Input(InputEvent::PointerMove(PointerEvent {
+                pointer_id: PointerId(0),
+                position: Point::new(10.0, 10.0),
+                button: None,
+                buttons: PointerButtons::NONE,
+                modifiers: Modifiers::NONE,
+                pointer_type: PointerType::Mouse,
+                pressure: 0.0,
+                click_count: 0,
+            }))
+        };
+
+        // 1. SetCursor + Minimize + redraw request from one InputEvent.
+        let mut app = RuntimeApp::new(
+            "Commands",
+            Size::new_clamped(200.0, 200.0),
+            UiRuntime::new(MultiCommandWidget {
+                emit_second_command: true,
+                request_redraw: true,
+            }),
+        );
+        let _ = app.redraw();
+
+        assert_eq!(
+            app.window_event(pointer_move()),
+            WindowAction::SetCursor(CursorIcon::Pointer)
+        );
+        assert_eq!(
+            app.take_pending_actions(),
+            vec![WindowAction::Minimize, WindowAction::RequestRedraw]
+        );
+        assert_eq!(app.take_pending_actions(), Vec::new());
+
+        // 2. HostedApp forwards take_pending_actions() from its inner RuntimeApp.
+        let mut hosted = HostedApp::new(SimpleHost(RuntimeApp::new(
+            "HostedCommands",
+            Size::new_clamped(200.0, 200.0),
+            UiRuntime::new(MultiCommandWidget {
+                emit_second_command: false,
+                request_redraw: true,
+            }),
+        )));
+        let _ = hosted.redraw();
+
+        assert_eq!(
+            hosted.window_event(pointer_move()),
+            WindowAction::SetCursor(CursorIcon::Pointer)
+        );
+        assert_eq!(
+            hosted.take_pending_actions(),
+            vec![WindowAction::RequestRedraw]
+        );
+        assert_eq!(hosted.take_pending_actions(), Vec::new());
     }
 }

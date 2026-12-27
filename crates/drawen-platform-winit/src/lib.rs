@@ -533,15 +533,28 @@ impl ManagedWindow {
         }
     }
 
-    fn hidden_redraw(&mut self) {
-        match self.application.window_event(WindowEvent::RedrawRequested) {
+    fn apply_hidden_action(&mut self, action: WindowAction) -> bool {
+        match action {
             WindowAction::Exit => {
                 self.close_requested = true;
-                return;
+                return true;
             }
             WindowAction::RequestRedraw => self.needs_render = true,
             WindowAction::None => {}
             action => self.apply_action(action),
+        }
+        false
+    }
+
+    fn hidden_redraw(&mut self) {
+        let primary = self.application.window_event(WindowEvent::RedrawRequested);
+        if self.apply_hidden_action(primary) {
+            return;
+        }
+        for action in self.application.take_pending_actions() {
+            if self.apply_hidden_action(action) {
+                return;
+            }
         }
         self.background_tick();
         self.update_animation_deadline();
@@ -563,6 +576,13 @@ impl ManagedWindow {
             self.apply_action(action);
         } else {
             self.needs_render = true;
+        }
+        for pending in self.application.take_pending_actions() {
+            if observed.is_presented() || pending != WindowAction::RequestRedraw {
+                self.apply_action(pending);
+            } else {
+                self.needs_render = true;
+            }
         }
         self.update_animation_deadline();
     }
@@ -638,6 +658,12 @@ impl ManagedWindow {
         }
     }
 
+    fn drain_pending_actions(&mut self) {
+        for action in self.application.take_pending_actions() {
+            self.apply_action(action);
+        }
+    }
+
     fn sync_window_state(&mut self) {
         let Some(window) = &self.window else {
             return;
@@ -686,6 +712,7 @@ impl ManagedWindow {
         self.reduced_motion = observed;
         let action = self.application.motion_preference_changed(observed);
         self.apply_action(action);
+        self.drain_pending_actions();
         self.update_animation_deadline();
     }
 
@@ -698,6 +725,7 @@ impl ManagedWindow {
         self.color_scheme = observed;
         let action = self.application.color_scheme_changed(observed);
         self.apply_action(action);
+        self.drain_pending_actions();
         self.update_animation_deadline();
     }
 
@@ -756,6 +784,7 @@ impl ManagedWindow {
         let refresh_accessibility = should_refresh_accessibility(&event);
         let action = self.application.window_event(event);
         self.apply_action(action);
+        self.drain_pending_actions();
         if refresh_accessibility {
             self.refresh_accessibility();
         }
@@ -1070,12 +1099,14 @@ impl ManagedWindow {
             .application
             .motion_preference_changed(self.reduced_motion);
         self.apply_action(action);
+        self.drain_pending_actions();
         // Deliver the desktop color scheme before the first layout too, so
         // the very first frame already uses the system appearance.
         #[cfg(feature = "system-scheme")]
         {
             let action = self.application.color_scheme_changed(self.color_scheme);
             self.apply_action(action);
+            self.drain_pending_actions();
         }
         if let Some(size) = self.logical_size {
             self.dispatch(WindowEvent::Resized(size));
@@ -1392,6 +1423,7 @@ impl ApplicationHandler<UserEvent> for Adapter {
                             managed.color_scheme = scheme;
                             let action = managed.application.color_scheme_changed(scheme);
                             managed.apply_action(action);
+                            managed.drain_pending_actions();
                             managed.update_animation_deadline();
                             if managed.close_requested {
                                 to_close.push(managed.id);
