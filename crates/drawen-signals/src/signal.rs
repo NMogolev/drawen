@@ -215,28 +215,28 @@ impl<T: 'static> Signal<T> {
 
     /// Synchronously notifies all listeners registered when emission starts.
     pub fn emit(&self, value: &T) {
-        let listeners: Vec<_> = self
-            .listeners
-            .borrow()
-            .iter()
-            .filter_map(|slot| slot.as_ref().map(Rc::clone))
-            .collect();
-        for slot in listeners {
-            let callback = {
-                let mut slot = slot.borrow_mut();
-                if slot.connected {
-                    slot.callback.take()
+        let mut single: Option<ListenerSlot<T>> = None;
+        let mut many: Option<Vec<ListenerSlot<T>>> = None;
+        {
+            let listeners = self.listeners.borrow();
+            for slot in listeners.iter().flatten() {
+                if let Some(list) = &mut many {
+                    list.push(Rc::clone(slot));
+                } else if let Some(first) = single.take() {
+                    let mut list = Vec::with_capacity(listeners.len());
+                    list.push(first);
+                    list.push(Rc::clone(slot));
+                    many = Some(list);
                 } else {
-                    None
+                    single = Some(Rc::clone(slot));
                 }
-            };
-            let Some(mut callback) = callback else {
-                continue;
-            };
-            callback(value);
-            let mut slot = slot.borrow_mut();
-            if slot.connected {
-                slot.callback = Some(callback);
+            }
+        }
+        if let Some(slot) = single {
+            invoke_slot(&slot, value);
+        } else if let Some(listeners) = many {
+            for slot in listeners {
+                invoke_slot(&slot, value);
             }
         }
     }
@@ -290,6 +290,25 @@ impl<T: 'static> Signal<T> {
     #[must_use]
     pub fn has_listeners(&self) -> bool {
         self.listeners.borrow().iter().any(Option::is_some)
+    }
+}
+
+fn invoke_slot<T>(slot: &ListenerSlot<T>, value: &T) {
+    let callback = {
+        let mut slot = slot.borrow_mut();
+        if slot.connected {
+            slot.callback.take()
+        } else {
+            None
+        }
+    };
+    let Some(mut callback) = callback else {
+        return;
+    };
+    callback(value);
+    let mut slot = slot.borrow_mut();
+    if slot.connected {
+        slot.callback = Some(callback);
     }
 }
 

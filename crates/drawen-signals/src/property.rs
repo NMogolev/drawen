@@ -1,5 +1,6 @@
 use std::{
     cell::{Cell, RefCell},
+    collections::HashSet,
     fmt,
     rc::{Rc, Weak},
 };
@@ -71,8 +72,8 @@ fn enqueue_batch_flush(key: usize, flush: impl FnOnce() + 'static) -> bool {
 pub struct PropertyDamage {
     paint: Cell<bool>,
     layout: Cell<bool>,
-    paint_targets: RefCell<Vec<u64>>,
-    layout_targets: RefCell<Vec<u64>>,
+    paint_targets: RefCell<HashSet<u64>>,
+    layout_targets: RefCell<HashSet<u64>>,
 }
 
 impl PropertyDamage {
@@ -95,19 +96,13 @@ impl PropertyDamage {
     /// Records paint-only damage for a specific opaque target (such as a packed
     /// `WidgetId`).
     pub fn mark_paint_target(&self, target: u64) {
-        let mut targets = self.paint_targets.borrow_mut();
-        if !targets.contains(&target) {
-            targets.push(target);
-        }
+        self.paint_targets.borrow_mut().insert(target);
     }
 
     /// Records layout and paint damage for a specific opaque target (such as a
     /// packed `WidgetId`).
     pub fn mark_layout_target(&self, target: u64) {
-        let mut targets = self.layout_targets.borrow_mut();
-        if !targets.contains(&target) {
-            targets.push(target);
-        }
+        self.layout_targets.borrow_mut().insert(target);
     }
 
     /// Clears and returns whether global paint damage was recorded.
@@ -122,12 +117,20 @@ impl PropertyDamage {
 
     /// Clears and returns the opaque targets with recorded paint damage.
     pub fn take_paint_targets(&self) -> Vec<u64> {
-        std::mem::take(&mut *self.paint_targets.borrow_mut())
+        let mut targets = self.paint_targets.borrow_mut();
+        if targets.is_empty() {
+            return Vec::new();
+        }
+        targets.drain().collect()
     }
 
     /// Clears and returns the opaque targets with recorded layout damage.
     pub fn take_layout_targets(&self) -> Vec<u64> {
-        std::mem::take(&mut *self.layout_targets.borrow_mut())
+        let mut targets = self.layout_targets.borrow_mut();
+        if targets.is_empty() {
+            return Vec::new();
+        }
+        targets.drain().collect()
     }
 }
 
@@ -261,22 +264,27 @@ impl<T: Clone + PartialEq + 'static> Property<T> {
             }
             *current = value;
         }
-        let key = Rc::as_ptr(&self.inner) as usize;
-        let weak = Rc::downgrade(&self.inner);
-        if enqueue_batch_flush(key, move || {
-            let Some(inner) = weak.upgrade() else {
-                return;
-            };
-            let prop = Property { inner };
-            prop.notify_watchers();
-            let value = prop.inner.value.borrow().clone();
-            prop.inner.changed.emit(&value);
-        }) {
+        if BATCH_DEPTH.with(|depth| depth.get() > 0) {
+            let key = Rc::as_ptr(&self.inner) as usize;
+            let weak = Rc::downgrade(&self.inner);
+            let _ = enqueue_batch_flush(key, move || {
+                let Some(inner) = weak.upgrade() else {
+                    return;
+                };
+                let prop = Property { inner };
+                prop.notify_watchers();
+                if prop.inner.changed.has_listeners() {
+                    let value = prop.inner.value.borrow().clone();
+                    prop.inner.changed.emit(&value);
+                }
+            });
             return true;
         }
         self.notify_watchers();
-        let value = self.inner.value.borrow().clone();
-        self.inner.changed.emit(&value);
+        if self.inner.changed.has_listeners() {
+            let value = self.inner.value.borrow().clone();
+            self.inner.changed.emit(&value);
+        }
         true
     }
 
@@ -913,5 +921,50 @@ mod tests {
         layout_prop.set(1);
         assert_eq!(damage.take_paint_targets(), Vec::<u64>::new());
         assert_eq!(damage.take_layout_targets(), vec![22]);
+    }
+
+    #[test]
+    fn set_does_not_clone_when_no_changed_listeners_are_connected() {
+        struct CountedClone {
+            value: u32,
+            clones: Rc<std::cell::Cell<usize>>,
+        }
+        impl Clone for CountedClone {
+            fn clone(&self) -> Self {
+                self.clones.set(self.clones.get() + 1);
+                Self {
+                    value: self.value,
+                    clones: Rc::clone(&self.clones),
+                }
+            }
+        }
+        impl PartialEq for CountedClone {
+            fn eq(&self, other: &Self) -> bool {
+                self.value == other.value
+            }
+        }
+
+        let clones = Rc::new(std::cell::Cell::new(0));
+        let prop = Property::new(CountedClone {
+            value: 1,
+            clones: Rc::clone(&clones),
+        });
+        assert!(!prop.changed().has_listeners());
+
+        prop.set(CountedClone {
+            value: 2,
+            clones: Rc::clone(&clones),
+        });
+        assert_eq!(clones.get(), 0, "set without listeners must not clone");
+
+        let sub = prop.changed().subscribe(|_| {});
+        assert!(prop.changed().has_listeners());
+        prop.set(CountedClone {
+            value: 3,
+            clones: Rc::clone(&clones),
+        });
+        assert_eq!(clones.get(), 1, "set with a listener clones once");
+        drop(sub);
+        assert!(!prop.changed().has_listeners());
     }
 }
