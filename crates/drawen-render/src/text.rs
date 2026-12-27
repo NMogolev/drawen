@@ -1363,7 +1363,13 @@ impl RichLayoutKey {
             spans: spans.to_vec(),
             icons: icons
                 .iter()
-                .map(|icon| (icon.byte, icon.size.width().to_bits(), icon.size.height().to_bits()))
+                .map(|icon| {
+                    (
+                        icon.byte,
+                        icon.size.width().to_bits(),
+                        icon.size.height().to_bits(),
+                    )
+                })
                 .collect(),
         }
     }
@@ -1510,7 +1516,10 @@ impl TextLayoutCache {
         self.entries += 1;
         self.clock = self.clock.saturating_add(1);
         let stamp = self.clock;
-        self.buckets.entry(hash).or_default().push((key, layout, stamp));
+        self.buckets
+            .entry(hash)
+            .or_default()
+            .push((key, layout, stamp));
         self.lru.push_back((CacheKind::Plain, hash, stamp));
     }
 

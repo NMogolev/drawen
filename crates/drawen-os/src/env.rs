@@ -93,11 +93,10 @@ impl SystemEnv for NativeSystemEnv {
         let locale = non_empty_env("LC_ALL")
             .or_else(|| non_empty_env("LC_MESSAGES"))
             .or_else(|| non_empty_env("LANG"));
-        let desktop = non_empty_env("XDG_CURRENT_DESKTOP")
-            .or_else(|| non_empty_env("DESKTOP_SESSION"));
+        let desktop =
+            non_empty_env("XDG_CURRENT_DESKTOP").or_else(|| non_empty_env("DESKTOP_SESSION"));
         let is_wayland = non_empty_env("WAYLAND_DISPLAY").is_some()
-            || non_empty_env("XDG_SESSION_TYPE")
-                .is_some_and(|v| v.eq_ignore_ascii_case("wayland"));
+            || non_empty_env("XDG_SESSION_TYPE").is_some_and(|v| v.eq_ignore_ascii_case("wayland"));
         let hostname = non_empty_env("HOSTNAME")
             .or_else(|| non_empty_env("COMPUTERNAME"))
             .or_else(|| {

@@ -178,12 +178,9 @@ fn build_app() -> RuntimeApp {
             );
 
             // An interval synced with state as one pair property.
-            root.add_with(
-                RangeSlider::with_value(0.0, 100.0, 20.0, 80.0),
-                |range| {
-                    range.sync(&state.span);
-                },
-            );
+            root.add_with(RangeSlider::with_value(0.0, 100.0, 20.0, 80.0), |range| {
+                range.sync(&state.span);
+            });
 
             root.add_with(Button::labeled("Submit"), |button| {
                 button
@@ -201,11 +198,9 @@ fn build_app() -> RuntimeApp {
             root.add_with(
                 Text::heading("Submissions: 0").with_font_size(24.0),
                 |counter| {
-                    counter.bind_mapped(
-                        Text::text,
-                        &state.submissions,
-                        |count| format!("Submissions: {count}"),
-                    );
+                    counter.bind_mapped(Text::text, &state.submissions, |count| {
+                        format!("Submissions: {count}")
+                    });
                 },
             );
         },

@@ -44,7 +44,9 @@ impl AutostartEntry {
         let executable = executable.into();
         validate_app_id(&app_id)?;
         if name.is_empty() {
-            return Err(OsError::InvalidInput("autostart name cannot be empty".into()));
+            return Err(OsError::InvalidInput(
+                "autostart name cannot be empty".into(),
+            ));
         }
         if executable.as_os_str().is_empty() {
             return Err(OsError::InvalidInput(
@@ -339,7 +341,11 @@ fn render_launch_agent_plist(entry: &AutostartEntry) -> String {
          \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
          <plist version=\"1.0\">\n<dict>\n",
     );
-    let _ = writeln!(out, "  <key>Label</key>\n  <string>{}</string>", xml_escape(&entry.app_id));
+    let _ = writeln!(
+        out,
+        "  <key>Label</key>\n  <string>{}</string>",
+        xml_escape(&entry.app_id)
+    );
     out.push_str("  <key>ProgramArguments</key>\n  <array>\n");
     let _ = writeln!(
         out,
@@ -435,10 +441,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn system_autostart_writes_and_removes_file_in_custom_dir() {
-        let dir = std::env::temp_dir().join(format!(
-            "drawen-os-autostart-test-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("drawen-os-autostart-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let mgr = SystemAutostart::with_directory(&dir);
         let entry = AutostartEntry::new("drawen-demo", "Drawen Demo", "/usr/bin/drawen-demo")

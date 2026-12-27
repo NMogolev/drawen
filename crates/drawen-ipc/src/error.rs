@@ -47,7 +47,10 @@ impl IpcError {
     /// Returns `true` when the error indicates a closed connection or channel.
     #[must_use]
     pub const fn is_closed(&self) -> bool {
-        matches!(self, Self::ConnectionClosed | Self::Shutdown | Self::ChannelClosed)
+        matches!(
+            self,
+            Self::ConnectionClosed | Self::Shutdown | Self::ChannelClosed
+        )
     }
 
     /// Returns `true` when the error is a timeout.

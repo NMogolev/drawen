@@ -714,10 +714,7 @@ mod tests {
     #[cfg(feature = "local")]
     #[test]
     fn local_socket_round_trip() {
-        let dir = std::env::temp_dir().join(format!(
-            "drawen-ipc-test-{}",
-            std::process::id()
-        ));
+        let dir = std::env::temp_dir().join(format!("drawen-ipc-test-{}", std::process::id()));
         let sock_path = dir.join("round_trip.sock");
         let endpoint = IpcEndpoint::path(&sock_path).expect("valid path");
         let server = IpcServer::bind(

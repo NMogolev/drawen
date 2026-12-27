@@ -166,7 +166,10 @@ mod tests {
         let mut wire = Vec::new();
         write_frame(&mut wire, b"hello drawen", cfg).expect("writes");
         let mut cursor = Cursor::new(wire);
-        assert_eq!(read_frame(&mut cursor, cfg).expect("reads"), b"hello drawen");
+        assert_eq!(
+            read_frame(&mut cursor, cfg).expect("reads"),
+            b"hello drawen"
+        );
 
         let oversized = vec![0u8; 17];
         let err = write_frame(&mut Vec::new(), &oversized, cfg).unwrap_err();

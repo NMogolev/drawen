@@ -137,10 +137,7 @@ impl FsWatcher {
     ///
     /// Returns [`OsError::Backend`] if the platform watcher cannot be created,
     /// or [`OsError::Io`] if the debounce thread fails to spawn.
-    pub fn start(
-        config: FsWatchConfig,
-        sender: UiSender<FsWatchBatch>,
-    ) -> Result<Self, OsError> {
+    pub fn start(config: FsWatchConfig, sender: UiSender<FsWatchBatch>) -> Result<Self, OsError> {
         let (tx, rx) = mpsc::channel::<ControlMsg>();
         let cb_tx = tx.clone();
 
@@ -360,10 +357,8 @@ mod tests {
 
     #[test]
     fn native_fs_watcher_detects_file_creation_and_debounces() {
-        let dir = std::env::temp_dir().join(format!(
-            "drawen-os-fswatch-test-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("drawen-os-fswatch-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("mkdir");
 

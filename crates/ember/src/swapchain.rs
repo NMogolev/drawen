@@ -1246,7 +1246,10 @@ mod tests {
             vk::PresentModeKHR::MAILBOX,
             vk::PresentModeKHR::IMMEDIATE,
         ];
-        assert_eq!(select_present_mode(&all, PresentMode::Fifo), PresentMode::Fifo);
+        assert_eq!(
+            select_present_mode(&all, PresentMode::Fifo),
+            PresentMode::Fifo
+        );
         assert_eq!(
             select_present_mode(&all, PresentMode::Mailbox),
             PresentMode::Mailbox

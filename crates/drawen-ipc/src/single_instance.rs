@@ -62,10 +62,7 @@ impl HandoffMessage {
     /// Returns [`IpcError::Protocol`] if counts or lengths exceed `u32::MAX`.
     pub fn encode(&self) -> Result<Vec<u8>, IpcError> {
         let mut out = Vec::new();
-        let cwd_str = self
-            .cwd
-            .as_ref()
-            .map(|p| p.to_string_lossy().into_owned());
+        let cwd_str = self.cwd.as_ref().map(|p| p.to_string_lossy().into_owned());
         match cwd_str {
             Some(cwd) => {
                 out.push(1u8);
@@ -107,7 +104,9 @@ impl HandoffMessage {
         };
         let arg_count = read_u32(&mut bytes)? as usize;
         if arg_count > 65_536 {
-            return Err(IpcError::Protocol("excessive handoff argument count".into()));
+            return Err(IpcError::Protocol(
+                "excessive handoff argument count".into(),
+            ));
         }
         let mut args = Vec::with_capacity(arg_count);
         for _ in 0..arg_count {
@@ -181,7 +180,11 @@ impl SingleInstance {
     /// Returns transport or endpoint errors if neither binding nor connecting
     /// succeeds.
     pub fn acquire(endpoint: &IpcEndpoint) -> Result<Self, IpcError> {
-        Self::acquire_with_config(endpoint, ServerConfig::default(), DEFAULT_MAX_PENDING_HANDOFFS)
+        Self::acquire_with_config(
+            endpoint,
+            ServerConfig::default(),
+            DEFAULT_MAX_PENDING_HANDOFFS,
+        )
     }
 
     /// Acquires single-instance ownership with explicit server and queue
@@ -328,18 +331,16 @@ impl SecondaryInstance {
     ///
     /// Returns [`IpcError::Timeout`], [`IpcError::Protocol`], or transport
     /// errors.
-    pub fn handoff(
-        &mut self,
-        message: &HandoffMessage,
-        timeout: Duration,
-    ) -> Result<(), IpcError> {
+    pub fn handoff(&mut self, message: &HandoffMessage, timeout: Duration) -> Result<(), IpcError> {
         let bytes = message.encode()?;
         self.conn.send_frame(&bytes)?;
         let ack = self.conn.recv_frame_timeout(timeout)?;
         if ack == HANDOFF_ACK {
             Ok(())
         } else {
-            Err(IpcError::Protocol("unexpected handoff acknowledgement".into()))
+            Err(IpcError::Protocol(
+                "unexpected handoff acknowledgement".into(),
+            ))
         }
     }
 }

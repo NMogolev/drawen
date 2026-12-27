@@ -986,12 +986,7 @@ impl Widget for Video {
                     badge = badge.with_alpha((badge.alpha + 0.12).min(1.0));
                 }
                 if !crate::glass::try_paint_glass_floating(
-                    context,
-                    badge_rect,
-                    radius,
-                    badge,
-                    10.0,
-                    theme,
+                    context, badge_rect, radius, badge, 10.0, theme,
                 ) {
                     context.draw_elevation(badge_rect, radius, 10.0, Color::rgba8(0, 0, 0, 90));
                     context.fill_rounded_rect(badge_rect, radius, badge);

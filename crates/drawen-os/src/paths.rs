@@ -362,7 +362,12 @@ mod tests {
     fn system_app_paths_resolve_for_current_host() {
         let id = AppId::new("drawen-test-app").expect("valid id");
         let paths = SystemAppPaths::resolve(&id).expect("resolves on host");
-        assert!(paths.config_dir().ends_with("drawen-test-app") || paths.config_dir().ends_with("config"));
-        assert!(paths.logs_dir().ends_with("logs") || paths.logs_dir().ends_with("drawen-test-app"));
+        assert!(
+            paths.config_dir().ends_with("drawen-test-app")
+                || paths.config_dir().ends_with("config")
+        );
+        assert!(
+            paths.logs_dir().ends_with("logs") || paths.logs_dir().ends_with("drawen-test-app")
+        );
     }
 }

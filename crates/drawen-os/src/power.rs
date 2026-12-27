@@ -149,11 +149,8 @@ pub trait PowerService: Send + Sync {
     ///
     /// Returns [`OsError::Backend`] if the OS power-management service rejects
     /// the request.
-    fn inhibit(
-        &self,
-        mode: InhibitMode,
-        reason: &InhibitReason,
-    ) -> Result<SleepInhibitor, OsError>;
+    fn inhibit(&self, mode: InhibitMode, reason: &InhibitReason)
+    -> Result<SleepInhibitor, OsError>;
 
     /// Reads an on-demand [`PowerStatus`] snapshot without background polling.
     ///

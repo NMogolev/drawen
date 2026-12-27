@@ -225,7 +225,8 @@ impl ImageCache {
             {
                 return Ok(Some(entry.set));
             }
-            let (texture, set) = self.acquire_texture(width, height, ring, descriptors, sampler, image)?;
+            let (texture, set) =
+                self.acquire_texture(width, height, ring, descriptors, sampler, image)?;
             if let Some(old) = self.oversized.take() {
                 self.pool
                     .give(old.texture, old.set, self.current_frame, retired);
@@ -245,7 +246,8 @@ impl ImageCache {
                 break;
             }
         }
-        let (texture, set) = self.acquire_texture(width, height, ring, descriptors, sampler, image)?;
+        let (texture, set) =
+            self.acquire_texture(width, height, ring, descriptors, sampler, image)?;
         self.bytes += byte_count;
         self.recency.insert((access, key));
         self.entries.insert(

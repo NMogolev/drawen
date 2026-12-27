@@ -178,10 +178,9 @@ mod tests {
 
     use crate::{
         Accordion, Alert, Badge, BarChart, Button, Calendar, CalendarHeatmap, Checkbox, Chip,
-        Container,
-        CodeView, ColorPicker, Column, CopyButton, Date, DatePicker, DateRangePicker, DiffView,
-        DropZone, Dropdown, Expander, Heatmap, Histogram, JsonView, Kbd, KeybindInput, Knob,
-        LogView, MarkdownView, MenuBar, Meter, MiniMap, MultiSelect, NodeGraph, NumberInput,
+        CodeView, ColorPicker, Column, Container, CopyButton, Date, DatePicker, DateRangePicker,
+        DiffView, DropZone, Dropdown, Expander, Heatmap, Histogram, JsonView, Kbd, KeybindInput,
+        Knob, LogView, MarkdownView, MenuBar, Meter, MiniMap, MultiSelect, NodeGraph, NumberInput,
         PasswordField, PieChart, PinInput, Plot, ProgressBar, PropertyGrid, RadioButton,
         RadioGroup, RangeSlider, SearchField, SegmentedControl, Skeleton, Slider, StatusBar,
         StructuredValue, Switch, TabBar, TagInput, Terminal, TextEdit, TextField, TimePicker,
@@ -292,9 +291,7 @@ mod tests {
         assert_liquid_glass_widget("Badge", Badge::new);
         assert_liquid_glass_widget("Kbd", || Kbd::new("Ctrl+K"));
         assert_liquid_glass_widget("CopyButton", || CopyButton::new("copy"));
-        assert_liquid_glass_widget("SegmentedControl", || {
-            SegmentedControl::new(["One", "Two"])
-        });
+        assert_liquid_glass_widget("SegmentedControl", || SegmentedControl::new(["One", "Two"]));
         assert_liquid_glass_widget("Dropdown", || Dropdown::new(["A", "B"]));
         assert_liquid_glass_widget("MultiSelect", || MultiSelect::new(["A", "B"]));
         assert_liquid_glass_widget("TextField", TextField::new);

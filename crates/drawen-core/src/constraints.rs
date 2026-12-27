@@ -191,10 +191,7 @@ mod tests {
     fn size_new_clamped_floors_negative_and_nan_extents() {
         assert_eq!(Size::new_clamped(-5.0, f32::NAN), Size::ZERO);
         assert_eq!(Size::new_clamped(40.0, 20.0), size(40.0, 20.0));
-        assert_eq!(
-            Constraints::UNBOUNDED.available_size(),
-            Size::ZERO
-        );
+        assert_eq!(Constraints::UNBOUNDED.available_size(), Size::ZERO);
     }
 
     #[test]

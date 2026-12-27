@@ -67,11 +67,10 @@ pub mod prelude {
         CursorIcon, CustomWidget, CustomWidgetHost, DssStyle, Easing, EventCtx, EventPhase,
         EventStatus, FlexParams, FocusStyle, GlassSpec, GlassTheme, InputEvent, Insets, LayoutCtx,
         LayoutResult, NamedKey, PaintCtx, PaintTokens, PlacedComponent, Point, PointerButton,
-        PointerEvent,
-        PointerId, PressOutcome, PressTracker, Property, PropertyRegistration, PseudoClass, Rect,
-        ShapeCorners, Signal, Size, SlotKey, Slots, StratagemError, StyleTarget, Subscription,
-        Theme, ThemeColor, UiEnvironment, UiRuntime, Widget, WidgetId, constrain_size,
-        custom_widget_as, custom_widget_mut_as, paint_glass_surface, paint_glass_surface_with_tint,
-        safe_size,
+        PointerEvent, PointerId, PressOutcome, PressTracker, Property, PropertyRegistration,
+        PseudoClass, Rect, ShapeCorners, Signal, Size, SlotKey, Slots, StratagemError, StyleTarget,
+        Subscription, Theme, ThemeColor, UiEnvironment, UiRuntime, Widget, WidgetId,
+        constrain_size, custom_widget_as, custom_widget_mut_as, paint_glass_surface,
+        paint_glass_surface_with_tint, safe_size,
     };
 }

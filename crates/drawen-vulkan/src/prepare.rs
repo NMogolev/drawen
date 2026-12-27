@@ -553,11 +553,7 @@ impl PreparedFrame {
 
     /// Records the display list, culling draws outside `damage` when non-empty.
     #[allow(clippy::too_many_lines)]
-    pub fn record(
-        &mut self,
-        display_list: &DisplayList,
-        damage: &[Rect],
-    ) -> Result<()> {
+    pub fn record(&mut self, display_list: &DisplayList, damage: &[Rect]) -> Result<()> {
         for command in display_list.commands() {
             // Commands whose conservative bounds miss every damage region
             // cannot change any repainted pixel, so skip their instance
@@ -1328,7 +1324,8 @@ impl PreparedFrame {
         if scissor.is_empty() {
             return Ok(());
         }
-        let start = u32::try_from(self.path_vertices.len()).map_err(|_| Error::NonFiniteGeometry)?;
+        let start =
+            u32::try_from(self.path_vertices.len()).map_err(|_| Error::NonFiniteGeometry)?;
         let rgba = [color.red, color.green, color.blue, alpha];
         self.path_vertices.reserve(mesh.indices.len());
         for &index in &mesh.indices {
@@ -1418,12 +1415,8 @@ impl PreparedFrame {
                 }
                 let (base_x, phase_x) = quantize_subpixel(pen_x);
                 let (base_y, phase_y) = quantize_subpixel(pen_y);
-                let bitmap = font.rasterize_cached_subpixel(
-                    glyph.glyph_id(),
-                    raster_size,
-                    phase_x,
-                    phase_y,
-                );
+                let bitmap =
+                    font.rasterize_cached_subpixel(glyph.glyph_id(), raster_size, phase_x, phase_y);
                 let width = u32::try_from(bitmap.width()).unwrap_or(0);
                 let height = u32::try_from(bitmap.height()).unwrap_or(0);
                 if width == 0 || height == 0 {
@@ -1436,7 +1429,8 @@ impl PreparedFrame {
                 let (quad_origin, xform) = if identity {
                     ([phys_x, phys_y], [phys_w, 0.0, 0.0, phys_h])
                 } else {
-                    let logical = Point::new(phys_x / self.scale_factor, phys_y / self.scale_factor);
+                    let logical =
+                        Point::new(phys_x / self.scale_factor, phys_y / self.scale_factor);
                     let p = t.transform_point(logical);
                     (
                         [p.x * self.scale_factor, p.y * self.scale_factor],
@@ -1595,7 +1589,12 @@ impl PreparedFrame {
         let uv_rect = match source {
             Some(src) => {
                 validate_rect(src)?;
-                [src.origin.x, src.origin.y, src.size.width(), src.size.height()]
+                [
+                    src.origin.x,
+                    src.origin.y,
+                    src.size.width(),
+                    src.size.height(),
+                ]
             }
             None => [0.0, 0.0, 1.0, 1.0],
         };
@@ -1922,9 +1921,7 @@ mod tests {
         FontdueTextShaper, Gradient, GradientStop, PaintContext, RasterImage, TextStyle, TextureId,
     };
 
-    use super::{
-        DisplayList, GradientRampCache, PreparedFrame, PreparedOperation, Scissor,
-    };
+    use super::{DisplayList, GradientRampCache, PreparedFrame, PreparedOperation, Scissor};
     use crate::error::Error;
 
     fn test_rect(width: f32, height: f32) -> Rect {
@@ -1948,9 +1945,7 @@ mod tests {
         );
         let mut frame = PreparedFrame::new();
         frame.reset(100, 100, 1.0);
-        frame
-            .record(&list, &[])
-            .expect("valid display list");
+        frame.record(&list, &[]).expect("valid display list");
         assert!(matches!(
             frame.operations[0],
             PreparedOperation::Gradient(0)
@@ -1992,9 +1987,7 @@ mod tests {
         PaintContext::new(&mut list).fill_gradient(test_rect(40.0, 20.0), gradient);
         let mut frame = PreparedFrame::new();
         frame.reset(40, 20, 1.0);
-        frame
-            .record(&list, &[])
-            .expect("valid display list");
+        frame.record(&list, &[]).expect("valid display list");
         let instance = frame.gradients[0].instance;
         assert!((instance.axis[3] - 1.0).abs() < f32::EPSILON, "radial kind");
         assert!(
@@ -2043,9 +2036,7 @@ mod tests {
         }
         let mut frame = PreparedFrame::new();
         frame.reset(100, 100, 1.0);
-        frame
-            .record(&list, &[])
-            .expect("valid display list");
+        frame.record(&list, &[]).expect("valid display list");
         assert_eq!(
             frame.gradients[0].scissor,
             Scissor {
@@ -2082,9 +2073,7 @@ mod tests {
         let mut frame = PreparedFrame::new();
         frame.reset(100, 100, 1.0);
 
-        frame
-            .record(&list, &[])
-            .expect("valid display list");
+        frame.record(&list, &[]).expect("valid display list");
 
         assert!((frame.shape_instances[0].color[3] - 0.5).abs() < f32::EPSILON);
         assert!((frame.shape_instances[1].color[3] - 1.0).abs() < f32::EPSILON);
@@ -2120,9 +2109,7 @@ mod tests {
         let mut frame = PreparedFrame::new();
         frame.reset(100, 100, 1.0);
 
-        frame
-            .record(&list, &[])
-            .expect("valid display list");
+        frame.record(&list, &[]).expect("valid display list");
 
         assert_eq!(frame.shape_instances.len(), 3);
         assert!((frame.shape_instances[0].color[3] - 0.25).abs() < f32::EPSILON);
@@ -2159,9 +2146,7 @@ mod tests {
         }
         let mut frame = PreparedFrame::new();
         frame.reset(100, 100, 1.0);
-        frame
-            .record(&list, &[])
-            .expect("valid display list");
+        frame.record(&list, &[]).expect("valid display list");
         assert_eq!(frame.opacities.len(), 1);
 
         frame.reset(100, 100, 1.0);
@@ -2193,9 +2178,7 @@ mod tests {
         }
         let mut frame = layer_frame(100, 100, 1.0);
 
-        frame
-            .record(&list, &[])
-            .expect("valid display list");
+        frame.record(&list, &[]).expect("valid display list");
 
         // No offscreen target, no composite, no operations beyond the draws.
         assert!(frame.operations.iter().all(|operation| !matches!(
@@ -2233,9 +2216,7 @@ mod tests {
         });
         let mut frame = layer_frame(100, 100, 1.0);
 
-        frame
-            .record(&list, &[])
-            .expect("valid display list");
+        frame.record(&list, &[]).expect("valid display list");
 
         assert!(matches!(
             frame.operations[0],
@@ -2295,9 +2276,7 @@ mod tests {
         }
         let mut frame = layer_frame(100, 100, 1.0);
 
-        frame
-            .record(&list, &[])
-            .expect("valid display list");
+        frame.record(&list, &[]).expect("valid display list");
 
         assert!(matches!(
             frame.operations[0],
@@ -2356,9 +2335,7 @@ mod tests {
         }
         let mut frame = layer_frame(100, 100, 1.0);
 
-        frame
-            .record(&list, &[])
-            .expect("valid display list");
+        frame.record(&list, &[]).expect("valid display list");
 
         assert!(frame.operations.is_empty());
         assert!(frame.shape_instances.is_empty());
@@ -2437,9 +2414,7 @@ mod tests {
         }
         let mut frame = layer_frame(100, 100, 1.0);
 
-        frame
-            .record(&list, &[])
-            .expect("valid display list");
+        frame.record(&list, &[]).expect("valid display list");
 
         // The inner opacity push applies inside the layer's restarted stack.
         assert!((frame.shape_instances[0].color[3] - 0.25).abs() < f32::EPSILON);
@@ -2470,9 +2445,7 @@ mod tests {
             Size::new(10.0, 10.0).expect("valid size"),
         );
 
-        frame
-            .record(&list, &[damage])
-            .expect("valid display list");
+        frame.record(&list, &[damage]).expect("valid display list");
 
         // The layer target starts cleared, so its content records in full.
         let PreparedOperation::Shape(inner) = &frame.operations[1] else {
@@ -2524,9 +2497,7 @@ mod tests {
         // (20,20)..(60,60), physical (40,40)..(120,120).
         let mut frame = layer_frame(200, 200, 2.0);
 
-        frame
-            .record(&list, &[])
-            .expect("valid display list");
+        frame.record(&list, &[]).expect("valid display list");
 
         let layer = &frame.layers[0];
         assert_eq!(layer.origin, (40, 40));
@@ -2578,9 +2549,7 @@ mod tests {
         }
         let mut frame = PreparedFrame::new();
         frame.reset(16, 16, 1.0);
-        frame
-            .record(&list, &[])
-            .expect("valid display list");
+        frame.record(&list, &[]).expect("valid display list");
 
         assert_eq!(frame.backdrops.len(), 1);
         let backdrop = &frame.backdrops[0];
@@ -2628,9 +2597,7 @@ mod tests {
         }
         let mut frame = PreparedFrame::new();
         frame.reset(16, 16, 1.0);
-        frame
-            .record(&faded, &[])
-            .expect("valid display list");
+        frame.record(&faded, &[]).expect("valid display list");
         assert!(frame.backdrops[0].culled);
         assert!(
             frame
@@ -2649,9 +2616,7 @@ mod tests {
         }
         let mut frame = PreparedFrame::new();
         frame.reset(16, 16, 1.0);
-        frame
-            .record(&nested, &[])
-            .expect("valid display list");
+        frame.record(&nested, &[]).expect("valid display list");
         assert!(frame.backdrops[0].culled);
         assert!(
             frame
@@ -2667,9 +2632,7 @@ mod tests {
         PaintContext::new(&mut list).backdrop_blur(test_rect(16.0, 16.0), 0.0, 4.0);
         let mut frame = PreparedFrame::new();
         frame.reset(16, 16, 1.0);
-        frame
-            .record(&list, &[])
-            .expect("valid display list");
+        frame.record(&list, &[]).expect("valid display list");
         let quads = frame.backdrops[0].quads.clone();
 
         frame.restrict_to_damage(Scissor {
@@ -2723,9 +2686,7 @@ mod tests {
         }
         let mut frame = PreparedFrame::new();
         frame.reset(200, 200, 1.0);
-        frame
-            .record(&line_list, &[])
-            .expect("valid display list");
+        frame.record(&line_list, &[]).expect("valid display list");
         assert_eq!(frame.shape_instances.len(), 1);
         let points = instance_corners(&frame.shape_instances[0]);
         let min_x = points.iter().map(|p| p.x).fold(f32::INFINITY, f32::min);
@@ -2752,9 +2713,7 @@ mod tests {
         }
         let mut frame = PreparedFrame::new();
         frame.reset(200, 200, 1.0);
-        frame
-            .record(&arc_list, &[])
-            .expect("valid display list");
+        frame.record(&arc_list, &[]).expect("valid display list");
         assert!(!frame.shape_instances.is_empty());
         for instance in &frame.shape_instances {
             for p in instance_corners(instance) {
@@ -2780,9 +2739,7 @@ mod tests {
         }
         let mut frame = PreparedFrame::new();
         frame.reset(200, 200, 1.0);
-        frame
-            .record(&path_list, &[])
-            .expect("valid display list");
+        frame.record(&path_list, &[]).expect("valid display list");
         assert!(!frame.path_vertices.is_empty());
         for vertex in &frame.path_vertices {
             let p = Point::new(vertex.position[0], vertex.position[1]);

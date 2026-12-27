@@ -977,20 +977,26 @@ mod tests {
     #[test]
     fn appends_display_lists_with_translation_and_options() {
         let mut child = DisplayList::new();
-        PaintContext::new(&mut child).fill_rect(
-            Rect::new(Point::ZERO, size(20.0, 10.0)),
-            Color::WHITE,
-        );
+        PaintContext::new(&mut child)
+            .fill_rect(Rect::new(Point::ZERO, size(20.0, 10.0)), Color::WHITE);
 
         let mut frame = DisplayList::new();
         let mut paint = PaintContext::new(&mut frame);
         let opts = crate::TextureDrawOptions::default()
-            .with_source_pixels(Rect::new(Point::new(10.0, 20.0), size(50.0, 40.0)), 100.0, 80.0)
+            .with_source_pixels(
+                Rect::new(Point::new(10.0, 20.0), size(50.0, 40.0)),
+                100.0,
+                80.0,
+            )
             .with_opacity(0.5)
             .with_transform(crate::BufferTransform::Rotate90)
             .with_opaque(true)
             .with_filter(crate::ImageFilter::Nearest);
-        paint.draw_texture_with(TextureId::new(3), Rect::new(Point::ZERO, size(50.0, 40.0)), opts);
+        paint.draw_texture_with(
+            TextureId::new(3),
+            Rect::new(Point::ZERO, size(50.0, 40.0)),
+            opts,
+        );
         paint.append_display_list_at(&child, Point::new(100.0, 200.0));
 
         assert_eq!(frame.commands().len(), 5);
@@ -1010,8 +1016,14 @@ mod tests {
                 && (src.size.height() - 0.5).abs() < 1e-6
         ));
         assert!(matches!(frame.commands()[1], DisplayCommand::Save));
-        assert!(matches!(frame.commands()[2], DisplayCommand::Transform { .. }));
-        assert!(matches!(frame.commands()[3], DisplayCommand::FillRect { .. }));
+        assert!(matches!(
+            frame.commands()[2],
+            DisplayCommand::Transform { .. }
+        ));
+        assert!(matches!(
+            frame.commands()[3],
+            DisplayCommand::FillRect { .. }
+        ));
         assert!(matches!(frame.commands()[4], DisplayCommand::Restore));
     }
 

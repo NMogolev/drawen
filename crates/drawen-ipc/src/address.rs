@@ -253,7 +253,10 @@ impl InMemoryBus {
         Ok(client)
     }
 
-    pub(crate) fn accept_timeout(&self, timeout: Duration) -> Result<Option<MemoryStream>, IpcError> {
+    pub(crate) fn accept_timeout(
+        &self,
+        timeout: Duration,
+    ) -> Result<Option<MemoryStream>, IpcError> {
         let mut pending = self
             .inner
             .pending
@@ -311,7 +314,9 @@ impl IpcEndpoint {
     pub fn path(path: impl Into<PathBuf>) -> Result<Self, IpcError> {
         let path = path.into();
         if path.as_os_str().is_empty() {
-            return Err(IpcError::InvalidEndpoint("endpoint path cannot be empty".into()));
+            return Err(IpcError::InvalidEndpoint(
+                "endpoint path cannot be empty".into(),
+            ));
         }
         Ok(Self::Path(path))
     }
@@ -397,7 +402,9 @@ impl fmt::Display for IpcEndpoint {
 
 fn validate_name(name: &str) -> Result<(), IpcError> {
     if name.is_empty() {
-        return Err(IpcError::InvalidEndpoint("endpoint name cannot be empty".into()));
+        return Err(IpcError::InvalidEndpoint(
+            "endpoint name cannot be empty".into(),
+        ));
     }
     if name.len() > 64 {
         return Err(IpcError::InvalidEndpoint(

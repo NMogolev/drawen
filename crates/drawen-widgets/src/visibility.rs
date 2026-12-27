@@ -194,7 +194,9 @@ impl Widget for Switcher {
 
 #[cfg(test)]
 mod tests {
-    use drawen_core::{Constraints, InputEvent, Key, KeyCode, KeyEvent, Modifiers, NamedKey, Point, Size};
+    use drawen_core::{
+        Constraints, InputEvent, Key, KeyCode, KeyEvent, Modifiers, NamedKey, Point, Size,
+    };
     use drawen_render::{DisplayList, PaintContext};
     use drawen_ui::{Property, UiRuntime};
 

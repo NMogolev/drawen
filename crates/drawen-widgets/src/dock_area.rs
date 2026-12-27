@@ -1575,7 +1575,11 @@ impl Widget for DockArea {
                         8.0,
                         theme,
                     ) {
-                        context.fill_rounded_rect(rect, 6.0, theme.raised_surface().with_alpha(0.9));
+                        context.fill_rounded_rect(
+                            rect,
+                            6.0,
+                            theme.raised_surface().with_alpha(0.9),
+                        );
                     }
                     context.stroke_rounded_rect(
                         rect,

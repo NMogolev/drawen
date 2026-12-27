@@ -53,7 +53,11 @@ impl RuleIndex {
                 index.root.push((rank, rule_index));
             } else if let Some(subject) = selector.compounds.last() {
                 if let Some(id) = &subject.id {
-                    index.by_id.entry(id.clone()).or_default().push((rank, rule_index));
+                    index
+                        .by_id
+                        .entry(id.clone())
+                        .or_default()
+                        .push((rank, rule_index));
                 } else if let Some(class) = subject.classes.first() {
                     index
                         .by_class
@@ -216,7 +220,8 @@ impl StyleSheet {
     pub fn resolve(&self, target: &StyleTarget) -> DssStyle {
         let mut resolved = DssStyle::default();
         let mut candidates = Vec::new();
-        self.normal_index.collect_candidates(target, &mut candidates);
+        self.normal_index
+            .collect_candidates(target, &mut candidates);
         for &(_, index) in &candidates {
             let rule = &self.rules[index];
             if rule.selector.matches(target) {

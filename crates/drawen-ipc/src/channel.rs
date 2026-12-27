@@ -203,8 +203,7 @@ impl RpcClient {
         topic: &str,
         value: &T,
     ) -> Result<(), IpcError> {
-        let bytes =
-            serde_json::to_vec(value).map_err(|err| IpcError::Codec(err.to_string()))?;
+        let bytes = serde_json::to_vec(value).map_err(|err| IpcError::Codec(err.to_string()))?;
         self.send_event(topic, &bytes)
     }
 
@@ -457,10 +456,7 @@ impl SubscriptionReceiver {
     /// queue reached capacity.
     #[must_use]
     pub fn dropped_count(&self) -> usize {
-        self.queue
-            .state
-            .lock()
-            .map_or(0, |state| state.dropped)
+        self.queue.state.lock().map_or(0, |state| state.dropped)
     }
 
     /// Returns the next queued message without blocking.
@@ -542,7 +538,9 @@ mod tests {
         let mut router = RpcRouter::new();
         router.on_request("double", |payload| {
             let text = std::str::from_utf8(payload).map_err(|e| e.to_string())?;
-            let value: i64 = text.parse().map_err(|e: std::num::ParseIntError| e.to_string())?;
+            let value: i64 = text
+                .parse()
+                .map_err(|e: std::num::ParseIntError| e.to_string())?;
             Ok((value * 2).to_string().into_bytes())
         });
         router.on_event("ping", move |_| {

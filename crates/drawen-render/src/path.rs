@@ -225,10 +225,7 @@ impl Path {
     /// Appends a cubic Bezier curve.
     pub fn cubic_to(&mut self, control1: Point, control2: Point, to: Point) -> &mut Self {
         self.hash = fnv_mix_point(
-            fnv_mix_point(
-                fnv_mix_point(fnv_mix_u32(self.hash, 4), control1),
-                control2,
-            ),
+            fnv_mix_point(fnv_mix_point(fnv_mix_u32(self.hash, 4), control1), control2),
             to,
         );
         self.commands.push(PathCommand::CubicTo {

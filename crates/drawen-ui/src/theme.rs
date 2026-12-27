@@ -2431,7 +2431,10 @@ mod tests {
             panic!("expected fused tint+specular FillGradient at index 4");
         };
         assert!((corners.squircle - spec.squircle).abs() <= f32::EPSILON);
-        assert_eq!(gradient.stops().last().expect("bottom stop").color, expected_fill);
+        assert_eq!(
+            gradient.stops().last().expect("bottom stop").color,
+            expected_fill
+        );
         assert!(matches!(
             commands[5],
             drawen_render::DisplayCommand::StrokeRoundedRect { corners, width, .. }

@@ -268,12 +268,8 @@ impl Widget for SplitButton {
         );
         if crate::glass::try_paint_glass_control(context, surface, self.radius, primary, theme) {
             if arrow != primary {
-                let arrow_corners = CornerRadii::new(
-                    0.0,
-                    self.radius.top_right,
-                    self.radius.bottom_right,
-                    0.0,
-                );
+                let arrow_corners =
+                    CornerRadii::new(0.0, self.radius.top_right, self.radius.bottom_right, 0.0);
                 let alpha = theme.glass_material().tint_alpha.max(0.50);
                 context.fill_rounded_rect(
                     arrow_rect,

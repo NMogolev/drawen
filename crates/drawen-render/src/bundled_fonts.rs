@@ -33,7 +33,6 @@
 ))]
 use std::sync::OnceLock;
 
-use crate::{FontStyle, FontWeight};
 #[cfg(any(
     feature = "fonts-sans",
     feature = "fonts-serif",
@@ -41,6 +40,7 @@ use crate::{FontStyle, FontWeight};
     feature = "fonts-display"
 ))]
 use crate::{FontDatabase, FontDescriptor, FontFace};
+use crate::{FontStyle, FontWeight};
 
 /// Broad visual category for a bundled font face.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

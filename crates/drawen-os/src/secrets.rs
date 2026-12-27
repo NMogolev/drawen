@@ -130,7 +130,9 @@ impl SecretStore for MemorySecretStore {
             .entries
             .lock()
             .map_err(|_| OsError::Backend("memory secret store lock poisoned".into()))?;
-        Ok(map.remove(&(service.to_owned(), account.to_owned())).is_some())
+        Ok(map
+            .remove(&(service.to_owned(), account.to_owned()))
+            .is_some())
     }
 }
 
@@ -162,14 +164,16 @@ mod tests {
     fn memory_secret_store_crud() {
         let store = MemorySecretStore::new();
         assert_eq!(store.get_secret("drawen", "token").expect("get"), None);
-        store
-            .set_secret("drawen", "token", "s3cr3t")
-            .expect("set");
+        store.set_secret("drawen", "token", "s3cr3t").expect("set");
         assert_eq!(
             store.get_secret("drawen", "token").expect("get"),
             Some("s3cr3t".into())
         );
         assert!(store.delete_secret("drawen", "token").expect("delete"));
-        assert!(!store.delete_secret("drawen", "token").expect("delete again"));
+        assert!(
+            !store
+                .delete_secret("drawen", "token")
+                .expect("delete again")
+        );
     }
 }

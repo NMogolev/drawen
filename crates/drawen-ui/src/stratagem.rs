@@ -1337,7 +1337,10 @@ mod tests {
 
         let placed_root = placed_root.expect("placed_root set");
         assert_eq!(placed_count, Some(3));
-        assert_eq!(runtime.children(runtime.root()).expect("root"), &[placed_root]);
+        assert_eq!(
+            runtime.children(runtime.root()).expect("root"),
+            &[placed_root]
+        );
         assert_eq!(runtime.children(placed_root).expect("placed").len(), 3);
     }
 }

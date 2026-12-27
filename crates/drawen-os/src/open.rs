@@ -88,7 +88,9 @@ impl SystemOpener for NativeOpener {
             let target = if path.is_dir() {
                 path
             } else {
-                path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(path)
+                path.parent()
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .unwrap_or(path)
             };
             open::that_detached(target).map_err(|err| OsError::Backend(err.to_string()))
         }
@@ -222,7 +224,9 @@ mod tests {
         let opener = MemoryOpener::new();
         assert!(opener.open_url("not-a-url").is_err());
         opener.open_url("https://example.com").expect("valid url");
-        opener.open_path(Path::new("/tmp/a.txt")).expect("valid path");
+        opener
+            .open_path(Path::new("/tmp/a.txt"))
+            .expect("valid path");
         opener
             .reveal_in_file_manager(Path::new("/tmp/a.txt"))
             .expect("valid reveal");

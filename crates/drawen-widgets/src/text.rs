@@ -2297,8 +2297,8 @@ mod themed_text_tests {
 
     #[test]
     fn themed_text_respects_dss_and_builder_overrides() {
-        let sheet = StyleSheet::parse("text { color: #ff0000; font-size: 24px; }")
-            .expect("valid DSS");
+        let sheet =
+            StyleSheet::parse("text { color: #ff0000; font-size: 24px; }").expect("valid DSS");
         let mut environment = UiEnvironment::new(DarkTheme);
         environment.set_stylesheet(Some(sheet));
         let mut runtime = UiRuntime::with_environment(Text::body("Alert"), environment);

@@ -111,7 +111,13 @@ impl Widget for ColorSwatch {
         if theme.glass_material().is_glass() {
             paint_checkerboard(context, bounds);
             let corners = crate::glass::glass_corners(radius, theme);
-            crate::glass::try_paint_glass_control(context, bounds, corners, self.color.get(), theme);
+            crate::glass::try_paint_glass_control(
+                context,
+                bounds,
+                corners,
+                self.color.get(),
+                theme,
+            );
             context.stroke_rounded_rect(bounds, corners, 1.0, border);
         } else {
             paint_color_swatch(context, bounds, self.color.get(), radius, border);

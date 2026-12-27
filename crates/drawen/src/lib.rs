@@ -83,34 +83,23 @@ pub use drawen_render::{BundledFontInfo, FontCategory, bundled_font_catalog};
 pub use drawen_ui::{
     Accessibility, AccessibilityAction, AccessibilityActions, AccessibilityRole,
     AccessibilityState, AccessibilityTextSelection, AlignItems, Binding, Border, ChildBuilder,
-    ChildLayout,
-    ChildPosition, Column, DEFAULT_DPI, DarkTheme, DismissPolicy, DragEnd, DragEvent, DragPayload,
-    DragPreview, DragSnapshot, DropEffect, DssError, DssStyle, DssTheme, DssTokens, EmbeddedFrame,
-    EmbeddedHost, EventContext,
-    EventPhase, EventStatus, FlexParams, FocusStyle, Font, FontDatabase, FontDescriptor,
-    FontFamily, FontMetrics, FontSize, FontStyle, FontWeight, FrameDiagnostics, Gem, GemContext,
-    GlassSpec, GlassTheme, JustifyContent, KeyChord, KeyboardCommand, LayoutContext, LayoutResult,
-    LightTheme, MAX_EXPANSION_DEPTH, NodeScope, OverlayAlign, OverlayOptions, OverlayPlacement,
-    OverlaySide,
-    ParseKeyChordError, PlacedGem, Property, PropertyDamage, PropertyRegistration, PseudoClass,
-    ResizeEdge, ResolvedOverlay, Row, RuntimeStats, Scrollbar, ScrollbarAxis, ScrollbarGeometry,
-    ScrollbarMetrics, ScrollbarPress, Selector, SemanticNode, SemanticTree, SharedUiContext,
-    Signal, SlotInfo,
-    SlotKey, SlotRef, Slots, Stratagem, StratagemError, StyleRule, StyleSheet, StyleTarget, Styled,
-    Subscription, SubscriptionGroup, SurfaceStyle, SystemAppearance, SystemTheme, Theme, ThemeColor,
+    ChildLayout, ChildPosition, Column, DEFAULT_DPI, DarkTheme, DismissPolicy, DragEnd, DragEvent,
+    DragPayload, DragPreview, DragSnapshot, DropEffect, DssError, DssStyle, DssTheme, DssTokens,
+    EmbeddedFrame, EmbeddedHost, EventContext, EventPhase, EventStatus, FlexParams, FocusStyle,
+    Font, FontDatabase, FontDescriptor, FontFamily, FontMetrics, FontSize, FontStyle, FontWeight,
+    FrameDiagnostics, Gem, GemContext, GlassSpec, GlassTheme, JustifyContent, KeyChord,
+    KeyboardCommand, LayoutContext, LayoutResult, LightTheme, MAX_EXPANSION_DEPTH, NodeScope,
+    OverlayAlign, OverlayOptions, OverlayPlacement, OverlaySide, ParseKeyChordError, PlacedGem,
+    Property, PropertyDamage, PropertyRegistration, PseudoClass, ResizeEdge, ResolvedOverlay, Row,
+    RuntimeStats, Scrollbar, ScrollbarAxis, ScrollbarGeometry, ScrollbarMetrics, ScrollbarPress,
+    Selector, SemanticNode, SemanticTree, SharedUiContext, Signal, SlotInfo, SlotKey, SlotRef,
+    Slots, Stratagem, StratagemError, StyleRule, StyleSheet, StyleTarget, Styled, Subscription,
+    SubscriptionGroup, SurfaceStyle, SystemAppearance, SystemTheme, Theme, ThemeColor,
     TransitionStyle, UiEnvironment, UiRuntime, UiRuntimeError, ValueControl, Widget, WindowCommand,
-    batch,
-    paint_glass_surface, paint_glass_surface_with_tint, place_overlay, tint_surface,
+    batch, paint_glass_surface, paint_glass_surface_with_tint, place_overlay, tint_surface,
 };
 #[cfg(feature = "audio")]
 pub use drawen_widgets::AudioPaleoSession;
-/// A [`VirtualTable`] column's display metadata.
-///
-/// Re-exported under a distinct name because [`Column`] is the vertical layout
-/// container.
-pub use drawen_widgets::Column as TableColumn;
-#[cfg(feature = "cubex")]
-pub use drawen_widgets::CubeXView;
 /// Deprecated alias for [`Container`].
 #[deprecated(
     since = "1.0.0",
@@ -118,6 +107,13 @@ pub use drawen_widgets::CubeXView;
 )]
 #[allow(deprecated)]
 pub use drawen_widgets::Box;
+/// A [`VirtualTable`] column's display metadata.
+///
+/// Re-exported under a distinct name because [`Column`] is the vertical layout
+/// container.
+pub use drawen_widgets::Column as TableColumn;
+#[cfg(feature = "cubex")]
+pub use drawen_widgets::CubeXView;
 pub use drawen_widgets::{
     Accordion, Alert, AlertTone, Align, Alignment, AspectRatio, Autocomplete, AutocompletePopup,
     Avatar, AvatarStatus, Background, BackgroundCacheStats, Badge, BadgeTone, Bar, BarChart,
@@ -146,14 +142,13 @@ pub use drawen_widgets::{
     Skeleton, Slice, Slider, SortDirection, Spacer, Sparkline, SparklineHandle, Spinner, SplitAxis,
     SplitButton, Splitter, Stack, StatusBar, Stepper, StepperOrientation, StepperStep,
     StructuredTree, StructuredValue, Switch, Switcher, TabBar, TabTextCacheStats, TableSort,
-    TagInput,
-    Terminal, TerminalCell, TerminalHandle, Text, TextEdit, TextField, TextInput, TextLink,
-    TextRole, Time,
-    TimePicker, Timeline, TimelineItem, TimelineOrientation, TimelineStatus, TitleBar,
-    TitleBarStyle, Toast, ToastCorner, ToastHandle, ToastHost, ToastTone, Toolbar, Tooltip,
-    TreeNode, TreeTable, TreeTableHandle, TreeTableRow, TreeView, VirtualDataSource, VirtualList,
-    VirtualListHandle, VirtualTable, VirtualTableSource, Visibility, Waveform, WaveformHandle,
-    WindowChromeState, WindowControl, WindowFrame, Wizard, WizardHandle, Wrap,
+    TagInput, Terminal, TerminalCell, TerminalHandle, Text, TextEdit, TextField, TextInput,
+    TextLink, TextRole, Time, TimePicker, Timeline, TimelineItem, TimelineOrientation,
+    TimelineStatus, TitleBar, TitleBarStyle, Toast, ToastCorner, ToastHandle, ToastHost, ToastTone,
+    Toolbar, Tooltip, TreeNode, TreeTable, TreeTableHandle, TreeTableRow, TreeView,
+    VirtualDataSource, VirtualList, VirtualListHandle, VirtualTable, VirtualTableSource,
+    Visibility, Waveform, WaveformHandle, WindowChromeState, WindowControl, WindowFrame, Wizard,
+    WizardHandle, Wrap,
 };
 #[cfg(feature = "media")]
 pub use drawen_widgets::{
@@ -183,15 +178,13 @@ pub use drawen_workspace::{
 pub mod prelude {
     pub use crate::{
         AlignItems, Binding, Button, Card, Center, Checkbox, ChildBuilder, ChildLayout, Clipboard,
-        Color, Column,
-        Constraints, Container, CornerRadii, DarkTheme, Divider, Dropdown, EmbeddedFrame,
-        EmbeddedHost, EventContext,
-        EventStatus, Flexible, Icon, IconName, Insets, JustifyContent, LayoutContext, LayoutResult,
-        LightTheme, NodeScope, Padding, Point, ProgressBar, Property, RadioButton, Rect, Row,
-        ScrollView, SharedUiContext, Show, Signal, Size, SizedBox, Slider, Spacer, Stack, StyleSheet, Styled,
-        Subscription, SubscriptionGroup, Switch, Switcher, Text, TextEdit, TextField, TextRole,
-        Theme, ThemeColor, UiEnvironment, UiRuntime, ValueControl, Visibility, Widget, WidgetId,
-        batch,
+        Color, Column, Constraints, Container, CornerRadii, DarkTheme, Divider, Dropdown,
+        EmbeddedFrame, EmbeddedHost, EventContext, EventStatus, Flexible, Icon, IconName, Insets,
+        JustifyContent, LayoutContext, LayoutResult, LightTheme, NodeScope, Padding, Point,
+        ProgressBar, Property, RadioButton, Rect, Row, ScrollView, SharedUiContext, Show, Signal,
+        Size, SizedBox, Slider, Spacer, Stack, StyleSheet, Styled, Subscription, SubscriptionGroup,
+        Switch, Switcher, Text, TextEdit, TextField, TextRole, Theme, ThemeColor, UiEnvironment,
+        UiRuntime, ValueControl, Visibility, Widget, WidgetId, batch,
         platform::{
             AppHost, HostedApp, RuntimeApp, WindowAction, WindowApplication, WindowEvent,
             WindowOptions, WindowPresentation,
@@ -555,7 +548,8 @@ pub mod platform {
                 }
                 _ => WindowAction::None,
             };
-            if matches!(action, WindowAction::None) && (drained || self.runtime.take_redraw_request())
+            if matches!(action, WindowAction::None)
+                && (drained || self.runtime.take_redraw_request())
             {
                 WindowAction::RequestRedraw
             } else {
@@ -925,11 +919,11 @@ pub mod vulkan {
     pub use drawen_vulkan::ember;
     #[cfg(unix)]
     pub use drawen_vulkan::{
-        DRM_FORMAT_ABGR16161616F, DRM_FORMAT_ABGR2101010, DRM_FORMAT_ABGR8888,
-        DRM_FORMAT_ARGB2101010, DRM_FORMAT_ARGB8888, DRM_FORMAT_MOD_INVALID, DRM_FORMAT_MOD_LINEAR,
-        DRM_FORMAT_R8, DRM_FORMAT_XBGR16161616F, DRM_FORMAT_XBGR2101010, DRM_FORMAT_XBGR8888,
-        DRM_FORMAT_XRGB2101010, DRM_FORMAT_XRGB8888, DmaBufDesc, DmaBufExportInfo,
-        DmaBufExportLayout, DmaBufExportPlane, DmaBufPlane, DrmModifierProperties, drm_fourcc,
+        DRM_FORMAT_ABGR8888, DRM_FORMAT_ABGR2101010, DRM_FORMAT_ABGR16161616F, DRM_FORMAT_ARGB8888,
+        DRM_FORMAT_ARGB2101010, DRM_FORMAT_MOD_INVALID, DRM_FORMAT_MOD_LINEAR, DRM_FORMAT_R8,
+        DRM_FORMAT_XBGR8888, DRM_FORMAT_XBGR2101010, DRM_FORMAT_XBGR16161616F, DRM_FORMAT_XRGB8888,
+        DRM_FORMAT_XRGB2101010, DmaBufDesc, DmaBufExportInfo, DmaBufExportLayout,
+        DmaBufExportPlane, DmaBufPlane, DrmModifierProperties, drm_fourcc,
     };
     pub use drawen_vulkan::{
         Error, ExternalColorSpace, ExternalTextureDesc, ExternalUpscale, Filter, Format, PixelRect,
@@ -967,7 +961,7 @@ pub mod browser {
 #[cfg(test)]
 mod tests {
     use super::{
-        Container, Button, Color, Constraints, LightTheme, Size, Text, Theme, UiRuntime, render,
+        Button, Color, Constraints, Container, LightTheme, Size, Text, Theme, UiRuntime, render,
     };
     use render::{DisplayList, FontdueTextShaper, PaintContext, TextStyle};
 
@@ -1193,7 +1187,9 @@ mod tests {
 
         use crate::{
             Container, MemoryNotifier, Notifier, Size, SystemColorScheme, UiRuntime,
-            platform::{AppHost, HostedApp, RuntimeApp, WindowAction, WindowApplication, WindowEvent},
+            platform::{
+                AppHost, HostedApp, RuntimeApp, WindowAction, WindowApplication, WindowEvent,
+            },
         };
 
         struct CustomHost {
@@ -1224,7 +1220,10 @@ mod tests {
                 None
             }
 
-            fn on_color_scheme_changed(&mut self, _scheme: SystemColorScheme) -> Option<WindowAction> {
+            fn on_color_scheme_changed(
+                &mut self,
+                _scheme: SystemColorScheme,
+            ) -> Option<WindowAction> {
                 self.saw_scheme = true;
                 None
             }
@@ -1423,7 +1422,9 @@ mod tests {
             hosted.window_event(WindowEvent::ScaleFactorChanged(2.0)),
             WindowAction::RequestRedraw
         );
-        assert!((hosted.inner().0.runtime().environment().scale_factor() - 2.0).abs() < f32::EPSILON);
+        assert!(
+            (hosted.inner().0.runtime().environment().scale_factor() - 2.0).abs() < f32::EPSILON
+        );
         let _ = hosted.redraw();
 
         // Invalid scale factors are ignored without panicking.
@@ -1435,7 +1436,9 @@ mod tests {
             hosted.window_event(WindowEvent::ScaleFactorChanged(f32::NAN)),
             WindowAction::None
         );
-        assert!((hosted.inner().0.runtime().environment().scale_factor() - 2.0).abs() < f32::EPSILON);
+        assert!(
+            (hosted.inner().0.runtime().environment().scale_factor() - 2.0).abs() < f32::EPSILON
+        );
 
         hosted.attach_notifier(Box::new(MemoryNotifier::new()));
         hosted.attach_file_dialog(Box::new(MemoryFileDialog::new()));

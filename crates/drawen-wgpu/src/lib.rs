@@ -2198,13 +2198,8 @@ impl GpuRenderer {
                 FrameDamage::Regions(regions) => {
                     if let Some(rect) = regions.bounds() {
                         let rect = display_list.expand_damage_rect_for_backdrops(rect);
-                        let scissor = Scissor::from_rect(
-                            rect,
-                            Affine::IDENTITY,
-                            scale_factor,
-                            width,
-                            height,
-                        );
+                        let scissor =
+                            Scissor::from_rect(rect, Affine::IDENTITY, scale_factor, width, height);
                         if scissor.is_empty() {
                             skip_raster = true;
                         } else {
@@ -2557,11 +2552,7 @@ impl GpuRenderer {
                         let backdrop = &prepared.backdrops[*index];
                         let (parent_view, parent_bind_group, parent_size) =
                             open_layers.last().map_or(
-                                (
-                                    &retained_view,
-                                    &retained_linear_bind_group,
-                                    (width, height),
-                                ),
+                                (&retained_view, &retained_linear_bind_group, (width, height)),
                                 |&parent| {
                                     let parent_layer = &prepared.layers[parent];
                                     let target = &self.layer_targets.targets[parent_layer.target];
@@ -2605,8 +2596,7 @@ impl GpuRenderer {
                         pass.draw(0..4, draw.vertices.clone());
                     }
                     PreparedOperation::Path(draw) => {
-                        let buffer =
-                            path_buffer.expect("path operation has a path vertex buffer");
+                        let buffer = path_buffer.expect("path operation has a path vertex buffer");
                         if current_pipeline != Some(PaintPipeline::Path) {
                             pass.set_pipeline(&self.path_pipeline);
                             current_pipeline = Some(PaintPipeline::Path);
@@ -2742,7 +2732,12 @@ impl GpuRenderer {
                 }
             }
         }
-        self.blit_retained(&mut encoder, &frame, &retained_texture, &retained_bind_group);
+        self.blit_retained(
+            &mut encoder,
+            &frame,
+            &retained_texture,
+            &retained_bind_group,
+        );
         self.queue.submit([encoder.finish()]);
         self.queue.present(frame);
         self.prepared = prepared;
@@ -4977,15 +4972,8 @@ impl SceneTargetPool {
             target.last_used = access;
             return index;
         }
-        let target = create_scene_target(
-            device,
-            sampler,
-            layout,
-            width,
-            height,
-            sample_count,
-            access,
-        );
+        let target =
+            create_scene_target(device, sampler, layout, width, height, sample_count, access);
         self.bytes = self.bytes.saturating_add(target.byte_count);
         self.targets.push(target);
         self.targets.len() - 1
@@ -5702,8 +5690,15 @@ impl PreparedFrame {
         display_list: &DisplayList,
         damage: Option<Rect>,
     ) -> Result<(), GpuRendererError> {
-        let damage_scissor =
-            damage.map(|rect| Scissor::from_rect(rect, Affine::IDENTITY, self.scale_factor, self.width, self.height));
+        let damage_scissor = damage.map(|rect| {
+            Scissor::from_rect(
+                rect,
+                Affine::IDENTITY,
+                self.scale_factor,
+                self.width,
+                self.height,
+            )
+        });
         for command in display_list.commands() {
             // Commands whose conservative bounds miss the damage region cannot
             // change any repainted pixel, so skip their vertex generation and
@@ -6352,15 +6347,17 @@ impl PreparedFrame {
             )
         };
         for step in 0..extra_passes {
-            backdrop
-                .quads
-                .push(push_level_quad(&mut self.backdrop_vertices, backdrop.sizes[step]));
+            backdrop.quads.push(push_level_quad(
+                &mut self.backdrop_vertices,
+                backdrop.sizes[step],
+            ));
         }
         // The up chain ping-pongs back to half-res `sizes[0]`.
         for step in (1..=extra_passes).rev() {
-            backdrop
-                .quads
-                .push(push_level_quad(&mut self.backdrop_vertices, backdrop.sizes[step]));
+            backdrop.quads.push(push_level_quad(
+                &mut self.backdrop_vertices,
+                backdrop.sizes[step],
+            ));
         }
         backdrop.composite_vertices = self.push_composite_quad(
             bounds,
@@ -6564,12 +6561,8 @@ impl PreparedFrame {
                 }
                 let (base_x, phase_x) = quantize_subpixel(pen_x);
                 let (base_y, phase_y) = quantize_subpixel(pen_y);
-                let bitmap = font.rasterize_cached_subpixel(
-                    glyph.glyph_id(),
-                    raster_size,
-                    phase_x,
-                    phase_y,
-                );
+                let bitmap =
+                    font.rasterize_cached_subpixel(glyph.glyph_id(), raster_size, phase_x, phase_y);
                 let width = u32::try_from(bitmap.width()).unwrap_or(0);
                 let height = u32::try_from(bitmap.height()).unwrap_or(0);
                 if width == 0 || height == 0 {
@@ -6580,8 +6573,16 @@ impl PreparedFrame {
                 let gw = usize_to_f32(bitmap.width()) / self.scale_factor;
                 let gh = usize_to_f32(bitmap.height()) / self.scale_factor;
                 let p00 = self.ndc(self.state.transform.transform_point(Point::new(gx, gy)));
-                let p10 = self.ndc(self.state.transform.transform_point(Point::new(gx + gw, gy)));
-                let p01 = self.ndc(self.state.transform.transform_point(Point::new(gx, gy + gh)));
+                let p10 = self.ndc(
+                    self.state
+                        .transform
+                        .transform_point(Point::new(gx + gw, gy)),
+                );
+                let p01 = self.ndc(
+                    self.state
+                        .transform
+                        .transform_point(Point::new(gx, gy + gh)),
+                );
                 let key = (
                     font_identity,
                     glyph.glyph_id(),
@@ -8767,9 +8768,7 @@ mod tests {
         );
         let mut frame = PreparedFrame::new(100, 100, 1.0);
 
-        frame
-            .record(&list, None)
-            .expect("valid display list");
+        frame.record(&list, None).expect("valid display list");
 
         assert_eq!(frame.textures.len(), 1);
         assert_eq!(frame.texture_vertices.len(), 6);
@@ -8799,9 +8798,7 @@ mod tests {
         }
         let mut frame = PreparedFrame::new(100, 100, 1.0);
 
-        frame
-            .record(&list, None)
-            .expect("valid display list");
+        frame.record(&list, None).expect("valid display list");
 
         assert!((frame.shape_vertices[0].color[3] - 0.5).abs() < f32::EPSILON);
         assert!((frame.shape_vertices[1].color[3] - 1.0).abs() < f32::EPSILON);
@@ -8836,9 +8833,7 @@ mod tests {
         }
         let mut frame = PreparedFrame::new(100, 100, 1.0);
 
-        frame
-            .record(&list, None)
-            .expect("valid display list");
+        frame.record(&list, None).expect("valid display list");
 
         assert_eq!(frame.shape_vertices.len(), 3);
         assert!((frame.shape_vertices[0].color[3] - 0.25).abs() < f32::EPSILON);
@@ -8881,9 +8876,7 @@ mod tests {
         }
         let mut frame = PreparedFrame::new(100, 100, 1.0);
 
-        frame
-            .record(&list, None)
-            .expect("valid display list");
+        frame.record(&list, None).expect("valid display list");
 
         // No offscreen target, no composite, no operations beyond the draws.
         assert!(frame.operations.iter().all(|operation| !matches!(
@@ -8921,9 +8914,7 @@ mod tests {
         });
         let mut frame = PreparedFrame::new(100, 100, 1.0);
 
-        frame
-            .record(&list, None)
-            .expect("valid display list");
+        frame.record(&list, None).expect("valid display list");
 
         assert!(matches!(
             frame.operations[0],
@@ -8990,9 +8981,7 @@ mod tests {
         }
         let mut frame = PreparedFrame::new(100, 100, 1.0);
 
-        frame
-            .record(&list, None)
-            .expect("valid display list");
+        frame.record(&list, None).expect("valid display list");
 
         assert!(matches!(
             frame.operations[0],
@@ -9051,9 +9040,7 @@ mod tests {
         }
         let mut frame = PreparedFrame::new(100, 100, 1.0);
 
-        frame
-            .record(&list, None)
-            .expect("valid display list");
+        frame.record(&list, None).expect("valid display list");
 
         assert!(frame.operations.is_empty());
         assert!(frame.shape_vertices.is_empty());
@@ -9132,9 +9119,7 @@ mod tests {
         }
         let mut frame = PreparedFrame::new(100, 100, 1.0);
 
-        frame
-            .record(&list, None)
-            .expect("valid display list");
+        frame.record(&list, None).expect("valid display list");
 
         // The inner opacity push applies inside the layer's restarted stack.
         assert!((frame.shape_vertices[0].color[3] - 0.25).abs() < f32::EPSILON);
@@ -9228,9 +9213,7 @@ mod tests {
         // (20,20)..(60,60), physical (40,40)..(120,120).
         let mut frame = PreparedFrame::new(200, 200, 2.0);
 
-        frame
-            .record(&list, None)
-            .expect("valid display list");
+        frame.record(&list, None).expect("valid display list");
 
         let layer = &frame.layers[0];
         assert_eq!(layer.origin, (40, 40));
@@ -9274,9 +9257,7 @@ mod tests {
             paint.fill_rect(rect, Color::BLACK);
         }
         let mut frame = PreparedFrame::new(100, 100, 1.0);
-        frame
-            .record(&list, None)
-            .expect("valid display list");
+        frame.record(&list, None).expect("valid display list");
         assert_eq!(frame.opacities.len(), 1);
 
         frame.reset(100, 100, 1.0);
@@ -9293,9 +9274,7 @@ mod tests {
             Color::BLACK,
         );
         let mut frame = PreparedFrame::new(100, 100, 1.0);
-        frame
-            .record(&list, None)
-            .expect("valid display list");
+        frame.record(&list, None).expect("valid display list");
         let shape_capacity = frame.shape_vertices.capacity();
         let operation_capacity = frame.operations.capacity();
         assert!(shape_capacity > 0);
@@ -9320,11 +9299,7 @@ mod tests {
         let mut list = DisplayList::new();
         PaintContext::new(&mut list).save();
         let mut frame = PreparedFrame::new(100, 100, 1.0);
-        assert!(
-            frame
-                .record(&list, None)
-                .is_err()
-        );
+        assert!(frame.record(&list, None).is_err());
 
         frame.reset(100, 100, 1.0);
 
@@ -9350,9 +9325,7 @@ mod tests {
         );
         let mut frame = PreparedFrame::new(100, 100, 1.0);
 
-        frame
-            .record(&list, None)
-            .expect("valid display list");
+        frame.record(&list, None).expect("valid display list");
 
         assert_eq!(frame.shape_vertices.len(), 2);
         assert_eq!(frame.operations.len(), 1);
@@ -9402,8 +9375,7 @@ mod tests {
         assert_eq!(near.shape_vertices.len(), 1);
 
         let mut full = PreparedFrame::new(100, 100, 1.0);
-        full.record(&list, None)
-            .expect("valid display list");
+        full.record(&list, None).expect("valid display list");
         assert_eq!(full.shape_vertices.len(), 2);
     }
 
@@ -9430,7 +9402,7 @@ mod tests {
                     Point::new(50.0, 50.0),
                     Size::new(10.0, 10.0).expect("valid size"),
                 )),
-                )
+            )
             .expect("state commands stay balanced when draws are culled");
         assert!(frame.operations.is_empty());
     }
@@ -9481,9 +9453,7 @@ mod tests {
         paint.fill_rect(whole, Color::WHITE);
         let mut frame = PreparedFrame::new(100, 100, 1.0);
 
-        frame
-            .record(&list, None)
-            .expect("valid display list");
+        frame.record(&list, None).expect("valid display list");
 
         assert_eq!(frame.operations.len(), 2);
         let PreparedOperation::Shape(black) = &frame.operations[0] else {
@@ -9520,9 +9490,7 @@ mod tests {
             Color::BLACK,
         );
         let mut frame = PreparedFrame::new(100, 100, 1.0);
-        frame
-            .record(&list, None)
-            .expect("valid display list");
+        frame.record(&list, None).expect("valid display list");
         let damage = Scissor {
             x: 20,
             y: 30,
@@ -9555,9 +9523,7 @@ mod tests {
         let mut list = DisplayList::new();
         PaintContext::new(&mut list).fill_rounded_gradient(rect, 8.0, test_gradient(90.0));
         let mut frame = PreparedFrame::new(100, 100, 1.0);
-        frame
-            .record(&list, None)
-            .expect("valid display list");
+        frame.record(&list, None).expect("valid display list");
         assert!(matches!(
             frame.operations[0],
             PreparedOperation::Gradient(0)
@@ -9588,9 +9554,7 @@ mod tests {
         let mut list = DisplayList::new();
         PaintContext::new(&mut list).fill_gradient(rect, gradient);
         let mut frame = PreparedFrame::new(40, 20, 1.0);
-        frame
-            .record(&list, None)
-            .expect("valid display list");
+        frame.record(&list, None).expect("valid display list");
         let vertex = frame.gradients[0].instance;
         assert!((vertex.axis[3] - 1.0).abs() < f32::EPSILON, "radial kind");
         assert!(
@@ -9642,9 +9606,7 @@ mod tests {
         let mut list = DisplayList::new();
         PaintContext::new(&mut list).fill_gradient(rect, test_gradient(0.0));
         let mut frame = PreparedFrame::new(100, 100, 1.0);
-        frame
-            .record(&list, None)
-            .expect("valid display list");
+        frame.record(&list, None).expect("valid display list");
         let mut batch = GradientBatch {
             draws: vec![super::ShapeDraw {
                 vertices: 0..6,
@@ -9678,9 +9640,7 @@ mod tests {
         paint.fill_rect(rect, Color::WHITE);
         let mut frame = PreparedFrame::new(100, 100, 1.0);
 
-        frame
-            .record(&list, None)
-            .expect("valid display list");
+        frame.record(&list, None).expect("valid display list");
 
         assert_eq!(frame.operations.len(), 3);
         assert!(matches!(frame.operations[0], PreparedOperation::Shape(_)));
@@ -9699,9 +9659,7 @@ mod tests {
         paint.fill_rect(rect, Color::WHITE);
         let mut frame = PreparedFrame::new(100, 100, 1.0);
 
-        frame
-            .record(&list, None)
-            .expect("valid display list");
+        frame.record(&list, None).expect("valid display list");
 
         assert_eq!(frame.operations.len(), 3);
         assert!(matches!(frame.operations[0], PreparedOperation::Shape(_)));
@@ -9731,9 +9689,7 @@ mod tests {
             destination,
         );
         let mut frame = PreparedFrame::new(100, 100, 2.0);
-        frame
-            .record(&list, None)
-            .expect("valid display list");
+        frame.record(&list, None).expect("valid display list");
 
         assert_eq!(frame.scenes.len(), 1);
         assert_eq!(frame.scene_vertices.len(), 6);
@@ -9759,9 +9715,7 @@ mod tests {
             destination,
         );
         let mut frame = PreparedFrame::new(100, 100, 1.0);
-        frame
-            .record(&list, None)
-            .expect("valid display list");
+        frame.record(&list, None).expect("valid display list");
         let damage = Scissor {
             x: 5,
             y: 6,
@@ -9819,9 +9773,7 @@ mod tests {
         paint.draw_text(layout, Point::ZERO);
         let mut frame = PreparedFrame::new(64, 64, 1.0);
 
-        frame
-            .record(&list, None)
-            .expect("valid display list");
+        frame.record(&list, None).expect("valid display list");
 
         assert_eq!(frame.texts.len(), 3);
         assert!(!frame.texts[0].merge_with_previous);
@@ -9879,10 +9831,7 @@ mod tests {
             &recolored.texts[0].bitmap
         ));
         assert_eq!(first.texts[0].key, recolored.texts[0].key);
-        assert_ne!(
-            first.texts[0].tint,
-            recolored.texts[0].tint
-        );
+        assert_ne!(first.texts[0].tint, recolored.texts[0].tint);
     }
 
     #[test]
@@ -10712,9 +10661,7 @@ mod tests {
             });
         }
         let mut frame = PreparedFrame::new(64, 64, 1.0);
-        frame
-            .record(&list, None)
-            .expect("valid display list");
+        frame.record(&list, None).expect("valid display list");
 
         let format = wgpu::TextureFormat::Rgba8UnormSrgb;
         let shape_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -10972,9 +10919,7 @@ mod tests {
             );
         }
         let mut frame = PreparedFrame::new(16, 16, 1.0);
-        frame
-            .record(&list, None)
-            .expect("valid display list");
+        frame.record(&list, None).expect("valid display list");
 
         assert_eq!(frame.backdrops.len(), 1);
         let backdrop = &frame.backdrops[0];
@@ -11024,9 +10969,7 @@ mod tests {
             paint.pop_opacity();
         }
         let mut frame = PreparedFrame::new(16, 16, 1.0);
-        frame
-            .record(&faded, None)
-            .expect("valid display list");
+        frame.record(&faded, None).expect("valid display list");
         assert!(frame.backdrops[0].culled);
         assert!(
             frame
@@ -11046,9 +10989,7 @@ mod tests {
             paint.pop_layer();
         }
         let mut frame = PreparedFrame::new(16, 16, 1.0);
-        frame
-            .record(&nested, None)
-            .expect("valid display list");
+        frame.record(&nested, None).expect("valid display list");
         assert!(frame.backdrops[0].culled);
         assert!(
             frame
@@ -11095,9 +11036,7 @@ mod tests {
             paint.backdrop_blur(bounds, 0.0, 8.0);
         }
         let mut frame = PreparedFrame::new(64, 64, 1.0);
-        frame
-            .record(&list, None)
-            .expect("valid display list");
+        frame.record(&list, None).expect("valid display list");
         assert_eq!(frame.backdrops[0].passes, 3);
 
         let format = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -11513,9 +11452,7 @@ mod tests {
             paint.pop_layer();
         }
         let mut frame = PreparedFrame::new(512, 512, 1.0);
-        frame
-            .record(&list, None)
-            .expect("valid display list");
+        frame.record(&list, None).expect("valid display list");
 
         let mut pool = super::LayerTargetPool::new(super::LAYER_TARGET_BUDGET_BYTES);
         super::assign_layer_targets(
@@ -11578,9 +11515,7 @@ mod tests {
             );
         }
         let mut frame = PreparedFrame::new(128, 128, 1.0);
-        frame
-            .record(&list, None)
-            .expect("valid display list");
+        frame.record(&list, None).expect("valid display list");
         assert_eq!(frame.backdrops[0].passes, 1);
         assert_eq!(frame.backdrops[0].sizes, [(32, 16)]);
         assert_eq!(frame.backdrops[0].quads.len(), 1);
@@ -11694,9 +11629,7 @@ mod tests {
             );
         }
         let mut frame = PreparedFrame::new(64, 64, 1.0);
-        frame
-            .record(&list, None)
-            .expect("valid display list");
+        frame.record(&list, None).expect("valid display list");
 
         let shape_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("test reuse shape shader"),
@@ -11992,9 +11925,7 @@ mod tests {
             );
         }
         let mut frame = PreparedFrame::new(200, 200, 1.0);
-        frame
-            .record(&line_list, None)
-            .expect("valid display list");
+        frame.record(&line_list, None).expect("valid display list");
         assert_eq!(frame.shape_vertices.len(), 1);
         let inst = frame.shape_vertices[0];
         let points: Vec<Point> = [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)]
@@ -12036,9 +11967,7 @@ mod tests {
             );
         }
         let mut frame = PreparedFrame::new(200, 200, 1.0);
-        frame
-            .record(&arc_list, None)
-            .expect("valid display list");
+        frame.record(&arc_list, None).expect("valid display list");
         assert!(!frame.shape_vertices.is_empty());
         for inst in &frame.shape_vertices {
             for (u, v) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
@@ -12068,9 +11997,7 @@ mod tests {
             paint.stroke_path(Arc::new(path), StrokeStyle::new(4.0), Color::WHITE);
         }
         let mut frame = PreparedFrame::new(200, 200, 1.0);
-        frame
-            .record(&path_list, None)
-            .expect("valid display list");
+        frame.record(&path_list, None).expect("valid display list");
         assert_eq!(frame.path_vertices.len(), 6);
         for vertex in &frame.path_vertices {
             let p = ndc_to_px(vertex.position, 200.0, 200.0);

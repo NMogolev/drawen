@@ -370,7 +370,8 @@ impl TextAtlasCache {
                     self.upload_scratch.clear();
                     self.upload_scratch.reserve(coverage.len() * 4);
                     for &alpha in coverage {
-                        self.upload_scratch.extend_from_slice(&[255, 255, 255, alpha]);
+                        self.upload_scratch
+                            .extend_from_slice(&[255, 255, 255, alpha]);
                     }
                     let texture = self
                         .texture

@@ -214,7 +214,10 @@ fn ring_reclaims_tail_incrementally_without_stalling() {
         .expect("third wraps into reclaimed space");
     let stats = ring.stats();
     assert_eq!(stats.wraps, 1);
-    assert_eq!(stats.stalls, 0, "reclaimed tail must avoid stalling: {stats:?}");
+    assert_eq!(
+        stats.stalls, 0,
+        "reclaimed tail must avoid stalling: {stats:?}"
+    );
 
     let readback =
         Buffer::new(&context, 1536, BufferUsage::TRANSFER_DST, Memory::Readback).expect("readback");
@@ -312,7 +315,9 @@ fn texture_strided_damaged_regions_preserve_surroundings() {
             cpu[off..off + 4].copy_from_slice(&[10, 20, 30, 255]);
         }
     }
-    texture.upload_strided(&mut ring, &cpu, stride).expect("initial strided upload");
+    texture
+        .upload_strided(&mut ring, &cpu, stride)
+        .expect("initial strided upload");
     ring.wait_idle().expect("wait");
 
     // Mutate the whole CPU buffer, but only report damage for two small rects.
@@ -360,11 +365,7 @@ fn texture_strided_damaged_regions_preserve_surroundings() {
                 [10, 20, 30, 255]
             };
             let idx = ((y * width + x) * 4) as usize;
-            assert_eq!(
-                &out[idx..idx + 4],
-                &expected,
-                "mismatch at ({x}, {y})"
-            );
+            assert_eq!(&out[idx..idx + 4], &expected, "mismatch at ({x}, {y})");
         }
     }
 }

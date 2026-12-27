@@ -112,8 +112,7 @@ impl From<SubscriptionGroup> for Subscription {
 
 impl<S: Into<Subscription>> Extend<S> for SubscriptionGroup {
     fn extend<I: IntoIterator<Item = S>>(&mut self, iter: I) {
-        self.subscriptions
-            .extend(iter.into_iter().map(Into::into));
+        self.subscriptions.extend(iter.into_iter().map(Into::into));
     }
 }
 

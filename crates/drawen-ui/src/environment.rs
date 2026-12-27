@@ -575,9 +575,8 @@ mod tests {
 
     #[test]
     fn style_cache_evicts_cold_targets_and_keeps_hot_ones() {
-        let environment =
-            UiEnvironment::from_dss(LightTheme, "button { background: #112233; }")
-                .expect("valid DSS");
+        let environment = UiEnvironment::from_dss(LightTheme, "button { background: #112233; }")
+            .expect("valid DSS");
         let hot = StyleTarget::new("button").with_id("hot");
         let first = environment.style_for(&hot);
         for index in 0..(STYLE_CACHE_CAPACITY * 2) {

@@ -453,12 +453,7 @@ fn stroke_polyline(
     // Emit line joins at every interior vertex (and all vertices if closed).
     let join_start = usize::from(!closed);
     let join_end = if closed { n } else { n - 1 };
-    for (i, &center) in points
-        .iter()
-        .enumerate()
-        .take(join_end)
-        .skip(join_start)
-    {
+    for (i, &center) in points.iter().enumerate().take(join_end).skip(join_start) {
         let prev_seg = (i + seg_count - 1) % seg_count;
         let next_seg = i % seg_count;
         let (t0x, t0y) = tangents[prev_seg];
@@ -559,14 +554,8 @@ fn emit_cap(
             let (nx, ny) = (-ty, tx);
             let v0 = mesh.push_vertex(center.x + nx * half, center.y + ny * half);
             let v1 = mesh.push_vertex(center.x - nx * half, center.y - ny * half);
-            let v2 = mesh.push_vertex(
-                center.x + (nx + tx) * half,
-                center.y + (ny + ty) * half,
-            );
-            let v3 = mesh.push_vertex(
-                center.x + (-nx + tx) * half,
-                center.y + (-ny + ty) * half,
-            );
+            let v2 = mesh.push_vertex(center.x + (nx + tx) * half, center.y + (ny + ty) * half);
+            let v3 = mesh.push_vertex(center.x + (-nx + tx) * half, center.y + (-ny + ty) * half);
             mesh.push_triangle(v0, v1, v2);
             mesh.push_triangle(v2, v1, v3);
         }
@@ -616,12 +605,7 @@ fn emit_arc_fan(
     }
 }
 
-fn dash_polyline(
-    points: &[Point],
-    closed: bool,
-    dash: &[f32],
-    offset: f32,
-) -> Vec<Vec<Point>> {
+fn dash_polyline(points: &[Point], closed: bool, dash: &[f32], offset: f32) -> Vec<Vec<Point>> {
     let pattern: Vec<f32> = if dash.len() % 2 == 1 {
         dash.iter().chain(dash.iter()).copied().collect()
     } else {
@@ -826,7 +810,8 @@ fn ear_clip(polygon: &[Point], mesh: &mut TessellatedPath) {
             if cross <= 1e-6 {
                 continue;
             }
-            let same_pos = |u: Point, v: Point| (u.x - v.x).abs() <= 1e-5 && (u.y - v.y).abs() <= 1e-5;
+            let same_pos =
+                |u: Point, v: Point| (u.x - v.x).abs() <= 1e-5 && (u.y - v.y).abs() <= 1e-5;
             let contains_other = remaining.iter().any(|&idx| {
                 idx != prev
                     && idx != curr
@@ -877,7 +862,8 @@ fn ear_clip(polygon: &[Point], mesh: &mut TessellatedPath) {
 }
 
 fn point_in_triangle(p: Point, a: Point, b: Point, c: Point) -> bool {
-    let cross = |u: Point, v: Point, w: Point| (v.x - u.x) * (w.y - u.y) - (v.y - u.y) * (w.x - u.x);
+    let cross =
+        |u: Point, v: Point, w: Point| (v.x - u.x) * (w.y - u.y) - (v.y - u.y) * (w.x - u.x);
     let c1 = cross(a, b, p);
     let c2 = cross(b, c, p);
     let c3 = cross(c, a, p);

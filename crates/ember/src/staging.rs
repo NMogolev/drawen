@@ -1565,7 +1565,10 @@ unsafe fn record_generic_layout_transition(
     new_layout: vk::ImageLayout,
 ) {
     let (src_stage, src_access) = match old_layout {
-        vk::ImageLayout::UNDEFINED => (vk::PipelineStageFlags::TOP_OF_PIPE, vk::AccessFlags::empty()),
+        vk::ImageLayout::UNDEFINED => (
+            vk::PipelineStageFlags::TOP_OF_PIPE,
+            vk::AccessFlags::empty(),
+        ),
         vk::ImageLayout::TRANSFER_DST_OPTIMAL => (
             vk::PipelineStageFlags::TRANSFER,
             vk::AccessFlags::TRANSFER_WRITE,
