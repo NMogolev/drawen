@@ -515,6 +515,16 @@ pub mod platform {
                     let _ = self.runtime.resize(size);
                     WindowAction::RequestRedraw
                 }
+                WindowEvent::ScaleFactorChanged(scale) => {
+                    if scale.is_finite() && scale > 0.0 {
+                        self.runtime.environment_mut().set_scale_factor(scale);
+                        let _ = self.runtime.resize(self.options.size);
+                        let _ = self.runtime.take_redraw_request();
+                        WindowAction::RequestRedraw
+                    } else {
+                        WindowAction::None
+                    }
+                }
                 WindowEvent::Input(input) => {
                     let _ = self.runtime.dispatch_event(&input);
                     let mut actions = self
@@ -646,13 +656,28 @@ pub mod platform {
         fn attach_waker(&mut self, _waker: WindowWaker) {}
 
         /// Called when the platform attaches its [`Notifier`].
-        fn attach_notifier(&mut self, _notifier: Box<dyn Notifier>) {}
+        ///
+        /// The default delegates to the inner [`RuntimeApp`]'s
+        /// [`RuntimeApp::with_notifier_handler`].
+        fn attach_notifier(&mut self, notifier: Box<dyn Notifier>) {
+            self.app_mut().attach_notifier(notifier);
+        }
 
         /// Called when the platform attaches its [`FileDialog`].
-        fn attach_file_dialog(&mut self, _dialog: Box<dyn FileDialog>) {}
+        ///
+        /// The default delegates to the inner [`RuntimeApp`]'s
+        /// [`RuntimeApp::with_file_dialog_handler`].
+        fn attach_file_dialog(&mut self, dialog: Box<dyn FileDialog>) {
+            self.app_mut().attach_file_dialog(dialog);
+        }
 
         /// Called when the platform attaches its [`TrayIcon`].
-        fn attach_tray_icon(&mut self, _tray: Box<dyn TrayIcon>) {}
+        ///
+        /// The default delegates to the inner [`RuntimeApp`]'s
+        /// [`RuntimeApp::with_tray_icon_handler`].
+        fn attach_tray_icon(&mut self, tray: Box<dyn TrayIcon>) {
+            self.app_mut().attach_tray_icon(tray);
+        }
 
         /// Called when the platform supplies this window's [`WindowId`].
         fn attach_window_id(&mut self, _id: WindowId) {}
@@ -1362,5 +1387,61 @@ mod tests {
             vec![WindowAction::RequestRedraw]
         );
         assert_eq!(hosted.take_pending_actions(), Vec::new());
+    }
+
+    #[test]
+    fn runtime_app_handles_scale_factor_and_hosted_app_forwards_capability_hooks() {
+        use std::boxed::Box;
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        use crate::{
+            Container, MemoryFileDialog, MemoryNotifier, MemoryTrayIcon, Size, UiRuntime,
+            platform::{HostedApp, RuntimeApp, WindowAction, WindowApplication, WindowEvent},
+        };
+
+        let got_notifier = Rc::new(Cell::new(false));
+        let got_dialog = Rc::new(Cell::new(false));
+        let got_tray = Rc::new(Cell::new(false));
+
+        let n = Rc::clone(&got_notifier);
+        let d = Rc::clone(&got_dialog);
+        let t = Rc::clone(&got_tray);
+
+        let mut hosted = HostedApp::new(SimpleHost(
+            RuntimeApp::new(
+                "ScaleAndHooks",
+                Size::new_clamped(320.0, 200.0),
+                UiRuntime::new(Container::new()),
+            )
+            .with_notifier_handler(move |_| n.set(true))
+            .with_file_dialog_handler(move |_| d.set(true))
+            .with_tray_icon_handler(move |_| t.set(true)),
+        ));
+
+        assert_eq!(
+            hosted.window_event(WindowEvent::ScaleFactorChanged(2.0)),
+            WindowAction::RequestRedraw
+        );
+        assert!((hosted.inner().0.runtime().environment().scale_factor() - 2.0).abs() < f32::EPSILON);
+        let _ = hosted.redraw();
+
+        // Invalid scale factors are ignored without panicking.
+        assert_eq!(
+            hosted.window_event(WindowEvent::ScaleFactorChanged(0.0)),
+            WindowAction::None
+        );
+        assert_eq!(
+            hosted.window_event(WindowEvent::ScaleFactorChanged(f32::NAN)),
+            WindowAction::None
+        );
+        assert!((hosted.inner().0.runtime().environment().scale_factor() - 2.0).abs() < f32::EPSILON);
+
+        hosted.attach_notifier(Box::new(MemoryNotifier::new()));
+        hosted.attach_file_dialog(Box::new(MemoryFileDialog::new()));
+        hosted.attach_tray_icon(Box::new(MemoryTrayIcon::new()));
+        assert!(got_notifier.get());
+        assert!(got_dialog.get());
+        assert!(got_tray.get());
     }
 }
