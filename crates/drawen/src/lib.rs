@@ -855,9 +855,9 @@ pub mod vulkan {
         DmaBufExportLayout, DmaBufExportPlane, DmaBufPlane, DrmModifierProperties, drm_fourcc,
     };
     pub use drawen_vulkan::{
-        Error, Format, PixelRect, PresentMode, PresentStatus, RenderTarget, RendererStats,
-        SignalSemaphore, SubmitSync, SyncSemaphore, TimelineSemaphore, VulkanRenderer,
-        WaitSemaphore, WindowRenderer,
+        Error, ExternalColorSpace, ExternalTextureDesc, Filter, Format, PixelRect, PresentMode,
+        PresentStatus, RenderTarget, RendererStats, SignalSemaphore, SubmitSync, SyncSemaphore,
+        TimelineSemaphore, VulkanRenderer, WaitSemaphore, WindowRenderer,
     };
 }
 

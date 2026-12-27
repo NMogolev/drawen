@@ -2134,6 +2134,160 @@ fn render_to_target_with_sync_file_fds_roundtrip() {
 }
 
 #[test]
+fn external_texture_opaque_shader_ignores_garbage_alpha_and_in_place_damage() {
+    let _gpu = gpu_lock();
+    let Some(context) = context() else { return };
+    let mut renderer = VulkanRenderer::new(&context, WIDTH, HEIGHT).unwrap();
+    let mut ring = StagingRing::new(&context).unwrap();
+
+    // Rgba8Unorm has NO view swizzle: alpha byte 0 simulates uninitialized
+    // garbage in the X channel of a raw XBGR8888 / XRGB8888 Wayland buffer.
+    let garbage_alpha = solid_image(16, 16, [180, 90, 40, 0]);
+    let tex = gpu_texture(&context, &mut ring, &garbage_alpha);
+    let raw_id = TextureId::new(91);
+    // SAFETY: `tex` outlives this test and is shader-readable.
+    unsafe {
+        renderer.register_raw_texture_with_desc(
+            raw_id,
+            tex.view(),
+            drawen_vulkan::ExternalTextureDesc::opaque(),
+        );
+    }
+    assert_eq!(
+        renderer.external_texture_desc(raw_id),
+        Some(drawen_vulkan::ExternalTextureDesc::opaque())
+    );
+
+    let mut list = DisplayList::new();
+    let mut paint = PaintContext::new(&mut list);
+    paint.fill_rect(rect(0.0, 0.0, 256.0, 192.0), Color::rgba8(10, 10, 10, 255));
+    paint.draw_texture(raw_id, rect(32.0, 32.0, 16.0, 16.0));
+    renderer.render(&list, 1.0, FrameDamage::Full).unwrap();
+    let pixels = renderer.read_pixels(&mut ring).unwrap();
+    let idx = ((40 * WIDTH + 40) * 4) as usize;
+    assert_eq!(&pixels[idx..idx + 4], &[180, 90, 40, 255]);
+
+    // Also test in-place `update_external_texture_damage` without re-specifying size/format.
+    let shm_id = TextureId::new(92);
+    let mut shm = [30u8, 60, 200, 255].repeat(16 * 16);
+    renderer
+        .update_external_texture_pixels(
+            shm_id,
+            16,
+            16,
+            drawen_vulkan::Format::Rgba8Unorm,
+            &shm,
+            16 * 4,
+            None,
+        )
+        .unwrap();
+    for pixel in shm.as_chunks_mut::<4>().0 {
+        pixel.copy_from_slice(&[200, 50, 50, 255]);
+    }
+    renderer
+        .update_external_texture_damage(
+            shm_id,
+            &shm,
+            16 * 4,
+            &[drawen_vulkan::PixelRect::new(0, 0, 8, 8)],
+        )
+        .unwrap();
+    let mut list2 = DisplayList::new();
+    PaintContext::new(&mut list2).draw_texture(shm_id, rect(0.0, 0.0, 16.0, 16.0));
+    renderer.render(&list2, 1.0, FrameDamage::Full).unwrap();
+    let out = renderer.read_pixels(&mut ring).unwrap();
+    let damaged = ((4 * WIDTH + 4) * 4) as usize;
+    let untouched = ((12 * WIDTH + 12) * 4) as usize;
+    assert_eq!(&out[damaged..damaged + 4], &[200, 50, 50, 255]);
+    assert_eq!(&out[untouched..untouched + 4], &[30, 60, 200, 255]);
+}
+
+#[test]
+fn multi_monitor_targets_share_context_and_external_textures() {
+    let _gpu = gpu_lock();
+    let Some(context) = context() else { return };
+    let mut renderer = VulkanRenderer::new(&context, WIDTH, HEIGHT).unwrap();
+    let mut ring = StagingRing::new(&context).unwrap();
+    let format = match renderer.target_format() {
+        ash::vk::Format::B8G8R8A8_SRGB => drawen_vulkan::Format::Bgra8Srgb,
+        _ => drawen_vulkan::Format::Rgba8Srgb,
+    };
+
+    // Two monitors of different resolutions backed by independent RenderTargets.
+    let monitor_a = drawen_vulkan::RenderTarget::new(
+        &context,
+        256,
+        192,
+        format,
+        TextureUsage::TRANSFER_SRC | TextureUsage::TRANSFER_DST,
+        ash::vk::ImageLayout::GENERAL,
+    )
+    .unwrap();
+    let monitor_b = drawen_vulkan::RenderTarget::new(
+        &context,
+        160,
+        120,
+        format,
+        TextureUsage::TRANSFER_SRC | TextureUsage::TRANSFER_DST,
+        ash::vk::ImageLayout::GENERAL,
+    )
+    .unwrap();
+
+    // One client window texture registered once and composited onto both monitors.
+    let client_img = solid_image(48, 32, [60, 190, 120, 255]);
+    let client_tex = gpu_texture(&context, &mut ring, &client_img);
+    let client_id = TextureId::new(100);
+    renderer.register_texture(client_id, &client_tex);
+
+    let mut list_a = DisplayList::new();
+    let mut paint_a = PaintContext::new(&mut list_a);
+    paint_a.fill_rect(rect(0.0, 0.0, 256.0, 192.0), Color::rgba8(20, 24, 32, 255));
+    paint_a.draw_texture(client_id, rect(40.0, 50.0, 48.0, 32.0));
+    paint_a.fill_rect(rect(0.0, 0.0, 256.0, 24.0), Color::rgba8(40, 46, 58, 255));
+
+    let mut list_b = DisplayList::new();
+    let mut paint_b = PaintContext::new(&mut list_b);
+    paint_b.fill_rect(rect(0.0, 0.0, 160.0, 120.0), Color::rgba8(35, 22, 38, 255));
+    paint_b.draw_texture(client_id, rect(80.0, 60.0, 48.0, 32.0));
+
+    renderer
+        .render_to_target(&list_a, 1.0, FrameDamage::Full, &monitor_a)
+        .unwrap();
+    renderer
+        .render_to_target(&list_b, 1.0, FrameDamage::Full, &monitor_b)
+        .unwrap();
+
+    let pixels_a = renderer.read_target_pixels(&monitor_a, &mut ring).unwrap();
+    let pixels_b = renderer.read_target_pixels(&monitor_b, &mut ring).unwrap();
+
+    let mut ref_list_a = DisplayList::new();
+    let mut ref_paint_a = PaintContext::new(&mut ref_list_a);
+    ref_paint_a.fill_rect(rect(0.0, 0.0, 256.0, 192.0), Color::rgba8(20, 24, 32, 255));
+    ref_paint_a.draw_image(Arc::new(client_img.clone()), rect(40.0, 50.0, 48.0, 32.0));
+    ref_paint_a.fill_rect(rect(0.0, 0.0, 256.0, 24.0), Color::rgba8(40, 46, 58, 255));
+    let mut ref_a = PixelBuffer::new(256, 192).unwrap();
+    SoftwareRenderer.render(&ref_list_a, &mut ref_a).unwrap();
+    assert_parity(&ref_a, &pixels_a, 256, 192, "monitor A");
+
+    let mut ref_list_b = DisplayList::new();
+    let mut ref_paint_b = PaintContext::new(&mut ref_list_b);
+    ref_paint_b.fill_rect(rect(0.0, 0.0, 160.0, 120.0), Color::rgba8(35, 22, 38, 255));
+    ref_paint_b.draw_image(Arc::new(client_img), rect(80.0, 60.0, 48.0, 32.0));
+    let mut ref_b = PixelBuffer::new(160, 120).unwrap();
+    SoftwareRenderer.render(&ref_list_b, &mut ref_b).unwrap();
+    assert_parity(&ref_b, &pixels_b, 160, 120, "monitor B");
+
+    // Second VulkanRenderer on the same Context sharing the same client Texture.
+    let mut renderer2 = VulkanRenderer::new(&context, 160, 120).unwrap();
+    renderer2.register_texture(client_id, &client_tex);
+    renderer2
+        .render_to_target(&list_b, 1.0, FrameDamage::Full, &monitor_b)
+        .unwrap();
+    let pixels_b2 = renderer2.read_target_pixels(&monitor_b, &mut ring).unwrap();
+    assert_parity(&ref_b, &pixels_b2, 160, 120, "second renderer same context");
+}
+
+#[test]
 #[allow(clippy::too_many_lines)]
 fn window_renderer_first_present_shows_rendered_pixels() {
     use winit::{

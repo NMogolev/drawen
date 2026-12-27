@@ -60,14 +60,22 @@ fn srgb_to_linear(color: vec3<f32>) -> vec3<f32> {
 @fragment
 fn fragment(input: VertexOutput) -> @location(0) vec4<f32> {
     let sample = textureSample(source_texture, source_sampler, input.uv);
-    let alpha = clamp(sample.a, 0.0, 1.0);
+    // input.tint.x >= 0.5 forces opaque alpha = 1.0 (for Wayland XRGB/XBGR
+    // buffers whose X channel may contain uninitialized garbage).
+    let force_opaque = input.tint.x >= 0.5;
+    let alpha = select(clamp(sample.a, 0.0, 1.0), 1.0, force_opaque);
     if (alpha <= 0.0) {
         return vec4(0.0);
     }
-    // Browser compositors produce premultiplied sRGB values. Drawen's blend
-    // state expects premultiplied linear values. Unpremultiply before fading
-    // so the layer opacity scales the coverage, not the premultiplied color.
-    let straight = sample.rgb / alpha;
     let faded = alpha * input.tint.a;
+    // input.tint.y selects the color-space convention:
+    //   0.0 = premultiplied sRGB (default, Wayland ARGB8888 / browser)
+    //   1.0 = straight sRGB
+    //   2.0 = premultiplied linear
+    if (input.tint.y >= 1.5) {
+        let rgb = select(sample.rgb * input.tint.a, sample.rgb * faded, force_opaque);
+        return vec4(rgb, faded);
+    }
+    let straight = select(sample.rgb / alpha, sample.rgb, force_opaque || input.tint.y >= 0.5);
     return vec4(srgb_to_linear(straight) * faded, faded);
 }

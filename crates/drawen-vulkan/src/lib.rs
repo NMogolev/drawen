@@ -35,14 +35,13 @@ use ash::vk::{self, Handle};
 use drawen_core::Affine;
 use drawen_render::{DisplayList, FrameDamage, TextureId};
 use ember::{
-    AddressMode, Buffer, BufferUsage, Context, FRAMES_IN_FLIGHT, Filter, Memory, MipmapMode,
-    PipelineCache, SamplerCache, SamplerDesc, StagingRing, Texture, TextureUsage,
-    TimestampQueryPool,
+    AddressMode, Buffer, BufferUsage, Context, FRAMES_IN_FLIGHT, Memory, MipmapMode, PipelineCache,
+    SamplerCache, SamplerDesc, StagingRing, Texture, TextureUsage, TimestampQueryPool,
 };
 
 pub use ember::{
-    Format, PixelRect, PresentMode, PresentStatus, RenderTarget, SignalSemaphore, SubmitSync,
-    SyncSemaphore, TimelineSemaphore, WaitSemaphore,
+    Filter, Format, PixelRect, PresentMode, PresentStatus, RenderTarget, SignalSemaphore,
+    SubmitSync, SyncSemaphore, TimelineSemaphore, WaitSemaphore,
 };
 #[cfg(unix)]
 pub use ember::{
@@ -551,12 +550,116 @@ impl Drop for FrameSlot {
     }
 }
 
-/// One registered external texture: its image view, lazily allocated
-/// persistent descriptor set, optional renderer-owned backing texture (for CPU
-/// damage-updated buffers and imported DMA-BUFs), and pending layout transition
-/// flag for freshly imported DMA-BUFs.
+/// Pixel encoding and alpha convention of a registered external texture.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ExternalColorSpace {
+    /// Premultiplied sRGB (default — Wayland `ARGB8888`/`ABGR8888` and browser
+    /// compositors).
+    #[default]
+    PremultipliedSrgb,
+    /// Straight (unpremultiplied) sRGB.
+    StraightSrgb,
+    /// Premultiplied linear light (for example an offscreen Drawen target).
+    Linear,
+    /// YUV / YCbCr planar format (reserved for NV12/P010 video DMA-BUFs paired
+    /// with a `VkSamplerYcbcrConversion`).
+    Yuv,
+}
+
+/// Format, alpha, and sampling metadata for an external texture registered
+/// under a [`TextureId`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ExternalTextureDesc {
+    /// Color space and premultiplication convention.
+    pub color_space: ExternalColorSpace,
+    /// When `true`, the fragment shader forces `alpha = 1.0` and ignores the
+    /// sampled alpha channel — preventing transparency or divide-by-alpha
+    /// artifacts on opaque Wayland `XRGB8888` / `XBGR8888` buffers whose X byte
+    /// may contain garbage.
+    pub opaque: bool,
+    /// Magnification/minification filter (`Filter::Linear` by default).
+    pub filter: Filter,
+    /// Optional Vulkan YCbCr conversion handle (`vk::SamplerYcbcrConversion::null()`
+    /// for RGB textures), reserved for future NV12/YUV DMA-BUF planes.
+    pub ycbcr_conversion: vk::SamplerYcbcrConversion,
+}
+
+impl Default for ExternalTextureDesc {
+    fn default() -> Self {
+        Self {
+            color_space: ExternalColorSpace::PremultipliedSrgb,
+            opaque: false,
+            filter: Filter::Linear,
+            ycbcr_conversion: vk::SamplerYcbcrConversion::null(),
+        }
+    }
+}
+
+impl ExternalTextureDesc {
+    /// Creates a descriptor for an opaque premultiplied sRGB surface (such as
+    /// Wayland `XRGB8888` / `XBGR8888`).
+    #[must_use]
+    pub fn opaque() -> Self {
+        Self {
+            opaque: true,
+            ..Self::default()
+        }
+    }
+
+    /// Derives sensible defaults from an [`ember::Format`]: `Rgbx8Unorm` and
+    /// `Bgrx8Unorm` default to `opaque: true`; sRGB formats default to
+    /// `Linear` (hardware sRGB decode on sample).
+    #[must_use]
+    pub fn for_format(format: Format) -> Self {
+        match format {
+            Format::Rgbx8Unorm | Format::Bgrx8Unorm => Self::opaque(),
+            Format::Rgba8Srgb | Format::Bgra8Srgb => Self {
+                color_space: ExternalColorSpace::Linear,
+                ..Self::default()
+            },
+            Format::R8Unorm | Format::Rgba8Unorm | Format::Bgra8Unorm => Self::default(),
+        }
+    }
+
+    /// Sets whether the alpha channel is forced to `1.0` in the shader.
+    #[must_use]
+    pub const fn with_opaque(mut self, opaque: bool) -> Self {
+        self.opaque = opaque;
+        self
+    }
+
+    /// Sets the color-space convention.
+    #[must_use]
+    pub const fn with_color_space(mut self, color_space: ExternalColorSpace) -> Self {
+        self.color_space = color_space;
+        self
+    }
+
+    /// Sets the sampling filter (`Linear` or `Nearest`).
+    #[must_use]
+    pub const fn with_filter(mut self, filter: Filter) -> Self {
+        self.filter = filter;
+        self
+    }
+
+    /// Attaches a `VkSamplerYcbcrConversion` handle for YUV/YCbCr textures.
+    #[must_use]
+    pub const fn with_ycbcr_conversion(
+        mut self,
+        ycbcr_conversion: vk::SamplerYcbcrConversion,
+    ) -> Self {
+        self.ycbcr_conversion = ycbcr_conversion;
+        self
+    }
+}
+
+/// One registered external texture: its image view, format/sampling metadata,
+/// lazily allocated persistent descriptor set, optional renderer-owned backing
+/// texture (for CPU damage-updated buffers and imported DMA-BUFs), and pending
+/// layout transition flag for freshly imported DMA-BUFs.
 struct ExternalTexture {
     view: vk::ImageView,
+    desc: ExternalTextureDesc,
     set: Option<vk::DescriptorSet>,
     owned: Option<Texture>,
     needs_layout_transition: bool,
@@ -897,7 +1000,25 @@ impl VulkanRenderer {
     /// renderer is dropped. Its pixels are interpreted as premultiplied sRGB,
     /// the browser-compositor contract shared with the wgpu executor.
     pub fn register_texture(&mut self, id: TextureId, texture: &Texture) {
-        self.register_view(id, texture.view());
+        self.register_view(
+            id,
+            texture.view(),
+            ExternalTextureDesc::for_format(texture.format()),
+        );
+    }
+
+    /// Registers `texture` under `id` with explicit format, alpha, and sampling
+    /// metadata ([`ExternalTextureDesc`]).
+    ///
+    /// Use this when an opaque surface (`XRGB8888`/`XBGR8888`), straight-sRGB
+    /// buffer, linear render target, or nearest-neighbor scaling is required.
+    pub fn register_texture_with_desc(
+        &mut self,
+        id: TextureId,
+        texture: &Texture,
+        desc: ExternalTextureDesc,
+    ) {
+        self.register_view(id, texture.view(), desc);
     }
 
     /// Raw escape hatch: registers an externally created image view under `id`.
@@ -914,7 +1035,25 @@ impl VulkanRenderer {
     /// and stay alive until the identifier is unregistered or the renderer is
     /// dropped.
     pub unsafe fn register_raw_texture(&mut self, id: TextureId, view: vk::ImageView) {
-        self.register_view(id, view);
+        self.register_view(id, view, ExternalTextureDesc::default());
+    }
+
+    /// Raw escape hatch: registers an externally created image view under `id`
+    /// with explicit [`ExternalTextureDesc`] metadata (for example `opaque: true`
+    /// for raw `XRGB8888` views whose X channel may hold garbage).
+    ///
+    /// # Safety
+    ///
+    /// `view` must belong to this renderer's device, describe a 2D color image
+    /// matching `desc` that is shader-readable at every draw, and stay alive
+    /// until the identifier is unregistered or the renderer is dropped.
+    pub unsafe fn register_raw_texture_with_desc(
+        &mut self,
+        id: TextureId,
+        view: vk::ImageView,
+        desc: ExternalTextureDesc,
+    ) {
+        self.register_view(id, view, desc);
     }
 
     fn retire_external(&mut self, old: ExternalTexture) {
@@ -933,17 +1072,24 @@ impl VulkanRenderer {
         }
     }
 
-    fn register_view(&mut self, id: TextureId, view: vk::ImageView) {
-        if let Some(existing) = self.external_textures.get(&id)
+    fn register_view(&mut self, id: TextureId, view: vk::ImageView, desc: ExternalTextureDesc) {
+        if let Some(existing) = self.external_textures.get_mut(&id)
             && existing.view == view
             && existing.owned.is_none()
         {
-            return;
+            if existing.desc == desc {
+                return;
+            }
+            if existing.desc.filter == desc.filter {
+                existing.desc = desc;
+                return;
+            }
         }
         if let Some(old) = self.external_textures.insert(
             id,
             ExternalTexture {
                 view,
+                desc,
                 set: None,
                 owned: None,
                 needs_layout_transition: false,
@@ -1026,6 +1172,7 @@ impl VulkanRenderer {
             id,
             ExternalTexture {
                 view,
+                desc: ExternalTextureDesc::for_format(format),
                 set: None,
                 owned: Some(texture),
                 needs_layout_transition: false,
@@ -1033,6 +1180,43 @@ impl VulkanRenderer {
         ) {
             self.retire_external(old);
         }
+        Ok(())
+    }
+
+    /// Updates only the `damage` sub-rectangles of an already-registered
+    /// CPU-backed external texture in place through the renderer's staging
+    /// ring, without recreating the `VkImage` or its descriptor set.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::UnknownTexture`] if `id` is not registered as an owned
+    /// CPU external texture, or a staging/size error.
+    pub fn update_external_texture_damage(
+        &mut self,
+        id: TextureId,
+        pixels: &[u8],
+        stride: u32,
+        damage: &[PixelRect],
+    ) -> Result<()> {
+        if damage.is_empty() {
+            return Ok(());
+        }
+        if self.external_upload_ring.is_none() {
+            let mut ring = StagingRing::new(&self.context)?;
+            ring.set_batched(true);
+            self.external_upload_ring = Some(ring);
+        }
+        let Some(ring) = self.external_upload_ring.as_mut() else {
+            return Err(Error::InvalidSize);
+        };
+        let Some(tex) = self
+            .external_textures
+            .get_mut(&id)
+            .and_then(|entry| entry.owned.as_mut())
+        else {
+            return Err(Error::UnknownTexture);
+        };
+        tex.upload_damaged_regions(ring, pixels, stride, damage)?;
         Ok(())
     }
 
@@ -1054,12 +1238,30 @@ impl VulkanRenderer {
         id: TextureId,
         desc: &ember::DmaBufDesc<'_>,
     ) -> Result<()> {
+        self.import_dmabuf_texture_with_desc(id, desc, ExternalTextureDesc::for_format(desc.format))
+    }
+
+    /// Imports an external Linux DMA-BUF under `id` with explicit
+    /// [`ExternalTextureDesc`] metadata (for example `opaque: true` or
+    /// `Filter::Nearest`).
+    ///
+    /// # Errors
+    ///
+    /// Returns the same errors as [`Self::import_dmabuf_texture`].
+    #[cfg(unix)]
+    pub fn import_dmabuf_texture_with_desc(
+        &mut self,
+        id: TextureId,
+        desc: &ember::DmaBufDesc<'_>,
+        tex_desc: ExternalTextureDesc,
+    ) -> Result<()> {
         let texture = Texture::from_dmabuf(&self.context, desc)?;
         let view = texture.view();
         if let Some(old) = self.external_textures.insert(
             id,
             ExternalTexture {
                 view,
+                desc: tex_desc,
                 set: None,
                 owned: Some(texture),
                 needs_layout_transition: true,
@@ -1068,6 +1270,13 @@ impl VulkanRenderer {
             self.retire_external(old);
         }
         Ok(())
+    }
+
+    /// Returns the [`ExternalTextureDesc`] metadata registered under `id`, or
+    /// `None` if `id` is unregistered.
+    #[must_use]
+    pub fn external_texture_desc(&self, id: TextureId) -> Option<ExternalTextureDesc> {
+        self.external_textures.get(&id).map(|entry| entry.desc)
     }
 
     /// Returns the dimensions of a renderer-owned external texture (created via
@@ -2149,7 +2358,11 @@ impl VulkanRenderer {
                     .get_mut(&texture.texture)
                     .expect("external textures were validated before encoding");
                 if entry.set.is_none() {
-                    entry.set = Some(self.descriptors.allocate(entry.view, self.image_sampler)?);
+                    let sampler = match entry.desc.filter {
+                        Filter::Linear => self.image_sampler,
+                        Filter::Nearest => self.text_sampler,
+                    };
+                    entry.set = Some(self.descriptors.allocate(entry.view, sampler)?);
                 }
             }
         }
@@ -2174,7 +2387,16 @@ impl VulkanRenderer {
                 self.prepared.quad_instances.push(instance);
             }
             for texture in &self.prepared.textures {
-                self.prepared.quad_instances.push(texture.instance);
+                let mut instance = texture.instance;
+                if let Some(entry) = self.external_textures.get(&texture.texture) {
+                    instance.tint[0] = if entry.desc.opaque { 1.0 } else { 0.0 };
+                    instance.tint[1] = match entry.desc.color_space {
+                        ExternalColorSpace::PremultipliedSrgb | ExternalColorSpace::Yuv => 0.0,
+                        ExternalColorSpace::StraightSrgb => 1.0,
+                        ExternalColorSpace::Linear => 2.0,
+                    };
+                }
+                self.prepared.quad_instances.push(instance);
             }
             let quad_bytes =
                 self.prepared.quad_instances.len() * core::mem::size_of::<QuadInstance>();
