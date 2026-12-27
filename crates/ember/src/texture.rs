@@ -144,6 +144,14 @@ impl TextureUsage {
     /// Copy destination.
     pub const TRANSFER_DST: Self = Self(vk::ImageUsageFlags::TRANSFER_DST);
 
+    /// Combines two usage flag sets in a `const` context.
+    #[must_use]
+    pub const fn union(self, other: Self) -> Self {
+        Self(vk::ImageUsageFlags::from_raw(
+            self.0.as_raw() | other.0.as_raw(),
+        ))
+    }
+
     pub(crate) fn to_vk(self) -> vk::ImageUsageFlags {
         self.0
     }

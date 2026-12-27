@@ -18,6 +18,139 @@ pub const DRM_FORMAT_MOD_LINEAR: u64 = 0;
 /// Invalid / unspecified DRM format modifier (`DRM_FORMAT_MOD_INVALID`).
 pub const DRM_FORMAT_MOD_INVALID: u64 = 0x00ff_ffff_ffff_ffff;
 
+const PLANE_ASPECTS: [vk::ImageAspectFlags; 4] = [
+    vk::ImageAspectFlags::MEMORY_PLANE_0_EXT,
+    vk::ImageAspectFlags::MEMORY_PLANE_1_EXT,
+    vk::ImageAspectFlags::MEMORY_PLANE_2_EXT,
+    vk::ImageAspectFlags::MEMORY_PLANE_3_EXT,
+];
+
+/// Constructs a 4-byte little-endian DRM fourcc code (`fourcc_code(a, b, c, d)`).
+#[must_use]
+pub const fn drm_fourcc(a: u8, b: u8, c: u8, d: u8) -> u32 {
+    (a as u32) | ((b as u32) << 8) | ((c as u32) << 16) | ((d as u32) << 24)
+}
+
+/// DRM fourcc `R8  ` (single-channel 8-bit).
+pub const DRM_FORMAT_R8: u32 = drm_fourcc(b'R', b'8', b' ', b' ');
+/// DRM fourcc `AR24` (32-bit BGRA in little-endian memory, `B8G8R8A8`).
+pub const DRM_FORMAT_ARGB8888: u32 = drm_fourcc(b'A', b'R', b'2', b'4');
+/// DRM fourcc `XR24` (32-bit BGRX in little-endian memory, opaque alpha).
+pub const DRM_FORMAT_XRGB8888: u32 = drm_fourcc(b'X', b'R', b'2', b'4');
+/// DRM fourcc `AB24` (32-bit RGBA in little-endian memory, `R8G8B8A8`).
+pub const DRM_FORMAT_ABGR8888: u32 = drm_fourcc(b'A', b'B', b'2', b'4');
+/// DRM fourcc `XB24` (32-bit RGBX in little-endian memory, opaque alpha).
+pub const DRM_FORMAT_XBGR8888: u32 = drm_fourcc(b'X', b'B', b'2', b'4');
+
+impl Format {
+    /// Maps a Linux DRM fourcc to the matching UNORM [`Format`] suitable for
+    /// sampling external surfaces (`wl_shm`, `zwp_linux_dmabuf_v1`, video).
+    #[must_use]
+    pub const fn from_drm_fourcc(fourcc: u32) -> Option<Self> {
+        match fourcc {
+            DRM_FORMAT_R8 => Some(Self::R8Unorm),
+            DRM_FORMAT_ARGB8888 => Some(Self::Bgra8Unorm),
+            DRM_FORMAT_XRGB8888 => Some(Self::Bgrx8Unorm),
+            DRM_FORMAT_ABGR8888 => Some(Self::Rgba8Unorm),
+            DRM_FORMAT_XBGR8888 => Some(Self::Rgbx8Unorm),
+            _ => None,
+        }
+    }
+
+    /// Maps a Linux DRM fourcc to the matching sRGB [`Format`] suitable for
+    /// rendering Drawen display lists directly into a GBM/DRM scanout target.
+    #[must_use]
+    pub const fn from_drm_fourcc_srgb(fourcc: u32) -> Option<Self> {
+        match fourcc {
+            DRM_FORMAT_ARGB8888 | DRM_FORMAT_XRGB8888 => Some(Self::Bgra8Srgb),
+            DRM_FORMAT_ABGR8888 | DRM_FORMAT_XBGR8888 => Some(Self::Rgba8Srgb),
+            _ => None,
+        }
+    }
+
+    /// Returns the Linux DRM fourcc corresponding to this [`Format`].
+    #[must_use]
+    pub const fn drm_fourcc(self) -> u32 {
+        match self {
+            Self::R8Unorm => DRM_FORMAT_R8,
+            Self::Rgba8Unorm | Self::Rgba8Srgb => DRM_FORMAT_ABGR8888,
+            Self::Bgra8Unorm | Self::Bgra8Srgb => DRM_FORMAT_ARGB8888,
+            Self::Rgbx8Unorm => DRM_FORMAT_XBGR8888,
+            Self::Bgrx8Unorm => DRM_FORMAT_XRGB8888,
+        }
+    }
+}
+
+/// Capabilities of one DRM format modifier advertised by the physical device
+/// for a given [`Format`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DrmModifierProperties {
+    /// 64-bit DRM format modifier (e.g. [`DRM_FORMAT_MOD_LINEAR`] or a vendor
+    /// tiled/compressed modifier).
+    pub modifier: u64,
+    /// Number of memory planes required for this modifier.
+    pub plane_count: u32,
+    /// Vulkan format features supported with this modifier.
+    pub features: vk::FormatFeatureFlags,
+}
+
+impl DrmModifierProperties {
+    /// Whether images with this modifier can be sampled in fragment shaders.
+    #[must_use]
+    pub const fn supports_sampled(self) -> bool {
+        self.features.contains(vk::FormatFeatureFlags::SAMPLED_IMAGE)
+    }
+
+    /// Whether images with this modifier can be used as color render targets
+    /// (for direct scanout rendering).
+    #[must_use]
+    pub const fn supports_render_target(self) -> bool {
+        self.features
+            .contains(vk::FormatFeatureFlags::COLOR_ATTACHMENT)
+    }
+}
+
+impl Context {
+    /// Queries the DRM format modifiers supported by this physical device for
+    /// `format` (via `VK_EXT_image_drm_format_modifier`).
+    ///
+    /// Returns an empty vector if `VK_EXT_image_drm_format_modifier` is not
+    /// enabled on this context. Compositors intersect this list with KMS plane
+    /// `IN_FORMATS` modifiers for direct scanout and advertise sampled modifiers
+    /// through `zwp_linux_dmabuf_v1`.
+    #[must_use]
+    pub fn supported_drm_modifiers(&self, format: Format) -> Vec<DrmModifierProperties> {
+        if !self.drm_format_modifier_supported() {
+            return Vec::new();
+        }
+        let instance = self.instance();
+        let physical = self.physical_device();
+        let vk_format = format.to_vk();
+
+        let mut list = vk::DrmFormatModifierPropertiesListEXT::default();
+        let mut props2 = vk::FormatProperties2::default().push_next(&mut list);
+        // SAFETY: `physical` belongs to `instance` and `VK_EXT_image_drm_format_modifier` is enabled.
+        unsafe { instance.get_physical_device_format_properties2(physical, vk_format, &mut props2) };
+        let count = list.drm_format_modifier_count as usize;
+        if count == 0 {
+            return Vec::new();
+        }
+        let mut raw = vec![vk::DrmFormatModifierPropertiesEXT::default(); count];
+        let mut list = vk::DrmFormatModifierPropertiesListEXT::default()
+            .drm_format_modifier_properties(&mut raw);
+        let mut props2 = vk::FormatProperties2::default().push_next(&mut list);
+        // SAFETY: `raw` has capacity for `count` modifier entries.
+        unsafe { instance.get_physical_device_format_properties2(physical, vk_format, &mut props2) };
+        raw.into_iter()
+            .map(|entry| DrmModifierProperties {
+                modifier: entry.drm_format_modifier,
+                plane_count: entry.drm_format_modifier_plane_count,
+                features: entry.drm_format_modifier_tiling_features,
+            })
+            .collect()
+    }
+}
+
 /// One memory plane of a DMA-BUF image.
 #[derive(Clone, Copy, Debug)]
 pub struct DmaBufPlane<'a> {
@@ -73,6 +206,56 @@ impl<'a> DmaBufDesc<'a> {
             disjoint: false,
         }
     }
+
+    /// Creates a descriptor for importing an externally allocated GBM/DRM
+    /// scanout buffer as a color render target (`COLOR_ATTACHMENT | TRANSFER_DST`).
+    ///
+    /// Wrap the resulting [`Texture`] in [`crate::RenderTarget::from_texture`]
+    /// with `vk::ImageLayout::GENERAL` to render Drawen display lists directly
+    /// into a buffer destined for `drmModeAtomicCommit`.
+    #[must_use]
+    pub const fn render_target(
+        width: u32,
+        height: u32,
+        format: Format,
+        modifier: Option<u64>,
+        planes: &'a [DmaBufPlane<'a>],
+    ) -> Self {
+        Self {
+            width,
+            height,
+            format,
+            modifier,
+            planes,
+            usage: TextureUsage::RENDER_TARGET.union(TextureUsage::TRANSFER_DST),
+            disjoint: false,
+        }
+    }
+}
+
+/// One plane's byte layout in an exported DMA-BUF image.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DmaBufExportPlane {
+    /// Byte offset of this plane within the exported DMA-BUF.
+    pub offset: u64,
+    /// Row stride in bytes of this plane.
+    pub stride: u64,
+}
+
+/// Complete metadata of an exported DMA-BUF texture (for `drmModeAddFB2WithModifiers`,
+/// `gbm_bo_import`, or `zwp_linux_dmabuf_v1`).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DmaBufExportInfo {
+    /// Width in texels.
+    pub width: u32,
+    /// Height in texels.
+    pub height: u32,
+    /// Pixel format.
+    pub format: Format,
+    /// Chosen 64-bit DRM format modifier.
+    pub modifier: u64,
+    /// Per-plane offset and stride (1 to 4 planes).
+    pub planes: Vec<DmaBufExportPlane>,
 }
 
 /// Layout metadata of an exportable linear DMA-BUF texture created by ember.
@@ -419,6 +602,188 @@ impl Texture {
         ))
     }
 
+    /// Creates an exportable DMA-BUF 2D texture letting the Vulkan driver pick
+    /// the optimal DRM format modifier from `modifiers` (via
+    /// `VK_EXT_image_drm_format_modifier`).
+    ///
+    /// Pass the intersection of [`Context::supported_drm_modifiers`] and the
+    /// KMS plane's advertised modifiers to allocate a scanout-ready framebuffer
+    /// (`TextureUsage::RENDER_TARGET | TextureUsage::TRANSFER_DST`) that can be
+    /// wrapped in [`crate::RenderTarget::from_texture`] and exported via
+    /// [`Self::export_dmabuf_fd`] for `drmModeAddFB2WithModifiers` /
+    /// `drmModeAtomicCommit`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::UnsupportedExtension`] if DMA-BUF or DRM format
+    /// modifier extensions are unavailable, [`Error::InvalidSize`] for zero
+    /// dimensions, [`Error::InvalidDmaBuf`] if `modifiers` is empty or no
+    /// exportable memory type exists, or a Vulkan error.
+    #[allow(clippy::too_many_lines)]
+    pub fn new_exportable_dmabuf_with_modifiers(
+        context: &Context,
+        width: u32,
+        height: u32,
+        format: Format,
+        usage: TextureUsage,
+        modifiers: &[u64],
+    ) -> Result<(Self, DmaBufExportInfo)> {
+        if !context.dmabuf_supported() {
+            return Err(Error::UnsupportedExtension(
+                "VK_EXT_external_memory_dma_buf",
+            ));
+        }
+        if !context.drm_format_modifier_supported() {
+            return Err(Error::UnsupportedExtension(
+                "VK_EXT_image_drm_format_modifier",
+            ));
+        }
+        if width == 0 || height == 0 {
+            return Err(Error::InvalidSize);
+        }
+        if modifiers.is_empty() {
+            return Err(Error::InvalidDmaBuf("modifier list must not be empty"));
+        }
+
+        let device = context.device();
+        let mut external_memory = vk::ExternalMemoryImageCreateInfo::default()
+            .handle_types(vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT);
+        let mut modifier_list =
+            vk::ImageDrmFormatModifierListCreateInfoEXT::default().drm_format_modifiers(modifiers);
+        let create_info = vk::ImageCreateInfo::default()
+            .image_type(vk::ImageType::TYPE_2D)
+            .format(format.to_vk())
+            .extent(vk::Extent3D {
+                width,
+                height,
+                depth: 1,
+            })
+            .mip_levels(1)
+            .array_layers(1)
+            .samples(vk::SampleCountFlags::TYPE_1)
+            .tiling(vk::ImageTiling::DRM_FORMAT_MODIFIER_EXT)
+            .usage(usage.to_vk())
+            .sharing_mode(vk::SharingMode::EXCLUSIVE)
+            .initial_layout(vk::ImageLayout::UNDEFINED)
+            .push_next(&mut external_memory)
+            .push_next(&mut modifier_list);
+
+        // SAFETY: `create_info` and its pNext chain are valid for this call.
+        let handle = unsafe { device.create_image(&create_info, None) }?;
+        // SAFETY: `handle` belongs to this device.
+        let requirements = unsafe { device.get_image_memory_requirements(handle) };
+        let mut allocated = None;
+        for index in 0..32u32 {
+            if requirements.memory_type_bits & (1 << index) == 0 {
+                continue;
+            }
+            let mut dedicated = vk::MemoryDedicatedAllocateInfo::default().image(handle);
+            let mut export = vk::ExportMemoryAllocateInfo::default()
+                .handle_types(vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT);
+            let alloc_info = vk::MemoryAllocateInfo::default()
+                .allocation_size(requirements.size)
+                .memory_type_index(index)
+                .push_next(&mut dedicated)
+                .push_next(&mut export);
+            // SAFETY: `index` is allowed by `requirements.memory_type_bits`.
+            if let Ok(memory) = unsafe { device.allocate_memory(&alloc_info, None) } {
+                allocated = Some(memory);
+                break;
+            }
+        }
+        let Some(memory) = allocated else {
+            // SAFETY: `handle` was never bound.
+            unsafe { device.destroy_image(handle, None) };
+            return Err(Error::InvalidDmaBuf(
+                "no exportable DMA-BUF memory type found",
+            ));
+        };
+        // SAFETY: `memory` was allocated for `handle`.
+        if let Err(error) = unsafe { device.bind_image_memory(handle, memory, 0) } {
+            // SAFETY: both handles are idle.
+            unsafe {
+                device.destroy_image(handle, None);
+                device.free_memory(memory, None);
+            }
+            return Err(error.into());
+        }
+
+        let mod_loader =
+            ash::ext::image_drm_format_modifier::Device::new(context.instance(), device);
+        let mut mod_props = vk::ImageDrmFormatModifierPropertiesEXT::default();
+        // SAFETY: `handle` was created with `DRM_FORMAT_MODIFIER_EXT` tiling.
+        if let Err(error) =
+            unsafe { mod_loader.get_image_drm_format_modifier_properties(handle, &mut mod_props) }
+        {
+            // SAFETY: image and memory are idle.
+            unsafe {
+                device.destroy_image(handle, None);
+                device.free_memory(memory, None);
+            }
+            return Err(error.into());
+        }
+        let chosen_modifier = mod_props.drm_format_modifier;
+        let plane_count = context
+            .supported_drm_modifiers(format)
+            .into_iter()
+            .find(|entry| entry.modifier == chosen_modifier)
+            .map_or(1, |entry| entry.plane_count.clamp(1, 4)) as usize;
+
+        let mut planes = Vec::with_capacity(plane_count);
+        for &aspect in &PLANE_ASPECTS[..plane_count] {
+            let subresource = vk::ImageSubresource {
+                aspect_mask: aspect,
+                mip_level: 0,
+                array_layer: 0,
+            };
+            // SAFETY: `handle` is a bound `DRM_FORMAT_MODIFIER_EXT` image.
+            let layout = unsafe { device.get_image_subresource_layout(handle, subresource) };
+            planes.push(DmaBufExportPlane {
+                offset: layout.offset,
+                stride: layout.row_pitch,
+            });
+        }
+
+        let view_info = vk::ImageViewCreateInfo::default()
+            .image(handle)
+            .view_type(vk::ImageViewType::TYPE_2D)
+            .format(format.to_vk())
+            .components(format.component_mapping())
+            .subresource_range(
+                vk::ImageSubresourceRange::default()
+                    .aspect_mask(vk::ImageAspectFlags::COLOR)
+                    .base_mip_level(0)
+                    .level_count(1)
+                    .base_array_layer(0)
+                    .layer_count(1),
+            );
+        // SAFETY: `handle` is bound and alive.
+        let view = match unsafe { device.create_image_view(&view_info, None) } {
+            Ok(view) => view,
+            Err(error) => {
+                // SAFETY: image and memory are idle.
+                unsafe {
+                    device.destroy_image(handle, None);
+                    device.free_memory(memory, None);
+                }
+                return Err(error.into());
+            }
+        };
+
+        let texture =
+            Self::from_raw_parts(context, handle, vec![memory], view, format, width, height);
+        Ok((
+            texture,
+            DmaBufExportInfo {
+                width,
+                height,
+                format,
+                modifier: chosen_modifier,
+                planes,
+            },
+        ))
+    }
+
     /// Exports a DMA-BUF file descriptor for a texture created with
     /// [`Self::new_exportable_dmabuf`].
     ///
@@ -513,12 +878,6 @@ fn import_disjoint_planes(
     image: vk::Image,
     planes: &[DmaBufPlane<'_>],
 ) -> Result<Vec<vk::DeviceMemory>> {
-    const PLANE_ASPECTS: [vk::ImageAspectFlags; 4] = [
-        vk::ImageAspectFlags::MEMORY_PLANE_0_EXT,
-        vk::ImageAspectFlags::MEMORY_PLANE_1_EXT,
-        vk::ImageAspectFlags::MEMORY_PLANE_2_EXT,
-        vk::ImageAspectFlags::MEMORY_PLANE_3_EXT,
-    ];
     let mut memories = Vec::with_capacity(planes.len());
     for (index, plane) in planes.iter().enumerate() {
         let aspect = PLANE_ASPECTS[index];

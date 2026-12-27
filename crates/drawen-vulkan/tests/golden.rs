@@ -1953,6 +1953,90 @@ fn render_to_raw_vk_image_general_layout_and_damage() {
     drop(target);
 }
 
+#[cfg(unix)]
+#[test]
+fn render_display_list_directly_into_dmabuf_scanout_target() {
+    use std::os::fd::AsFd;
+
+    let _gpu = gpu_lock();
+    let Some(context) = context() else { return };
+    if !context.drm_format_modifier_supported() {
+        return;
+    }
+    let mut renderer = VulkanRenderer::new(&context, WIDTH, HEIGHT).unwrap();
+    let mut ring = StagingRing::new(&context).unwrap();
+
+    let format = match renderer.target_format() {
+        ash::vk::Format::B8G8R8A8_SRGB => drawen_vulkan::Format::Bgra8Srgb,
+        _ => drawen_vulkan::Format::Rgba8Srgb,
+    };
+    let modifiers: Vec<u64> = context
+        .supported_drm_modifiers(format)
+        .into_iter()
+        .filter(|entry| entry.supports_render_target())
+        .map(|entry| entry.modifier)
+        .collect();
+    if modifiers.is_empty() {
+        return;
+    }
+    let (scanout_tex, info) = Texture::new_exportable_dmabuf_with_modifiers(
+        &context,
+        128,
+        96,
+        format,
+        TextureUsage::RENDER_TARGET | TextureUsage::TRANSFER_DST | TextureUsage::TRANSFER_SRC,
+        &modifiers,
+    )
+    .unwrap();
+    let fd = scanout_tex.export_dmabuf_fd().unwrap();
+    let target =
+        drawen_vulkan::RenderTarget::from_texture(scanout_tex, ash::vk::ImageLayout::GENERAL)
+            .unwrap();
+
+    let mut list = DisplayList::new();
+    let mut paint = PaintContext::new(&mut list);
+    paint.fill_rect(rect(0.0, 0.0, 128.0, 96.0), Color::rgba8(16, 20, 28, 255));
+    paint.fill_rounded_rect(
+        rect(20.0, 16.0, 88.0, 64.0),
+        drawen_core::CornerRadii::all(10.0),
+        Color::rgba8(80, 180, 255, 255),
+    );
+    renderer
+        .render_to_target(&list, 1.0, FrameDamage::Full, &target)
+        .unwrap();
+    renderer.wait_idle().unwrap();
+
+    // Import the very same exported DMA-BUF fd on a second handle and verify
+    // the rendered scanout pixels match the software reference.
+    let planes: Vec<drawen_vulkan::DmaBufPlane<'_>> = info
+        .planes
+        .iter()
+        .map(|plane| drawen_vulkan::DmaBufPlane {
+            fd: fd.as_fd(),
+            offset: plane.offset,
+            stride: plane.stride,
+        })
+        .collect();
+    let import_desc = drawen_vulkan::DmaBufDesc {
+        width: info.width,
+        height: info.height,
+        format: info.format,
+        modifier: Some(info.modifier),
+        planes: &planes,
+        usage: TextureUsage::TRANSFER_SRC | TextureUsage::SAMPLED,
+        disjoint: false,
+    };
+    let imported = Texture::from_dmabuf(&context, &import_desc).unwrap();
+    let imported_target =
+        drawen_vulkan::RenderTarget::from_texture(imported, ash::vk::ImageLayout::GENERAL).unwrap();
+    let actual = renderer
+        .read_target_pixels(&imported_target, &mut ring)
+        .unwrap();
+    let mut reference = PixelBuffer::new(128, 96).unwrap();
+    SoftwareRenderer.render(&list, &mut reference).unwrap();
+    assert_parity(&reference, &actual, 128, 96, "dmabuf scanout target");
+}
+
 #[test]
 #[allow(clippy::too_many_lines)]
 fn window_renderer_first_present_shows_rendered_pixels() {

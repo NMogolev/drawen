@@ -452,3 +452,71 @@ fn dmabuf_export_and_import_roundtrip() {
     readback.read(0, &mut out).expect("read");
     assert_eq!(out, pixels);
 }
+
+#[cfg(unix)]
+#[test]
+fn dmabuf_modifier_negotiation_and_fourcc_mapping() {
+    use std::os::fd::AsFd;
+
+    assert_eq!(
+        Format::from_drm_fourcc(ember::DRM_FORMAT_ARGB8888),
+        Some(Format::Bgra8Unorm)
+    );
+    assert_eq!(
+        Format::from_drm_fourcc(ember::DRM_FORMAT_XRGB8888),
+        Some(Format::Bgrx8Unorm)
+    );
+    assert_eq!(
+        Format::from_drm_fourcc_srgb(ember::DRM_FORMAT_XRGB8888),
+        Some(Format::Bgra8Srgb)
+    );
+    assert_eq!(Format::Bgra8Srgb.drm_fourcc(), ember::DRM_FORMAT_ARGB8888);
+
+    let Some(context) = context() else { return };
+    if !context.drm_format_modifier_supported() {
+        return;
+    }
+    let modifiers: Vec<u64> = context
+        .supported_drm_modifiers(Format::Bgra8Srgb)
+        .into_iter()
+        .filter(|entry| entry.supports_render_target())
+        .map(|entry| entry.modifier)
+        .collect();
+    if modifiers.is_empty() {
+        return;
+    }
+    let (exportable, info) = Texture::new_exportable_dmabuf_with_modifiers(
+        &context,
+        64,
+        64,
+        Format::Bgra8Srgb,
+        TextureUsage::RENDER_TARGET | TextureUsage::TRANSFER_DST | TextureUsage::TRANSFER_SRC,
+        &modifiers,
+    )
+    .expect("exportable modifier dmabuf");
+    assert!(modifiers.contains(&info.modifier));
+    assert!((1..=4).contains(&info.planes.len()));
+    assert!(info.planes[0].stride >= 64 * 4);
+
+    let fd = exportable.export_dmabuf_fd().expect("export fd");
+    let planes: Vec<ember::DmaBufPlane<'_>> = info
+        .planes
+        .iter()
+        .map(|plane| ember::DmaBufPlane {
+            fd: fd.as_fd(),
+            offset: plane.offset,
+            stride: plane.stride,
+        })
+        .collect();
+    let desc = ember::DmaBufDesc::render_target(
+        info.width,
+        info.height,
+        info.format,
+        Some(info.modifier),
+        &planes,
+    );
+    let imported = Texture::from_dmabuf(&context, &desc).expect("import scanout dmabuf");
+    let target = ember::RenderTarget::from_texture(imported, ash::vk::ImageLayout::GENERAL)
+        .expect("wrap scanout dmabuf as RenderTarget");
+    assert_eq!((target.width(), target.height()), (64, 64));
+}

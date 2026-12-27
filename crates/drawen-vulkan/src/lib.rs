@@ -43,7 +43,9 @@ use ember::{
 pub use ember::{Format, PixelRect, PresentMode, PresentStatus, RenderTarget};
 #[cfg(unix)]
 pub use ember::{
-    DRM_FORMAT_MOD_INVALID, DRM_FORMAT_MOD_LINEAR, DmaBufDesc, DmaBufExportLayout, DmaBufPlane,
+    DRM_FORMAT_ABGR8888, DRM_FORMAT_ARGB8888, DRM_FORMAT_MOD_INVALID, DRM_FORMAT_MOD_LINEAR,
+    DRM_FORMAT_R8, DRM_FORMAT_XBGR8888, DRM_FORMAT_XRGB8888, DmaBufDesc, DmaBufExportInfo,
+    DmaBufExportLayout, DmaBufExportPlane, DmaBufPlane, DrmModifierProperties, drm_fourcc,
 };
 pub use error::{Error, Result};
 pub use window::WindowRenderer;
