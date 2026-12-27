@@ -135,6 +135,11 @@ impl PropertyDamage {
 enum WatcherScope {
     Global,
     Fallback,
+    /// Installed by [`Property::watch_fallback_auto`] when no widget has
+    /// claimed the property yet: safely invalidates layout while unregistered,
+    /// and yields to the widget's own `paint` vs `layout` declaration once
+    /// [`Property::watch_target`] runs.
+    FallbackAuto,
     Target(u64),
 }
 
@@ -374,10 +379,17 @@ impl<T: Clone + PartialEq + 'static> Property<T> {
         let incoming = Rc::downgrade(damage);
         if let Some(existing) = watchers.iter_mut().find(|watcher| {
             watcher.damage.ptr_eq(&incoming)
-                && matches!(watcher.scope, WatcherScope::Global | WatcherScope::Fallback)
+                && matches!(
+                    watcher.scope,
+                    WatcherScope::Global | WatcherScope::Fallback | WatcherScope::FallbackAuto
+                )
         }) {
+            if existing.scope == WatcherScope::FallbackAuto {
+                existing.layout = layout;
+            } else {
+                existing.layout |= layout;
+            }
             existing.scope = WatcherScope::Global;
-            existing.layout |= layout;
             return;
         }
         watchers.push(Watcher {
@@ -399,9 +411,15 @@ impl<T: Clone + PartialEq + 'static> Property<T> {
         let incoming = Rc::downgrade(damage);
         let mut layout = layout;
         watchers.retain(|watcher| {
-            if watcher.damage.ptr_eq(&incoming) && watcher.scope == WatcherScope::Fallback {
-                layout |= watcher.layout;
-                false
+            if watcher.damage.ptr_eq(&incoming) {
+                match watcher.scope {
+                    WatcherScope::Fallback => {
+                        layout |= watcher.layout;
+                        false
+                    }
+                    WatcherScope::FallbackAuto => false,
+                    WatcherScope::Global | WatcherScope::Target(_) => true,
+                }
             } else {
                 true
             }
@@ -433,7 +451,12 @@ impl<T: Clone + PartialEq + 'static> Property<T> {
         let mut found = false;
         for watcher in watchers.iter_mut() {
             if watcher.damage.ptr_eq(&incoming) {
-                watcher.layout |= layout;
+                if watcher.scope == WatcherScope::FallbackAuto {
+                    watcher.scope = WatcherScope::Fallback;
+                    watcher.layout = layout;
+                } else {
+                    watcher.layout |= layout;
+                }
                 found = true;
             }
         }
@@ -446,14 +469,49 @@ impl<T: Clone + PartialEq + 'static> Property<T> {
         }
     }
 
+    /// Ensures `damage` is watched, preserving any existing watcher and
+    /// defaulting unregistered properties to safe layout invalidation.
+    ///
+    /// Used by `UiRuntime::bind`:
+    /// - If a mounted widget already registered this property via
+    ///   [`Self::watch_target`], its declared `paint` vs `layout` scope is
+    ///   preserved untouched (so paint-only properties stay localized paint
+    ///   damage and layout properties stay localized layout damage).
+    /// - If no watcher exists yet (unregistered custom widget property, or
+    ///   bound before mounting), installs an automatic fallback that
+    ///   invalidates layout so geometry never silently goes stale in release
+    ///   builds; if a widget later claims the property via
+    ///   [`Self::watch_target`], the widget's own declaration refines it.
+    pub fn watch_fallback_auto(&self, damage: &Rc<PropertyDamage>) {
+        let mut watchers = self.inner.watchers.borrow_mut();
+        let incoming = Rc::downgrade(damage);
+        if watchers
+            .iter()
+            .any(|watcher| watcher.damage.ptr_eq(&incoming))
+        {
+            return;
+        }
+        watchers.push(Watcher {
+            damage: incoming,
+            scope: WatcherScope::FallbackAuto,
+            layout: true,
+        });
+    }
+
     fn notify_watchers(&self) {
         self.inner.watchers.borrow_mut().retain(|watcher| {
             let Some(damage) = watcher.damage.upgrade() else {
                 return false;
             };
             match (watcher.scope, watcher.layout) {
-                (WatcherScope::Global | WatcherScope::Fallback, true) => damage.mark_layout(),
-                (WatcherScope::Global | WatcherScope::Fallback, false) => damage.mark_paint(),
+                (
+                    WatcherScope::Global | WatcherScope::Fallback | WatcherScope::FallbackAuto,
+                    true,
+                ) => damage.mark_layout(),
+                (
+                    WatcherScope::Global | WatcherScope::Fallback | WatcherScope::FallbackAuto,
+                    false,
+                ) => damage.mark_paint(),
                 (WatcherScope::Target(target), true) => damage.mark_layout_target(target),
                 (WatcherScope::Target(target), false) => damage.mark_paint_target(target),
             }
@@ -820,5 +878,40 @@ mod tests {
         property.set(1);
         assert!(damage.take_paint());
         assert_eq!(damage.take_paint_targets(), vec![11]);
+    }
+
+    #[test]
+    fn watch_fallback_auto_defaults_to_layout_and_yields_to_widget_registration() {
+        let damage = Rc::new(PropertyDamage::new());
+
+        // 1. Unregistered property safely invalidates layout.
+        let unregistered = Property::new(0_u32);
+        unregistered.watch_fallback_auto(&damage);
+        unregistered.set(1);
+        assert!(damage.take_layout());
+        assert!(!damage.take_paint());
+
+        // 2. When a widget claims it as paint-only later, it refines to targeted paint.
+        unregistered.watch_target(&damage, 15, false);
+        unregistered.set(2);
+        assert!(!damage.take_layout());
+        assert!(!damage.take_paint());
+        assert_eq!(damage.take_paint_targets(), vec![15]);
+        assert_eq!(damage.take_layout_targets(), Vec::<u64>::new());
+
+        // 3. Already-registered paint or layout properties keep their declared scope.
+        let paint_prop = Property::new(0_u32);
+        paint_prop.watch_target(&damage, 21, false);
+        paint_prop.watch_fallback_auto(&damage);
+        paint_prop.set(1);
+        assert_eq!(damage.take_paint_targets(), vec![21]);
+        assert_eq!(damage.take_layout_targets(), Vec::<u64>::new());
+
+        let layout_prop = Property::new(0_u32);
+        layout_prop.watch_target(&damage, 22, true);
+        layout_prop.watch_fallback_auto(&damage);
+        layout_prop.set(1);
+        assert_eq!(damage.take_paint_targets(), Vec::<u64>::new());
+        assert_eq!(damage.take_layout_targets(), vec![22]);
     }
 }

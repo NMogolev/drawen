@@ -1971,18 +1971,27 @@ impl UiRuntime {
 
     /// Binds `target` to follow `source`, synchronizing the current value now.
     ///
-    /// The target is watched for paint damage, copied from the source once,
-    /// and then updated on every source change until the returned [`Binding`]
-    /// is dropped. Equal writes are silent, so chains and cycles of bindings
-    /// converge instead of looping. Keep the binding alive exactly like a
-    /// [`Subscription`](crate::Subscription). Use [`Self::bind_layout`] when
-    /// the target participates in layout.
+    /// Damage scope is derived automatically:
+    /// - If `target` is already registered by a mounted widget's
+    ///   [`Widget::register_properties`], its declared `paint` vs `layout`
+    ///   scope is preserved (so paint-only properties produce localized paint
+    ///   damage and layout properties produce localized layout damage).
+    /// - If `target` is unregistered (or not mounted yet), an automatic
+    ///   fallback invalidates layout so geometry never silently goes stale in
+    ///   release builds, and refines to the widget's declared scope once
+    ///   mounted.
+    ///
+    /// Equal writes are silent, so chains and cycles of bindings converge
+    /// instead of looping. Keep the binding alive exactly like a
+    /// [`Subscription`](crate::Subscription). Prefer `bind` over
+    /// [`Self::bind_layout`] unless forcing a layout upgrade on a property
+    /// registered as paint-only.
     pub fn bind<T: Clone + PartialEq + 'static>(
         &self,
         target: &Property<T>,
         source: &Property<T>,
     ) -> Binding {
-        target.watch_fallback(&self.property_damage, false);
+        target.watch_fallback_auto(&self.property_damage);
         target.set(source.get());
         let target = target.clone();
         Binding::new(source.changed().subscribe(move |value| {
@@ -1990,11 +1999,13 @@ impl UiRuntime {
         }))
     }
 
-    /// Binds `target` to follow `source`, invalidating layout on each change.
+    /// Binds `target` to follow `source`, explicitly forcing layout
+    /// invalidation on each change.
     ///
-    /// This is [`Self::bind`] for targets a widget reads during
-    /// [`Widget::layout`]; every copied change clears the retained layout so
-    /// the next paint re-measures the tree.
+    /// [`Self::bind`] already honors layout-registered properties and safely
+    /// defaults unregistered properties to layout invalidation; use
+    /// `bind_layout` only when forcing a layout upgrade on a property that a
+    /// widget registered as paint-only.
     pub fn bind_layout<T: Clone + PartialEq + 'static>(
         &self,
         target: &Property<T>,
@@ -12459,6 +12470,61 @@ mod tests {
         assert!(
             (runtime.bounds(root).expect("root is laid out").size.width() - 48.0).abs()
                 < f32::EPSILON
+        );
+    }
+
+    #[test]
+    fn bind_safely_relays_out_unregistered_properties_and_keeps_registered_paint_localized() {
+        // 1. Unregistered property bound with plain `bind` still relays out even
+        //    with layout_audit disabled (release-build behavior).
+        let source = Property::new(20_u32);
+        let width = Property::new(10_u32);
+        let mut runtime = UiRuntime::new(SizedByProperty {
+            width: width.clone(),
+        });
+        runtime.set_layout_audit(false);
+        let _binding = runtime.bind(&width, &source);
+        runtime
+            .layout(Constraints::UNBOUNDED)
+            .expect("layout succeeds");
+        let root = runtime.root();
+        assert!(
+            (runtime.bounds(root).expect("root is laid out").size.width() - 20.0).abs()
+                < f32::EPSILON
+        );
+
+        source.set(48);
+        runtime
+            .paint(&mut PaintContext::new(&mut DisplayList::new()))
+            .expect("bound paint succeeds");
+        assert!(
+            (runtime.bounds(root).expect("root is laid out").size.width() - 48.0).abs()
+                < f32::EPSILON
+        );
+
+        // 2. Registered paint-only property bound with `bind` stays paint-only (no extra layout).
+        let (mut runtime, tone, _width, painted, layouts, _id) = registered_view();
+        runtime.set_layout_audit(false);
+        let tone_source = Property::new(3_u32);
+        let _tone_binding = runtime.bind(&tone, &tone_source);
+        runtime
+            .layout(Constraints::UNBOUNDED)
+            .expect("layout succeeds");
+        runtime
+            .paint(&mut PaintContext::new(&mut DisplayList::new()))
+            .expect("initial paint succeeds");
+        let layouts_before = layouts.get();
+        assert_eq!(painted.get(), 3);
+
+        tone_source.set(8);
+        runtime
+            .paint(&mut PaintContext::new(&mut DisplayList::new()))
+            .expect("bound paint succeeds");
+        assert_eq!(painted.get(), 8);
+        assert_eq!(
+            layouts.get(),
+            layouts_before,
+            "registered paint property bound via `bind` must not trigger relayout"
         );
     }
 
