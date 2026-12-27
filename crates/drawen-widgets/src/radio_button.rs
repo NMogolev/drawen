@@ -33,6 +33,7 @@ const DOT_INSET: f32 = 5.0;
 pub struct RadioGroup<T> {
     selected: Property<Option<T>>,
     changed: Signal<T>,
+    selected_changed: Signal<Option<T>>,
     /// Mounted buttons in registration (layout) order, each tagged with the
     /// layout pass that last placed it so removed or hidden members drop out.
     members: Rc<RefCell<Vec<RadioMember<T>>>>,
@@ -57,6 +58,7 @@ where
         Self {
             selected: Property::new(None),
             changed: Signal::new(),
+            selected_changed: Signal::new(),
             members: Rc::new(RefCell::new(Vec::new())),
             label: Rc::new(RefCell::new(String::new())),
         }
@@ -121,6 +123,7 @@ where
     pub fn set_selected(&self, value: &T) {
         if self.selected.set(Some(value.clone())) {
             self.changed.emit(value);
+            self.selected_changed.emit(&Some(value.clone()));
         }
     }
 
@@ -133,6 +136,13 @@ where
     #[must_use]
     pub fn changed(&self) -> Signal<T> {
         self.changed.clone()
+    }
+
+    /// Returns a signal emitted whenever a radio button selects a new value,
+    /// carrying `Some(value)` to match [`Self::selected`]'s `Property<Option<T>>`.
+    #[must_use]
+    pub fn selected_changed(&self) -> Signal<Option<T>> {
+        self.selected_changed.clone()
     }
 }
 

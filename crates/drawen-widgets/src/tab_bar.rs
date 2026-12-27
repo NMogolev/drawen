@@ -24,6 +24,7 @@ pub struct TabBar {
     tabs: Vec<String>,
     selected: Property<Option<usize>>,
     changed: Signal<usize>,
+    selected_changed: Signal<Option<usize>>,
     tab_bounds: Vec<Rect>,
     size: Size,
     tab_height: f32,
@@ -45,6 +46,7 @@ impl TabBar {
             }),
             tabs,
             changed: Signal::new(),
+            selected_changed: Signal::new(),
             tab_bounds: Vec::new(),
             size: Size::ZERO,
             tab_height: tab_strip::MIN_TAB_HEIGHT,
@@ -86,6 +88,13 @@ impl TabBar {
     #[must_use]
     pub fn changed(&self) -> Signal<usize> {
         self.changed.clone()
+    }
+
+    /// Returns a signal emitted whenever the user selects a new tab, carrying
+    /// `Some(index)` to match [`Self::selected`]'s `Property<Option<usize>>`.
+    #[must_use]
+    pub fn selected_changed(&self) -> Signal<Option<usize>> {
+        self.selected_changed.clone()
     }
 
     /// Returns the enabled property shared with this tab bar.
@@ -146,6 +155,7 @@ impl TabBar {
         }
         self.selected.set(Some(index));
         self.changed.emit(&index);
+        self.selected_changed.emit(&Some(index));
         true
     }
 

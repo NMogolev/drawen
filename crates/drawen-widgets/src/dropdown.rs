@@ -98,6 +98,7 @@ pub struct Dropdown {
     options: Vec<String>,
     selected: Property<Option<usize>>,
     changed: Signal<usize>,
+    selected_changed: Signal<Option<usize>>,
     enabled: Property<bool>,
     open: bool,
     size: Size,
@@ -122,6 +123,7 @@ impl Dropdown {
             }),
             options,
             changed: Signal::new(),
+            selected_changed: Signal::new(),
             enabled: Property::new(true),
             open: false,
             size: Size::ZERO,
@@ -196,6 +198,13 @@ impl Dropdown {
     #[must_use]
     pub fn changed(&self) -> Signal<usize> {
         self.changed.clone()
+    }
+
+    /// Returns a signal emitted whenever the user selects a new option,
+    /// carrying `Some(index)` to match [`Self::selected`]'s `Property<Option<usize>>`.
+    #[must_use]
+    pub fn selected_changed(&self) -> Signal<Option<usize>> {
+        self.selected_changed.clone()
     }
 
     /// Returns the enabled property shared with this dropdown.
@@ -275,6 +284,7 @@ impl Dropdown {
         if self.selected.get() != Some(index) {
             self.selected.set(Some(index));
             self.changed.emit(&index);
+            self.selected_changed.emit(&Some(index));
         }
         self.close_list(context);
         context.request_redraw();
@@ -289,6 +299,7 @@ impl Dropdown {
         if self.selected.get() != Some(index) {
             self.selected.set(Some(index));
             self.changed.emit(&index);
+            self.selected_changed.emit(&Some(index));
         }
         self.open = false;
         self.type_ahead.clear();

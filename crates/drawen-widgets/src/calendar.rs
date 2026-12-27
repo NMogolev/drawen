@@ -65,6 +65,7 @@ pub struct Calendar {
     selected: Property<Option<Date>>,
     events: Vec<CalendarEvent>,
     date_selected: Signal<Date>,
+    selected_changed: Signal<Option<Date>>,
     month_changed: Signal<(i32, u8)>,
     hovered: Option<Date>,
     size: Size,
@@ -82,6 +83,7 @@ impl Calendar {
             selected: Property::new(None),
             events: Vec::new(),
             date_selected: Signal::new(),
+            selected_changed: Signal::new(),
             month_changed: Signal::new(),
             hovered: None,
             size: Size::ZERO,
@@ -144,6 +146,13 @@ impl Calendar {
     #[must_use]
     pub fn date_selected(&self) -> Signal<Date> {
         self.date_selected.clone()
+    }
+
+    /// Returns a signal emitted whenever the user selects a date, carrying
+    /// `Some(date)` to match [`Self::selected`]'s `Property<Option<Date>>`.
+    #[must_use]
+    pub fn selected_changed(&self) -> Signal<Option<Date>> {
+        self.selected_changed.clone()
     }
 
     /// Returns a signal emitted with `(year, month)` when the user navigates months.
@@ -479,6 +488,7 @@ impl Widget for Calendar {
                 if let Some(date) = self.date_at(pointer.position) {
                     self.selected.set(Some(date));
                     self.date_selected.emit(&date);
+                    self.selected_changed.emit(&Some(date));
                     context.request_redraw();
                     return EventStatus::Handled;
                 }

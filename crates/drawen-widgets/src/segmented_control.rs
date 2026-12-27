@@ -26,6 +26,7 @@ pub struct SegmentedControl {
     layouts: Vec<TextLayout>,
     selected: Property<Option<usize>>,
     changed: Signal<usize>,
+    selected_changed: Signal<Option<usize>>,
     segment_bounds: Vec<Rect>,
     size: Size,
     height: f32,
@@ -48,6 +49,7 @@ impl SegmentedControl {
             labels,
             layouts: Vec::new(),
             changed: Signal::new(),
+            selected_changed: Signal::new(),
             segment_bounds: Vec::new(),
             size: Size::ZERO,
             height: MIN_HEIGHT,
@@ -95,6 +97,13 @@ impl SegmentedControl {
     #[must_use]
     pub fn changed(&self) -> Signal<usize> {
         self.changed.clone()
+    }
+
+    /// Returns a signal emitted whenever the user selects a new segment,
+    /// carrying `Some(index)` to match [`Self::selected`]'s `Property<Option<usize>>`.
+    #[must_use]
+    pub fn selected_changed(&self) -> Signal<Option<usize>> {
+        self.selected_changed.clone()
     }
 
     /// Returns the enabled property shared with this control.
@@ -151,6 +160,7 @@ impl SegmentedControl {
         }
         self.selected.set(Some(index));
         self.changed.emit(&index);
+        self.selected_changed.emit(&Some(index));
         context.request_redraw();
     }
 
@@ -172,6 +182,7 @@ impl SegmentedControl {
         }
         self.selected.set(Some(index));
         self.changed.emit(&index);
+        self.selected_changed.emit(&Some(index));
         true
     }
 
