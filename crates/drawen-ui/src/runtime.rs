@@ -1780,6 +1780,7 @@ impl UiRuntime {
     pub fn invalidate_paint(&mut self) {
         self.mark_full_damage();
         self.discard_retained_paint();
+        self.note_animation_discovery();
     }
 
     /// Invalidates retained paint output for one widget's subtree.
@@ -1805,6 +1806,7 @@ impl UiRuntime {
             return;
         }
         self.damage_rect(inflate_rect(bounds, EFFECT_DAMAGE_MARGIN));
+        self.track_if_animating(id);
         if self.cached_display_list.is_some() && self.paint_invalidation != PaintInvalidation::Full
         {
             self.mark_subtree_paint_dirty(id);
@@ -1852,7 +1854,6 @@ impl UiRuntime {
         // single tab stop follows its selection); the order rebuilds lazily
         // on the next tab-order query, never per frame.
         self.invalidate_focus_order();
-        self.note_animation_discovery();
     }
 
     fn mark_partial_paint_damage(&mut self) {
@@ -1861,7 +1862,6 @@ impl UiRuntime {
         self.redraw_requested = true;
         self.invalidate_semantics();
         self.invalidate_focus_order();
-        self.note_animation_discovery();
     }
 
     fn mark_subtree_paint_dirty(&mut self, id: WidgetId) {
@@ -2239,7 +2239,8 @@ impl UiRuntime {
         self.presented = presented;
         self.last_animation_tick = Instant::now();
         if presented {
-            self.invalidate_paint();
+            self.mark_full_damage();
+            self.discard_retained_paint();
         } else {
             self.redraw_requested = false;
         }
@@ -2336,17 +2337,19 @@ impl UiRuntime {
     fn widget_frame_delay(&self) -> Option<Duration> {
         let modal = self.modal_overlay();
         let mut delay: Option<Duration> = None;
+        let mut any_animating = false;
         let mut consider = |widget: &dyn Widget, id: WidgetId| {
-            if widget.is_animating()
-                && (widget.advances_while_hidden() || self.animation_visible(id, modal))
-            {
-                let next = widget
-                    .next_animation_change_in()
-                    .unwrap_or(ANIMATION_FRAME_INTERVAL);
-                delay = Some(delay.map_or(next, |existing: Duration| existing.min(next)));
+            if widget.is_animating() {
+                any_animating = true;
+                if widget.advances_while_hidden() || self.animation_visible(id, modal) {
+                    let next = widget
+                        .next_animation_change_in()
+                        .unwrap_or(ANIMATION_FRAME_INTERVAL);
+                    delay = Some(delay.map_or(next, |existing: Duration| existing.min(next)));
+                }
             }
         };
-        if self.animating_widgets.is_empty() || self.animation_discovery_pending.get() {
+        if self.animation_discovery_pending.get() {
             for (index, slot) in self.nodes.iter().enumerate() {
                 let Some(node) = &slot.node else {
                     continue;
@@ -2360,6 +2363,9 @@ impl UiRuntime {
                 };
                 consider(widget, id);
             }
+            if !any_animating {
+                self.animation_discovery_pending.set(false);
+            }
         } else {
             for id in &self.animating_widgets {
                 if let Some(widget) = self.node(*id).and_then(|node| node.widget.as_deref()) {
@@ -2372,13 +2378,24 @@ impl UiRuntime {
 
     /// Whether a background clock keeps ticking while the window is hidden.
     fn background_animating(&self) -> bool {
-        if self.animating_widgets.is_empty() || self.animation_discovery_pending.get() {
-            return self.nodes.iter().any(|slot| {
-                slot.node
-                    .as_ref()
-                    .and_then(|node| node.widget.as_deref())
-                    .is_some_and(|widget| widget.is_animating() && widget.advances_while_hidden())
-            });
+        if self.animation_discovery_pending.get() {
+            let mut any_animating = false;
+            for slot in &self.nodes {
+                let Some(widget) = slot.node.as_ref().and_then(|node| node.widget.as_deref())
+                else {
+                    continue;
+                };
+                if widget.is_animating() {
+                    any_animating = true;
+                    if widget.advances_while_hidden() {
+                        return true;
+                    }
+                }
+            }
+            if !any_animating {
+                self.animation_discovery_pending.set(false);
+            }
+            return false;
         }
         self.animating_widgets.iter().any(|id| {
             self.node(*id)
@@ -2391,6 +2408,22 @@ impl UiRuntime {
     /// the next frame query or advance pass rediscovers them from the arena.
     fn note_animation_discovery(&self) {
         self.animation_discovery_pending.set(true);
+    }
+
+    fn track_animating_widget(&mut self, id: WidgetId) {
+        if !self.animating_widgets.contains(&id) {
+            self.animating_widgets.push(id);
+        }
+    }
+
+    fn track_if_animating(&mut self, id: WidgetId) {
+        let animating = self
+            .node(id)
+            .and_then(|node| node.widget.as_deref())
+            .is_some_and(Widget::is_animating);
+        if animating {
+            self.track_animating_widget(id);
+        }
     }
 
     /// Rebuilds the maintained animating set from the live arena and clears the
@@ -7215,6 +7248,7 @@ impl UiRuntime {
         // the same property only upgrades the damage.
         widget.register_properties(&PropertyRegistration::new(&self.property_damage, id));
         let paints_floating = widget.paints_floating();
+        let initially_animating = widget.is_animating();
         let child_index = parent
             .and_then(|parent| self.node(parent))
             .map_or(0, |node| node.children.len());
@@ -7259,7 +7293,9 @@ impl UiRuntime {
             self.floating_painters.insert(position, id);
         }
         self.invalidate_focus_order();
-        self.note_animation_discovery();
+        if initially_animating {
+            self.track_animating_widget(id);
+        }
         id
     }
 
@@ -7291,7 +7327,6 @@ impl UiRuntime {
             .retain(|transition| !removed.contains(transition));
         self.animating_widgets
             .retain(|widget| !removed.contains(widget));
-        self.note_animation_discovery();
         for id in &removed {
             self.overlay_restore_focus.remove(id);
             self.overlay_owner.remove(id);
@@ -14558,6 +14593,56 @@ mod tests {
         runtime.advance_animations(std::time::Duration::from_millis(16));
         assert!(b_ticks.get() > 0, "clock b discovered while a runs");
         assert!(a_ticks.get() > after_first, "clock a still ticking");
+    }
+
+    #[test]
+    fn idle_next_frame_in_and_targeted_invalidation_do_not_scan_the_arena() {
+        struct CountingLeaf {
+            checks: Rc<Cell<usize>>,
+        }
+        impl Widget for CountingLeaf {
+            fn layout(&mut self, _: &mut LayoutContext<'_>, _: Constraints) -> LayoutResult {
+                LayoutResult::new(size(10.0, 10.0))
+            }
+            fn paint(&self, _: &mut PaintContext<'_>, _: &UiEnvironment, _: Rect) {}
+            fn is_animating(&self) -> bool {
+                self.checks.set(self.checks.get() + 1);
+                false
+            }
+        }
+
+        let checks = Rc::new(Cell::new(0));
+        let mut leaves = Vec::new();
+        let mut runtime = UiRuntime::build(Row::new(), |root| {
+            for _ in 0..32 {
+                leaves.push(root.add(CountingLeaf {
+                    checks: Rc::clone(&checks),
+                }));
+            }
+        });
+        runtime
+            .layout(Constraints::UNBOUNDED)
+            .expect("layout succeeds");
+        runtime.settle_animations();
+        let _ = runtime.paint_display_list();
+
+        // Idle next_frame_in() (presented and hidden) must not scan the arena.
+        checks.set(0);
+        assert!(runtime.next_frame_in().is_none());
+        assert!(runtime.next_frame_in().is_none());
+        runtime.set_presented(false);
+        assert!(runtime.next_frame_in().is_none());
+        runtime.set_presented(true);
+        assert_eq!(checks.get(), 0, "idle next_frame_in must be O(1)");
+
+        // Targeted invalidate_paint_for only checks the invalidated node, not the whole arena.
+        runtime.invalidate_paint_for(leaves[0]);
+        assert!(runtime.next_frame_in().is_none());
+        assert_eq!(
+            checks.get(),
+            1,
+            "targeted invalidate_paint_for must not trigger an O(N) arena scan"
+        );
     }
 
     #[test]
