@@ -1513,6 +1513,38 @@ impl UiRuntime {
         Self::with_environment(root, UiEnvironment::default())
     }
 
+    /// Creates a runtime sharing its theme, stylesheet, and font/layout caches
+    /// with `shared`.
+    #[must_use]
+    pub fn with_shared(root: impl Widget + 'static, shared: &crate::SharedUiContext) -> Self {
+        Self::with_environment(root, shared.environment())
+    }
+
+    /// Creates a runtime from `shared` and configures its root subtree inline.
+    #[must_use]
+    pub fn build_with_shared<W: Widget + 'static>(
+        root: W,
+        shared: &crate::SharedUiContext,
+        build: impl FnOnce(&mut NodeScope<'_, W>),
+    ) -> Self {
+        Self::build_with_environment(root, shared.environment(), build)
+    }
+
+    /// Synchronizes theme, stylesheet, text shaper, locale, and motion settings
+    /// from `shared` when `shared.revision()` has changed.
+    ///
+    /// Returns `true` (and marks styles + layout dirty) if anything changed, or
+    /// `false` in O(1) when already up to date.
+    pub fn sync_shared(&mut self, shared: &crate::SharedUiContext) -> bool {
+        if self.environment.sync_from_shared(shared) {
+            self.mark_all_styles_dirty();
+            self.invalidate_layout();
+            true
+        } else {
+            false
+        }
+    }
+
     /// Creates a runtime whose arena root is `root` and configures the root
     /// subtree through a [`NodeScope`].
     #[must_use]
@@ -6404,6 +6436,80 @@ impl UiRuntime {
         self.node(id)
             .and_then(|node| node.widget.as_ref())
             .and_then(Widget::tab_index)
+    }
+
+    /// Returns whether logical `position` hits an interactive shell surface
+    /// rather than empty transparent background space.
+    ///
+    /// Returns `true` if a widget holds pointer capture, a modal overlay is
+    /// open, or `position` hits an overlay, floating painter, or non-root
+    /// interactive widget (or a childless root). If `position` falls on a
+    /// container root's empty background (even when the root widget itself
+    /// participates in hit-testing), returns `false` so a compositor can pass
+    /// the pointer event straight through to client windows underneath.
+    #[must_use]
+    pub fn hits_interactive(&self, position: Point) -> bool {
+        if self.has_pointer_capture() || self.has_modal_overlay() {
+            return true;
+        }
+        match self.hit_test(position) {
+            None => false,
+            Some(id) if id == self.root => self
+                .node(self.root)
+                .is_none_or(|node| node.children.is_empty()),
+            Some(_) => true,
+        }
+    }
+
+    /// Returns the logical bounding rectangles of all visible interactive
+    /// top-level surfaces (direct visible children of the root plus visible
+    /// overlay roots, or the full viewport when a modal overlay is open).
+    ///
+    /// Useful for compositors publishing explicit Wayland `wl_region` input
+    /// masks for shell layers without manually tracking overlay geometry.
+    #[must_use]
+    pub fn input_region(&self) -> Vec<Rect> {
+        let Some(layout) = self.layout.as_ref() else {
+            return Vec::new();
+        };
+        if self.modal_overlay().is_some() {
+            return vec![Rect::new(Point::ZERO, layout.size())];
+        }
+        let mut rects = Vec::new();
+        if let Some(root) = self.node(self.root) {
+            if root.children.is_empty() {
+                if root.visible
+                    && !root.bounds.is_empty()
+                    && root
+                        .widget
+                        .as_ref()
+                        .is_some_and(Widget::participates_in_hit_test)
+                {
+                    rects.push(root.bounds);
+                }
+            } else {
+                for &child_id in &root.children {
+                    if self.is_overlay_root(child_id) {
+                        continue;
+                    }
+                    if let Some(child) = self.node(child_id)
+                        && child.visible
+                        && !child.bounds.is_empty()
+                    {
+                        rects.push(child.bounds);
+                    }
+                }
+            }
+        }
+        for &overlay_id in &self.overlay_roots {
+            if self.is_visible(overlay_id)
+                && let Some(node) = self.node(overlay_id)
+                && !node.bounds.is_empty()
+            {
+                rects.push(node.bounds);
+            }
+        }
+        rects
     }
 
     /// Returns the topmost interactive widget at logical `position`, or `None`

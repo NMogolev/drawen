@@ -119,9 +119,25 @@ impl EmbeddedHost {
     /// compositor can pass pointer input through to client windows underneath.
     #[must_use]
     pub fn hit_test(&self, position: Point) -> bool {
-        self.runtime.has_pointer_capture()
-            || self.runtime.has_modal_overlay()
-            || self.runtime.hit_test(position).is_some()
+        self.runtime.hits_interactive(position)
+    }
+
+    /// Returns the logical input-region rectangles of all active shell
+    /// surfaces (delegates to [`UiRuntime::input_region`]).
+    #[must_use]
+    pub fn input_region(&self) -> Vec<drawen_core::Rect> {
+        self.runtime.input_region()
+    }
+
+    /// Synchronizes theme, stylesheet, text shaper, locale, and motion settings
+    /// from `shared`, marking the host dirty if anything changed.
+    pub fn sync_shared(&mut self, shared: &crate::SharedUiContext) -> bool {
+        if self.runtime.sync_shared(shared) {
+            self.needs_frame = true;
+            true
+        } else {
+            false
+        }
     }
 
     /// Returns whether the embedded UI currently expects keyboard input (a
@@ -410,5 +426,78 @@ mod tests {
         let resized = host.paint_if_needed().expect("resized frame");
         assert_eq!(resized.damage, FrameDamage::Full);
         assert_eq!(resized.scale_factor, 1.5);
+    }
+
+    #[test]
+    fn shared_ui_context_propagates_theme_across_multiple_shell_hosts_and_input_region() {
+        use std::sync::Arc;
+
+        use crate::{DarkTheme, LightTheme, SharedUiContext};
+
+        let shared = SharedUiContext::new(LightTheme);
+
+        // Two independent shell runtimes (e.g. monitor bar + OSD) sharing one context.
+        let bar_rect = Rect::new(Point::ZERO, Size::new(800.0, 32.0).unwrap());
+        let mut rt_bar = UiRuntime::with_shared(
+            TransparentShellRoot {
+                child_rect: bar_rect,
+            },
+            &shared,
+        );
+        rt_bar
+            .append_child(
+                rt_bar.root(),
+                ClickableBar {
+                    clicks: Rc::new(Cell::new(0)),
+                },
+            )
+            .unwrap();
+
+        let osd_rect = Rect::new(Point::new(300.0, 500.0), Size::new(200.0, 48.0).unwrap());
+        let mut rt_osd = UiRuntime::with_shared(
+            TransparentShellRoot {
+                child_rect: osd_rect,
+            },
+            &shared,
+        );
+        rt_osd
+            .append_child(
+                rt_osd.root(),
+                ClickableBar {
+                    clicks: Rc::new(Cell::new(0)),
+                },
+            )
+            .unwrap();
+
+        let mut bar_host = EmbeddedHost::new(rt_bar, Size::new(800.0, 600.0).unwrap(), 1.0);
+        let mut osd_host = EmbeddedHost::new(rt_osd, Size::new(800.0, 600.0).unwrap(), 1.0);
+
+        // Both hosts share the exact same Arc<dyn Theme> instance.
+        assert!(Arc::ptr_eq(
+            &bar_host.runtime().environment().theme_arc(),
+            &osd_host.runtime().environment().theme_arc(),
+        ));
+        assert_eq!(bar_host.input_region(), vec![bar_rect]);
+        assert_eq!(osd_host.input_region(), vec![osd_rect]);
+
+        // Initial paint clears dirty flags.
+        let _ = bar_host.paint();
+        let _ = osd_host.paint();
+        assert!(!bar_host.sync_shared(&shared));
+        assert!(!osd_host.sync_shared(&shared));
+
+        // Live theme switch (e.g. Omarchy colors.toml reload) propagates to every host.
+        shared.set_theme(DarkTheme);
+        assert!(bar_host.sync_shared(&shared));
+        assert!(osd_host.sync_shared(&shared));
+        assert!(bar_host.needs_redraw());
+        assert!(osd_host.needs_redraw());
+        assert!(Arc::ptr_eq(
+            &bar_host.runtime().environment().theme_arc(),
+            &osd_host.runtime().environment().theme_arc(),
+        ));
+        // Second sync is an O(1) no-op.
+        assert!(!bar_host.sync_shared(&shared));
+        assert!(!osd_host.sync_shared(&shared));
     }
 }

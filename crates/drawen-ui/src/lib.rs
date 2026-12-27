@@ -54,7 +54,7 @@ pub use dss::{
     StyleRule, StyleSheet, StyleTarget, TransitionStyle,
 };
 pub use embedded::{EmbeddedFrame, EmbeddedHost};
-pub use environment::{StyleCacheStats, UiEnvironment};
+pub use environment::{SharedUiContext, StyleCacheStats, UiEnvironment};
 pub use event::{EventContext, EventPhase, EventStatus, ResizeEdge, WindowCommand};
 pub use flex::{AlignItems, FlexParams, JustifyContent};
 pub use layout::{ChildLayout, LayoutResult};

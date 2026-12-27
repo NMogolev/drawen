@@ -1,8 +1,133 @@
-use std::{cell::RefCell, collections::HashMap, sync::Arc};
+use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc};
 
 use drawen_render::{DEFAULT_DPI, Font, FontdueTextShaper, TextShaper};
 
 use crate::{DssError, DssStyle, LightTheme, StyleSheet, StyleTarget, Theme};
+
+struct SharedUiContextInner {
+    theme: Arc<dyn Theme>,
+    stylesheet: Option<StyleSheet>,
+    shaper: FontdueTextShaper,
+    locale: String,
+    animations_enabled: bool,
+    revision: u64,
+}
+
+/// Process-wide shared UI services ([`Theme`], [`StyleSheet`], and
+/// [`FontdueTextShaper`] with its [`drawen_render::FontDatabase`] and text
+/// layout cache) shared across multiple independent [`crate::UiRuntime`]s.
+///
+/// Desktop shells host several surfaces in one process (top bars per monitor,
+/// launcher, notifications, OSD, lockscreen). Creating each surface from one
+/// [`SharedUiContext`] keeps a single `FontDatabase` and layout cache in memory
+/// and lets live theme updates (for example from Omarchy `colors.toml`)
+/// propagate to every runtime in O(1) via [`crate::UiRuntime::sync_shared`].
+#[derive(Clone)]
+pub struct SharedUiContext {
+    inner: Rc<RefCell<SharedUiContextInner>>,
+}
+
+impl SharedUiContext {
+    /// Creates a shared context with `theme` and Drawen's bundled text shaper.
+    #[must_use]
+    pub fn new(theme: impl Theme + 'static) -> Self {
+        Self::with_shaper(theme, FontdueTextShaper::bundled())
+    }
+
+    /// Creates a shared context with `theme` and an explicit
+    /// [`FontdueTextShaper`] (for example [`FontdueTextShaper::multilingual`]
+    /// or one populated with custom system fonts).
+    #[must_use]
+    pub fn with_shaper(theme: impl Theme + 'static, shaper: FontdueTextShaper) -> Self {
+        Self {
+            inner: Rc::new(RefCell::new(SharedUiContextInner {
+                theme: Arc::new(theme),
+                stylesheet: None,
+                shaper,
+                locale: "und".to_owned(),
+                animations_enabled: true,
+                revision: 1,
+            })),
+        }
+    }
+
+    /// Replaces the shared theme and bumps the revision so synced runtimes
+    /// restyle on their next check.
+    pub fn set_theme(&self, theme: impl Theme + 'static) {
+        self.set_theme_arc(Arc::new(theme));
+    }
+
+    /// Replaces the shared theme from an existing [`Arc<dyn Theme>`].
+    pub fn set_theme_arc(&self, theme: Arc<dyn Theme>) {
+        let mut inner = self.inner.borrow_mut();
+        inner.theme = theme;
+        inner.revision = inner.revision.saturating_add(1);
+    }
+
+    /// Installs or clears the shared DSS stylesheet.
+    pub fn set_stylesheet(&self, stylesheet: Option<StyleSheet>) {
+        let mut inner = self.inner.borrow_mut();
+        inner.stylesheet = stylesheet;
+        inner.revision = inner.revision.saturating_add(1);
+    }
+
+    /// Updates the shared locale tag on the shared text shaper.
+    pub fn set_locale(&self, locale: impl Into<String>) {
+        let locale = locale.into();
+        let mut inner = self.inner.borrow_mut();
+        if inner.locale == locale {
+            return;
+        }
+        inner.shaper.set_locale(Some(&locale));
+        inner.locale = locale;
+        inner.revision = inner.revision.saturating_add(1);
+    }
+
+    /// Enables or disables interaction animations across all synced runtimes.
+    pub fn set_animations_enabled(&self, enabled: bool) {
+        let mut inner = self.inner.borrow_mut();
+        if inner.animations_enabled == enabled {
+            return;
+        }
+        inner.animations_enabled = enabled;
+        inner.revision = inner.revision.saturating_add(1);
+    }
+
+    /// Switches the shared shaper to bundled fonts with lazy system font fallback.
+    pub fn use_system_fallback_fonts(&self) {
+        let mut inner = self.inner.borrow_mut();
+        let mut shaper = FontdueTextShaper::multilingual();
+        shaper.set_locale(Some(&inner.locale));
+        inner.shaper = shaper;
+        inner.revision = inner.revision.saturating_add(1);
+    }
+
+    /// Returns a shared handle to the active theme.
+    #[must_use]
+    pub fn theme(&self) -> Arc<dyn Theme> {
+        Arc::clone(&self.inner.borrow().theme)
+    }
+
+    /// Returns a cheap clone of the shared [`FontdueTextShaper`] (sharing its
+    /// `FontDatabase` and layout cache behind `Arc`).
+    #[must_use]
+    pub fn shaper(&self) -> FontdueTextShaper {
+        self.inner.borrow().shaper.clone()
+    }
+
+    /// Monotonic revision counter bumped on every theme/stylesheet/locale/motion change.
+    #[must_use]
+    pub fn revision(&self) -> u64 {
+        self.inner.borrow().revision
+    }
+
+    /// Builds a [`UiEnvironment`] backed by this shared context's theme,
+    /// stylesheet, and font/layout caches.
+    #[must_use]
+    pub fn environment(&self) -> UiEnvironment {
+        UiEnvironment::from_shared(self)
+    }
+}
 
 /// Maximum number of resolved node styles retained by the environment.
 ///
@@ -53,7 +178,7 @@ pub struct StyleCacheStats {
 /// pixels: platform adapters convert physical input and output using
 /// [`Self::scale_factor`].
 pub struct UiEnvironment {
-    theme: Box<dyn Theme>,
+    theme: Arc<dyn Theme>,
     stylesheet: Option<StyleSheet>,
     style_cache: RefCell<StyleCache>,
     scale_factor: f32,
@@ -63,6 +188,7 @@ pub struct UiEnvironment {
     text_shaper_generation: u64,
     locale: String,
     animations_enabled: bool,
+    shared_revision: u64,
 }
 
 impl UiEnvironment {
@@ -71,7 +197,7 @@ impl UiEnvironment {
     #[must_use]
     pub fn new(theme: impl Theme + 'static) -> Self {
         Self {
-            theme: Box::new(theme),
+            theme: Arc::new(theme),
             stylesheet: None,
             style_cache: RefCell::new(StyleCache::default()),
             scale_factor: 1.0,
@@ -81,7 +207,47 @@ impl UiEnvironment {
             text_shaper_generation: 0,
             locale: "und".to_owned(),
             animations_enabled: true,
+            shared_revision: 0,
         }
+    }
+
+    /// Creates an environment sharing its theme, stylesheet, and
+    /// `FontDatabase`/layout cache with `shared`.
+    #[must_use]
+    pub fn from_shared(shared: &SharedUiContext) -> Self {
+        let inner = shared.inner.borrow();
+        Self {
+            theme: Arc::clone(&inner.theme),
+            stylesheet: inner.stylesheet.clone(),
+            style_cache: RefCell::new(StyleCache::default()),
+            scale_factor: 1.0,
+            logical_dpi: DEFAULT_DPI,
+            application_font: None,
+            text_shaper: Box::new(inner.shaper.clone()),
+            text_shaper_generation: 0,
+            locale: inner.locale.clone(),
+            animations_enabled: inner.animations_enabled,
+            shared_revision: inner.revision,
+        }
+    }
+
+    /// Synchronizes theme, stylesheet, shaper, locale, and motion preference
+    /// from `shared` if `shared.revision()` has advanced. Returns `true` when
+    /// anything changed.
+    pub fn sync_from_shared(&mut self, shared: &SharedUiContext) -> bool {
+        let inner = shared.inner.borrow();
+        if self.shared_revision == inner.revision {
+            return false;
+        }
+        self.theme = Arc::clone(&inner.theme);
+        self.stylesheet.clone_from(&inner.stylesheet);
+        self.style_cache.get_mut().entries.clear();
+        self.text_shaper = Box::new(inner.shaper.clone());
+        self.text_shaper_generation = self.text_shaper_generation.saturating_add(1);
+        self.locale.clone_from(&inner.locale);
+        self.animations_enabled = inner.animations_enabled;
+        self.shared_revision = inner.revision;
+        true
     }
 
     /// Creates an environment by resolving DSS source over `theme`.
@@ -196,7 +362,18 @@ impl UiEnvironment {
 
     /// Replaces the theme used by standard widgets.
     pub fn set_theme(&mut self, theme: impl Theme + 'static) {
-        self.theme = Box::new(theme);
+        self.theme = Arc::new(theme);
+    }
+
+    /// Replaces the theme with a shared [`Arc<dyn Theme>`] handle.
+    pub fn set_theme_arc(&mut self, theme: Arc<dyn Theme>) {
+        self.theme = theme;
+    }
+
+    /// Returns a shared [`Arc<dyn Theme>`] handle to the active theme.
+    #[must_use]
+    pub fn theme_arc(&self) -> Arc<dyn Theme> {
+        Arc::clone(&self.theme)
     }
 
     /// Returns the application-wide default font request.
