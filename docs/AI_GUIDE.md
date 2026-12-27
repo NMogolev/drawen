@@ -1525,4 +1525,9 @@ Copy the event loop and media policy from:
 - [`MEDIA.md`](MEDIA.md) — sessions, clocks, backends, lifecycle policy.
 - [`SQL.md`](SQL.md) — driver contract, prepared queries, snapshots, and the
   worker boundary.
+- [`IPC.md`](IPC.md) — local sockets/pipes, bounded framing, RPC, pub-sub,
+  single-instance handoff, and `UiDispatcher` bridging.
+- [`OS.md`](OS.md) — standard app paths, streaming child processes, debounced
+  FS watching, opener, trash, secrets, autostart, sleep inhibition, and system
+  info.
 - [`THREADING.md`](THREADING.md) — task pools, cancellation, and the UI bridge.

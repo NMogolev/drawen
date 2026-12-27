@@ -284,6 +284,20 @@ Non-negotiables:
 - Off-thread work goes through `drawen::tasks` (`TaskPool` + `UiDispatcher`).
   Workers own plain data and never capture widgets, signals, or subscriptions;
   the UI thread drains delivered values in `window_event`.
+- Local IPC goes through `drawen-ipc` (opt-in facade feature `ipc` /
+  `ipc-json`, module `drawen::ipc`): `IpcEndpoint` (Unix domain sockets /
+  Windows named pipes / `InMemoryBus` for headless tests), bounded
+  length-prefixed `framing` (`max_frame_bytes` checked before allocation),
+  `IpcServer`/`IpcClient`, `RpcClient`/`RpcRouter`, bounded `PubSubBroker`,
+  `SingleInstance` handoff, and `IpcBridge` over `UiDispatcher` (no async
+  runtime). See `docs/IPC.md`.
+- Desktop OS services outside the window loop go through `drawen-os` (opt-in
+  facade feature `os` + per-service flags `os-open`, `os-watch`, `os-trash`,
+  `os-secrets`, `os-autostart`, `os-power`, `os-system-info`, `os-all`, module
+  `drawen::os`): base layer (`AppPaths`, streaming `ProcessRunner`, `SystemEnv`)
+  has zero heavy deps; every contract ships a `Memory*` test double, and
+  blocking work / `FsWatcher` / child processes run off-thread and deliver
+  plain data via `UiDispatcher`. See `docs/OS.md`.
 - SQL access goes through `drawen-sql` plus a driver crate. `drawen-sql-gluesql`
   is the bundled pure-Rust backend and is in-memory only (`:memory:`); do not
   assume file storage, transactions, named placeholders, or generated row ids.
@@ -332,6 +346,8 @@ Canonical files:
 - `docs/MEDIA.md`
 - `docs/CUBEX.md`
 - `docs/SQL.md`
+- `docs/IPC.md`
+- `docs/OS.md`
 - `docs/THREADING.md`
 - `docs/PERFORMANCE.md`
 - `docs/PLATFORM_AND_INPUT.md`
