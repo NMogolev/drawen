@@ -251,6 +251,28 @@ impl WindowRenderer {
         self.renderer.stats()
     }
 
+    /// Releases transient offscreen scratch targets and staging buffers while
+    /// keeping image and glyph caches warm. See
+    /// [`VulkanRenderer::release_scratch_targets`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if draining in-flight GPU work fails.
+    pub fn release_scratch_targets(&mut self) -> Result<()> {
+        self.renderer.release_scratch_targets()
+    }
+
+    /// Releases all scratch targets and GPU/CPU caches to minimize VRAM usage
+    /// while idle (for example during fullscreen Direct Scanout). See
+    /// [`VulkanRenderer::trim_caches`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if draining in-flight GPU work fails.
+    pub fn trim_caches(&mut self) -> Result<()> {
+        self.renderer.trim_caches()
+    }
+
     fn render_once(
         &mut self,
         display_list: &DisplayList,

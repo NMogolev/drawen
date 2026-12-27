@@ -10,7 +10,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use ash::vk;
+use ash::vk::{self, Handle};
 use ember::{Context, Format, StagingRing, Texture, TextureUsage};
 
 use crate::descriptors::DescriptorAllocator;
@@ -389,6 +389,20 @@ impl TextAtlasCache {
             }
             return Ok(());
         }
+    }
+
+    /// Drops the GPU glyph atlas texture, recycles its descriptor set, and
+    /// resets the shelf allocator to its initial size. Caller must have
+    /// drained all in-flight GPU work first.
+    pub fn clear(&mut self, descriptors: &mut DescriptorAllocator) {
+        if !self.set.is_null() {
+            descriptors.recycle(self.set);
+            self.set = vk::DescriptorSet::null();
+        }
+        self.texture = None;
+        self.atlas.reset(TEXT_ATLAS_INITIAL_SIZE);
+        self.zero_scratch = Vec::new();
+        self.upload_scratch = Vec::new();
     }
 
     /// Ensures the GPU texture and its persistent descriptor set exist.

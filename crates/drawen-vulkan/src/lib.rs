@@ -533,6 +533,19 @@ impl FrameSlot {
             .as_mut()
             .expect("upload ring was just ensured"))
     }
+
+    /// Releases per-slot dynamic instance buffers and the batched staging ring.
+    /// Caller must have drained all in-flight GPU work first.
+    fn release_scratch(&mut self) {
+        self.vertex_buffer = None;
+        self.path_buffer = None;
+        self.quad_buffer = None;
+        self.gradient_buffer = None;
+        self.layer_buffer = None;
+        self.backdrop_buffer = None;
+        self.upload_ring = None;
+        self.dedicated_staging.clear();
+    }
 }
 
 impl Drop for FrameSlot {
@@ -1532,6 +1545,51 @@ impl VulkanRenderer {
     /// Returns an error when waiting on a fence or the graphics queue fails.
     pub fn wait_idle(&mut self) -> Result<()> {
         self.drain_all()
+    }
+
+    /// Releases transient offscreen scratch targets (pooled layer/backdrop
+    /// targets, per-slot dynamic instance buffers, staging rings, and readback
+    /// buffers) while keeping cached images, glyph atlas, and registered
+    /// external textures warm.
+    ///
+    /// All released resources are lazily recreated on the next rendered frame.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if draining in-flight GPU work fails.
+    pub fn release_scratch_targets(&mut self) -> Result<()> {
+        self.drain_all()?;
+        // SAFETY: draining ensures no command buffers remain pending on the
+        // graphics queue before scratch GPU resources are destroyed.
+        unsafe { self.context.device().device_wait_idle() }?;
+        self.layer_targets.clear(&mut self.descriptors);
+        self.readback_buffer = None;
+        self.external_upload_ring = None;
+        for slot in &mut self.slots {
+            slot.release_scratch();
+        }
+        Ok(())
+    }
+
+    /// Releases all transient scratch targets and GPU/CPU caches
+    /// (`LayerTargetPool`, `ImageCache` + retired texture pool, glyph atlas,
+    /// gradient ramp cache, staging rings, and per-slot dynamic buffers) to
+    /// minimize VRAM footprint while idle (for example when a compositor enters
+    /// Direct Scanout for a fullscreen game).
+    ///
+    /// Registered external textures ([`Self::register_texture`]) and the
+    /// renderer's pipelines stay intact; all trimmed caches rebuild lazily on
+    /// the next rendered frame.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if draining in-flight GPU work fails.
+    pub fn trim_caches(&mut self) -> Result<()> {
+        self.release_scratch_targets()?;
+        self.images.clear(&mut self.descriptors);
+        self.text_atlas.clear(&mut self.descriptors);
+        self.prepared.gradient_ramps.clear();
+        Ok(())
     }
 
     /// Reads back the pixels of `target` as straight sRGBA8 bytes, row-major.

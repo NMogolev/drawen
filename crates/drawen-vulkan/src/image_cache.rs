@@ -10,7 +10,7 @@
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::sync::Arc;
 
-use ash::vk;
+use ash::vk::{self, Handle};
 use drawen_render::RasterImage;
 use ember::{Context, Format, StagingRing, Texture, TextureUsage};
 
@@ -127,6 +127,17 @@ impl TexturePool {
 
     pub fn bytes(&self) -> u64 {
         self.bytes
+    }
+
+    /// Drops every pooled texture and recycles its descriptor set. Caller must
+    /// have drained in-flight GPU work first.
+    fn clear(&mut self, descriptors: &mut DescriptorAllocator) {
+        for entry in self.available.drain(..).chain(self.pending.drain(..)) {
+            if !entry.set.is_null() {
+                descriptors.recycle(entry.set);
+            }
+        }
+        self.bytes = 0;
     }
 }
 
@@ -318,5 +329,23 @@ impl ImageCache {
 
     pub const fn pool_reuses(&self) -> u64 {
         self.pool_reuses
+    }
+
+    /// Drops every cached, oversized, and pooled texture and recycles their
+    /// descriptor sets. Caller must have drained all in-flight GPU work first.
+    pub fn clear(&mut self, descriptors: &mut DescriptorAllocator) {
+        for (_, entry) in self.entries.drain() {
+            if !entry.set.is_null() {
+                descriptors.recycle(entry.set);
+            }
+        }
+        self.recency.clear();
+        self.bytes = 0;
+        if let Some(entry) = self.oversized.take()
+            && !entry.set.is_null()
+        {
+            descriptors.recycle(entry.set);
+        }
+        self.pool.clear(descriptors);
     }
 }

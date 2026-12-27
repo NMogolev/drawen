@@ -1789,6 +1789,12 @@ impl GradientRampCache {
     pub const fn bytes(&self) -> usize {
         self.bytes
     }
+
+    pub fn clear(&mut self) {
+        self.entries.clear();
+        self.recency.clear();
+        self.bytes = 0;
+    }
 }
 
 /// Applies a Wayland-style `BufferTransform` (90°-step rotation / horizontal

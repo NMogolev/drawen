@@ -2401,6 +2401,85 @@ fn draw_texture_options_crop_opacity_transform_and_display_list_splicing() {
 }
 
 #[test]
+fn trim_caches_and_release_scratch_targets_reclaim_vram_and_rebuild_cleanly() {
+    let _guard = gpu_lock();
+    let Some(context) = context() else {
+        return;
+    };
+    let mut renderer = VulkanRenderer::new(&context, WIDTH, HEIGHT).unwrap();
+    let mut ring = StagingRing::new(&context).unwrap();
+
+    // Build a scene exercising shapes, rounded layers, gradients, raster images, and text.
+    let mut list = DisplayList::new();
+    let mut paint = PaintContext::new(&mut list);
+    paint.fill_rect(rect(0.0, 0.0, 256.0, 192.0), Color::rgba8(18, 22, 28, 255));
+    paint.push_layer(rect(8.0, 8.0, 120.0, 80.0), 10.0, 0.85);
+    paint.fill_gradient(
+        rect(12.0, 12.0, 100.0, 64.0),
+        Gradient::linear(
+            0.0,
+            vec![
+                GradientStop::new(0.0, Color::rgba8(60, 130, 240, 255)),
+                GradientStop::new(1.0, Color::rgba8(240, 110, 80, 255)),
+            ],
+        ),
+    );
+    paint.pop_layer();
+    let mut pixels = vec![0u8; 16 * 16 * 4];
+    for (i, px) in pixels.chunks_exact_mut(4).enumerate() {
+        px.copy_from_slice(if (i % 2) == 0 {
+            &[220, 80, 60, 255]
+        } else {
+            &[60, 180, 220, 255]
+        });
+    }
+    let image = Arc::new(RasterImage::new(16, 16, pixels).unwrap());
+    paint.draw_image(image, rect(140.0, 12.0, 64.0, 64.0));
+    let shaper = FontdueTextShaper::bundled();
+    let label = shaper.layout("Idle shell trim", &TextStyle::new(16.0, Color::WHITE), None);
+    paint.draw_text(label, Point::new(12.0, 110.0));
+
+    renderer.render(&list, 1.0, FrameDamage::Full).unwrap();
+    let before = renderer.read_pixels(&mut ring).unwrap();
+    let warm = renderer.stats();
+    assert!(warm.layer_target_bytes > 0);
+    assert!(warm.raster_image_bytes > 0);
+    assert!(warm.text_atlas_bytes > 0);
+    assert!(warm.vertex_buffer_bytes > 0);
+    assert!(warm.quad_buffer_bytes > 0);
+    assert!(warm.readback_buffer_bytes > 0);
+
+    // release_scratch_targets drops transient scratch buffers/targets while keeping image & text caches warm.
+    renderer.release_scratch_targets().unwrap();
+    let after_scratch = renderer.stats();
+    assert_eq!(after_scratch.layer_target_bytes, 0);
+    assert_eq!(after_scratch.vertex_buffer_bytes, 0);
+    assert_eq!(after_scratch.quad_buffer_bytes, 0);
+    assert_eq!(after_scratch.gradient_buffer_bytes, 0);
+    assert_eq!(after_scratch.layer_buffer_bytes, 0);
+    assert_eq!(after_scratch.readback_buffer_bytes, 0);
+    assert!(after_scratch.raster_image_bytes > 0);
+    assert!(after_scratch.text_atlas_bytes > 0);
+
+    // trim_caches drops everything including image cache, glyph atlas, and gradient ramps.
+    renderer.trim_caches().unwrap();
+    let trimmed = renderer.stats();
+    assert_eq!(trimmed.layer_target_bytes, 0);
+    assert_eq!(trimmed.raster_image_bytes, 0);
+    assert_eq!(trimmed.texture_pool_bytes, 0);
+    assert_eq!(trimmed.oversized_image_bytes, 0);
+    assert_eq!(trimmed.text_atlas_bytes, 0);
+    assert_eq!(trimmed.text_atlas_entries, 0);
+    assert_eq!(trimmed.gradient_ramp_bytes, 0);
+    assert_eq!(trimmed.gradient_ramp_entries, 0);
+
+    // Rendering again lazily rebuilds all caches and produces identical pixels.
+    renderer.render(&list, 1.0, FrameDamage::Full).unwrap();
+    let after = renderer.read_pixels(&mut ring).unwrap();
+    assert_eq!(before, after);
+}
+
+#[test]
 #[allow(clippy::too_many_lines)]
 fn window_renderer_first_present_shows_rendered_pixels() {
     use winit::{
