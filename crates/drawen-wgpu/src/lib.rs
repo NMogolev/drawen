@@ -9,7 +9,7 @@
 
 use core::{fmt, ops::Range};
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeSet, HashMap, VecDeque},
     sync::Arc,
 };
 
@@ -2284,7 +2284,11 @@ impl GpuRenderer {
         let mut prepared = std::mem::take(&mut self.prepared);
         prepared.reset(width, height, scale_factor);
         prepared.max_texture_dimension_2d = self.max_texture_dimension_2d;
-        if let Err(error) = prepared.record(display_list, region.map(|(rect, _)| rect)) {
+        if let Err(error) = prepared.record_with_atlas(
+            display_list,
+            region.map(|(rect, _)| rect),
+            Some(&self.text_atlas),
+        ) {
             self.prepared = prepared;
             return Err(error);
         }
@@ -2296,7 +2300,7 @@ impl GpuRenderer {
                 return Err(GpuRendererError::UnknownTexture);
             }
         }
-        let mut text_batch = match self.create_text_batch(&prepared.texts) {
+        let text_batch = match self.create_text_batch(&prepared.texts, &prepared.text_layouts) {
             Ok(batch) => batch,
             Err(error) => {
                 self.prepared = prepared;
@@ -2308,7 +2312,6 @@ impl GpuRenderer {
         if let Some((_, damage_scissor)) = region {
             restrict_to_damage(
                 &mut prepared,
-                &mut text_batch,
                 &mut image_batch,
                 &mut gradient_batch,
                 damage_scissor,
@@ -2513,7 +2516,6 @@ impl GpuRenderer {
             let mut current_vertex_buffer = None;
             let mut current_bind_group = None;
             let mut current_scissor = None;
-            let mut last_text_draw = None;
             // Indices into `prepared.layers` for the open offscreen layers,
             // innermost last; the frame's retained view is the parent when
             // this stack is empty.
@@ -2543,7 +2545,6 @@ impl GpuRenderer {
                         current_vertex_buffer = None;
                         current_bind_group = None;
                         current_scissor = None;
-                        last_text_draw = None;
                     }
                     PreparedOperation::EndLayer(index) => {
                         let layer = &prepared.layers[*index];
@@ -2579,7 +2580,6 @@ impl GpuRenderer {
                         });
                         set_subtarget_viewport(&mut pass, parent_size.0, parent_size.1);
                         current_scissor = None;
-                        last_text_draw = None;
                         let target = &self.layer_targets.targets[target_index];
                         let buffer =
                             layer_buffer.expect("layer operation has a layer vertex buffer");
@@ -2623,7 +2623,6 @@ impl GpuRenderer {
                         current_vertex_buffer = Some(VertexBuffer::Layer);
                         current_bind_group = Some(BindGroupId::Layer(backdrop.targets[0]));
                         current_scissor = None;
-                        last_text_draw = None;
                     }
                     PreparedOperation::Shape(draw) => {
                         let buffer =
@@ -2652,20 +2651,8 @@ impl GpuRenderer {
                         set_scissor(&mut pass, &mut current_scissor, draw.scissor);
                         pass.draw(draw.vertices.clone(), 0..1);
                     }
-                    PreparedOperation::Text(index) => {
-                        // Adjacent text commands share one draw only when a
-                        // barrier does not separate them in the operation
-                        // stream; `text_draws` maps each text index to the
-                        // merged draw that actually covers it. The same merged
-                        // draw therefore appears once per covered text and must
-                        // only be submitted once.
-                        let draw_index = text_batch.text_draws[*index];
-                        if last_text_draw == Some(draw_index) {
-                            continue;
-                        }
-                        last_text_draw = Some(draw_index);
+                    PreparedOperation::Text(draw) => {
                         let buffer = text_buffer.expect("text operation has a text vertex buffer");
-                        let draw = &text_batch.draws[draw_index];
                         if current_pipeline != Some(PaintPipeline::Text) {
                             pass.set_pipeline(&self.text_pipeline);
                             current_pipeline = Some(PaintPipeline::Text);
@@ -3543,7 +3530,11 @@ impl GpuRenderer {
         }
     }
 
-    fn create_text_batch(&mut self, texts: &[PreparedText]) -> Result<TextBatch, GpuRendererError> {
+    fn create_text_batch(
+        &mut self,
+        texts: &[PreparedText],
+        text_layouts: &[Arc<TextLayout>],
+    ) -> Result<TextBatch, GpuRendererError> {
         // Placements persist across frames, so a quiet frame uploads nothing:
         // every bitmap keeps the atlas rectangle it was first written to. Only
         // new keys cost a `write_texture`, and cold placements are evicted to
@@ -3551,11 +3542,18 @@ impl GpuRenderer {
         let mut compacted = false;
         'frame: loop {
             self.text_atlas.begin_frame();
-            let mut batch = TextBatch::default();
+            let mut batch = TextBatch {
+                vertices: Vec::with_capacity(texts.len()),
+            };
             let atlas_extent = u32_to_f32(self.text_atlas.size);
             for text in texts {
-                let Some((x, y, upload)) = self.text_atlas.place(text.key, text.width, text.height)
-                else {
+                let Some((x, y, upload)) = self.text_atlas.place_with_offset(
+                    text.key,
+                    text.width,
+                    text.height,
+                    text.offset_x,
+                    text.offset_y,
+                ) else {
                     if self.text_atlas.size < TEXT_ATLAS_MAX_SIZE {
                         self.grow_text_atlas();
                         continue 'frame;
@@ -3570,7 +3568,21 @@ impl GpuRenderer {
                     return Err(GpuRendererError::TextAtlasFull);
                 };
                 if upload {
-                    let coverage = text.bitmap.coverage();
+                    let lazy_bitmap;
+                    let bitmap = if let Some(bitmap) = text.bitmap.as_deref() {
+                        bitmap
+                    } else {
+                        let layout = &text_layouts[text.layout_index as usize];
+                        let run = &layout.glyph_runs()[usize::from(text.run_index)];
+                        lazy_bitmap = run.font().rasterize_cached_subpixel(
+                            text.glyph_id,
+                            text.raster_size,
+                            text.phase & 0x3,
+                            (text.phase >> 2) & 0x3,
+                        );
+                        &lazy_bitmap
+                    };
+                    let coverage = bitmap.coverage();
                     self.queue.write_texture(
                         wgpu::TexelCopyTextureInfo {
                             texture: &self.text_atlas_texture,
@@ -3591,8 +3603,6 @@ impl GpuRenderer {
                         },
                     );
                 }
-                let start = u32::try_from(batch.vertices.len())
-                    .map_err(|_| GpuRendererError::NonFiniteGeometry)?;
                 let u0 = u32_to_f32(x) / atlas_extent;
                 let v0 = u32_to_f32(y) / atlas_extent;
                 let u_span = u32_to_f32(text.width) / atlas_extent;
@@ -3603,9 +3613,6 @@ impl GpuRenderer {
                     uv_rect: [u0, v0, u_span, v_span],
                     tint: text.tint,
                 });
-                let draw_index =
-                    batch.push_draw(start..start + 1, text.scissor, text.merge_with_previous);
-                batch.text_draws.push(draw_index);
             }
             return Ok(batch);
         }
@@ -3822,14 +3829,20 @@ struct PreparedText {
     key: GlyphAtlasKey,
     width: u32,
     height: u32,
-    bitmap: Arc<SubpixelGlyphBitmap>,
+    offset_x: i32,
+    offset_y: i32,
+    /// Populated only on an atlas miss; resident GPU atlas hits skip CPU
+    /// rasterization and fall back to lazy rasterization via `layout_index`
+    /// only if the atlas grows or compacts mid-frame.
+    bitmap: Option<Arc<SubpixelGlyphBitmap>>,
+    layout_index: u32,
+    run_index: u16,
+    glyph_id: u16,
+    raster_size: f32,
+    phase: u8,
     ndc_origin: [f32; 2],
     ndc_basis: [f32; 4],
     tint: [f32; 4],
-    scissor: Scissor,
-    // True only when the previous display-list command was also text, so the
-    // text batch never merges across a shape, image, or texture barrier.
-    merge_with_previous: bool,
 }
 
 struct PreparedTexture {
@@ -3854,37 +3867,12 @@ struct PreparedGradient {
 #[derive(Default)]
 struct TextBatch {
     vertices: Vec<TextInstance>,
-    draws: Vec<ShapeDraw>,
-    // Maps each PreparedText index to the merged draw that covers it. Text
-    // operations can only share a draw when they are adjacent in the ordered
-    // operation stream and use the same scissor.
-    text_draws: Vec<usize>,
-}
-
-impl TextBatch {
-    fn push_draw(
-        &mut self,
-        vertices: Range<u32>,
-        scissor: Scissor,
-        merge_with_previous: bool,
-    ) -> usize {
-        if merge_with_previous
-            && let Some(previous) = self.draws.last_mut()
-            && previous.scissor == scissor
-            && previous.vertices.end == vertices.start
-        {
-            previous.vertices.end = vertices.end;
-            return self.draws.len() - 1;
-        }
-        self.draws.push(ShapeDraw { vertices, scissor });
-        self.draws.len() - 1
-    }
 }
 
 enum PreparedOperation {
     Shape(ShapeDraw),
     Path(ShapeDraw),
-    Text(usize),
+    Text(ShapeDraw),
     Image(usize),
     Gradient(usize),
     Texture(usize),
@@ -4200,6 +4188,8 @@ struct AtlasPlacement {
     y: u32,
     width: u32,
     height: u32,
+    offset_x: i32,
+    offset_y: i32,
     last_used: u64,
     /// Frame generation that last drew this placement. Entries used by the
     /// current frame must never be evicted: a later text would overwrite
@@ -4227,7 +4217,9 @@ struct AtlasRect {
 struct TextAtlas {
     size: u32,
     entries: HashMap<GlyphAtlasKey, AtlasPlacement>,
-    recency: BTreeSet<(u64, GlyphAtlasKey)>,
+    /// Append-only recency queue driving O(1) amortized LRU eviction; stale
+    /// stamps are skipped lazily during eviction and compacted periodically.
+    lru: VecDeque<(u64, GlyphAtlasKey)>,
     next_access: u64,
     frame: u64,
     cursor_x: u32,
@@ -4244,7 +4236,7 @@ impl TextAtlas {
         Self {
             size,
             entries: HashMap::new(),
-            recency: BTreeSet::new(),
+            lru: VecDeque::new(),
             next_access: 0,
             frame: 0,
             cursor_x: 0,
@@ -4268,11 +4260,23 @@ impl TextAtlas {
     fn reset(&mut self, size: u32) {
         self.size = size;
         self.entries.clear();
-        self.recency.clear();
+        self.lru.clear();
         self.cursor_x = 0;
         self.cursor_y = 0;
         self.row_height = 0;
         self.free.clear();
+    }
+
+    /// Returns cached glyph dimensions and pixel offsets if `key` is already
+    /// resident in the GPU atlas, avoiding CPU rasterization and cache locking.
+    fn peek_metrics(&self, key: GlyphAtlasKey) -> Option<(u32, u32, i32, i32)> {
+        let placement = self.entries.get(&key)?;
+        Some((
+            placement.width,
+            placement.height,
+            placement.offset_x,
+            placement.offset_y,
+        ))
     }
 
     /// Returns whether a compaction could reclaim space beyond this frame.
@@ -4284,26 +4288,41 @@ impl TextAtlas {
                 .any(|placement| placement.frame != self.frame)
     }
 
+    /// Places `key` with zero offsets (convenience wrapper used by tests).
+    #[cfg(test)]
+    fn place(&mut self, key: GlyphAtlasKey, width: u32, height: u32) -> Option<(u32, u32, bool)> {
+        self.place_with_offset(key, width, height, 0, 0)
+    }
+
     /// Places `key`, returning its corner and whether pixels must be uploaded.
     ///
     /// `None` means the bitmap cannot fit even after evicting every cold
     /// placement; the caller grows or compacts the atlas, or fails the frame.
-    fn place(&mut self, key: GlyphAtlasKey, width: u32, height: u32) -> Option<(u32, u32, bool)> {
+    fn place_with_offset(
+        &mut self,
+        key: GlyphAtlasKey,
+        width: u32,
+        height: u32,
+        offset_x: i32,
+        offset_y: i32,
+    ) -> Option<(u32, u32, bool)> {
         if width == 0 || height == 0 || width > self.size || height > self.size {
             return None;
         }
-        if let Some(&placement) = self.entries.get(&key) {
-            self.recency.remove(&(placement.last_used, key));
-            let access = self.record_access();
-            let entry = self
-                .entries
-                .get_mut(&key)
-                .expect("atlas entry exists until its recency is updated");
-            entry.last_used = access;
-            entry.frame = self.frame;
-            self.recency.insert((access, key));
+        if let Some(entry) = self.entries.get_mut(&key) {
+            let x = entry.x;
+            let y = entry.y;
+            let needs_touch = entry.frame != self.frame;
+            if needs_touch {
+                self.next_access = self.next_access.wrapping_add(1);
+                let access = self.next_access;
+                entry.last_used = access;
+                entry.frame = self.frame;
+                self.lru.push_back((access, key));
+                self.maybe_compact_lru();
+            }
             self.hits += 1;
-            return Some((placement.x, placement.y, false));
+            return Some((x, y, false));
         }
         let mut spot = self.allocate(width, height);
         while spot.is_none() {
@@ -4314,7 +4333,7 @@ impl TextAtlas {
         }
         let (x, y) = spot?;
         let access = self.record_access();
-        self.recency.insert((access, key));
+        self.lru.push_back((access, key));
         self.entries.insert(
             key,
             AtlasPlacement {
@@ -4322,13 +4341,26 @@ impl TextAtlas {
                 y,
                 width,
                 height,
+                offset_x,
+                offset_y,
                 last_used: access,
                 frame: self.frame,
             },
         );
         self.uploads += 1;
         while self.entries.len() > TEXT_ATLAS_MAX_ENTRIES && self.evict_coldest() {}
+        self.maybe_compact_lru();
         Some((x, y, true))
+    }
+
+    fn maybe_compact_lru(&mut self) {
+        let limit = self.entries.len().saturating_mul(4).max(64);
+        if self.lru.len() <= limit {
+            return;
+        }
+        let entries = &self.entries;
+        self.lru
+            .retain(|&(stamp, key)| entries.get(&key).is_some_and(|e| e.last_used == stamp));
     }
 
     /// Takes a rectangle from the evicted-space list, then from the shelf.
@@ -4418,40 +4450,42 @@ impl TextAtlas {
 
     /// Evicts the least recently used placement not drawn this frame.
     fn evict_coldest(&mut self) -> bool {
-        let victim = self
-            .recency
-            .iter()
-            .find(|&&(_, key)| {
-                self.entries
-                    .get(&key)
-                    .is_some_and(|placement| placement.frame != self.frame)
-            })
-            .copied();
-        let Some((last_used, key)) = victim else {
-            return false;
-        };
-        self.recency.remove(&(last_used, key));
-        let placement = self
-            .entries
-            .remove(&key)
-            .expect("recency index references an atlas entry");
-        self.evictions += 1;
-        if self.entries.is_empty() {
-            // Nothing resident remains: the whole atlas is reusable, so the
-            // shelf restarts from the origin instead of stranding its tail.
-            self.cursor_x = 0;
-            self.cursor_y = 0;
-            self.row_height = 0;
-            self.free.clear();
-        } else {
-            self.push_free(AtlasRect {
-                x: placement.x,
-                y: placement.y,
-                width: placement.width,
-                height: placement.height,
-            });
+        while let Some((stamp, key)) = self.lru.pop_front() {
+            let Some(placement) = self.entries.get(&key) else {
+                continue;
+            };
+            if placement.last_used != stamp {
+                continue;
+            }
+            if placement.frame == self.frame {
+                // LRU timestamps are monotonic with frame, so every remaining
+                // entry in the queue was also drawn this frame.
+                self.lru.push_front((stamp, key));
+                return false;
+            }
+            let placement = self
+                .entries
+                .remove(&key)
+                .expect("checked entry exists in atlas");
+            self.evictions += 1;
+            if self.entries.is_empty() {
+                // Nothing resident remains: the whole atlas is reusable, so the
+                // shelf restarts from the origin instead of stranding its tail.
+                self.cursor_x = 0;
+                self.cursor_y = 0;
+                self.row_height = 0;
+                self.free.clear();
+            } else {
+                self.push_free(AtlasRect {
+                    x: placement.x,
+                    y: placement.y,
+                    width: placement.width,
+                    height: placement.height,
+                });
+            }
+            return true;
         }
-        true
+        false
     }
 
     fn record_access(&mut self) -> u64 {
@@ -5595,6 +5629,7 @@ struct PreparedFrame {
     shape_vertices: Vec<ShapeInstance>,
     path_vertices: Vec<PathVertex>,
     texts: Vec<PreparedText>,
+    text_layouts: Vec<Arc<TextLayout>>,
     images: Vec<PreparedImage>,
     gradients: Vec<PreparedGradient>,
     // Ramp textures persist across frames: an unchanged background keeps its
@@ -5660,6 +5695,21 @@ impl PreparedFrame {
             .push(PreparedOperation::Path(ShapeDraw { vertices, scissor }));
     }
 
+    fn push_text_draw(&mut self, vertices: Range<u32>, scissor: Scissor) {
+        if vertices.is_empty() {
+            return;
+        }
+        if let Some(PreparedOperation::Text(previous)) = self.operations.last_mut()
+            && previous.scissor == scissor
+            && previous.vertices.end == vertices.start
+        {
+            previous.vertices.end = vertices.end;
+            return;
+        }
+        self.operations
+            .push(PreparedOperation::Text(ShapeDraw { vertices, scissor }));
+    }
+
     fn new(width: u32, height: u32, scale_factor: f32) -> Self {
         Self {
             width,
@@ -5668,6 +5718,7 @@ impl PreparedFrame {
             shape_vertices: Vec::new(),
             path_vertices: Vec::new(),
             texts: Vec::new(),
+            text_layouts: Vec::new(),
             images: Vec::new(),
             gradients: Vec::new(),
             gradient_ramps: GradientRampCache::default(),
@@ -5707,6 +5758,7 @@ impl PreparedFrame {
         self.shape_vertices.clear();
         self.path_vertices.clear();
         self.texts.clear();
+        self.text_layouts.clear();
         self.images.clear();
         self.gradients.clear();
         self.texture_vertices.clear();
@@ -5730,11 +5782,21 @@ impl PreparedFrame {
         self.backdrop_vertices.clear();
     }
 
-    #[allow(clippy::too_many_lines)]
+    #[cfg(test)]
     fn record(
         &mut self,
         display_list: &DisplayList,
         damage: Option<Rect>,
+    ) -> Result<(), GpuRendererError> {
+        self.record_with_atlas(display_list, damage, None)
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn record_with_atlas(
+        &mut self,
+        display_list: &DisplayList,
+        damage: Option<Rect>,
+        atlas: Option<&TextAtlas>,
     ) -> Result<(), GpuRendererError> {
         let damage_scissor = damage.map(|rect| {
             Scissor::from_rect(
@@ -5890,7 +5952,7 @@ impl PreparedFrame {
                     self.add_shape(*rect, *corners, *width, 0.0, *color)?;
                 }
                 DisplayCommand::DrawText { layout, origin } => {
-                    self.add_text(layout, *origin)?;
+                    self.add_text(layout, *origin, atlas)?;
                 }
                 DisplayCommand::DrawImage { image, destination } => {
                     self.add_image(Arc::clone(image), *destination)?;
@@ -6690,6 +6752,7 @@ impl PreparedFrame {
         &mut self,
         layout: &Arc<TextLayout>,
         origin: Point,
+        atlas: Option<&TextAtlas>,
     ) -> Result<(), GpuRendererError> {
         if !origin.x.is_finite() || !origin.y.is_finite() {
             return Err(GpuRendererError::NonFiniteGeometry);
@@ -6711,6 +6774,9 @@ impl PreparedFrame {
         if scissor.is_empty() {
             return Ok(());
         }
+        let start = u32::try_from(self.texts.len())
+            .map_err(|_| GpuRendererError::NonFiniteGeometry)?;
+        let mut layout_index: Option<u32> = None;
         for (run_index, run) in layout.glyph_runs().iter().enumerate() {
             let raster_size = run.font_size() * self.scale_factor;
             if !raster_size.is_finite() || raster_size <= 0.0 {
@@ -6730,6 +6796,7 @@ impl PreparedFrame {
             let font = run.font();
             let font_identity = font.identity();
             let raster_size_bits = raster_size.to_bits();
+            let run_idx = u16::try_from(run_index).unwrap_or(u16::MAX);
             for glyph in run.glyphs() {
                 let pen = glyph.pen();
                 let pen_x = dest_x + pen.x * self.scale_factor;
@@ -6739,17 +6806,43 @@ impl PreparedFrame {
                 }
                 let (base_x, phase_x) = quantize_subpixel(pen_x);
                 let (base_y, phase_y) = quantize_subpixel(pen_y);
-                let bitmap =
-                    font.rasterize_cached_subpixel(glyph.glyph_id(), raster_size, phase_x, phase_y);
-                let width = u32::try_from(bitmap.width()).unwrap_or(0);
-                let height = u32::try_from(bitmap.height()).unwrap_or(0);
-                if width == 0 || height == 0 {
-                    continue;
-                }
-                let gx = (base_x + i32_to_f32(bitmap.offset_x())) / self.scale_factor;
-                let gy = (base_y + i32_to_f32(bitmap.offset_y())) / self.scale_factor;
-                let gw = usize_to_f32(bitmap.width()) / self.scale_factor;
-                let gh = usize_to_f32(bitmap.height()) / self.scale_factor;
+                let phase = phase_x | (phase_y << 2);
+                let key = (font_identity, glyph.glyph_id(), raster_size_bits, phase);
+                // Fast path: if the glyph is already resident in the GPU atlas,
+                // read its dimensions and pixel offsets directly without
+                // locking the CPU glyph raster cache or cloning an Arc bitmap.
+                let (width, height, offset_x, offset_y, bitmap) =
+                    if let Some((w, h, ox, oy)) = atlas.and_then(|a| a.peek_metrics(key)) {
+                        (w, h, ox, oy, None)
+                    } else {
+                        let bmp = font.rasterize_cached_subpixel(
+                            glyph.glyph_id(),
+                            raster_size,
+                            phase_x,
+                            phase_y,
+                        );
+                        let w = u32::try_from(bmp.width()).unwrap_or(0);
+                        let h = u32::try_from(bmp.height()).unwrap_or(0);
+                        if w == 0 || h == 0 {
+                            continue;
+                        }
+                        let ox = bmp.offset_x();
+                        let oy = bmp.offset_y();
+                        (w, h, ox, oy, Some(bmp))
+                    };
+                let lid = if let Some(idx) = layout_index {
+                    idx
+                } else {
+                    let idx = u32::try_from(self.text_layouts.len())
+                        .map_err(|_| GpuRendererError::NonFiniteGeometry)?;
+                    self.text_layouts.push(Arc::clone(layout));
+                    layout_index = Some(idx);
+                    idx
+                };
+                let gx = (base_x + i32_to_f32(offset_x)) / self.scale_factor;
+                let gy = (base_y + i32_to_f32(offset_y)) / self.scale_factor;
+                let gw = u32_to_f32(width) / self.scale_factor;
+                let gh = u32_to_f32(height) / self.scale_factor;
                 let p00 = self.ndc(self.state.transform.transform_point(Point::new(gx, gy)));
                 let p10 = self.ndc(
                     self.state
@@ -6761,20 +6854,18 @@ impl PreparedFrame {
                         .transform
                         .transform_point(Point::new(gx, gy + gh)),
                 );
-                let key = (
-                    font_identity,
-                    glyph.glyph_id(),
-                    raster_size_bits,
-                    phase_x | (phase_y << 2),
-                );
-                let index = self.texts.len();
-                let merge_with_previous =
-                    matches!(self.operations.last(), Some(PreparedOperation::Text(_)));
                 self.texts.push(PreparedText {
                     key,
                     width,
                     height,
+                    offset_x,
+                    offset_y,
                     bitmap,
+                    layout_index: lid,
+                    run_index: run_idx,
+                    glyph_id: glyph.glyph_id(),
+                    raster_size,
+                    phase,
                     ndc_origin: p00,
                     ndc_basis: [
                         p10[0] - p00[0],
@@ -6783,12 +6874,12 @@ impl PreparedFrame {
                         p01[1] - p00[1],
                     ],
                     tint,
-                    scissor,
-                    merge_with_previous,
                 });
-                self.operations.push(PreparedOperation::Text(index));
             }
         }
+        let end = u32::try_from(self.texts.len())
+            .map_err(|_| GpuRendererError::NonFiniteGeometry)?;
+        self.push_text_draw(start..end, scissor);
         Ok(())
     }
 
@@ -7155,7 +7246,6 @@ impl Scissor {
 /// rasterization touches pixels outside it.
 fn restrict_to_damage(
     prepared: &mut PreparedFrame,
-    text_batch: &mut TextBatch,
     image_batch: &mut ImageBatch,
     gradient_batch: &mut GradientBatch,
     damage: Scissor,
@@ -7181,14 +7271,10 @@ fn restrict_to_damage(
                     backdrop.composite_scissor = backdrop.composite_scissor.intersect(damage);
                 }
             }
-            PreparedOperation::Shape(draw) | PreparedOperation::Path(draw) => {
+            PreparedOperation::Shape(draw)
+            | PreparedOperation::Path(draw)
+            | PreparedOperation::Text(draw) => {
                 if depth == 0 {
-                    draw.scissor = draw.scissor.intersect(damage);
-                }
-            }
-            PreparedOperation::Text(index) => {
-                if depth == 0 {
-                    let draw = &mut text_batch.draws[text_batch.text_draws[*index]];
                     draw.scissor = draw.scissor.intersect(damage);
                 }
             }
@@ -8635,6 +8721,7 @@ fn source_over_alpha(source: f32, destination: f32) -> f32 {
     source + destination * (1.0 - source)
 }
 
+#[cfg(test)]
 fn usize_to_f32(value: usize) -> f32 {
     #[allow(clippy::cast_precision_loss)]
     {
@@ -8679,7 +8766,7 @@ mod tests {
     use super::{
         Clip, ClipStack, DisplayList, GlyphAtlasKey, GpuRendererError, GradientBatch,
         GradientRampCache, IMAGE_SHADER, ImageBatch, PreparedFrame, PreparedOperation, Scissor,
-        TEXT_ATLAS_INITIAL_SIZE, TEXT_ATLAS_MAX_SIZE, TEXTURE_SHADER, TextAtlas, TextBatch,
+        TEXT_ATLAS_INITIAL_SIZE, TEXT_ATLAS_MAX_SIZE, TEXTURE_SHADER, TextAtlas,
         TextureId, TexturePool, compose_text_bitmap, quantize_subpixel, raster_image_fits_device,
         restrict_to_damage, source_over_alpha, vertex_buffer_capacity,
     };
@@ -9343,7 +9430,6 @@ mod tests {
         let damage_scissor = Scissor::from_rect(damage, Affine::IDENTITY, 1.0, 100, 100);
         restrict_to_damage(
             &mut frame,
-            &mut TextBatch::default(),
             &mut ImageBatch::default(),
             &mut GradientBatch::default(),
             damage_scissor,
@@ -9679,7 +9765,6 @@ mod tests {
         };
         restrict_to_damage(
             &mut frame,
-            &mut TextBatch::default(),
             &mut ImageBatch::default(),
             &mut GradientBatch::default(),
             damage,
@@ -9802,7 +9887,6 @@ mod tests {
         };
         restrict_to_damage(
             &mut frame,
-            &mut TextBatch::default(),
             &mut ImageBatch::default(),
             &mut batch,
             damage,
@@ -9904,7 +9988,6 @@ mod tests {
         };
         restrict_to_damage(
             &mut frame,
-            &mut TextBatch::default(),
             &mut ImageBatch::default(),
             &mut GradientBatch::default(),
             damage,
@@ -9913,32 +9996,9 @@ mod tests {
     }
 
     #[test]
-    fn merges_text_draws_only_when_flagged_and_scissor_matches() {
-        let scissor = Scissor::full(16, 16);
-        let clipped = Scissor {
-            x: 1,
-            y: 1,
-            width: 4,
-            height: 4,
-        };
-        let mut batch = TextBatch::default();
-
-        assert_eq!(batch.push_draw(0..6, scissor, false), 0);
-        assert_eq!(batch.push_draw(6..12, scissor, true), 0);
-        assert_eq!(batch.draws.len(), 1);
-        assert_eq!(batch.draws[0].vertices, 0..12);
-        // A barrier between text commands must break the run even when the
-        // scissor is identical, because a shape now sits between them.
-        assert_eq!(batch.push_draw(12..18, scissor, false), 1);
-        // A different clip is a separate draw as well.
-        assert_eq!(batch.push_draw(18..24, clipped, true), 2);
-        assert_eq!(batch.draws.len(), 3);
-    }
-
-    #[test]
-    fn marks_only_consecutive_text_commands_for_batching() {
+    fn merges_consecutive_text_draws_into_one_operation_until_barrier_or_clip_change() {
         let layout = FontdueTextShaper::ubuntu_light().layout(
-            "A",
+            "Hello",
             &TextStyle::new(12.0, Color::BLACK),
             None,
         );
@@ -9955,10 +10015,59 @@ mod tests {
 
         frame.record(&list, None).expect("valid display list");
 
-        assert_eq!(frame.texts.len(), 3);
-        assert!(!frame.texts[0].merge_with_previous);
-        assert!(frame.texts[1].merge_with_previous);
-        assert!(!frame.texts[2].merge_with_previous);
+        // 15 glyphs total: first two DrawTexts merge into one Text operation,
+        // separated by Shape from the third DrawText.
+        assert_eq!(frame.texts.len(), 15);
+        assert_eq!(frame.operations.len(), 3);
+        assert!(matches!(
+            &frame.operations[0],
+            PreparedOperation::Text(draw) if draw.vertices == (0..10)
+        ));
+        assert!(matches!(frame.operations[1], PreparedOperation::Shape(_)));
+        assert!(matches!(
+            &frame.operations[2],
+            PreparedOperation::Text(draw) if draw.vertices == (10..15)
+        ));
+    }
+
+    #[test]
+    fn resident_atlas_hit_skips_cpu_glyph_rasterization_in_add_text() {
+        let layout = Arc::new(FontdueTextShaper::ubuntu_light().layout(
+            "Drawen",
+            &TextStyle::new(12.0, Color::BLACK),
+            None,
+        ));
+        let mut list = DisplayList::new();
+        PaintContext::new(&mut list).draw_text(layout, Point::ZERO);
+
+        // Cold pass: atlas has no entries, so bitmaps are rasterized and placed.
+        let mut atlas = TextAtlas::new(TEXT_ATLAS_INITIAL_SIZE);
+        atlas.begin_frame();
+        let mut cold = PreparedFrame::new(128, 64, 1.0);
+        cold.record_with_atlas(&list, None, Some(&atlas))
+            .expect("cold record succeeds");
+        assert!(!cold.texts.is_empty());
+        for text in &cold.texts {
+            assert!(text.bitmap.is_some());
+            let (_, _, uploaded) = atlas
+                .place_with_offset(text.key, text.width, text.height, text.offset_x, text.offset_y)
+                .expect("glyph fits in atlas");
+            assert!(uploaded);
+        }
+
+        // Warm pass: every glyph is resident in `atlas`, so `add_text` skips
+        // CPU rasterization (`bitmap.is_none()`) while keeping identical geometry.
+        atlas.begin_frame();
+        let mut warm = PreparedFrame::new(128, 64, 1.0);
+        warm.record_with_atlas(&list, None, Some(&atlas))
+            .expect("warm record succeeds");
+        assert_eq!(warm.texts.len(), cold.texts.len());
+        for (cold_g, warm_g) in cold.texts.iter().zip(warm.texts.iter()) {
+            assert!(warm_g.bitmap.is_none(), "resident glyph must skip CPU rasterization");
+            assert_eq!(warm_g.key, cold_g.key);
+            assert_eq!(warm_g.ndc_origin, cold_g.ndc_origin);
+            assert_eq!(warm_g.ndc_basis, cold_g.ndc_basis);
+        }
     }
 
     #[test]
@@ -9974,7 +10083,10 @@ mod tests {
         first.record(&list, None).expect("valid display list");
         let mut second = PreparedFrame::new(64, 64, 1.0);
         second.record(&list, None).expect("valid display list");
-        assert!(Arc::ptr_eq(&first.texts[0].bitmap, &second.texts[0].bitmap));
+        assert!(Arc::ptr_eq(
+            first.texts[0].bitmap.as_ref().expect("cold bitmap"),
+            second.texts[0].bitmap.as_ref().expect("cold bitmap"),
+        ));
 
         // A fresh Arc wrapping a clone keeps the same glyph rasters and atlas
         // key even though the layout pointer changed.
@@ -9985,14 +10097,17 @@ mod tests {
         cloned
             .record(&cloned_list, None)
             .expect("valid display list");
-        assert!(Arc::ptr_eq(&first.texts[0].bitmap, &cloned.texts[0].bitmap));
+        assert!(Arc::ptr_eq(
+            first.texts[0].bitmap.as_ref().expect("cold"),
+            cloned.texts[0].bitmap.as_ref().expect("cloned"),
+        ));
 
         // A different scale factor rasterizes a different glyph bitmap.
         let mut scaled = PreparedFrame::new(64, 64, 2.0);
         scaled.record(&list, None).expect("valid display list");
         assert!(!Arc::ptr_eq(
-            &first.texts[0].bitmap,
-            &scaled.texts[0].bitmap
+            first.texts[0].bitmap.as_ref().expect("cold"),
+            scaled.texts[0].bitmap.as_ref().expect("scaled"),
         ));
 
         // Recoloring the same layout reuses the exact same per-glyph coverage
@@ -10007,8 +10122,8 @@ mod tests {
             .record(&recolored_list, None)
             .expect("valid display list");
         assert!(Arc::ptr_eq(
-            &first.texts[0].bitmap,
-            &recolored.texts[0].bitmap
+            first.texts[0].bitmap.as_ref().expect("cold"),
+            recolored.texts[0].bitmap.as_ref().expect("recolored"),
         ));
         assert_eq!(first.texts[0].key, recolored.texts[0].key);
         assert_ne!(first.texts[0].tint, recolored.texts[0].tint);
