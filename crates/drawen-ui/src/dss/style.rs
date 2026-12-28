@@ -1,9 +1,12 @@
+use std::sync::Arc;
 use std::time::Duration;
 
-use drawen_core::{Color, CornerRadii, Insets};
-use drawen_render::{DEFAULT_DPI, Easing, FontFamily, FontSize, FontStyle, FontWeight};
+use drawen_core::{Color, CornerRadii, Insets, ShapeCorners};
+use drawen_render::{
+    BackdropFilter, DEFAULT_DPI, Easing, FontFamily, FontSize, FontStyle, FontWeight, Gradient,
+};
 
-use crate::{Border, FocusStyle};
+use crate::{Border, BorderSides, BoxShadow, FocusStyle};
 
 /// Timing of one node's hover, press, and focus transition.
 ///
@@ -124,14 +127,20 @@ impl DssTokens {
 /// resetting values supplied by a less specific rule or a semantic theme.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DssStyle {
-    /// Surface fill from `background` or `background-color`.
+    /// Solid surface fill from `background` or `background-color`.
     pub background: Option<Color>,
+    /// Gradient surface fill from `background: linear-gradient(...)` /
+    /// `radial-gradient(...)` or `background-image`.
+    pub background_gradient: Option<Arc<Gradient>>,
     /// Text and icon color from `color`.
     pub foreground: Option<Color>,
     /// Focus and selection color from `accent-color`.
     pub accent: Option<Color>,
-    /// Surface border from `border`.
+    /// Uniform surface border from `border`.
     pub border: Option<Border>,
+    /// Per-side surface borders from `border`, `border-top`, `border-right`,
+    /// `border-bottom`, and `border-left`.
+    pub border_sides: Option<BorderSides>,
     /// Inner surface inset from `padding`.
     pub padding: Option<Insets>,
     /// Standard sibling spacing from `gap`.
@@ -146,6 +155,9 @@ pub struct DssStyle {
     pub font_style: Option<FontStyle>,
     /// Per-corner surface radii from `border-radius`, in CSS shorthand order.
     pub corner_radius: Option<CornerRadii>,
+    /// Lp superellipse corner exponent from `border-squircle`, clamped to
+    /// `2.0..=8.0` (`2.0` is circular, `4.0` is a classic squircle).
+    pub corner_squircle: Option<f32>,
     /// Keyboard focus indicator from `focus-style`. On `:root` it also feeds
     /// [`crate::DssTheme::focus_style`] as the global default.
     pub focus_style: Option<FocusStyle>,
@@ -167,18 +179,44 @@ pub struct DssStyle {
     pub opacity: Option<f32>,
     /// Drop-shadow height from `elevation`, in logical pixels.
     pub elevation: Option<f32>,
+    /// Custom outer and `inset` shadows from `box-shadow`.
+    pub box_shadows: Option<Vec<BoxShadow>>,
     /// Backdrop blur radius from `backdrop-blur` or `backdrop-filter: blur()`,
     /// in logical pixels. On `:root` it also feeds
     /// [`crate::DssTheme::backdrop_blur`] as the modal scrim blur radius.
     pub backdrop_blur: Option<f32>,
+    /// Backdrop saturation multiplier from `backdrop-filter: saturate(...)`
+    /// (`1.0` leaves colors unchanged).
+    pub backdrop_saturation: Option<f32>,
+    /// Backdrop brightness multiplier from `backdrop-filter: brightness(...)`
+    /// (`1.0` leaves colors unchanged).
+    pub backdrop_brightness: Option<f32>,
+    /// Liquid-glass edge lens refraction from `backdrop-refraction`, in
+    /// logical pixels.
+    pub backdrop_refraction: Option<f32>,
+    /// Liquid-glass edge chromatic dispersion from `backdrop-chromatic`, in
+    /// logical pixels.
+    pub backdrop_chromatic: Option<f32>,
     /// Global theme tokens from `:root` declarations, allocated on demand.
     pub tokens: Option<Box<DssTokens>>,
 }
 
 impl DssStyle {
     pub(super) fn apply(&mut self, style: &Self) {
-        if style.background.is_some() {
-            self.background = style.background;
+        match (style.background.is_some(), style.background_gradient.is_some()) {
+            (true, false) => {
+                self.background = style.background;
+                self.background_gradient = None;
+            }
+            (false, true) => {
+                self.background = None;
+                self.background_gradient.clone_from(&style.background_gradient);
+            }
+            (true, true) => {
+                self.background = style.background;
+                self.background_gradient.clone_from(&style.background_gradient);
+            }
+            (false, false) => {}
         }
         if style.foreground.is_some() {
             self.foreground = style.foreground;
@@ -188,6 +226,9 @@ impl DssStyle {
         }
         if style.border.is_some() {
             self.border = style.border;
+        }
+        if let Some(sides) = &style.border_sides {
+            self.border_sides.get_or_insert_default().apply(sides);
         }
         if style.padding.is_some() {
             self.padding = style.padding;
@@ -209,6 +250,9 @@ impl DssStyle {
         }
         if style.corner_radius.is_some() {
             self.corner_radius = style.corner_radius;
+        }
+        if style.corner_squircle.is_some() {
+            self.corner_squircle = style.corner_squircle;
         }
         if style.focus_style.is_some() {
             self.focus_style = style.focus_style;
@@ -240,8 +284,23 @@ impl DssStyle {
         if style.elevation.is_some() {
             self.elevation = style.elevation;
         }
+        if style.box_shadows.is_some() {
+            self.box_shadows.clone_from(&style.box_shadows);
+        }
         if style.backdrop_blur.is_some() {
             self.backdrop_blur = style.backdrop_blur;
+        }
+        if style.backdrop_saturation.is_some() {
+            self.backdrop_saturation = style.backdrop_saturation;
+        }
+        if style.backdrop_brightness.is_some() {
+            self.backdrop_brightness = style.backdrop_brightness;
+        }
+        if style.backdrop_refraction.is_some() {
+            self.backdrop_refraction = style.backdrop_refraction;
+        }
+        if style.backdrop_chromatic.is_some() {
+            self.backdrop_chromatic = style.backdrop_chromatic;
         }
         if let Some(tokens) = &style.tokens {
             self.tokens
@@ -285,9 +344,11 @@ impl DssStyle {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.background.is_none()
+            && self.background_gradient.is_none()
             && self.foreground.is_none()
             && self.accent.is_none()
             && self.border.is_none()
+            && self.border_sides.is_none()
             && self.padding.is_none()
             && self.spacing.is_none()
             && self.font_families.is_none()
@@ -295,6 +356,7 @@ impl DssStyle {
             && self.font_weight.is_none()
             && self.font_style.is_none()
             && self.corner_radius.is_none()
+            && self.corner_squircle.is_none()
             && self.focus_style.is_none()
             && self.width.is_none()
             && self.height.is_none()
@@ -305,7 +367,12 @@ impl DssStyle {
             && self.transition.is_none()
             && self.opacity.is_none()
             && self.elevation.is_none()
+            && self.box_shadows.is_none()
             && self.backdrop_blur.is_none()
+            && self.backdrop_saturation.is_none()
+            && self.backdrop_brightness.is_none()
+            && self.backdrop_refraction.is_none()
+            && self.backdrop_chromatic.is_none()
             && self.tokens.is_none()
     }
 
@@ -374,5 +441,53 @@ impl DssStyle {
     #[must_use]
     pub fn corner_radius_or(&self, fallback: f32) -> CornerRadii {
         self.corner_radius.unwrap_or(CornerRadii::all(fallback))
+    }
+
+    /// Combines `border-radius` (or `fallback`) with `border-squircle` into a
+    /// [`ShapeCorners`] value.
+    #[must_use]
+    pub fn shape_corners_or(&self, fallback: f32) -> ShapeCorners {
+        self.apply_squircle(self.corner_radius_or(fallback))
+    }
+
+    /// Wraps `radii` in [`ShapeCorners`], applying `border-squircle` when set.
+    #[must_use]
+    pub fn apply_squircle(&self, radii: CornerRadii) -> ShapeCorners {
+        match self.corner_squircle {
+            Some(exponent) => ShapeCorners::new(radii).with_squircle(exponent),
+            None => ShapeCorners::new(radii),
+        }
+    }
+
+    /// Returns the resolved per-side borders from `border` and
+    /// `border-top/right/bottom/left`, or `None` when no border was declared.
+    #[must_use]
+    pub fn resolved_border_sides(&self) -> Option<BorderSides> {
+        self.border_sides.or_else(|| self.border.map(BorderSides::all))
+    }
+
+    /// Returns the combined [`BackdropFilter`] from `backdrop-blur`,
+    /// `backdrop-filter`, `backdrop-refraction`, and `backdrop-chromatic`.
+    #[must_use]
+    pub fn backdrop_filter(&self) -> BackdropFilter {
+        BackdropFilter {
+            blur: self.backdrop_blur.unwrap_or(0.0),
+            saturation: self.backdrop_saturation.unwrap_or(1.0),
+            brightness: self.backdrop_brightness.unwrap_or(1.0),
+            refraction: self.backdrop_refraction.unwrap_or(0.0),
+            chromatic: self.backdrop_chromatic.unwrap_or(0.0),
+        }
+    }
+
+    /// Returns the maximum outer shadow reach (in logical pixels) across all
+    /// non-inset `box-shadow` entries.
+    #[must_use]
+    pub fn outer_box_shadow_reach(&self) -> f32 {
+        self.box_shadows
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .map(BoxShadow::outer_reach)
+            .fold(0.0_f32, f32::max)
     }
 }

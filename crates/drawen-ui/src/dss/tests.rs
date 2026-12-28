@@ -531,14 +531,41 @@ fn parses_backdrop_blur_and_backdrop_filter() {
         "backdrop-filter: 12px",
         "backdrop-filter: blur(-4px)",
         "backdrop-filter: blur(12)",
-        "backdrop-filter: saturate(1.2)",
-        "backdrop-filter: blur(8px) saturate(1.2)",
+        "backdrop-filter: saturate(-0.5)",
+        "backdrop-filter: brightness(-10%)",
+        "backdrop-filter: invert(1)",
+        "backdrop-filter: blur(8px) hue-rotate(90deg)",
     ] {
         assert!(
             StyleSheet::parse(&format!("box {{ {declaration}; }}")).is_err(),
             "`{declaration}` must be rejected"
         );
     }
+
+    let chained = resolve(
+        "box { backdrop-filter: blur(12px) saturate(140%) brightness(1.1); }",
+        &StyleTarget::new("box"),
+    );
+    assert_eq!(chained.backdrop_blur, Some(12.0));
+    assert!((chained.backdrop_saturation.unwrap() - 1.4).abs() < 1e-5);
+    assert!((chained.backdrop_brightness.unwrap() - 1.1).abs() < 1e-5);
+
+    let color_only = resolve(
+        "box { backdrop-filter: saturate(1.5) brightness(90%); }",
+        &StyleTarget::new("box"),
+    );
+    assert_eq!(color_only.backdrop_blur, Some(0.0));
+    assert!((color_only.backdrop_saturation.unwrap() - 1.5).abs() < 1e-5);
+    assert!((color_only.backdrop_brightness.unwrap() - 0.9).abs() < 1e-5);
+
+    // `backdrop-filter: none` resets blur, saturation, and brightness in the cascade.
+    let reset = resolve(
+        "box { backdrop-filter: blur(10px) saturate(1.6) brightness(1.2); } box.plain { backdrop-filter: none; }",
+        &StyleTarget::new("box").with_class("plain"),
+    );
+    assert_eq!(reset.backdrop_blur, Some(0.0));
+    assert_eq!(reset.backdrop_saturation, Some(1.0));
+    assert_eq!(reset.backdrop_brightness, Some(1.0));
 
     let theme = StyleSheet::parse(":root { backdrop-filter: blur(14px); }")
         .expect("valid DSS")
@@ -1156,5 +1183,226 @@ fn random_utf8_source_never_panics() {
         }
         let result = std::panic::catch_unwind(|| StyleSheet::parse(&source));
         assert!(result.is_ok(), "parser panicked on source {source:?}");
+    }
+}
+
+#[test]
+fn parses_linear_and_radial_gradients_with_oklab_and_cascade() {
+    use drawen_render::{GradientKind, GradientSpace};
+
+    let linear = resolve(
+        "box { background: linear-gradient(180deg in oklab, rgba(255, 255, 255, 0.2), #000000 75%, #112233); }",
+        &StyleTarget::new("box"),
+    );
+    assert_eq!(linear.background, None);
+    let g = linear.background_gradient.expect("linear gradient");
+    assert_eq!(g.space(), GradientSpace::Oklab);
+    assert_eq!(g.kind(), GradientKind::Linear { angle: 90.0 });
+    assert_eq!(g.stops().len(), 3);
+    assert!((g.stops()[0].offset - 0.0).abs() < 1e-5);
+    assert!((g.stops()[1].offset - 0.75).abs() < 1e-5);
+    assert!((g.stops()[2].offset - 1.0).abs() < 1e-5);
+
+    let to_right = resolve(
+        "box { background: linear-gradient(to right, #ff0000, #00ff00, #0000ff); }",
+        &StyleTarget::new("box"),
+    );
+    let g = to_right.background_gradient.expect("to right gradient");
+    assert_eq!(g.kind(), GradientKind::Linear { angle: 0.0 });
+    assert!((g.stops()[1].offset - 0.5).abs() < 1e-5);
+
+    let radial = resolve(
+        "box { background: radial-gradient(circle 80% at 30% 20% in oklab, #ffffff, transparent); }",
+        &StyleTarget::new("box"),
+    );
+    let g = radial.background_gradient.expect("radial gradient");
+    assert_eq!(g.space(), GradientSpace::Oklab);
+    match g.kind() {
+        GradientKind::Radial { center, radius } => {
+            assert!((center.0 - 0.3).abs() < 1e-5);
+            assert!((center.1 - 0.2).abs() < 1e-5);
+            assert!((radius - 0.8).abs() < 1e-5);
+        }
+        other => panic!("expected radial gradient, got {other:?}"),
+    }
+
+    // Cascade: solid background overrides gradient and vice versa.
+    let solid_wins = resolve(
+        "box { background: linear-gradient(#fff, #000); } box.flat { background: #123456; }",
+        &StyleTarget::new("box").with_class("flat"),
+    );
+    assert_eq!(solid_wins.background, Some(Color::rgba8(0x12, 0x34, 0x56, 255)));
+    assert_eq!(solid_wins.background_gradient, None);
+
+    let grad_wins = resolve(
+        "box { background: #123456; } box.lit { background: linear-gradient(to top, #000, #fff); }",
+        &StyleTarget::new("box").with_class("lit"),
+    );
+    assert_eq!(grad_wins.background, None);
+    assert!(grad_wins.background_gradient.is_some());
+
+    for bad in [
+        "background: linear-gradient(#fff)",
+        "background: linear-gradient(to sideways, #fff, #000)",
+        "background: linear-gradient(180deg in lab, #fff, #000)",
+        "background: radial-gradient(#fff)",
+        "background: radial-gradient(0% at 50% 50%, #fff, #000)",
+    ] {
+        assert!(
+            StyleSheet::parse(&format!("box {{ {bad}; }}")).is_err(),
+            "`{bad}` must be rejected"
+        );
+    }
+}
+
+#[test]
+fn parses_per_side_borders_and_cascades_with_shorthand() {
+    let style = resolve(
+        r"
+            .panel {
+                border: 1px solid rgba(255, 255, 255, 0.1);
+                border-top: 1px solid rgba(255, 255, 255, 0.3);
+                border-bottom: 2px solid #000000;
+            }
+        ",
+        &StyleTarget::new("box").with_class("panel"),
+    );
+    let sides = style.resolved_border_sides().expect("border sides");
+    assert_eq!(sides.top, Some(Border::new(1.0, Color::rgba8(255, 255, 255, 77))));
+    assert_eq!(sides.right, Some(Border::new(1.0, Color::rgba8(255, 255, 255, 26))));
+    assert_eq!(sides.left, Some(Border::new(1.0, Color::rgba8(255, 255, 255, 26))));
+    assert_eq!(sides.bottom, Some(Border::new(2.0, Color::rgba8(0, 0, 0, 255))));
+    assert!(sides.uniform().is_none());
+
+    let divider = resolve(
+        ".tab { border-bottom: 2px solid #3366ff; }",
+        &StyleTarget::new("box").with_class("tab"),
+    );
+    assert_eq!(divider.border, None);
+    let sides = divider.resolved_border_sides().expect("bottom border");
+    assert_eq!(sides.top, None);
+    assert_eq!(sides.bottom, Some(Border::new(2.0, Color::rgba8(0x33, 0x66, 0xff, 255))));
+
+    // `border: none` clears earlier per-side borders.
+    let cleared = resolve(
+        ".tab { border-top: 1px solid #fff; } .tab.flat { border: none; }",
+        &StyleTarget::new("box").with_class("tab").with_class("flat"),
+    );
+    assert_eq!(cleared.resolved_border_sides().unwrap().uniform(), Some(Border::NONE));
+}
+
+#[test]
+fn parses_box_shadows_including_inset_colored_and_multilayer() {
+    use crate::BoxShadow;
+
+    let style = resolve(
+        r"
+            .window {
+                box-shadow:
+                    0 8px 24px rgba(0, 0, 0, 0.4),
+                    0 0 12px 2px #6366f1,
+                    inset 0 1px 0 rgba(255, 255, 255, 0.25),
+                    -2px -4px 6px -1px #ff0000;
+            }
+        ",
+        &StyleTarget::new("box").with_class("window"),
+    );
+    let shadows = style.box_shadows.as_deref().expect("box shadows");
+    assert_eq!(shadows.len(), 4);
+    assert_eq!(
+        shadows[0],
+        BoxShadow::outer(0.0, 8.0, 24.0, 0.0, Color::rgba8(0, 0, 0, 102))
+    );
+    assert_eq!(
+        shadows[1],
+        BoxShadow::outer(0.0, 0.0, 12.0, 2.0, Color::rgba8(0x63, 0x66, 0xf1, 255))
+    );
+    assert_eq!(
+        shadows[2],
+        BoxShadow::inner(0.0, 1.0, 0.0, 0.0, Color::rgba8(255, 255, 255, 64))
+    );
+    assert_eq!(
+        shadows[3],
+        BoxShadow::outer(-2.0, -4.0, 6.0, -1.0, Color::rgba8(255, 0, 0, 255))
+    );
+
+    let none = resolve(
+        ".window { box-shadow: 0 4px 8px #000; } .window.flat { box-shadow: none; }",
+        &StyleTarget::new("box").with_class("window").with_class("flat"),
+    );
+    assert_eq!(none.box_shadows.as_deref(), Some(&[][..]));
+
+    for bad in [
+        "box-shadow: 4px #000",
+        "box-shadow: 0 4px -2px #000",
+        "box-shadow: inset inset 0 1px #fff",
+        "box-shadow: 0 1px 2px 3px 4px #000",
+        "box-shadow: 0 1px #fff #000",
+    ] {
+        assert!(
+            StyleSheet::parse(&format!("box {{ {bad}; }}")).is_err(),
+            "`{bad}` must be rejected"
+        );
+    }
+}
+
+#[test]
+fn parses_squircle_and_liquid_glass_properties() {
+    let style = resolve(
+        r"
+            .glass {
+                border-radius: 16px;
+                border-squircle: 4.5;
+                backdrop-filter: blur(18px) saturate(1.4) brightness(1.05);
+                backdrop-refraction: 10px;
+                backdrop-chromatic: 1.5px;
+            }
+        ",
+        &StyleTarget::new("box").with_class("glass"),
+    );
+    assert_eq!(style.corner_squircle, Some(4.5));
+    let corners = style.shape_corners_or(0.0);
+    assert_eq!(corners.radii, CornerRadii::all(16.0));
+    assert_eq!(corners.squircle, 4.5);
+
+    let filter = style.backdrop_filter();
+    assert_eq!(filter.blur, 18.0);
+    assert!((filter.saturation - 1.4).abs() < 1e-5);
+    assert!((filter.brightness - 1.05).abs() < 1e-5);
+    assert_eq!(filter.refraction, 10.0);
+    assert_eq!(filter.chromatic, 1.5);
+
+    assert_eq!(
+        resolve("box { border-squircle: round; }", &StyleTarget::new("box")).corner_squircle,
+        Some(2.0)
+    );
+    assert_eq!(
+        resolve("box { border-squircle: squircle; }", &StyleTarget::new("box")).corner_squircle,
+        Some(4.0)
+    );
+    assert_eq!(
+        resolve("box { border-squircle: 20; }", &StyleTarget::new("box")).corner_squircle,
+        Some(8.0)
+    );
+    assert_eq!(
+        resolve(
+            "box { backdrop-refraction: none; backdrop-chromatic: none; }",
+            &StyleTarget::new("box")
+        )
+        .backdrop_refraction,
+        Some(0.0)
+    );
+
+    for bad in [
+        "border-squircle: 1.5",
+        "border-squircle: -3",
+        "border-squircle: 4px",
+        "backdrop-refraction: -2px",
+        "backdrop-chromatic: -1px",
+    ] {
+        assert!(
+            StyleSheet::parse(&format!("box {{ {bad}; }}")).is_err(),
+            "`{bad}` must be rejected"
+        );
     }
 }

@@ -33,8 +33,8 @@ mod theme;
 mod widget;
 
 pub use drawen_render::{
-    DEFAULT_DPI, Font, FontDatabase, FontDescriptor, FontFamily, FontMetrics, FontSize, FontStyle,
-    FontWeight,
+    BackdropFilter, DEFAULT_DPI, Font, FontDatabase, FontDescriptor, FontFamily, FontMetrics,
+    FontSize, FontStyle, FontWeight,
 };
 
 pub(crate) use accessibility::SemanticsBuilder;
@@ -74,7 +74,7 @@ pub use stratagem::{
     Gem, GemContext, MAX_EXPANSION_DEPTH, PlacedGem, SlotInfo, SlotKey, SlotRef, Slots, Stratagem,
     StratagemError,
 };
-pub use style::{Border, SurfaceStyle};
+pub use style::{Border, BorderSides, BoxShadow, SurfaceStyle, paint_border_sides};
 pub use styled::Styled;
 pub use theme::{
     DarkTheme, FocusStyle, GlassSpec, GlassTheme, LightTheme, SystemAppearance, SystemTheme, Theme,

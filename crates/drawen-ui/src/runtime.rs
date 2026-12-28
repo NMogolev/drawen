@@ -5172,13 +5172,19 @@ impl UiRuntime {
                 // A changed DSS `elevation` moves the node's drop shadow, which
                 // reaches past the node's bounds: repaint where the old and the
                 // new shadow were, or pixels of the larger one would stay behind.
-                if node.style.elevation != style.elevation && !node.bounds.is_empty() {
+                if (node.style.elevation != style.elevation
+                    || node.style.box_shadows != style.box_shadows)
+                    && !node.bounds.is_empty()
+                {
                     let elevation = node
                         .style
                         .elevation
                         .unwrap_or(0.0)
                         .max(style.elevation.unwrap_or(0.0));
-                    moved_shadow = Some(inflate_rect(node.bounds, shadow_reach(elevation)));
+                    let reach = shadow_reach(elevation)
+                        .max(node.style.outer_box_shadow_reach())
+                        .max(style.outer_box_shadow_reach());
+                    moved_shadow = Some(inflate_rect(node.bounds, reach));
                 }
                 node.style_target = target;
                 node.style = style;
@@ -5201,9 +5207,12 @@ impl UiRuntime {
         }
         // Maintain cached `max_subtree_elevation` bottom-up so group-fade
         // layers read it in O(1) during paint without walking the subtree.
-        let mut max_elevation = self
-            .node(id)
-            .map_or(0.0, |node| node.style.elevation.unwrap_or(0.0));
+        let mut max_elevation = self.node(id).map_or(0.0, |node| {
+            node.style
+                .elevation
+                .unwrap_or(0.0)
+                .max(node.style.outer_box_shadow_reach())
+        });
         for index in 0..child_count {
             let child = self.node(id).expect("node is live").children[index];
             if let Some(child_node) = self.node(child) {
@@ -5532,13 +5541,16 @@ impl UiRuntime {
                 .as_ref()
                 .expect("widget is present outside layout call");
             widget.paint_styled(context, &self.environment, node.bounds, &node.style);
+            Self::paint_inset_shadows(node, context, theme);
             let clips_children = widget.clips_children();
-            let corners = node.style.corner_radius.unwrap_or(CornerRadii::ZERO);
+            let corners = node
+                .style
+                .apply_squircle(node.style.corner_radius.unwrap_or(CornerRadii::ZERO));
             let ordered = self.ordered_children(node);
             (clips_children, corners, node.bounds, ordered)
         };
         if clips_children {
-            if corners.max() > 0.0 {
+            if corners.radii.max() > 0.0 {
                 context.with_layer(bounds, corners, 1.0, |context| {
                     self.paint_visible_children_full(id, ordered.as_deref(), context);
                     self.paint_above_children_by_id(id, context);
@@ -5696,13 +5708,16 @@ impl UiRuntime {
                 .as_ref()
                 .expect("widget is present outside layout call");
             widget.paint_styled(context, &self.environment, node.bounds, &node.style);
+            Self::paint_inset_shadows(node, context, theme);
             let clips_children = widget.clips_children();
-            let corners = node.style.corner_radius.unwrap_or(CornerRadii::ZERO);
+            let corners = node
+                .style
+                .apply_squircle(node.style.corner_radius.unwrap_or(CornerRadii::ZERO));
             let ordered = self.ordered_children(node);
             (clips_children, corners, node.bounds, ordered)
         };
         if clips_children {
-            if corners.max() > 0.0 {
+            if corners.radii.max() > 0.0 {
                 context.with_layer(bounds, corners, 1.0, |context| {
                     self.paint_visible_children_partial(
                         id,
@@ -5824,6 +5839,7 @@ impl UiRuntime {
             .as_ref()
             .expect("widget is present outside layout call")
             .paint_styled(context, &self.environment, node.bounds, &node.style);
+        Self::paint_inset_shadows(node, context, theme);
         let clips_children = node
             .widget
             .as_ref()
@@ -5838,8 +5854,10 @@ impl UiRuntime {
             // default radius only shapes the widget's own background, so a
             // clipping widget without a declared radius keeps the plain
             // rectangular clip and its offscreen-free, byte-identical path.
-            let corners = node.style.corner_radius.unwrap_or(CornerRadii::ZERO);
-            if corners.max() > 0.0 {
+            let corners = node
+                .style
+                .apply_squircle(node.style.corner_radius.unwrap_or(CornerRadii::ZERO));
+            if corners.radii.max() > 0.0 {
                 context.with_layer(node.bounds, corners, 1.0, |context| {
                     self.paint_visible_children(children, context);
                     self.paint_above_children(node, context);
@@ -5886,28 +5904,85 @@ impl UiRuntime {
     /// records nothing.
     fn paint_elevation(node: &Node, context: &mut PaintContext<'_>, theme: &dyn Theme) {
         let bounds = node.bounds;
-        let elevation = node.style.elevation.unwrap_or(0.0);
-        if elevation <= 0.0 || bounds.is_empty() {
+        if bounds.is_empty() {
             return;
         }
-        let corners = node.style.corner_radius_or(theme.corner_radius());
-        context.draw_elevation(bounds, corners, elevation, theme.shadow_color());
+        let elevation = node.style.elevation.unwrap_or(0.0);
+        let has_outer_shadows = node
+            .style
+            .box_shadows
+            .as_deref()
+            .is_some_and(|list| list.iter().any(|s| !s.inset));
+        if elevation <= 0.0 && !has_outer_shadows {
+            return;
+        }
+        let corners = node.style.shape_corners_or(theme.corner_radius());
+        if elevation > 0.0 {
+            context.draw_elevation(bounds, corners, elevation, theme.shadow_color());
+        }
+        if let Some(shadows) = node.style.box_shadows.as_deref() {
+            // CSS paints shadows in reverse list order so the first listed
+            // shadow sits on top of later ones.
+            for shadow in shadows.iter().rev().filter(|s| !s.inset) {
+                let color = shadow.color.unwrap_or_else(|| theme.shadow_color());
+                context.draw_box_shadow(
+                    bounds,
+                    corners,
+                    Point::new(shadow.offset_x, shadow.offset_y),
+                    shadow.blur,
+                    shadow.spread,
+                    color,
+                );
+            }
+        }
     }
 
-    /// Blurs the content painted beneath a node styled with DSS
-    /// `backdrop-blur` or `backdrop-filter: blur(...)`.
-    ///
-    /// Recorded before the node's own paint so its translucent surface and
-    /// border composite over the frosted backdrop. A missing or non-positive
-    /// radius records nothing.
-    fn paint_backdrop_blur(node: &Node, context: &mut PaintContext<'_>) {
+    /// Paints `inset` layers from DSS `box-shadow` inside the node's rounded
+    /// shape, right above its surface fill and below its children.
+    fn paint_inset_shadows(node: &Node, context: &mut PaintContext<'_>, theme: &dyn Theme) {
         let bounds = node.bounds;
-        let radius = node.style.backdrop_blur.unwrap_or(0.0);
-        if radius <= 0.0 || bounds.is_empty() {
+        if bounds.is_empty() {
             return;
         }
-        let corners = node.style.corner_radius.unwrap_or(CornerRadii::ZERO);
-        context.backdrop_blur(bounds, corners, radius);
+        let Some(shadows) = node.style.box_shadows.as_deref() else {
+            return;
+        };
+        if !shadows.iter().any(|s| s.inset) {
+            return;
+        }
+        let corners = node.style.shape_corners_or(theme.corner_radius());
+        for shadow in shadows.iter().rev().filter(|s| s.inset) {
+            let color = shadow.color.unwrap_or_else(|| theme.shadow_color());
+            context.draw_inset_shadow(
+                bounds,
+                corners,
+                Point::new(shadow.offset_x, shadow.offset_y),
+                shadow.blur,
+                shadow.spread,
+                color,
+            );
+        }
+    }
+
+    /// Applies the backdrop filter (`backdrop-blur`, `backdrop-filter`,
+    /// `backdrop-refraction`, `backdrop-chromatic`) beneath a node.
+    ///
+    /// Recorded before the node's own paint so its translucent surface and
+    /// border composite over the filtered backdrop. An identity filter records
+    /// nothing.
+    fn paint_backdrop_blur(node: &Node, context: &mut PaintContext<'_>) {
+        let bounds = node.bounds;
+        if bounds.is_empty() {
+            return;
+        }
+        let filter = node.style.backdrop_filter();
+        if filter.is_identity() {
+            return;
+        }
+        let corners = node
+            .style
+            .apply_squircle(node.style.corner_radius.unwrap_or(CornerRadii::ZERO));
+        context.backdrop_filter(bounds, corners, filter);
     }
 
     /// Returns the children sorted by explicit paint order, or `None` when
@@ -14343,6 +14418,7 @@ mod tests {
                 radius,
                 refraction,
                 chromatic,
+                ..
             }) if *bounds == Rect::new(Point::new(0.0, 0.0), size(20.0, 20.0))
                 && corners.radii == CornerRadii::all(6.0)
                 && (*radius - 12.0).abs() <= f32::EPSILON

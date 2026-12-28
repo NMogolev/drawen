@@ -1,10 +1,12 @@
+use std::sync::Arc;
 use std::time::Duration;
 
 use drawen_core::{Color, CornerRadii, Insets};
-use drawen_render::{Easing, FontFamily, FontSize, FontStyle, FontWeight};
+use drawen_render::{
+    Easing, FontFamily, FontSize, FontStyle, FontWeight, Gradient, GradientSpace, GradientStop,
+};
 
-use crate::Border;
-use crate::FocusStyle;
+use crate::{Border, BorderSides, BoxShadow, FocusStyle};
 
 use super::DssError;
 use super::style::{DssStyle, DssTokens, TransitionStyle};
@@ -18,6 +20,19 @@ const MAX_ELEVATION: f32 = 64.0;
 /// inputs.
 const MAX_BACKDROP_BLUR: f32 = 256.0;
 
+/// Largest linear-light multiplier accepted by `backdrop-filter: saturate()`
+/// and `brightness()`.
+const MAX_BACKDROP_FILTER_FACTOR: f32 = 4.0;
+
+/// Largest liquid-glass rim refraction displacement, in logical pixels.
+const MAX_BACKDROP_REFRACTION: f32 = 64.0;
+
+/// Largest liquid-glass chromatic dispersion offset, in logical pixels.
+const MAX_BACKDROP_CHROMATIC: f32 = 32.0;
+
+/// Largest Lp superellipse corner exponent accepted by `border-squircle`.
+const MAX_SQUIRCLE: f32 = 8.0;
+
 /// Returns the rule's theme-token group, allocating it on first use.
 fn tokens_mut(style: &mut DssStyle) -> &mut DssTokens {
     style.tokens.get_or_insert_with(Box::<DssTokens>::default)
@@ -30,10 +45,32 @@ pub(super) fn set_property(
     position: usize,
 ) -> Result<(), DssError> {
     match property {
-        "background" | "background-color" => style.background = Some(parse_color(value, position)?),
+        "background" => parse_background(style, value, position)?,
+        "background-color" => {
+            style.background = Some(parse_color(value, position)?);
+            style.background_gradient = None;
+        }
+        "background-image" => parse_background_image(style, value, position)?,
         "color" => style.foreground = Some(parse_color(value, position)?),
         "accent-color" => style.accent = Some(parse_color(value, position)?),
-        "border" => style.border = Some(parse_border(value, position)?),
+        "border" => {
+            let border = parse_border(value, position)?;
+            style.border = Some(border);
+            style.border_sides = Some(BorderSides::all(border));
+        }
+        "border-top" => {
+            style.border_sides.get_or_insert_default().top = Some(parse_border(value, position)?);
+        }
+        "border-right" => {
+            style.border_sides.get_or_insert_default().right = Some(parse_border(value, position)?);
+        }
+        "border-bottom" => {
+            style.border_sides.get_or_insert_default().bottom =
+                Some(parse_border(value, position)?);
+        }
+        "border-left" => {
+            style.border_sides.get_or_insert_default().left = Some(parse_border(value, position)?);
+        }
         "padding" => style.padding = Some(parse_padding(value, position)?),
         "gap" => style.spacing = Some(parse_length(value, position)?),
         "font-family" => style.font_families = Some(parse_font_families(value, position)?),
@@ -41,6 +78,7 @@ pub(super) fn set_property(
         "font-weight" => style.font_weight = Some(parse_font_weight(value, position)?),
         "font-style" => style.font_style = Some(parse_font_style(value, position)?),
         "border-radius" => style.corner_radius = Some(parse_corner_radii(value, position)?),
+        "border-squircle" => style.corner_squircle = Some(parse_squircle(value, position)?),
         "focus-style" => style.focus_style = Some(parse_focus_style(value, position)?),
         "width" => style.width = Some(parse_length(value, position)?),
         "height" => style.height = Some(parse_length(value, position)?),
@@ -83,8 +121,23 @@ pub(super) fn set_property(
         "transition" => style.transition = Some(parse_transition(value, position)?),
         "opacity" => style.opacity = Some(parse_opacity(value, position)?),
         "elevation" => style.elevation = Some(parse_elevation(value, position)?),
+        "box-shadow" => style.box_shadows = Some(parse_box_shadows(value, position)?),
         "backdrop-blur" => style.backdrop_blur = Some(parse_backdrop_blur(value, position)?),
-        "backdrop-filter" => style.backdrop_blur = Some(parse_backdrop_filter(value, position)?),
+        "backdrop-filter" => parse_backdrop_filter(style, value, position)?,
+        "backdrop-refraction" => {
+            style.backdrop_refraction = Some(parse_backdrop_glass_param(
+                value,
+                position,
+                MAX_BACKDROP_REFRACTION,
+            )?);
+        }
+        "backdrop-chromatic" => {
+            style.backdrop_chromatic = Some(parse_backdrop_glass_param(
+                value,
+                position,
+                MAX_BACKDROP_CHROMATIC,
+            )?);
+        }
         _ => {
             return Err(DssError::new(
                 position,
@@ -574,6 +627,9 @@ fn parse_border(value: &str, position: usize) -> Result<Border, DssError> {
     // Split only the first two top-level tokens. Both the width and the color
     // may contain spaces, as in `calc(1px + 1px) solid rgba(12, 34, 56, 0.5)`.
     let value = value.trim();
+    if value.eq_ignore_ascii_case("none") {
+        return Ok(Border::NONE);
+    }
     let Some((width, rest)) = split_first_token(value) else {
         return Err(DssError::new(
             position,
@@ -1050,20 +1106,659 @@ fn parse_backdrop_blur(value: &str, position: usize) -> Result<f32, DssError> {
     Ok(parse_length(value, position)?.min(MAX_BACKDROP_BLUR))
 }
 
-/// Parses `backdrop-filter: none | blur(<length>)`, clamped to `0.0..=256.0`
-/// logical pixels.
-fn parse_backdrop_filter(value: &str, position: usize) -> Result<f32, DssError> {
+/// Parses `backdrop-filter: none | <filter-fn>+`, supporting `blur(<length>)`,
+/// `saturate(<number|percentage>)`, and `brightness(<number|percentage>)`
+/// chains.
+fn parse_backdrop_filter(
+    style: &mut DssStyle,
+    value: &str,
+    position: usize,
+) -> Result<(), DssError> {
     let value = value.trim();
     if value.eq_ignore_ascii_case("none") {
-        return Ok(0.0);
+        style.backdrop_blur = Some(0.0);
+        style.backdrop_saturation = Some(1.0);
+        style.backdrop_brightness = Some(1.0);
+        return Ok(());
     }
-    let Some(arguments) = function_arguments(value, "blur") else {
+    let tokens = split_top_level_whitespace(value);
+    if tokens.is_empty() {
         return Err(DssError::new(
             position,
-            "backdrop-filter must be `none` or `blur(<length>)`",
+            "backdrop-filter must be `none` or a list of `blur()`, `saturate()`, `brightness()`",
+        ));
+    }
+    let mut blur = 0.0_f32;
+    let mut saturation = 1.0_f32;
+    let mut brightness = 1.0_f32;
+    for token in tokens {
+        if let Some(arguments) = function_arguments(token, "blur") {
+            blur = parse_length(arguments, position)?.min(MAX_BACKDROP_BLUR);
+        } else if let Some(arguments) = function_arguments(token, "saturate") {
+            let factor = parse_filter_factor(arguments, position, "saturate")?;
+            saturation = (saturation * factor).min(MAX_BACKDROP_FILTER_FACTOR);
+        } else if let Some(arguments) = function_arguments(token, "brightness") {
+            let factor = parse_filter_factor(arguments, position, "brightness")?;
+            brightness = (brightness * factor).min(MAX_BACKDROP_FILTER_FACTOR);
+        } else {
+            return Err(DssError::new(
+                position,
+                format!(
+                    "unsupported backdrop-filter `{token}`; expected `blur()`, `saturate()`, or `brightness()`"
+                ),
+            ));
+        }
+    }
+    style.backdrop_blur = Some(blur);
+    style.backdrop_saturation = Some(saturation);
+    style.backdrop_brightness = Some(brightness);
+    Ok(())
+}
+
+/// Parses a non-negative unitless number or percentage for `saturate()` /
+/// `brightness()`, clamped to `0.0..=MAX_BACKDROP_FILTER_FACTOR`.
+fn parse_filter_factor(value: &str, position: usize, name: &str) -> Result<f32, DssError> {
+    let value = value.trim();
+    let (number, scale) = if let Some(percent) = value.strip_suffix('%') {
+        (percent, 0.01)
+    } else {
+        (value, 1.0)
+    };
+    let factor = parse_unitless_number(number, value, position)? * scale;
+    if factor < 0.0 {
+        return Err(DssError::new(
+            position,
+            format!("`{name}()` requires a non-negative number or percentage"),
+        ));
+    }
+    #[allow(clippy::cast_possible_truncation)]
+    let factor = factor.min(f64::from(MAX_BACKDROP_FILTER_FACTOR)) as f32;
+    Ok(factor)
+}
+
+/// Parses `backdrop-refraction` / `backdrop-chromatic`: `none | <length>`,
+/// clamped to `0.0..=max`.
+fn parse_backdrop_glass_param(value: &str, position: usize, max: f32) -> Result<f32, DssError> {
+    if value.trim().eq_ignore_ascii_case("none") {
+        return Ok(0.0);
+    }
+    Ok(parse_length(value, position)?.min(max))
+}
+
+/// Parses `border-squircle: round | squircle | <number>` (clamped to
+/// `2.0..=8.0`).
+fn parse_squircle(value: &str, position: usize) -> Result<f32, DssError> {
+    let value = value.trim();
+    if value.eq_ignore_ascii_case("round") {
+        return Ok(2.0);
+    }
+    if value.eq_ignore_ascii_case("squircle") {
+        return Ok(4.0);
+    }
+    let exponent = parse_unitless_number(value, value, position)?;
+    if exponent < 2.0 {
+        return Err(DssError::new(
+            position,
+            "border-squircle must be `round`, `squircle`, or a number >= 2",
+        ));
+    }
+    #[allow(clippy::cast_possible_truncation)]
+    Ok(exponent.min(f64::from(MAX_SQUIRCLE)) as f32)
+}
+
+/// Splits a value on commas that are not inside parentheses.
+fn split_top_level_commas(value: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut depth = 0_usize;
+    let mut start = 0_usize;
+    for (index, character) in value.char_indices() {
+        match character {
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                parts.push(value[start..index].trim());
+                start = index + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(value[start..].trim());
+    parts
+}
+
+/// Parses `background`: solid color, `linear-gradient(...)`, or
+/// `radial-gradient(...)`.
+fn parse_background(style: &mut DssStyle, value: &str, position: usize) -> Result<(), DssError> {
+    let value = value.trim();
+    if let Some(arguments) = function_arguments(value, "linear-gradient") {
+        style.background_gradient = Some(Arc::new(parse_linear_gradient(arguments, position)?));
+        style.background = None;
+        return Ok(());
+    }
+    if let Some(arguments) = function_arguments(value, "radial-gradient") {
+        style.background_gradient = Some(Arc::new(parse_radial_gradient(arguments, position)?));
+        style.background = None;
+        return Ok(());
+    }
+    style.background = Some(parse_color(value, position)?);
+    style.background_gradient = None;
+    Ok(())
+}
+
+/// Parses `background-image: none | linear-gradient(...) | radial-gradient(...)`.
+fn parse_background_image(
+    style: &mut DssStyle,
+    value: &str,
+    position: usize,
+) -> Result<(), DssError> {
+    let value = value.trim();
+    if value.eq_ignore_ascii_case("none") {
+        style.background_gradient = None;
+        return Ok(());
+    }
+    if let Some(arguments) = function_arguments(value, "linear-gradient") {
+        style.background_gradient = Some(Arc::new(parse_linear_gradient(arguments, position)?));
+        return Ok(());
+    }
+    if let Some(arguments) = function_arguments(value, "radial-gradient") {
+        style.background_gradient = Some(Arc::new(parse_radial_gradient(arguments, position)?));
+        return Ok(());
+    }
+    Err(DssError::new(
+        position,
+        "background-image must be `none`, `linear-gradient(...)`, or `radial-gradient(...)`",
+    ))
+}
+
+/// Parses `linear-gradient([<angle> | to <side-or-corner>] [in srgb|oklab], <stop>, <stop>+)`.
+///
+/// CSS angles measure clockwise from north (`0deg` = `to top`, `180deg` =
+/// `to bottom`, the default), while [`Gradient::linear`] measures clockwise
+/// from the positive x-axis (`0` = left-to-right, `90` = top-to-bottom).
+fn parse_linear_gradient(arguments: &str, position: usize) -> Result<Gradient, DssError> {
+    let parts = split_top_level_commas(arguments);
+    if parts.len() < 2 {
+        return Err(DssError::new(
+            position,
+            "linear-gradient() requires at least two color stops",
+        ));
+    }
+    let mut css_angle = 180.0_f32;
+    let mut space = GradientSpace::Srgb;
+    let stop_slice = if let Some((parsed_angle, parsed_space)) =
+        try_parse_linear_prelude(parts[0], position)?
+    {
+        if let Some(angle) = parsed_angle {
+            css_angle = angle;
+        }
+        if let Some(s) = parsed_space {
+            space = s;
+        }
+        &parts[1..]
+    } else {
+        &parts[..]
+    };
+    let stops = parse_gradient_stops(stop_slice, position)?;
+    let drawen_angle = (css_angle - 90.0).rem_euclid(360.0);
+    Ok(Gradient::linear(drawen_angle, stops).with_space(space))
+}
+
+/// Attempts to parse the optional first argument of `linear-gradient(...)`:
+/// an angle or `to <direction>`, and/or `in srgb | in oklab`.
+/// Returns `Ok(None)` when `token` looks like a color stop instead.
+fn try_parse_linear_prelude(
+    token: &str,
+    position: usize,
+) -> Result<Option<(Option<f32>, Option<GradientSpace>)>, DssError> {
+    let tokens = split_top_level_whitespace(token);
+    if tokens.is_empty() {
+        return Err(DssError::new(position, "empty argument in linear-gradient()"));
+    }
+    // Extract optional `in <space>` clause from the tokens.
+    let (rest, space) = extract_gradient_space(&tokens, position)?;
+    if rest.is_empty() {
+        return Ok(Some((None, space)));
+    }
+    if rest[0].eq_ignore_ascii_case("to") {
+        let angle = parse_linear_direction(&rest[1..], position)?;
+        return Ok(Some((Some(angle), space)));
+    }
+    if rest.len() == 1
+        && let Some(angle) = try_parse_css_angle(rest[0], position)?
+    {
+        return Ok(Some((Some(angle), space)));
+    }
+    if space.is_some() {
+        return Err(DssError::new(
+            position,
+            format!("invalid linear-gradient direction `{token}`"),
+        ));
+    }
+    Ok(None)
+}
+
+fn extract_gradient_space<'a>(
+    tokens: &[&'a str],
+    position: usize,
+) -> Result<(Vec<&'a str>, Option<GradientSpace>), DssError> {
+    let mut rest = Vec::with_capacity(tokens.len());
+    let mut space = None;
+    let mut index = 0;
+    while index < tokens.len() {
+        if tokens[index].eq_ignore_ascii_case("in") {
+            let Some(&next) = tokens.get(index + 1) else {
+                return Err(DssError::new(
+                    position,
+                    "expected color space (`srgb` or `oklab`) after `in`",
+                ));
+            };
+            let parsed = if next.eq_ignore_ascii_case("oklab") {
+                GradientSpace::Oklab
+            } else if next.eq_ignore_ascii_case("srgb") {
+                GradientSpace::Srgb
+            } else {
+                return Err(DssError::new(
+                    position,
+                    format!("unsupported gradient color space `{next}`; expected `srgb` or `oklab`"),
+                ));
+            };
+            if space.is_some() {
+                return Err(DssError::new(
+                    position,
+                    "gradient color space may only be specified once",
+                ));
+            }
+            space = Some(parsed);
+            index += 2;
+        } else {
+            rest.push(tokens[index]);
+            index += 1;
+        }
+    }
+    Ok((rest, space))
+}
+
+fn parse_linear_direction(words: &[&str], position: usize) -> Result<f32, DssError> {
+    let lower: Vec<String> = words.iter().map(|w| w.to_ascii_lowercase()).collect();
+    let refs: Vec<&str> = lower.iter().map(String::as_str).collect();
+    match refs.as_slice() {
+        ["top"] => Ok(0.0),
+        ["right"] => Ok(90.0),
+        ["bottom"] => Ok(180.0),
+        ["left"] => Ok(270.0),
+        ["top", "right"] | ["right", "top"] => Ok(45.0),
+        ["bottom", "right"] | ["right", "bottom"] => Ok(135.0),
+        ["bottom", "left"] | ["left", "bottom"] => Ok(225.0),
+        ["top", "left"] | ["left", "top"] => Ok(315.0),
+        _ => Err(DssError::new(
+            position,
+            "invalid linear-gradient direction after `to`",
+        )),
+    }
+}
+
+fn try_parse_css_angle(token: &str, position: usize) -> Result<Option<f32>, DssError> {
+    let lower = token.to_ascii_lowercase();
+    let (number, scale) = if let Some(num) = lower.strip_suffix("deg") {
+        (num, 1.0_f64)
+    } else if let Some(num) = lower.strip_suffix("rad") {
+        (num, 180.0_f64 / std::f64::consts::PI)
+    } else if let Some(num) = lower.strip_suffix("turn") {
+        (num, 360.0_f64)
+    } else if let Some(num) = lower.strip_suffix("grad") {
+        (num, 0.9_f64)
+    } else if lower == "0" {
+        ("0", 1.0_f64)
+    } else {
+        return Ok(None);
+    };
+    let value = parse_unitless_number(number, token, position)? * scale;
+    #[allow(clippy::cast_possible_truncation)]
+    Ok(Some(value as f32))
+}
+
+/// Parses `radial-gradient([[circle|ellipse] [<radius%>|<extent>] [at <x> [<y>]] [in srgb|oklab],] <stop>, <stop>+)`.
+fn parse_radial_gradient(arguments: &str, position: usize) -> Result<Gradient, DssError> {
+    let parts = split_top_level_commas(arguments);
+    if parts.len() < 2 {
+        return Err(DssError::new(
+            position,
+            "radial-gradient() requires at least two color stops",
+        ));
+    }
+    let mut center = (0.5_f32, 0.5_f32);
+    let mut radius = 0.6_f32;
+    let mut space = GradientSpace::Srgb;
+    let stop_slice = if let Some((c, r, s)) = try_parse_radial_prelude(parts[0], position)? {
+        if let Some(c) = c {
+            center = c;
+        }
+        if let Some(r) = r {
+            radius = r;
+        }
+        if let Some(s) = s {
+            space = s;
+        }
+        &parts[1..]
+    } else {
+        &parts[..]
+    };
+    let stops = parse_gradient_stops(stop_slice, position)?;
+    Ok(Gradient::radial(stops)
+        .with_center(center.0, center.1)
+        .with_radius(radius)
+        .with_space(space))
+}
+
+type RadialPrelude = (Option<(f32, f32)>, Option<f32>, Option<GradientSpace>);
+
+fn try_parse_radial_prelude(
+    token: &str,
+    position: usize,
+) -> Result<Option<RadialPrelude>, DssError> {
+    let tokens = split_top_level_whitespace(token);
+    if tokens.is_empty() {
+        return Err(DssError::new(position, "empty argument in radial-gradient()"));
+    }
+    let (rest, space) = extract_gradient_space(&tokens, position)?;
+    let looks_like_prelude = space.is_some()
+        || rest.iter().any(|t| {
+            t.eq_ignore_ascii_case("circle")
+                || t.eq_ignore_ascii_case("ellipse")
+                || t.eq_ignore_ascii_case("at")
+                || t.eq_ignore_ascii_case("closest-side")
+                || t.eq_ignore_ascii_case("farthest-side")
+                || t.eq_ignore_ascii_case("closest-corner")
+                || t.eq_ignore_ascii_case("farthest-corner")
+        })
+        || rest.first().is_some_and(|t| t.ends_with('%'));
+    if !looks_like_prelude {
+        return Ok(None);
+    }
+
+    let mut center = None;
+    let mut radius = None;
+    let mut index = 0;
+    while index < rest.len() {
+        let word = rest[index];
+        if word.eq_ignore_ascii_case("circle") || word.eq_ignore_ascii_case("ellipse") {
+            index += 1;
+        } else if word.eq_ignore_ascii_case("closest-side")
+            || word.eq_ignore_ascii_case("farthest-side")
+        {
+            radius = Some(0.5);
+            index += 1;
+        } else if word.eq_ignore_ascii_case("closest-corner")
+            || word.eq_ignore_ascii_case("farthest-corner")
+        {
+            radius = Some(std::f32::consts::FRAC_1_SQRT_2);
+            index += 1;
+        } else if let Some(percent) = word.strip_suffix('%') {
+            let pct = parse_unitless_number(percent, word, position)?;
+            if pct <= 0.0 {
+                return Err(DssError::new(
+                    position,
+                    "radial-gradient radius percentage must be positive",
+                ));
+            }
+            #[allow(clippy::cast_possible_truncation)]
+            {
+                radius = Some((pct / 100.0) as f32);
+            }
+            index += 1;
+        } else if word.eq_ignore_ascii_case("at") {
+            let pos_tokens = &rest[index + 1..];
+            if pos_tokens.is_empty() || pos_tokens.len() > 2 {
+                return Err(DssError::new(
+                    position,
+                    "radial-gradient `at` requires one or two position values",
+                ));
+            }
+            center = Some(parse_radial_position(pos_tokens, position)?);
+            break;
+        } else {
+            return Err(DssError::new(
+                position,
+                format!("unexpected token `{word}` in radial-gradient()"),
+            ));
+        }
+    }
+    Ok(Some((center, radius, space)))
+}
+
+fn parse_radial_position(tokens: &[&str], position: usize) -> Result<(f32, f32), DssError> {
+    let parse_axis = |token: &str, vertical: bool| -> Result<f32, DssError> {
+        if token.eq_ignore_ascii_case("center") {
+            return Ok(0.5);
+        }
+        if !vertical && token.eq_ignore_ascii_case("left") {
+            return Ok(0.0);
+        }
+        if !vertical && token.eq_ignore_ascii_case("right") {
+            return Ok(1.0);
+        }
+        if vertical && token.eq_ignore_ascii_case("top") {
+            return Ok(0.0);
+        }
+        if vertical && token.eq_ignore_ascii_case("bottom") {
+            return Ok(1.0);
+        }
+        Ok(parse_percentage(token, position)? / 100.0)
+    };
+    match tokens {
+        [only] => {
+            if only.eq_ignore_ascii_case("top") {
+                Ok((0.5, 0.0))
+            } else if only.eq_ignore_ascii_case("bottom") {
+                Ok((0.5, 1.0))
+            } else {
+                Ok((parse_axis(only, false)?, 0.5))
+            }
+        }
+        [first, second] => {
+            if first.eq_ignore_ascii_case("top") || first.eq_ignore_ascii_case("bottom") {
+                Ok((parse_axis(second, false)?, parse_axis(first, true)?))
+            } else {
+                Ok((parse_axis(first, false)?, parse_axis(second, true)?))
+            }
+        }
+        _ => Err(DssError::new(
+            position,
+            "radial-gradient `at` requires one or two position values",
+        )),
+    }
+}
+
+/// Parses a list of `<color> [<percentage>]` gradient stops and fills in
+/// missing offsets per CSS Images Level 3/4.
+fn parse_gradient_stops(parts: &[&str], position: usize) -> Result<Vec<GradientStop>, DssError> {
+    if parts.len() < 2 {
+        return Err(DssError::new(
+            position,
+            "gradients require at least two color stops",
+        ));
+    }
+    let mut raw: Vec<(Color, Option<f32>)> = Vec::with_capacity(parts.len());
+    for part in parts {
+        let tokens = split_top_level_whitespace(part);
+        match tokens.as_slice() {
+            [color] => raw.push((parse_color(color, position)?, None)),
+            [color, offset] => {
+                let pct = parse_percentage(offset, position)? / 100.0;
+                raw.push((parse_color(color, position)?, Some(pct)));
+            }
+            _ => {
+                return Err(DssError::new(
+                    position,
+                    format!("invalid gradient stop `{part}`"),
+                ));
+            }
+        }
+    }
+    // Fill missing endpoints: first -> 0.0, last -> 1.0.
+    if raw[0].1.is_none() {
+        raw[0].1 = Some(0.0);
+    }
+    let last = raw.len() - 1;
+    if raw[last].1.is_none() {
+        raw[last].1 = Some(1.0);
+    }
+    // Evenly distribute runs of unspecified intermediate stops.
+    let mut index = 0;
+    while index < raw.len() {
+        if raw[index].1.is_some() {
+            index += 1;
+            continue;
+        }
+        let start = index - 1;
+        let mut end = index + 1;
+        while end < raw.len() && raw[end].1.is_none() {
+            end += 1;
+        }
+        let start_offset = raw[start].1.unwrap_or(0.0);
+        let end_offset = raw[end].1.unwrap_or(1.0);
+        let span = end - start;
+        for step in 1..span {
+            #[allow(clippy::cast_precision_loss)]
+            let t = step as f32 / span as f32;
+            raw[start + step].1 = Some(start_offset + (end_offset - start_offset) * t);
+        }
+        index = end + 1;
+    }
+    Ok(raw
+        .into_iter()
+        .map(|(color, offset)| GradientStop::new(offset.unwrap_or(0.0), color))
+        .collect())
+}
+
+/// Parses a finite signed length (`px`, `0`, or `calc()`), allowing negative
+/// values for `box-shadow` offsets and spread.
+fn parse_signed_length(value: &str, position: usize) -> Result<f32, DssError> {
+    let value = value.trim();
+    let length = if let Some(arguments) = function_arguments(value, "calc") {
+        CalcParser::new(arguments, position).parse()?
+    } else if let Some(number) = value.strip_suffix("px") {
+        let length = number
+            .trim()
+            .parse::<f32>()
+            .map_err(|_| DssError::new(position, format!("invalid length `{value}`")))?;
+        if !length.is_finite() {
+            return Err(DssError::new(position, "length must be finite"));
+        }
+        length
+    } else if value == "0" || value == "-0" || value == "+0" {
+        0.0
+    } else {
+        return Err(DssError::new(
+            position,
+            "non-zero lengths must use the `px` unit or `calc()`",
         ));
     };
-    Ok(parse_length(arguments, position)?.min(MAX_BACKDROP_BLUR))
+    if !length.is_finite() {
+        return Err(DssError::new(position, "length must be finite"));
+    }
+    Ok(length)
+}
+
+/// Parses `box-shadow: none | <shadow> [, <shadow>]*`.
+fn parse_box_shadows(value: &str, position: usize) -> Result<Vec<BoxShadow>, DssError> {
+    let value = value.trim();
+    if value.eq_ignore_ascii_case("none") {
+        return Ok(Vec::new());
+    }
+    let parts = split_top_level_commas(value);
+    let mut shadows = Vec::with_capacity(parts.len());
+    for part in parts {
+        if part.is_empty() {
+            return Err(DssError::new(position, "empty layer in `box-shadow`"));
+        }
+        shadows.push(parse_single_box_shadow(part, position)?);
+    }
+    Ok(shadows)
+}
+
+fn parse_single_box_shadow(value: &str, position: usize) -> Result<BoxShadow, DssError> {
+    let tokens = split_top_level_whitespace(value);
+    let mut inset = false;
+    let mut color = None;
+    let mut lengths = Vec::new();
+    let mut saw_lengths = false;
+    let mut lengths_closed = false;
+
+    for token in tokens {
+        if token.eq_ignore_ascii_case("inset") {
+            if inset {
+                return Err(DssError::new(
+                    position,
+                    "`inset` may only appear once per box-shadow layer",
+                ));
+            }
+            if saw_lengths {
+                lengths_closed = true;
+            }
+            inset = true;
+        } else if looks_like_length_token(token) {
+            if lengths_closed {
+                return Err(DssError::new(
+                    position,
+                    "box-shadow lengths must be contiguous",
+                ));
+            }
+            saw_lengths = true;
+            lengths.push(parse_signed_length(token, position)?);
+        } else {
+            if color.is_some() {
+                return Err(DssError::new(
+                    position,
+                    "box-shadow layer may only specify one color",
+                ));
+            }
+            if saw_lengths {
+                lengths_closed = true;
+            }
+            color = Some(parse_color(token, position)?);
+        }
+    }
+
+    let (offset_x, offset_y, blur, spread) = match lengths.as_slice() {
+        [ox, oy] => (*ox, *oy, 0.0, 0.0),
+        [ox, oy, blur] => (*ox, *oy, *blur, 0.0),
+        [ox, oy, blur, spread] => (*ox, *oy, *blur, *spread),
+        _ => {
+            return Err(DssError::new(
+                position,
+                "box-shadow requires 2 to 4 lengths (`<offset-x> <offset-y> [blur [spread]]`)",
+            ));
+        }
+    };
+    if blur < 0.0 {
+        return Err(DssError::new(
+            position,
+            "box-shadow blur radius must be non-negative",
+        ));
+    }
+    Ok(BoxShadow {
+        offset_x,
+        offset_y,
+        blur,
+        spread,
+        color,
+        inset,
+    })
+}
+
+fn looks_like_length_token(token: &str) -> bool {
+    if function_arguments(token, "calc").is_some() {
+        return true;
+    }
+    let bytes = token.as_bytes();
+    match bytes.first().copied() {
+        Some(b'0'..=b'9' | b'.') => true,
+        Some(b'+' | b'-') => bytes
+            .get(1)
+            .is_some_and(|b| b.is_ascii_digit() || *b == b'.'),
+        _ => false,
+    }
 }
 
 /// Recursive-descent evaluator for `calc()` expressions in logical pixels.
