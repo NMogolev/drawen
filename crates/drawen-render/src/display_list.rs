@@ -1189,8 +1189,7 @@ impl BackdropFilter {
     /// Returns whether any color-adjustment parameter differs from identity.
     #[must_use]
     pub fn has_color_filter(&self) -> bool {
-        (self.saturation - 1.0).abs() > f32::EPSILON
-            || (self.brightness - 1.0).abs() > f32::EPSILON
+        (self.saturation - 1.0).abs() > f32::EPSILON || (self.brightness - 1.0).abs() > f32::EPSILON
     }
 
     /// Returns this filter with `blur` set.

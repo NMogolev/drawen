@@ -175,29 +175,32 @@ impl Widget for WindowFrame {
             .or(style.corner_radius)
             .unwrap_or(CornerRadii::ZERO);
         let theme = environment.theme();
-        let background = self
+        let corners = crate::glass::style_corners(radius, style, theme);
+        let dss_gradient = self
             .background
-            .or(style.background)
-            .unwrap_or_else(|| theme.surface());
-        if !crate::glass::try_paint_glass_panel(context, bounds, radius, background, theme) {
+            .is_none()
+            .then_some(style.background_gradient.as_ref())
+            .flatten();
+        if let Some(gradient) = dss_gradient {
             if radius.max() > 0.0 {
-                context.fill_rounded_rect(bounds, radius, background);
+                context.fill_rounded_gradient(bounds, corners, std::sync::Arc::clone(gradient));
             } else {
-                context.fill_rect(bounds, background);
+                context.fill_gradient(bounds, std::sync::Arc::clone(gradient));
+            }
+        } else {
+            let background = self
+                .background
+                .or(style.background)
+                .unwrap_or_else(|| theme.surface());
+            if !crate::glass::try_paint_glass_panel(context, bounds, corners, background, theme) {
+                if radius.max() > 0.0 {
+                    context.fill_rounded_rect(bounds, corners, background);
+                } else {
+                    context.fill_rect(bounds, background);
+                }
             }
         }
-        if let Some(border) = self.border.or(style.border) {
-            if radius.max() > 0.0 {
-                context.stroke_rounded_rect(
-                    bounds,
-                    crate::glass::glass_corners(radius, theme),
-                    border.width,
-                    border.color,
-                );
-            } else {
-                context.stroke_rect(bounds, border.width, border.color);
-            }
-        }
+        crate::glass::paint_surface_border(context, bounds, corners, self.border, style);
     }
 
     fn handle_event(&mut self, context: &mut EventContext<'_>, event: &InputEvent) -> EventStatus {

@@ -103,7 +103,7 @@ pub fn paint_border_sides(
     corners: impl Into<ShapeCorners>,
     sides: BorderSides,
 ) {
-    if bounds.is_empty() || sides.is_empty() {
+    if sides.is_empty() {
         return;
     }
     let corners = corners.into();
@@ -118,39 +118,63 @@ pub fn paint_border_sides(
         }
         return;
     }
-
-    let w = bounds.size.width();
-    let h = bounds.size.height();
-    let x = bounds.origin.x;
-    let y = bounds.origin.y;
-
-    if corners.radii == CornerRadii::ZERO {
-        if let Some(top) = sides.top.filter(Border::is_visible)
-            && let Ok(size) = Size::new(w, top.width.min(h))
-        {
-            context.fill_rect(Rect::new(Point::new(x, y), size), top.color);
-        }
-        if let Some(bottom) = sides.bottom.filter(Border::is_visible) {
-            let bh = bottom.width.min(h);
-            if let Ok(size) = Size::new(w, bh) {
-                context.fill_rect(Rect::new(Point::new(x, y + h - bh), size), bottom.color);
-            }
-        }
-        if let Some(left) = sides.left.filter(Border::is_visible)
-            && let Ok(size) = Size::new(left.width.min(w), h)
-        {
-            context.fill_rect(Rect::new(Point::new(x, y), size), left.color);
-        }
-        if let Some(right) = sides.right.filter(Border::is_visible) {
-            let rw = right.width.min(w);
-            if let Ok(size) = Size::new(rw, h) {
-                context.fill_rect(Rect::new(Point::new(x + w - rw, y), size), right.color);
-            }
-        }
+    if bounds.is_empty() {
         return;
     }
+    if corners.radii == CornerRadii::ZERO {
+        paint_square_border_sides(context, bounds, sides);
+    } else {
+        paint_rounded_border_sides(context, bounds, corners, sides);
+    }
+}
 
-    let radii = corners.radii.clamped(w.min(h) * 0.5);
+fn paint_square_border_sides(context: &mut PaintContext<'_>, bounds: Rect, sides: BorderSides) {
+    let width = bounds.size.width();
+    let height = bounds.size.height();
+    let origin_x = bounds.origin.x;
+    let origin_y = bounds.origin.y;
+
+    if let Some(top) = sides.top.filter(Border::is_visible)
+        && let Ok(size) = Size::new(width, top.width.min(height))
+    {
+        context.fill_rect(Rect::new(Point::new(origin_x, origin_y), size), top.color);
+    }
+    if let Some(bottom) = sides.bottom.filter(Border::is_visible) {
+        let band = bottom.width.min(height);
+        if let Ok(size) = Size::new(width, band) {
+            context.fill_rect(
+                Rect::new(Point::new(origin_x, origin_y + height - band), size),
+                bottom.color,
+            );
+        }
+    }
+    if let Some(left) = sides.left.filter(Border::is_visible)
+        && let Ok(size) = Size::new(left.width.min(width), height)
+    {
+        context.fill_rect(Rect::new(Point::new(origin_x, origin_y), size), left.color);
+    }
+    if let Some(right) = sides.right.filter(Border::is_visible) {
+        let band = right.width.min(width);
+        if let Ok(size) = Size::new(band, height) {
+            context.fill_rect(
+                Rect::new(Point::new(origin_x + width - band, origin_y), size),
+                right.color,
+            );
+        }
+    }
+}
+
+fn paint_rounded_border_sides(
+    context: &mut PaintContext<'_>,
+    bounds: Rect,
+    corners: ShapeCorners,
+    sides: BorderSides,
+) {
+    let width = bounds.size.width();
+    let height = bounds.size.height();
+    let origin_x = bounds.origin.x;
+    let origin_y = bounds.origin.y;
+    let radii = corners.radii.clamped(width.min(height) * 0.5);
     // Analytic 45-degree corner miter fraction for Lp squircle exponent `p`:
     // x = y = R * (1 - 2^(-1/p)).
     let miter = 1.0 - 0.5_f32.powf(1.0 / corners.squircle.clamp(2.0, 8.0));
@@ -168,52 +192,73 @@ pub fn paint_border_sides(
         });
     };
 
-    if let Some(left) = sides.left.filter(Border::is_visible) {
-        let r = radii.top_left.max(radii.bottom_left);
-        let band = if has_top || has_bottom {
-            (r * miter + left.width).max(left.width)
+    let side_band = |radius: f32, border_width: f32, adjacent: bool, limit: f32| {
+        let extent = if adjacent {
+            (radius * miter + border_width).max(border_width)
         } else {
-            r.max(left.width)
-        }
-        .min(w * 0.5);
-        if let Ok(size) = Size::new(band, h) {
-            paint_clipped(context, Rect::new(Point::new(x, y), size), left);
+            radius.max(border_width)
+        };
+        extent.min(limit)
+    };
+
+    if let Some(left) = sides.left.filter(Border::is_visible) {
+        let band = side_band(
+            radii.top_left.max(radii.bottom_left),
+            left.width,
+            has_top || has_bottom,
+            width * 0.5,
+        );
+        if let Ok(size) = Size::new(band, height) {
+            paint_clipped(
+                context,
+                Rect::new(Point::new(origin_x, origin_y), size),
+                left,
+            );
         }
     }
     if let Some(right) = sides.right.filter(Border::is_visible) {
-        let r = radii.top_right.max(radii.bottom_right);
-        let band = if has_top || has_bottom {
-            (r * miter + right.width).max(right.width)
-        } else {
-            r.max(right.width)
-        }
-        .min(w * 0.5);
-        if let Ok(size) = Size::new(band, h) {
-            paint_clipped(context, Rect::new(Point::new(x + w - band, y), size), right);
+        let band = side_band(
+            radii.top_right.max(radii.bottom_right),
+            right.width,
+            has_top || has_bottom,
+            width * 0.5,
+        );
+        if let Ok(size) = Size::new(band, height) {
+            paint_clipped(
+                context,
+                Rect::new(Point::new(origin_x + width - band, origin_y), size),
+                right,
+            );
         }
     }
     if let Some(top) = sides.top.filter(Border::is_visible) {
-        let r = radii.top_left.max(radii.top_right);
-        let band = if has_left || has_right {
-            (r * miter + top.width).max(top.width)
-        } else {
-            r.max(top.width)
-        }
-        .min(h * 0.5);
-        if let Ok(size) = Size::new(w, band) {
-            paint_clipped(context, Rect::new(Point::new(x, y), size), top);
+        let band = side_band(
+            radii.top_left.max(radii.top_right),
+            top.width,
+            has_left || has_right,
+            height * 0.5,
+        );
+        if let Ok(size) = Size::new(width, band) {
+            paint_clipped(
+                context,
+                Rect::new(Point::new(origin_x, origin_y), size),
+                top,
+            );
         }
     }
     if let Some(bottom) = sides.bottom.filter(Border::is_visible) {
-        let r = radii.bottom_left.max(radii.bottom_right);
-        let band = if has_left || has_right {
-            (r * miter + bottom.width).max(bottom.width)
-        } else {
-            r.max(bottom.width)
-        }
-        .min(h * 0.5);
-        if let Ok(size) = Size::new(w, band) {
-            paint_clipped(context, Rect::new(Point::new(x, y + h - band), size), bottom);
+        let band = side_band(
+            radii.bottom_left.max(radii.bottom_right),
+            bottom.width,
+            has_left || has_right,
+            height * 0.5,
+        );
+        if let Ok(size) = Size::new(width, band) {
+            paint_clipped(
+                context,
+                Rect::new(Point::new(origin_x, origin_y + height - band), size),
+                bottom,
+            );
         }
     }
 }
@@ -238,13 +283,7 @@ pub struct BoxShadow {
 impl BoxShadow {
     /// Creates an outer drop shadow.
     #[must_use]
-    pub const fn outer(
-        offset_x: f32,
-        offset_y: f32,
-        blur: f32,
-        spread: f32,
-        color: Color,
-    ) -> Self {
+    pub const fn outer(offset_x: f32, offset_y: f32, blur: f32, spread: f32, color: Color) -> Self {
         Self {
             offset_x,
             offset_y,
@@ -257,13 +296,7 @@ impl BoxShadow {
 
     /// Creates an inner (`inset`) shadow.
     #[must_use]
-    pub const fn inner(
-        offset_x: f32,
-        offset_y: f32,
-        blur: f32,
-        spread: f32,
-        color: Color,
-    ) -> Self {
+    pub const fn inner(offset_x: f32, offset_y: f32, blur: f32, spread: f32, color: Color) -> Self {
         Self {
             offset_x,
             offset_y,

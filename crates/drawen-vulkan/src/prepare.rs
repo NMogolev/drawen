@@ -1088,7 +1088,7 @@ impl PreparedFrame {
     /// Records a Kawase backdrop blur: the capture blit, the down/up chain,
     /// and the composite quad, all baked against the current target. The
     /// effect isolates no state, so nothing is saved or restored.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
     fn backdrop_blur(
         &mut self,
         bounds: Rect,
@@ -1121,8 +1121,8 @@ impl PreparedFrame {
             self.target_height,
         );
         let passes = backdrop_passes(radius, self.scale_factor, bbox.width, bbox.height);
-        let has_color_filter = (saturation - 1.0).abs() > f32::EPSILON
-            || (brightness - 1.0).abs() > f32::EPSILON;
+        let has_color_filter =
+            (saturation - 1.0).abs() > f32::EPSILON || (brightness - 1.0).abs() > f32::EPSILON;
         let has_glass = refraction > 0.0 || chromatic > 0.0;
         let index = self.backdrops.len();
         let mut backdrop = PreparedBackdrop {
@@ -1384,7 +1384,12 @@ impl PreparedFrame {
             radii,
             squircle: shadow.corners.squircle,
             stroke_width: 0.0,
-            color: [shadow.color.red, shadow.color.green, shadow.color.blue, alpha],
+            color: [
+                shadow.color.red,
+                shadow.color.green,
+                shadow.color.blue,
+                alpha,
+            ],
             blur: shadow.blur,
             inset: [shadow.offset.x, shadow.offset.y, shadow.spread, 1.0],
         });

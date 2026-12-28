@@ -38,6 +38,7 @@ fn tokens_mut(style: &mut DssStyle) -> &mut DssTokens {
     style.tokens.get_or_insert_with(Box::<DssTokens>::default)
 }
 
+#[allow(clippy::too_many_lines)]
 pub(super) fn set_property(
     style: &mut DssStyle,
     property: &str,
@@ -1285,23 +1286,24 @@ fn parse_linear_gradient(arguments: &str, position: usize) -> Result<Gradient, D
     }
     let mut css_angle = 180.0_f32;
     let mut space = GradientSpace::Srgb;
-    let stop_slice = if let Some((parsed_angle, parsed_space)) =
-        try_parse_linear_prelude(parts[0], position)?
-    {
-        if let Some(angle) = parsed_angle {
-            css_angle = angle;
-        }
-        if let Some(s) = parsed_space {
-            space = s;
-        }
-        &parts[1..]
-    } else {
-        &parts[..]
-    };
+    let stop_slice =
+        if let Some((parsed_angle, parsed_space)) = try_parse_linear_prelude(parts[0], position)? {
+            if let Some(angle) = parsed_angle {
+                css_angle = angle;
+            }
+            if let Some(s) = parsed_space {
+                space = s;
+            }
+            &parts[1..]
+        } else {
+            &parts[..]
+        };
     let stops = parse_gradient_stops(stop_slice, position)?;
     let drawen_angle = (css_angle - 90.0).rem_euclid(360.0);
     Ok(Gradient::linear(drawen_angle, stops).with_space(space))
 }
+
+type LinearPrelude = (Option<f32>, Option<GradientSpace>);
 
 /// Attempts to parse the optional first argument of `linear-gradient(...)`:
 /// an angle or `to <direction>`, and/or `in srgb | in oklab`.
@@ -1309,10 +1311,13 @@ fn parse_linear_gradient(arguments: &str, position: usize) -> Result<Gradient, D
 fn try_parse_linear_prelude(
     token: &str,
     position: usize,
-) -> Result<Option<(Option<f32>, Option<GradientSpace>)>, DssError> {
+) -> Result<Option<LinearPrelude>, DssError> {
     let tokens = split_top_level_whitespace(token);
     if tokens.is_empty() {
-        return Err(DssError::new(position, "empty argument in linear-gradient()"));
+        return Err(DssError::new(
+            position,
+            "empty argument in linear-gradient()",
+        ));
     }
     // Extract optional `in <space>` clause from the tokens.
     let (rest, space) = extract_gradient_space(&tokens, position)?;
@@ -1359,7 +1364,9 @@ fn extract_gradient_space<'a>(
             } else {
                 return Err(DssError::new(
                     position,
-                    format!("unsupported gradient color space `{next}`; expected `srgb` or `oklab`"),
+                    format!(
+                        "unsupported gradient color space `{next}`; expected `srgb` or `oklab`"
+                    ),
                 ));
             };
             if space.is_some() {
@@ -1458,7 +1465,10 @@ fn try_parse_radial_prelude(
 ) -> Result<Option<RadialPrelude>, DssError> {
     let tokens = split_top_level_whitespace(token);
     if tokens.is_empty() {
-        return Err(DssError::new(position, "empty argument in radial-gradient()"));
+        return Err(DssError::new(
+            position,
+            "empty argument in radial-gradient()",
+        ));
     }
     let (rest, space) = extract_gradient_space(&tokens, position)?;
     let looks_like_prelude = space.is_some()

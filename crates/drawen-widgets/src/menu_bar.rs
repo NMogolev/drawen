@@ -148,26 +148,24 @@ impl Widget for MenuBar {
     ) {
         let theme = environment.theme();
         let radius = style.corner_radius_or(0.0);
-        let background = style.background.unwrap_or_else(|| theme.surface());
-        if !crate::glass::try_paint_glass_panel(context, bounds, radius, background, theme) {
+        let corners = crate::glass::style_corners(radius, style, theme);
+        if let Some(gradient) = style.background_gradient.as_ref() {
             if radius.max() > 0.0 {
-                context.fill_rounded_rect(bounds, radius, background);
+                context.fill_rounded_gradient(bounds, corners, std::sync::Arc::clone(gradient));
             } else {
-                context.fill_rect(bounds, background);
-            }
-        }
-        if let Some(border) = style.border {
-            if radius.max() > 0.0 {
-                context.stroke_rounded_rect(
-                    bounds,
-                    crate::glass::glass_corners(radius, theme),
-                    border.width,
-                    border.color,
-                );
-            } else {
-                context.stroke_rect(bounds, border.width, border.color);
+                context.fill_gradient(bounds, std::sync::Arc::clone(gradient));
             }
         } else {
+            let background = style.background.unwrap_or_else(|| theme.surface());
+            if !crate::glass::try_paint_glass_panel(context, bounds, corners, background, theme) {
+                if radius.max() > 0.0 {
+                    context.fill_rounded_rect(bounds, corners, background);
+                } else {
+                    context.fill_rect(bounds, background);
+                }
+            }
+        }
+        if !crate::glass::paint_surface_border(context, bounds, corners, None, style) {
             let border = theme.border();
             context.fill_rect(
                 Rect::new(

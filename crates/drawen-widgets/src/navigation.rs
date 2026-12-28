@@ -5,8 +5,8 @@
 //! master pane beside a detail pane with a resizable divider.
 
 use drawen_core::{
-    Constraints, FocusChanged, InputEvent, Key, NamedKey, Point, PointerButton, PointerId, Rect,
-    Size, WheelDelta,
+    Constraints, CornerRadii, FocusChanged, InputEvent, Key, NamedKey, Point, PointerButton,
+    PointerId, Rect, Size, WheelDelta,
 };
 use drawen_render::{PaintContext, TextLayout, TextStyle};
 use drawen_ui::{
@@ -510,16 +510,7 @@ impl Widget for Sidebar {
         let muted = theme.muted_foreground();
         let accent = style.accent_or(theme.accent());
         let radius = style.corner_radius_or(theme.corner_radius());
-        let panel_bg = style.background_or(theme.surface());
-        let material = theme.glass_material();
-        if material.is_glass() {
-            let spec = material
-                .with_elevation(0.0)
-                .with_tint_alpha(theme.surface_alpha());
-            drawen_ui::paint_glass_surface_with_tint(context, bounds, 0.0, panel_bg, spec, theme);
-        } else {
-            context.fill_rect(bounds, panel_bg);
-        }
+        paint_nav_panel_surface(context, bounds, style, theme);
         let selected = self.selection.selected.get();
         context.with_clip(bounds, |context| {
             let mut y = bounds.origin.y + SIDEBAR_PADDING - self.scroll_y;
@@ -959,16 +950,7 @@ impl Widget for NavigationRail {
         let muted = theme.muted_foreground();
         let accent = style.accent_or(theme.accent());
         let radius = style.corner_radius_or(theme.corner_radius());
-        let panel_bg = style.background_or(theme.surface());
-        let material = theme.glass_material();
-        if material.is_glass() {
-            let spec = material
-                .with_elevation(0.0)
-                .with_tint_alpha(theme.surface_alpha());
-            drawen_ui::paint_glass_surface_with_tint(context, bounds, 0.0, panel_bg, spec, theme);
-        } else {
-            context.fill_rect(bounds, panel_bg);
-        }
+        paint_nav_panel_surface(context, bounds, style, theme);
         let selected = self.selection.selected.get();
         let item_height = self.item_height();
         context.with_clip(bounds, |context| {
@@ -1508,6 +1490,47 @@ fn recolor(layout: &TextLayout, color: drawen_core::Color) -> TextLayout {
     } else {
         layout.clone().with_color(color)
     }
+}
+
+fn paint_nav_panel_surface(
+    context: &mut PaintContext<'_>,
+    bounds: Rect,
+    style: &DssStyle,
+    theme: &dyn drawen_ui::Theme,
+) {
+    let panel_bg = style.background_or(theme.surface());
+    let panel_corners = crate::glass::style_corners(
+        style.corner_radius.unwrap_or(CornerRadii::ZERO),
+        style,
+        theme,
+    );
+    if let Some(gradient) = style.background_gradient.as_ref() {
+        if panel_corners.radii == CornerRadii::ZERO {
+            context.fill_gradient(bounds, std::sync::Arc::clone(gradient));
+        } else {
+            context.fill_rounded_gradient(bounds, panel_corners, std::sync::Arc::clone(gradient));
+        }
+    } else {
+        let material = theme.glass_material();
+        if material.is_glass() {
+            let spec = material
+                .with_elevation(0.0)
+                .with_tint_alpha(theme.surface_alpha());
+            drawen_ui::paint_glass_surface_with_tint(
+                context,
+                bounds,
+                panel_corners,
+                panel_bg,
+                spec,
+                theme,
+            );
+        } else if panel_corners.radii == CornerRadii::ZERO {
+            context.fill_rect(bounds, panel_bg);
+        } else {
+            context.fill_rounded_rect(bounds, panel_corners, panel_bg);
+        }
+    }
+    crate::glass::paint_surface_border(context, bounds, panel_corners, None, style);
 }
 
 fn size(width: f32, height: f32) -> Size {

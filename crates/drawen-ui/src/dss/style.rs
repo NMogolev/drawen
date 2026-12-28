@@ -202,19 +202,25 @@ pub struct DssStyle {
 }
 
 impl DssStyle {
+    #[allow(clippy::too_many_lines)]
     pub(super) fn apply(&mut self, style: &Self) {
-        match (style.background.is_some(), style.background_gradient.is_some()) {
+        match (
+            style.background.is_some(),
+            style.background_gradient.is_some(),
+        ) {
             (true, false) => {
                 self.background = style.background;
                 self.background_gradient = None;
             }
             (false, true) => {
                 self.background = None;
-                self.background_gradient.clone_from(&style.background_gradient);
+                self.background_gradient
+                    .clone_from(&style.background_gradient);
             }
             (true, true) => {
                 self.background = style.background;
-                self.background_gradient.clone_from(&style.background_gradient);
+                self.background_gradient
+                    .clone_from(&style.background_gradient);
             }
             (false, false) => {}
         }
@@ -463,7 +469,8 @@ impl DssStyle {
     /// `border-top/right/bottom/left`, or `None` when no border was declared.
     #[must_use]
     pub fn resolved_border_sides(&self) -> Option<BorderSides> {
-        self.border_sides.or_else(|| self.border.map(BorderSides::all))
+        self.border_sides
+            .or_else(|| self.border.map(BorderSides::all))
     }
 
     /// Returns the combined [`BackdropFilter`] from `backdrop-blur`,

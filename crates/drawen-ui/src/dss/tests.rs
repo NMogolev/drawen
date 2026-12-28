@@ -1223,7 +1223,9 @@ fn parses_linear_and_radial_gradients_with_oklab_and_cascade() {
             assert!((center.1 - 0.2).abs() < 1e-5);
             assert!((radius - 0.8).abs() < 1e-5);
         }
-        other => panic!("expected radial gradient, got {other:?}"),
+        other @ GradientKind::Linear { .. } => {
+            panic!("expected radial gradient, got {other:?}")
+        }
     }
 
     // Cascade: solid background overrides gradient and vice versa.
@@ -1231,7 +1233,10 @@ fn parses_linear_and_radial_gradients_with_oklab_and_cascade() {
         "box { background: linear-gradient(#fff, #000); } box.flat { background: #123456; }",
         &StyleTarget::new("box").with_class("flat"),
     );
-    assert_eq!(solid_wins.background, Some(Color::rgba8(0x12, 0x34, 0x56, 255)));
+    assert_eq!(
+        solid_wins.background,
+        Some(Color::rgba8(0x12, 0x34, 0x56, 255))
+    );
     assert_eq!(solid_wins.background_gradient, None);
 
     let grad_wins = resolve(
@@ -1268,10 +1273,22 @@ fn parses_per_side_borders_and_cascades_with_shorthand() {
         &StyleTarget::new("box").with_class("panel"),
     );
     let sides = style.resolved_border_sides().expect("border sides");
-    assert_eq!(sides.top, Some(Border::new(1.0, Color::rgba8(255, 255, 255, 77))));
-    assert_eq!(sides.right, Some(Border::new(1.0, Color::rgba8(255, 255, 255, 26))));
-    assert_eq!(sides.left, Some(Border::new(1.0, Color::rgba8(255, 255, 255, 26))));
-    assert_eq!(sides.bottom, Some(Border::new(2.0, Color::rgba8(0, 0, 0, 255))));
+    assert_eq!(
+        sides.top,
+        Some(Border::new(1.0, Color::rgba8(255, 255, 255, 77)))
+    );
+    assert_eq!(
+        sides.right,
+        Some(Border::new(1.0, Color::rgba8(255, 255, 255, 26)))
+    );
+    assert_eq!(
+        sides.left,
+        Some(Border::new(1.0, Color::rgba8(255, 255, 255, 26)))
+    );
+    assert_eq!(
+        sides.bottom,
+        Some(Border::new(2.0, Color::rgba8(0, 0, 0, 255)))
+    );
     assert!(sides.uniform().is_none());
 
     let divider = resolve(
@@ -1281,14 +1298,20 @@ fn parses_per_side_borders_and_cascades_with_shorthand() {
     assert_eq!(divider.border, None);
     let sides = divider.resolved_border_sides().expect("bottom border");
     assert_eq!(sides.top, None);
-    assert_eq!(sides.bottom, Some(Border::new(2.0, Color::rgba8(0x33, 0x66, 0xff, 255))));
+    assert_eq!(
+        sides.bottom,
+        Some(Border::new(2.0, Color::rgba8(0x33, 0x66, 0xff, 255)))
+    );
 
     // `border: none` clears earlier per-side borders.
     let cleared = resolve(
         ".tab { border-top: 1px solid #fff; } .tab.flat { border: none; }",
         &StyleTarget::new("box").with_class("tab").with_class("flat"),
     );
-    assert_eq!(cleared.resolved_border_sides().unwrap().uniform(), Some(Border::NONE));
+    assert_eq!(
+        cleared.resolved_border_sides().unwrap().uniform(),
+        Some(Border::NONE)
+    );
 }
 
 #[test]
@@ -1328,7 +1351,9 @@ fn parses_box_shadows_including_inset_colored_and_multilayer() {
 
     let none = resolve(
         ".window { box-shadow: 0 4px 8px #000; } .window.flat { box-shadow: none; }",
-        &StyleTarget::new("box").with_class("window").with_class("flat"),
+        &StyleTarget::new("box")
+            .with_class("window")
+            .with_class("flat"),
     );
     assert_eq!(none.box_shadows.as_deref(), Some(&[][..]));
 
@@ -1377,7 +1402,11 @@ fn parses_squircle_and_liquid_glass_properties() {
         Some(2.0)
     );
     assert_eq!(
-        resolve("box { border-squircle: squircle; }", &StyleTarget::new("box")).corner_squircle,
+        resolve(
+            "box { border-squircle: squircle; }",
+            &StyleTarget::new("box")
+        )
+        .corner_squircle,
         Some(4.0)
     );
     assert_eq!(

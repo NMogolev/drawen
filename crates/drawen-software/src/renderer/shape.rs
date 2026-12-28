@@ -201,7 +201,10 @@ impl SoftwareRenderer {
             (half.y - shadow.spread).max(0.0),
         );
         let inner_limit = inner_half.x.min(inner_half.y);
-        let inner_radii = radii.expanded(-shadow.spread).floored(0.0).clamped(inner_limit);
+        let inner_radii = radii
+            .expanded(-shadow.spread)
+            .floored(0.0)
+            .clamped(inner_limit);
         let inner_centre = Point::new(centre.x + shadow.offset.x, centre.y + shadow.offset.y);
 
         // Derivative width of the SDF in local pixels for one screen pixel step.

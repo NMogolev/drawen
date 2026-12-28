@@ -101,7 +101,12 @@ Non-negotiables:
 - DSS is a typed subset: type/id/class/state selectors, descendant and child
   combinators, structural pseudo-classes, custom application states
   (`PseudoClass::custom`, any unrecognized `:name`), `var()`/`calc()`,
-  `!important`, per-corner `border-radius`, and the node properties
+  `!important`, `linear-gradient(...)`/`radial-gradient(...)` (with `in srgb`
+  / `in oklab`) in `background`/`background-image`, per-corner `border-radius`
+  and `border-squircle` (`2.0..=8.0`), per-side borders
+  (`border-top/right/bottom/left`), multi-layer and `inset` `box-shadow`,
+  chained `backdrop-filter` (`blur()`, `saturate()`, `brightness()`), liquid
+  glass `backdrop-refraction`/`backdrop-chromatic`, and the node properties
   `transition`, `elevation`, and `opacity`. No sibling combinators, keyframes,
   or full browser CSS. State-driven styling uses runtime setters
   (`add_class`/`remove_class`/`set_classes`, `set_style_id`, `set_state`,

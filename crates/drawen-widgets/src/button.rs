@@ -426,10 +426,25 @@ impl Widget for Button {
             .map(CornerRadii::all)
             .or(style.corner_radius)
             .unwrap_or_else(|| CornerRadii::all(theme.corner_radius()));
-        if !crate::glass::try_paint_glass_control_with_blur(
+        let corners = crate::glass::style_corners(radius, style, theme);
+        let dss_gradient = self
+            .style
+            .surface
+            .background
+            .is_none()
+            .then_some(style.background_gradient.as_ref())
+            .flatten();
+        if let Some(gradient) = dss_gradient {
+            if let Some(blur) = self.style.surface.backdrop_blur
+                && blur > 0.0
+            {
+                context.backdrop_blur(bounds, corners, blur);
+            }
+            context.fill_rounded_gradient(bounds, corners, std::sync::Arc::clone(gradient));
+        } else if !crate::glass::try_paint_glass_control_with_blur(
             context,
             bounds,
-            radius,
+            corners,
             background,
             self.style.surface.backdrop_blur,
             theme,
@@ -437,18 +452,17 @@ impl Widget for Button {
             if let Some(blur) = self.style.surface.backdrop_blur
                 && blur > 0.0
             {
-                context.backdrop_blur(bounds, radius, blur);
+                context.backdrop_blur(bounds, corners, blur);
             }
-            context.fill_rounded_rect(bounds, radius, background);
+            context.fill_rounded_rect(bounds, corners, background);
         }
-        if let Some(border) = self.style.surface.border.or(style.border) {
-            context.stroke_rounded_rect(
-                bounds,
-                crate::glass::glass_corners(radius, theme),
-                border.width,
-                border.color,
-            );
-        }
+        crate::glass::paint_surface_border(
+            context,
+            bounds,
+            corners,
+            self.style.surface.border,
+            style,
+        );
         if let (Some(label), Some(relative)) = (&self.label, self.label_bounds) {
             let label_rect = Rect::new(
                 Point::new(

@@ -560,30 +560,34 @@ impl Widget for TitleBar {
             .map(CornerRadii::all)
             .or(style.corner_radius)
             .unwrap_or(CornerRadii::ZERO);
-        let background = self
+        let corners = crate::glass::style_corners(radius, style, theme);
+        let dss_gradient = self
             .style
             .background
-            .or(style.background)
-            .unwrap_or_else(|| theme.title_bar_background());
-        if !crate::glass::try_paint_glass_panel(context, bounds, radius, background, theme) {
+            .is_none()
+            .then_some(style.background_gradient.as_ref())
+            .flatten();
+        if let Some(gradient) = dss_gradient {
             if radius.max() > 0.0 {
-                context.fill_rounded_rect(bounds, radius, background);
+                context.fill_rounded_gradient(bounds, corners, std::sync::Arc::clone(gradient));
             } else {
-                context.fill_rect(bounds, background);
+                context.fill_gradient(bounds, std::sync::Arc::clone(gradient));
+            }
+        } else {
+            let background = self
+                .style
+                .background
+                .or(style.background)
+                .unwrap_or_else(|| theme.title_bar_background());
+            if !crate::glass::try_paint_glass_panel(context, bounds, corners, background, theme) {
+                if radius.max() > 0.0 {
+                    context.fill_rounded_rect(bounds, corners, background);
+                } else {
+                    context.fill_rect(bounds, background);
+                }
             }
         }
-        if let Some(border) = self.style.border.or(style.border) {
-            if radius.max() > 0.0 {
-                context.stroke_rounded_rect(
-                    bounds,
-                    crate::glass::glass_corners(radius, theme),
-                    border.width,
-                    border.color,
-                );
-            } else {
-                context.stroke_rect(bounds, border.width, border.color);
-            }
-        }
+        crate::glass::paint_surface_border(context, bounds, corners, self.style.border, style);
 
         if !self.controls.is_empty() {
             context.with_clip(bounds, |context| {

@@ -63,8 +63,8 @@ pub(super) fn apply(
     let width = end_x - start_x;
     let height = end_y - start_y;
     let passes = backdrop_passes(radius, scale_factor, width, height);
-    let has_color_filter = (saturation - 1.0).abs() > f32::EPSILON
-        || (brightness - 1.0).abs() > f32::EPSILON;
+    let has_color_filter =
+        (saturation - 1.0).abs() > f32::EPSILON || (brightness - 1.0).abs() > f32::EPSILON;
     let has_glass = refraction > 0.0 || chromatic > 0.0;
     if width == 0
         || height == 0
@@ -102,7 +102,12 @@ pub(super) fn apply(
         upsample(linear, &tail[0], &mut head[index - 1]);
     }
     if has_color_filter {
-        apply_color_filter(linear, &mut buffers[0], saturation.max(0.0), brightness.max(0.0));
+        apply_color_filter(
+            linear,
+            &mut buffers[0],
+            saturation.max(0.0),
+            brightness.max(0.0),
+        );
     }
     // Software fallback for liquid-glass refraction / chromatic dispersion:
     // add a soft top-edge Fresnel highlight to the blurred capture before

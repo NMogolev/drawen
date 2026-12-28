@@ -6341,8 +6341,8 @@ impl PreparedFrame {
             self.target_height,
         );
         let passes = backdrop_passes(radius, self.scale_factor, bbox.width, bbox.height);
-        let has_color_filter = (saturation - 1.0).abs() > f32::EPSILON
-            || (brightness - 1.0).abs() > f32::EPSILON;
+        let has_color_filter =
+            (saturation - 1.0).abs() > f32::EPSILON || (brightness - 1.0).abs() > f32::EPSILON;
         let has_glass = refraction > 0.0 || chromatic > 0.0;
         let index = self.backdrops.len();
         let mut backdrop = PreparedBackdrop {
@@ -6575,7 +6575,10 @@ impl PreparedFrame {
         Ok(())
     }
 
-    fn add_inset_shadow(&mut self, shadow: &drawen_render::InsetShadow) -> Result<(), GpuRendererError> {
+    fn add_inset_shadow(
+        &mut self,
+        shadow: &drawen_render::InsetShadow,
+    ) -> Result<(), GpuRendererError> {
         validate_rect(shadow.rect)?;
         validate_corners(shadow.corners)?;
         validate_color(shadow.color)?;
@@ -6629,7 +6632,12 @@ impl PreparedFrame {
             radii,
             squircle: shadow.corners.squircle,
             stroke_width: 0.0,
-            color: [shadow.color.red, shadow.color.green, shadow.color.blue, alpha],
+            color: [
+                shadow.color.red,
+                shadow.color.green,
+                shadow.color.blue,
+                alpha,
+            ],
             blur: shadow.blur,
             inset: [shadow.offset.x, shadow.offset.y, shadow.spread, 1.0],
         });

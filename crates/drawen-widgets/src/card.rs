@@ -189,7 +189,33 @@ impl Widget for Card {
             .map(CornerRadii::all)
             .or(style.corner_radius)
             .unwrap_or_else(|| CornerRadii::all(theme.corner_radius()));
+        let corners = crate::glass::style_corners(radius, style, theme);
         let elevation = self.style.elevation;
+        let dss_gradient = self
+            .style
+            .surface
+            .background
+            .is_none()
+            .then_some(style.background_gradient.as_ref())
+            .flatten();
+        if let Some(gradient) = dss_gradient {
+            let shadow = self.style.shadow_color.unwrap_or_else(|| theme.shadow());
+            context.draw_elevation(bounds, corners, elevation, shadow);
+            if let Some(blur) = self.style.surface.backdrop_blur
+                && blur > 0.0
+            {
+                context.backdrop_blur(bounds, corners, blur);
+            }
+            context.fill_rounded_gradient(bounds, corners, std::sync::Arc::clone(gradient));
+            crate::glass::paint_surface_border(
+                context,
+                bounds,
+                corners,
+                self.style.surface.border,
+                style,
+            );
+            return;
+        }
         let background = self
             .style
             .surface
@@ -202,27 +228,37 @@ impl Widget for Card {
             if let Some(blur) = self.style.surface.backdrop_blur {
                 spec = spec.with_blur_radius(blur);
             }
-            paint_glass_surface_with_tint(context, bounds, radius, background, spec, theme);
-            if let Some(border) = self.style.surface.border.or(style.border) {
-                let corners = drawen_core::ShapeCorners::new(radius).with_squircle(spec.squircle);
-                context.stroke_rounded_rect(bounds, corners, border.width, border.color);
+            if let Some(squircle) = style.corner_squircle {
+                spec = spec.with_squircle(squircle);
             }
+            paint_glass_surface_with_tint(context, bounds, corners, background, spec, theme);
+            crate::glass::paint_surface_border(
+                context,
+                bounds,
+                corners,
+                self.style.surface.border,
+                style,
+            );
             return;
         }
         let shadow = self.style.shadow_color.unwrap_or_else(|| theme.shadow());
-        context.draw_elevation(bounds, radius, elevation, shadow);
+        context.draw_elevation(bounds, corners, elevation, shadow);
         if let Some(blur) = self.style.surface.backdrop_blur
             && blur > 0.0
         {
-            context.backdrop_blur(bounds, radius, blur);
+            context.backdrop_blur(bounds, corners, blur);
         }
         // Dark palettes tint raised surfaces with elevation so depth reads
         // even where the shadow falls on nothing; light palettes stay flat.
         let background = tint_surface(background, theme.elevation_tint(elevation));
-        context.fill_rounded_rect(bounds, radius, background);
-        if let Some(border) = self.style.surface.border.or(style.border) {
-            context.stroke_rounded_rect(bounds, radius, border.width, border.color);
-        }
+        context.fill_rounded_rect(bounds, corners, background);
+        crate::glass::paint_surface_border(
+            context,
+            bounds,
+            corners,
+            self.style.surface.border,
+            style,
+        );
     }
 
     fn participates_in_hit_test(&self) -> bool {

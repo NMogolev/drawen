@@ -193,52 +193,59 @@ impl Widget for Container {
             .map(CornerRadii::all)
             .or(style.corner_radius)
             .unwrap_or(CornerRadii::ZERO);
-        let background = self
-            .style
-            .background
-            .or_else(|| self.theme_background.map(|token| token.resolve(theme)))
-            .or(style.background);
-        let is_window_bg = self.theme_background == Some(ThemeColor::Background);
-        let painted_glass = if let Some(background) = background
-            && !is_window_bg
-        {
-            crate::glass::try_paint_glass_panel_with_blur(
-                context,
-                bounds,
-                radius,
-                background,
-                self.style.backdrop_blur,
-                theme,
-            )
-        } else {
-            false
-        };
-        if !painted_glass {
+        let corners = crate::glass::style_corners(radius, style, theme);
+        let has_local_bg = self.style.background.is_some() || self.theme_background.is_some();
+        let dss_gradient = (!has_local_bg)
+            .then_some(style.background_gradient.as_ref())
+            .flatten();
+        if let Some(gradient) = dss_gradient {
             if let Some(blur) = self.style.backdrop_blur
                 && blur > 0.0
             {
-                context.backdrop_blur(bounds, radius, blur);
+                context.backdrop_blur(bounds, corners, blur);
             }
-            if let Some(background) = background {
-                if radius == CornerRadii::ZERO {
-                    context.fill_rect(bounds, background);
-                } else {
-                    context.fill_rounded_rect(bounds, radius, background);
+            if radius == CornerRadii::ZERO {
+                context.fill_gradient(bounds, std::sync::Arc::clone(gradient));
+            } else {
+                context.fill_rounded_gradient(bounds, corners, std::sync::Arc::clone(gradient));
+            }
+        } else {
+            let background = self
+                .style
+                .background
+                .or_else(|| self.theme_background.map(|token| token.resolve(theme)))
+                .or(style.background);
+            let is_window_bg = self.theme_background == Some(ThemeColor::Background);
+            let painted_glass = if let Some(background) = background
+                && !is_window_bg
+            {
+                crate::glass::try_paint_glass_panel_with_blur(
+                    context,
+                    bounds,
+                    corners,
+                    background,
+                    self.style.backdrop_blur,
+                    theme,
+                )
+            } else {
+                false
+            };
+            if !painted_glass {
+                if let Some(blur) = self.style.backdrop_blur
+                    && blur > 0.0
+                {
+                    context.backdrop_blur(bounds, corners, blur);
+                }
+                if let Some(background) = background {
+                    if radius == CornerRadii::ZERO {
+                        context.fill_rect(bounds, background);
+                    } else {
+                        context.fill_rounded_rect(bounds, corners, background);
+                    }
                 }
             }
         }
-        if let Some(border) = self.style.border.or(style.border) {
-            if radius == CornerRadii::ZERO {
-                context.stroke_rect(bounds, border.width, border.color);
-            } else {
-                context.stroke_rounded_rect(
-                    bounds,
-                    crate::glass::glass_corners(radius, theme),
-                    border.width,
-                    border.color,
-                );
-            }
-        }
+        crate::glass::paint_surface_border(context, bounds, corners, self.style.border, style);
     }
 
     fn participates_in_hit_test(&self) -> bool {
@@ -393,5 +400,75 @@ mod tests {
                 .iter()
                 .any(|command| matches!(command, DisplayCommand::BackdropBlur { .. }))
         );
+    }
+
+    #[test]
+    fn dss_gradients_per_side_borders_box_shadow_squircle_and_glass_paint_in_order() {
+        let sheet = drawen_ui::StyleSheet::parse(
+            r"
+                box {
+                    background: linear-gradient(180deg in oklab, rgba(255, 255, 255, 0.2), rgba(0, 0, 0, 0.4));
+                    border-radius: 14px;
+                    border-squircle: 4;
+                    border-top: 1px solid rgba(255, 255, 255, 0.35);
+                    border-bottom: 1px solid rgba(0, 0, 0, 0.5);
+                    backdrop-filter: blur(16px) saturate(1.4) brightness(1.05);
+                    backdrop-refraction: 8px;
+                    backdrop-chromatic: 1.5px;
+                    box-shadow:
+                        0 8px 20px rgba(0, 0, 0, 0.4),
+                        inset 0 1px 0 rgba(255, 255, 255, 0.3);
+                }
+            ",
+        )
+        .expect("valid DSS");
+        let mut env = UiEnvironment::default();
+        env.set_stylesheet(Some(sheet));
+        let mut runtime = UiRuntime::with_environment(Container::new(), env);
+        let size = Constraints::tight(super::size(120.0, 60.0)).expect("valid constraints");
+        let mut list = DisplayList::new();
+        runtime.layout(size).expect("layout succeeds");
+        runtime
+            .paint(&mut PaintContext::new(&mut list))
+            .expect("paint succeeds");
+
+        let commands = list.commands();
+        let is_squircle_4 = |sq: f32| (sq - 4.0).abs() < 1e-5;
+        // Order: outer Shadow -> BackdropBlur -> FillGradient -> per-side clipped borders -> InsetShadow.
+        let shadow_pos = commands
+            .iter()
+            .position(|c| matches!(c, DisplayCommand::Shadow { corners, blur, .. } if is_squircle_4(corners.squircle) && (*blur - 20.0).abs() < 1e-5))
+            .expect("outer box-shadow");
+        let backdrop_pos = commands
+            .iter()
+            .position(|c| matches!(c, DisplayCommand::BackdropBlur { corners, radius, refraction, chromatic, saturation, brightness, .. }
+                if is_squircle_4(corners.squircle)
+                    && (*radius - 16.0).abs() < 1e-5
+                    && (*refraction - 8.0).abs() < 1e-5
+                    && (*chromatic - 1.5).abs() < 1e-5
+                    && (*saturation - 1.4).abs() < 1e-5
+                    && (*brightness - 1.05).abs() < 1e-5))
+            .expect("backdrop filter");
+        let grad_pos = commands
+            .iter()
+            .position(|c| matches!(c, DisplayCommand::FillGradient { corners, gradient, .. }
+                if is_squircle_4(corners.squircle) && gradient.space() == drawen_render::GradientSpace::Oklab))
+            .expect("gradient fill");
+        let border_strokes = commands
+            .iter()
+            .filter(|c| matches!(c, DisplayCommand::StrokeRoundedRect { corners, .. } if is_squircle_4(corners.squircle)))
+            .count();
+        let inset_pos = commands
+            .iter()
+            .position(|c| matches!(c, DisplayCommand::InsetShadow(s) if is_squircle_4(s.corners.squircle) && (s.offset.y - 1.0).abs() < 1e-5))
+            .expect("inset shadow");
+
+        assert!(shadow_pos < backdrop_pos);
+        assert!(backdrop_pos < grad_pos);
+        assert_eq!(
+            border_strokes, 2,
+            "top and bottom borders each emit one clipped stroke"
+        );
+        assert!(grad_pos < inset_pos);
     }
 }

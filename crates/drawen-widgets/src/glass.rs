@@ -2,9 +2,12 @@
 //! into built-in widgets while keeping opaque themes (`GlassSpec::SOLID`)
 //! byte-for-byte identical.
 
-use drawen_core::{Color, Rect, ShapeCorners};
+use drawen_core::{Color, CornerRadii, Rect, ShapeCorners};
 use drawen_render::PaintContext;
-use drawen_ui::{GlassSpec, Theme, paint_glass_surface_with_tint};
+use drawen_ui::{
+    Border, BorderSides, DssStyle, GlassSpec, Theme, paint_border_sides,
+    paint_glass_surface_with_tint,
+};
 
 /// Upgrades `corners` with the theme's glass squircle exponent when a glass
 /// material is active, leaving opaque themes untouched.
@@ -17,6 +20,40 @@ pub(crate) fn glass_corners(corners: impl Into<ShapeCorners>, theme: &dyn Theme)
     } else {
         corners
     }
+}
+
+/// Resolves `ShapeCorners` from `radii`, preferring an explicit DSS
+/// `border-squircle` over the theme's glass material squircle.
+#[inline]
+pub(crate) fn style_corners(
+    radii: CornerRadii,
+    style: &DssStyle,
+    theme: &dyn Theme,
+) -> ShapeCorners {
+    if let Some(squircle) = style.corner_squircle {
+        ShapeCorners::new(radii).with_squircle(squircle)
+    } else {
+        glass_corners(radii, theme)
+    }
+}
+
+/// Paints a local uniform border or DSS uniform/per-side borders around
+/// `bounds`. Returns `true` when any border declaration was present.
+pub(crate) fn paint_surface_border(
+    context: &mut PaintContext<'_>,
+    bounds: Rect,
+    corners: ShapeCorners,
+    local_border: Option<Border>,
+    style: &DssStyle,
+) -> bool {
+    let Some(sides) = local_border
+        .map(BorderSides::all)
+        .or_else(|| style.resolved_border_sides())
+    else {
+        return false;
+    };
+    paint_border_sides(context, bounds, corners, sides);
+    true
 }
 
 /// Applies the active glass material's translucency to an inner sub-surface

@@ -234,10 +234,10 @@ Standard widget type names include `box`, `text`, `button`, `checkbox`,
 
 | Property | Value | Applied to |
 | --- | --- | --- |
-| `background`, `background-color` | `transparent`, a CSS Color Level 4 name, `#rgb`, `#rgba`, `#rrggbb`, `#rrggbbaa`, `rgb(...)`, `rgba(...)`, `hsl(...)`, or `hsla(...)`. | Surfaces such as boxes, buttons, fields, track backgrounds, bars, and docks. |
+| `background`, `background-color`, `background-image` | `transparent`, a CSS Color Level 4 name, `#rgb`, `#rgba`, `#rrggbb`, `#rrggbbaa`, `rgb(...)`, `rgba(...)`, `hsl(...)`, `hsla(...)`, `linear-gradient([<angle> \| to <side>] [in srgb\|oklab], <stop>+)`, or `radial-gradient([[circle\|ellipse] [<radius%>\|<extent>] [at <pos>] [in srgb\|oklab],] <stop>+)`. | Surfaces such as boxes, cards, buttons, bars, windows, and sidebars. |
 | `color` | A supported color. | Text and glyphs; inherits to descendants. |
 | `accent-color` | A supported color. | Focus, selection, caret, divider, and filled-control values; inherits to descendants. |
-| `border` | `<length> solid <color>`. | Surface outlines. |
+| `border`, `border-top`, `border-right`, `border-bottom`, `border-left` | `none` or `<length> solid <color>`. | Uniform or per-side surface outlines (mitered cleanly around rounded and squircle corners). |
 | `padding` | One to four lengths. | Inner spacing of boxes, buttons, fields, toolbars, and similar containers. |
 | `gap` | A non-negative length. | Spacing between labels and controls or toolbar items. |
 | `font-family` | A comma-separated list of family names, optionally quoted. | Text shaped during layout; inherits to descendants. |
@@ -245,6 +245,7 @@ Standard widget type names include `box`, `text`, `button`, `checkbox`,
 | `font-weight` | `normal`, `bold`, or an integer from 100 through 900. | Text shaped during layout; inherits to descendants. |
 | `font-style` | `normal`, `italic`, or `oblique`. | Text shaped during layout; inherits to descendants. |
 | `border-radius` | One to four non-negative lengths. | Rounded surfaces, per corner. |
+| `border-squircle` | `round` (`2`), `squircle` (`4`), or a number in `2..=8`. | Superellipse corner exponent (`ShapeCorners::with_squircle`) for fills, borders, clips, shadows, and backdrops. |
 | `focus-style` | `ring`, `border`, `bar`, `underline`, or `none`. | The keyboard focus indicator for the node; on `:root` it also sets the theme-wide default. |
 | `width`, `height` | A non-negative length. | The node's own size, clamped to what the parent offers. |
 | `min-width`, `min-height`, `max-width`, `max-height` | A non-negative length. | Bounds on the node's size; minimums win over maximums. |
@@ -258,6 +259,9 @@ Standard widget type names include `box`, `text`, `button`, `checkbox`,
 | `animation-duration` | A non-negative `ms` or `s` value, or `0`. | `:root` theme token for hover, press, and focus transition length. |
 | `transition` | A non-negative `ms` or `s` duration, or `0`, with an optional curve: `linear`, `smooth`, `ease`, `ease-in`, `ease-out`, `ease-in-out`, `micro`, `enter`, `exit`, or `cubic-bezier(x1, y1, x2, y2)`. | The node's own hover, press, and focus transition. |
 | `elevation` | A non-negative length, clamped to `64px`. | A drop shadow behind the node, in the `:root` `shadow-color`. |
+| `box-shadow` | `none` or comma-separated `[inset] <offset-x> <offset-y> [blur [spread]] [color]`. | Multi-layer outer drop shadows, colored glows, and analytic `inset` rim highlights. |
+| `backdrop-blur`, `backdrop-filter` | `none`, a length (for `backdrop-blur`), or a chain of `blur(<length>)`, `saturate(<number\|%>)`, `brightness(<number\|%>)`. | Filtered backdrop behind the node; `:root` `backdrop-blur` also feeds modal scrim blur. |
+| `backdrop-refraction`, `backdrop-chromatic` | `none` or a non-negative length (clamped to `64px` / `32px`). | Liquid-glass rim lens refraction and chromatic dispersion for the node's backdrop pass. |
 | `opacity` | A number or a percentage, clamped to `0` through `1`. | The node and its descendants, painted as one group. |
 
 Non-zero lengths require the `px` unit. DSS accepts `0` without a unit. Any
