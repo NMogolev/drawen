@@ -17,6 +17,28 @@ pub(super) struct ParsedRule {
     pub(super) declarations: Vec<RawDeclaration>,
 }
 
+/// One stop inside a parsed `@keyframes` block before value typing.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct ParsedKeyframe {
+    pub(super) offset: f32,
+    pub(super) declarations: Vec<RawDeclaration>,
+}
+
+/// A parsed `@keyframes <name> { ... }` block before value typing.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct ParsedKeyframes {
+    pub(super) name: String,
+    pub(super) frames: Vec<ParsedKeyframe>,
+    pub(super) position: usize,
+}
+
+/// Top-level output of parsing a stylesheet: selector rules plus `@keyframes`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct ParsedSheet {
+    pub(super) rules: Vec<ParsedRule>,
+    pub(super) keyframes: Vec<ParsedKeyframes>,
+}
+
 pub(super) struct Parser<'a> {
     source: &'a str,
     cursor: usize,
@@ -27,22 +49,91 @@ impl<'a> Parser<'a> {
         Self { source, cursor: 0 }
     }
 
-    pub(super) fn parse_rules(mut self) -> Result<Vec<ParsedRule>, DssError> {
-        let mut rules = Vec::new();
+    pub(super) fn parse_sheet(mut self) -> Result<ParsedSheet, DssError> {
+        let mut sheet = ParsedSheet::default();
         self.skip_ignored()?;
         while !self.is_eof() {
+            if self.peek_char() == Some('@') {
+                sheet.keyframes.push(self.parse_at_rule()?);
+                self.skip_ignored()?;
+                continue;
+            }
             let selector_position = self.cursor;
             let selector_source = self.read_until_open_brace()?;
             let selectors = parse_selectors(selector_source, selector_position)?;
             self.advance_char();
             let declarations = self.parse_declarations()?;
-            rules.extend(selectors.into_iter().map(|selector| ParsedRule {
-                selector,
-                declarations: declarations.clone(),
-            }));
+            sheet
+                .rules
+                .extend(selectors.into_iter().map(|selector| ParsedRule {
+                    selector,
+                    declarations: declarations.clone(),
+                }));
             self.skip_ignored()?;
         }
-        Ok(rules)
+        Ok(sheet)
+    }
+
+    fn parse_at_rule(&mut self) -> Result<ParsedKeyframes, DssError> {
+        let position = self.cursor;
+        self.advance_char(); // consume '@'
+        let keyword = self.read_property_name()?;
+        if !keyword.eq_ignore_ascii_case("keyframes") {
+            return Err(DssError::new(
+                position,
+                format!("unsupported at-rule `@{keyword}`; only `@keyframes` is supported"),
+            ));
+        }
+        self.skip_ignored()?;
+        let name_pos = self.cursor;
+        let name_start = self.cursor;
+        while self.peek_char().is_some_and(is_identifier_character) {
+            self.advance_char();
+        }
+        let name = self.source[name_start..self.cursor].trim();
+        if name.is_empty() || name.eq_ignore_ascii_case("none") {
+            return Err(DssError::new(
+                name_pos,
+                "`@keyframes` requires a valid animation name",
+            ));
+        }
+        let name = name.to_owned();
+        self.skip_ignored()?;
+        if !self.consume_char('{') {
+            return Err(self.error("expected `{` after `@keyframes` name"));
+        }
+        let mut frames = Vec::new();
+        loop {
+            self.skip_ignored()?;
+            if self.consume_char('}') {
+                break;
+            }
+            if self.is_eof() {
+                return Err(self.error("expected `}` to close `@keyframes` block"));
+            }
+            let stop_pos = self.cursor;
+            let stop_source = self.read_until_open_brace()?;
+            let offsets = parse_keyframe_offsets(stop_source, stop_pos)?;
+            self.advance_char(); // consume '{'
+            let declarations = self.parse_declarations()?;
+            for offset in offsets {
+                frames.push(ParsedKeyframe {
+                    offset,
+                    declarations: declarations.clone(),
+                });
+            }
+        }
+        if frames.is_empty() {
+            return Err(DssError::new(
+                position,
+                "`@keyframes` requires at least one keyframe stop",
+            ));
+        }
+        Ok(ParsedKeyframes {
+            name,
+            frames,
+            position,
+        })
     }
 
     fn parse_declarations(&mut self) -> Result<Vec<RawDeclaration>, DssError> {
@@ -552,4 +643,47 @@ pub(super) fn is_identifier_character(character: char) -> bool {
 
 fn selector_error(position: usize, message: impl Into<String>) -> DssError {
     DssError::new(position, message)
+}
+
+fn parse_keyframe_offsets(source: &str, position: usize) -> Result<Vec<f32>, DssError> {
+    let mut offsets = Vec::new();
+    for raw in source.split(',') {
+        let token = raw.trim();
+        if token.is_empty() {
+            return Err(DssError::new(
+                position,
+                "expected keyframe stop (`from`, `to`, or `0%..100%`)",
+            ));
+        }
+        let offset = if token.eq_ignore_ascii_case("from") {
+            0.0
+        } else if token.eq_ignore_ascii_case("to") {
+            1.0
+        } else if let Some(num) = token.strip_suffix('%') {
+            let pct = num
+                .trim()
+                .parse::<f32>()
+                .map_err(|_| DssError::new(position, format!("invalid keyframe stop `{token}`")))?;
+            if !pct.is_finite() || !(0.0..=100.0).contains(&pct) {
+                return Err(DssError::new(
+                    position,
+                    "keyframe percentage must be between 0% and 100%",
+                ));
+            }
+            pct / 100.0
+        } else {
+            return Err(DssError::new(
+                position,
+                format!("invalid keyframe stop `{token}`; expected `from`, `to`, or `<0..100>%`"),
+            ));
+        };
+        offsets.push(offset);
+    }
+    if offsets.is_empty() {
+        return Err(DssError::new(
+            position,
+            "expected at least one keyframe stop",
+        ));
+    }
+    Ok(offsets)
 }

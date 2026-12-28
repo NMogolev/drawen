@@ -661,6 +661,9 @@ pub struct UiRuntime {
     /// pass visits O(active) nodes instead of the whole arena. Hidden nodes stay
     /// in the set, frozen, until they are revealed and can finish.
     transition_active: Vec<WidgetId>,
+    /// Nodes with an in-flight DSS property transition (`opacity`, `elevation`,
+    /// `backdrop-blur`, `transform`) or `@keyframes` animation.
+    style_motion_active: Vec<WidgetId>,
     /// Focus target to restore when each open overlay root closes, captured
     /// when the root first registers. Keys are overlay roots, not owners.
     overlay_restore_focus: HashMap<WidgetId, WidgetId>,
@@ -784,7 +787,13 @@ struct Node {
     style_dirty: bool,
     /// At least one descendant has `style_dirty == true`.
     subtree_style_dirty: bool,
+    /// True after this node has resolved its initial DSS style at least once,
+    /// so initial mount snaps instead of transitioning from defaults.
+    style_initialized: bool,
     transition: NodeTransition,
+    /// Lazily allocated state for DSS property transitions and `@keyframes`
+    /// animations; `None` for static nodes.
+    style_motion: Option<Box<NodeStyleMotion>>,
     overlay: Option<OverlayRecord>,
     /// Application-set style metadata, merged over the widget's own target.
     /// Allocated lazily: nodes nobody restyles carry only this empty option.
@@ -857,6 +866,481 @@ impl NodeTransition {
             || (self.press - targets.1).abs() > TRANSITION_EPSILON
             || (self.focus - targets.2).abs() > TRANSITION_EPSILON
     }
+}
+
+/// One in-flight scalar property transition (`opacity`, `elevation`,
+/// `backdrop-blur`).
+#[derive(Clone, Copy, Debug)]
+struct ScalarTransition {
+    from: f32,
+    to: f32,
+    progress: f32,
+    duration_ms: f32,
+    curve: Easing,
+}
+
+impl ScalarTransition {
+    fn new(from: f32, to: f32, duration_ms: f32, curve: Easing) -> Self {
+        Self {
+            from,
+            to,
+            progress: 0.0,
+            duration_ms,
+            curve,
+        }
+    }
+
+    fn current(self) -> f32 {
+        let t = self.curve.at(self.progress.clamp(0.0, 1.0));
+        self.from + (self.to - self.from) * t
+    }
+
+    fn advance(&mut self, delta_ms: f32, immediate: bool) -> (bool, bool) {
+        let prev = self.progress;
+        if immediate || self.duration_ms <= 0.0 {
+            self.progress = 1.0;
+        } else {
+            self.progress = (self.progress + delta_ms / self.duration_ms).clamp(0.0, 1.0);
+        }
+        (
+            (self.progress - prev).abs() > f32::EPSILON,
+            self.progress >= 1.0,
+        )
+    }
+}
+
+/// One in-flight `transform` property transition.
+#[derive(Clone, Copy, Debug)]
+struct TransformTransition {
+    from: crate::TransformStyle,
+    to: crate::TransformStyle,
+    progress: f32,
+    duration_ms: f32,
+    curve: Easing,
+}
+
+impl TransformTransition {
+    fn new(
+        from: crate::TransformStyle,
+        to: crate::TransformStyle,
+        duration_ms: f32,
+        curve: Easing,
+    ) -> Self {
+        Self {
+            from,
+            to,
+            progress: 0.0,
+            duration_ms,
+            curve,
+        }
+    }
+
+    fn current(self) -> crate::TransformStyle {
+        let t = self.curve.at(self.progress.clamp(0.0, 1.0));
+        self.from.lerp(self.to, t)
+    }
+
+    fn advance(&mut self, delta_ms: f32, immediate: bool) -> (bool, bool) {
+        let prev = self.progress;
+        if immediate || self.duration_ms <= 0.0 {
+            self.progress = 1.0;
+        } else {
+            self.progress = (self.progress + delta_ms / self.duration_ms).clamp(0.0, 1.0);
+        }
+        (
+            (self.progress - prev).abs() > f32::EPSILON,
+            self.progress >= 1.0,
+        )
+    }
+}
+
+/// Active playback state of a DSS `animation` referencing an `@keyframes` block.
+#[derive(Clone, Debug)]
+struct KeyframePlayback {
+    animation: crate::AnimationStyle,
+    elapsed_ms: f32,
+    finished: bool,
+    sampled: Option<DssStyle>,
+}
+
+impl KeyframePlayback {
+    fn start(animation: crate::AnimationStyle, base: &DssStyle) -> Self {
+        let mut playback = Self {
+            animation,
+            elapsed_ms: 0.0,
+            finished: false,
+            sampled: None,
+        };
+        playback.refresh_sample(base);
+        playback
+    }
+
+    fn is_running(&self) -> bool {
+        !self.finished && !self.animation.is_none()
+    }
+
+    fn advance(
+        &mut self,
+        delta_ms: f32,
+        immediate: bool,
+        animations_enabled: bool,
+        base: &DssStyle,
+    ) -> bool {
+        let Some(_) = self.animation.keyframes.as_ref() else {
+            self.finished = true;
+            self.sampled = None;
+            return false;
+        };
+        if !animations_enabled {
+            // Respect OS reduced-motion preference: decorative infinite loops
+            // stop scheduling frames and rest at their base style; finite
+            // animations settle immediately to their end state.
+            match self.animation.iterations {
+                crate::AnimationIterations::Infinite => {
+                    let had_sample = self.sampled.take().is_some();
+                    self.finished = true;
+                    return had_sample;
+                }
+                crate::AnimationIterations::Count(count) => {
+                    self.elapsed_ms =
+                        self.animation.delay_ms + self.animation.duration_ms * count.max(0.0);
+                    self.finished = true;
+                    return self.refresh_sample(base);
+                }
+            }
+        }
+        if immediate {
+            if let crate::AnimationIterations::Count(count) = self.animation.iterations {
+                self.elapsed_ms =
+                    self.animation.delay_ms + self.animation.duration_ms * count.max(0.0);
+                self.finished = true;
+                return self.refresh_sample(base);
+            }
+            return false;
+        }
+        if self.finished {
+            return false;
+        }
+        self.elapsed_ms += delta_ms.max(0.0);
+        self.refresh_sample(base)
+    }
+
+    fn refresh_sample(&mut self, base: &DssStyle) -> bool {
+        let Some(keyframes) = self.animation.keyframes.as_ref() else {
+            let changed = self.sampled.is_some();
+            self.sampled = None;
+            self.finished = true;
+            return changed;
+        };
+        let duration = self.animation.duration_ms.max(f32::EPSILON);
+        let delay = self.animation.delay_ms.max(0.0);
+        let active_ms = self.elapsed_ms - delay;
+
+        let new_sample = if active_ms < 0.0 {
+            if matches!(
+                self.animation.fill_mode,
+                crate::AnimationFillMode::Backwards | crate::AnimationFillMode::Both
+            ) {
+                let t = directed_progress(self.animation.direction, 0, 0.0);
+                Some(keyframes.sample(self.animation.curve.at(t), base))
+            } else {
+                None
+            }
+        } else {
+            match self.animation.iterations {
+                crate::AnimationIterations::Infinite => {
+                    let cycle = active_ms / duration;
+                    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                    let iteration = cycle.floor() as u32;
+                    let frac = cycle - cycle.floor();
+                    let t = directed_progress(self.animation.direction, iteration, frac);
+                    Some(keyframes.sample(self.animation.curve.at(t), base))
+                }
+                crate::AnimationIterations::Count(count) => {
+                    let total_ms = duration * count.max(0.0);
+                    if active_ms >= total_ms || total_ms <= 0.0 {
+                        self.finished = true;
+                        if matches!(
+                            self.animation.fill_mode,
+                            crate::AnimationFillMode::Forwards | crate::AnimationFillMode::Both
+                        ) && count > 0.0
+                        {
+                            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                            let last_iter = (count.ceil() as u32).saturating_sub(1);
+                            let frac = if (count - count.floor()).abs() <= f32::EPSILON {
+                                1.0
+                            } else {
+                                count - count.floor()
+                            };
+                            let t = directed_progress(self.animation.direction, last_iter, frac);
+                            Some(keyframes.sample(self.animation.curve.at(t), base))
+                        } else {
+                            None
+                        }
+                    } else {
+                        let cycle = active_ms / duration;
+                        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                        let iteration = cycle.floor() as u32;
+                        let frac = cycle - cycle.floor();
+                        let t = directed_progress(self.animation.direction, iteration, frac);
+                        Some(keyframes.sample(self.animation.curve.at(t), base))
+                    }
+                }
+            }
+        };
+        let changed = self.sampled != new_sample;
+        self.sampled = new_sample;
+        changed
+    }
+}
+
+fn directed_progress(direction: crate::AnimationDirection, iteration: u32, frac: f32) -> f32 {
+    let frac = frac.clamp(0.0, 1.0);
+    match direction {
+        crate::AnimationDirection::Normal => frac,
+        crate::AnimationDirection::Reverse => 1.0 - frac,
+        crate::AnimationDirection::Alternate => {
+            if iteration.is_multiple_of(2) {
+                frac
+            } else {
+                1.0 - frac
+            }
+        }
+        crate::AnimationDirection::AlternateReverse => {
+            if iteration.is_multiple_of(2) {
+                1.0 - frac
+            } else {
+                frac
+            }
+        }
+    }
+}
+
+/// Lazily allocated motion state on a [`Node`]: in-flight DSS property
+/// transitions (`opacity`, `elevation`, `backdrop-blur`, `transform`) plus
+/// optional `@keyframes` playback.
+#[derive(Clone, Debug, Default)]
+struct NodeStyleMotion {
+    opacity: Option<ScalarTransition>,
+    elevation: Option<ScalarTransition>,
+    backdrop_blur: Option<ScalarTransition>,
+    transform: Option<TransformTransition>,
+    keyframes: Option<KeyframePlayback>,
+}
+
+impl NodeStyleMotion {
+    fn is_animating(&self) -> bool {
+        self.opacity.is_some()
+            || self.elevation.is_some()
+            || self.backdrop_blur.is_some()
+            || self.transform.is_some()
+            || self
+                .keyframes
+                .as_ref()
+                .is_some_and(KeyframePlayback::is_running)
+    }
+
+    fn is_empty(&self) -> bool {
+        self.opacity.is_none()
+            && self.elevation.is_none()
+            && self.backdrop_blur.is_none()
+            && self.transform.is_none()
+            && self
+                .keyframes
+                .as_ref()
+                .is_none_or(|k| !k.is_running() && k.sampled.is_none())
+    }
+
+    fn keyframe_sample(&self) -> Option<&DssStyle> {
+        self.keyframes.as_ref().and_then(|k| k.sampled.as_ref())
+    }
+}
+
+fn effective_opacity(node: &Node) -> f32 {
+    if let Some(motion) = node.style_motion.as_deref() {
+        if let Some(v) = motion.keyframe_sample().and_then(|s| s.opacity) {
+            return v.clamp(0.0, 1.0);
+        }
+        if let Some(tr) = motion.opacity {
+            return tr.current().clamp(0.0, 1.0);
+        }
+    }
+    node.style.opacity.unwrap_or(1.0)
+}
+
+fn effective_elevation(node: &Node) -> f32 {
+    if let Some(motion) = node.style_motion.as_deref() {
+        if let Some(v) = motion.keyframe_sample().and_then(|s| s.elevation) {
+            return v.max(0.0);
+        }
+        if let Some(tr) = motion.elevation {
+            return tr.current().max(0.0);
+        }
+    }
+    node.style.elevation.unwrap_or(0.0)
+}
+
+fn effective_backdrop_blur(node: &Node) -> f32 {
+    if let Some(motion) = node.style_motion.as_deref() {
+        if let Some(v) = motion.keyframe_sample().and_then(|s| s.backdrop_blur) {
+            return v.max(0.0);
+        }
+        if let Some(tr) = motion.backdrop_blur {
+            return tr.current().max(0.0);
+        }
+    }
+    node.style.backdrop_blur.unwrap_or(0.0)
+}
+
+fn effective_transform(node: &Node) -> Affine {
+    let dss_tr = if let Some(motion) = node.style_motion.as_deref() {
+        if let Some(v) = motion.keyframe_sample().and_then(|s| s.transform) {
+            v
+        } else if let Some(tr) = motion.transform {
+            tr.current()
+        } else {
+            node.style
+                .transform
+                .unwrap_or(crate::TransformStyle::IDENTITY)
+        }
+    } else {
+        node.style
+            .transform
+            .unwrap_or(crate::TransformStyle::IDENTITY)
+    };
+    let origin = node.style.transform_origin.unwrap_or((0.5, 0.5));
+    dss_tr.to_affine(node.bounds, origin)
+}
+
+fn effective_paint_style(node: &Node) -> std::borrow::Cow<'_, DssStyle> {
+    if let Some(sample) = node
+        .style_motion
+        .as_deref()
+        .and_then(NodeStyleMotion::keyframe_sample)
+        && (sample.background.is_some() || sample.foreground.is_some() || sample.border.is_some())
+    {
+        let mut merged = (*node.style).clone();
+        if sample.background.is_some() {
+            merged.background = sample.background;
+            merged.background_gradient = None;
+        }
+        if sample.foreground.is_some() {
+            merged.foreground = sample.foreground;
+        }
+        if sample.border.is_some() {
+            merged.border = sample.border;
+            merged.border_sides = sample.border_sides;
+        }
+        return std::borrow::Cow::Owned(merged);
+    }
+    std::borrow::Cow::Borrowed(&node.style)
+}
+
+#[allow(clippy::too_many_lines)]
+fn update_node_style_motion(node: &mut Node, style: &DssStyle, animations_enabled: bool) -> bool {
+    let mut activate_motion = false;
+    if node.style_initialized {
+        let transition = style.transition.or(node.style.transition);
+        if animations_enabled
+            && let Some(tr) = transition
+            && tr.duration > 0.0
+        {
+            let old_opacity = effective_opacity(node);
+            let new_opacity = style.opacity.unwrap_or(1.0);
+            if (old_opacity - new_opacity).abs() > TRANSITION_EPSILON {
+                node.style_motion
+                    .get_or_insert_with(Box::<NodeStyleMotion>::default)
+                    .opacity = Some(ScalarTransition::new(
+                    old_opacity,
+                    new_opacity,
+                    tr.duration,
+                    tr.curve,
+                ));
+                activate_motion = true;
+            }
+            let old_elev = effective_elevation(node);
+            let new_elev = style.elevation.unwrap_or(0.0);
+            if (old_elev - new_elev).abs() > TRANSITION_EPSILON {
+                node.style_motion
+                    .get_or_insert_with(Box::<NodeStyleMotion>::default)
+                    .elevation = Some(ScalarTransition::new(
+                    old_elev,
+                    new_elev,
+                    tr.duration,
+                    tr.curve,
+                ));
+                activate_motion = true;
+            }
+            let old_blur = effective_backdrop_blur(node);
+            let new_blur = style.backdrop_blur.unwrap_or(0.0);
+            if (old_blur - new_blur).abs() > TRANSITION_EPSILON {
+                node.style_motion
+                    .get_or_insert_with(Box::<NodeStyleMotion>::default)
+                    .backdrop_blur = Some(ScalarTransition::new(
+                    old_blur,
+                    new_blur,
+                    tr.duration,
+                    tr.curve,
+                ));
+                activate_motion = true;
+            }
+            let old_tr = node
+                .style_motion
+                .as_deref()
+                .and_then(|m| m.transform.map(TransformTransition::current))
+                .or(node.style.transform)
+                .unwrap_or(crate::TransformStyle::IDENTITY);
+            let new_tr = style.transform.unwrap_or(crate::TransformStyle::IDENTITY);
+            if old_tr != new_tr {
+                node.style_motion
+                    .get_or_insert_with(Box::<NodeStyleMotion>::default)
+                    .transform = Some(TransformTransition::new(
+                    old_tr,
+                    new_tr,
+                    tr.duration,
+                    tr.curve,
+                ));
+                activate_motion = true;
+            }
+        } else if let Some(motion) = node.style_motion.as_deref_mut() {
+            motion.opacity = None;
+            motion.elevation = None;
+            motion.backdrop_blur = None;
+            motion.transform = None;
+        }
+    }
+    match style.animation.as_ref() {
+        Some(anim) if !anim.is_none() => {
+            let same_running = node
+                .style_motion
+                .as_deref()
+                .and_then(|m| m.keyframes.as_ref())
+                .is_some_and(|k| k.animation == *anim);
+            if !same_running {
+                let playback = KeyframePlayback::start(anim.clone(), style);
+                let running = playback.is_running();
+                node.style_motion
+                    .get_or_insert_with(Box::<NodeStyleMotion>::default)
+                    .keyframes = Some(playback);
+                if running {
+                    activate_motion = true;
+                }
+            }
+        }
+        _ => {
+            if let Some(motion) = node.style_motion.as_deref_mut() {
+                motion.keyframes = None;
+            }
+        }
+    }
+    if node
+        .style_motion
+        .as_deref()
+        .is_some_and(NodeStyleMotion::is_empty)
+    {
+        node.style_motion = None;
+    }
+    activate_motion
 }
 
 /// Returns the curve of a node's hover, press, and focus transition.
@@ -1671,6 +2155,7 @@ impl UiRuntime {
             overlay_roots: Vec::new(),
             floating_painters: Vec::new(),
             transition_active: Vec::new(),
+            style_motion_active: Vec::new(),
             overlay_restore_focus: HashMap::new(),
             overlay_owner: HashMap::new(),
             viewport: None,
@@ -2302,23 +2787,34 @@ impl UiRuntime {
                 animating
             })
         });
+        let style_motion_animating = self.style_motion_active.iter().any(|id| {
+            self.node(*id).is_some_and(|node| {
+                node.style_motion
+                    .as_deref()
+                    .is_some_and(NodeStyleMotion::is_animating)
+                    && self.animation_visible(*id, modal)
+            })
+        });
+        let any_transition = transition_animating || style_motion_animating;
         if let Some(delay) = widget_delay {
             // Media playback runs on a steady frame cadence regardless of the
             // reduced-motion setting used for interaction transitions. A
             // discrete animation waits for its next change unless a transition
             // needs frames sooner.
-            return Some(if transition_animating {
+            return Some(if any_transition {
                 delay.min(ANIMATION_FRAME_INTERVAL)
             } else {
                 delay
             });
         }
-        if !transition_animating {
+        if !any_transition {
             return None;
         }
         // A zero theme duration snaps every transition that relies on it;
-        // only a node that declares its own DSS `transition` keeps moving.
-        if !self.environment.animations_enabled() || (theme_duration.is_zero() && !timed_transition)
+        // only a node that declares its own DSS `transition` or `animation`
+        // keeps moving.
+        if !self.environment.animations_enabled()
+            || (theme_duration.is_zero() && !timed_transition && !style_motion_animating)
         {
             // Schedule one frame so the next paint snaps every transition to
             // its target instead of leaving a half-faded control on screen.
@@ -2514,9 +3010,10 @@ impl UiRuntime {
         // next pass rebuilds the set from the arena before ticking it.
         let (transitions, transitions_pending) =
             self.advance_transitions(delta, theme_duration, settle);
+        let (style_motions, style_motions_pending) = self.advance_style_motions(delta, settle);
         let (widgets, widgets_animating) = self.advance_widget_animations(delta, settle);
-        if transitions.changed || widgets.changed {
-            if transitions.full || widgets.full {
+        if transitions.changed || style_motions.changed || widgets.changed {
+            if transitions.full || style_motions.full || widgets.full {
                 self.mark_full_damage();
                 self.cached_display_list = None;
                 self.cached_tree_command_end = 0;
@@ -2524,11 +3021,17 @@ impl UiRuntime {
                 self.has_self_dirty_nodes = false;
             } else {
                 self.pending_damage.extend(&transitions.region);
+                self.pending_damage.extend(&style_motions.region);
                 self.pending_damage.extend(&widgets.region);
                 if self.cached_display_list.is_some()
                     && self.paint_invalidation != PaintInvalidation::Full
                 {
-                    for id in transitions.nodes.into_iter().chain(widgets.nodes) {
+                    for id in transitions
+                        .nodes
+                        .into_iter()
+                        .chain(style_motions.nodes)
+                        .chain(widgets.nodes)
+                    {
                         self.mark_subtree_paint_dirty(id);
                     }
                     self.paint_invalidation =
@@ -2543,7 +3046,96 @@ impl UiRuntime {
             self.paint_only_damage = true;
             self.redraw_requested = true;
         }
-        self.animating = widgets_animating || (transitions_pending && transitions.changed);
+        self.animating = widgets_animating
+            || (transitions_pending && transitions.changed)
+            || (style_motions_pending && style_motions.changed);
+    }
+
+    /// Advances every in-flight DSS property transition (`opacity`,
+    /// `elevation`, `backdrop-blur`, `transform`) and `@keyframes` animation.
+    fn advance_style_motions(&mut self, delta: Duration, settle: bool) -> (AnimationDamage, bool) {
+        let mut damage = AnimationDamage::default();
+        let mut pending = false;
+        let animations_enabled = self.environment.animations_enabled();
+        let immediate = settle || !animations_enabled;
+        if (delta.is_zero() && !immediate) || (!self.presented && !settle) {
+            return (damage, pending);
+        }
+        let delta_ms = delta.as_secs_f32() * 1000.0;
+        let modal = self.modal_overlay();
+        let active = std::mem::take(&mut self.style_motion_active);
+        for id in active {
+            if self.node(id).is_none() {
+                continue;
+            }
+            if !settle && !self.animation_visible(id, modal) {
+                self.style_motion_active.push(id);
+                continue;
+            }
+            let (changed, still_active, max_elev) = {
+                let node = self.node_mut(id).expect("node is live");
+                let mut changed = false;
+                let mut max_elev = node.style.elevation.unwrap_or(0.0);
+                if let Some(motion) = node.style_motion.as_deref_mut() {
+                    if let Some(tr) = motion.opacity.as_mut() {
+                        let (step_changed, done) = tr.advance(delta_ms, immediate);
+                        changed |= step_changed;
+                        if done {
+                            motion.opacity = None;
+                        }
+                    }
+                    if let Some(tr) = motion.elevation.as_mut() {
+                        max_elev = max_elev.max(tr.from).max(tr.to);
+                        let (step_changed, done) = tr.advance(delta_ms, immediate);
+                        changed |= step_changed;
+                        if done {
+                            motion.elevation = None;
+                        }
+                    }
+                    if let Some(tr) = motion.backdrop_blur.as_mut() {
+                        let (step_changed, done) = tr.advance(delta_ms, immediate);
+                        changed |= step_changed;
+                        if done {
+                            motion.backdrop_blur = None;
+                        }
+                    }
+                    if let Some(tr) = motion.transform.as_mut() {
+                        let (step_changed, done) = tr.advance(delta_ms, immediate);
+                        changed |= step_changed;
+                        if done {
+                            motion.transform = None;
+                        }
+                    }
+                    if let Some(kf) = motion.keyframes.as_mut() {
+                        changed |= kf.advance(delta_ms, settle, animations_enabled, &node.style);
+                        if let Some(e) = kf.sampled.as_ref().and_then(|s| s.elevation) {
+                            max_elev = max_elev.max(e);
+                        }
+                    }
+                    let still = motion.is_animating();
+                    if motion.is_empty() {
+                        node.style_motion = None;
+                    }
+                    (changed, still, max_elev)
+                } else {
+                    (false, false, max_elev)
+                }
+            };
+            if still_active {
+                pending = true;
+                self.style_motion_active.push(id);
+            }
+            if changed {
+                let margin = EFFECT_DAMAGE_MARGIN.max(shadow_reach(max_elev));
+                match self.subtree_bounds(id) {
+                    Some(bounds) if !bounds.is_empty() => {
+                        damage.add_node(id, inflate_rect(bounds, margin));
+                    }
+                    _ => damage.add_full(),
+                }
+            }
+        }
+        (damage, pending)
     }
 
     /// Advances every in-flight interaction transition by `delta`.
@@ -5162,6 +5754,8 @@ impl UiRuntime {
                 let inherited = self.environment.root_style();
                 Self::inherit_style(self.environment.style_for(&target), &inherited)
             };
+            let animations_enabled = self.environment.animations_enabled();
+            let mut activate_motion = false;
             let mut moved_shadow = None;
             if let Some(node) = self.node_mut(id) {
                 let target_changed = node.style_target != target;
@@ -5186,10 +5780,15 @@ impl UiRuntime {
                         .max(style.outer_box_shadow_reach());
                     moved_shadow = Some(inflate_rect(node.bounds, reach));
                 }
+                activate_motion = update_node_style_motion(node, &style, animations_enabled);
                 node.style_target = target;
                 node.style = style;
+                node.style_initialized = true;
                 node.style_dirty = false;
                 node.subtree_style_dirty = false;
+            }
+            if activate_motion && !self.style_motion_active.contains(&id) {
+                self.style_motion_active.push(id);
             }
             if let Some(rect) = moved_shadow {
                 self.damage_rect(rect);
@@ -5485,8 +6084,10 @@ impl UiRuntime {
                 .widget
                 .as_ref()
                 .expect("widget is present outside layout call");
-            let opacity = widget.subtree_opacity() * node.style.opacity.unwrap_or(1.0);
-            let transform = widget.subtree_transform(node.bounds);
+            let opacity = widget.subtree_opacity() * effective_opacity(node);
+            let transform = widget
+                .subtree_transform(node.bounds)
+                .then(effective_transform(node));
             let has_overlay_child = (opacity < 1.0 || transform != Affine::IDENTITY)
                 && node
                     .children
@@ -5540,7 +6141,8 @@ impl UiRuntime {
                 .widget
                 .as_ref()
                 .expect("widget is present outside layout call");
-            widget.paint_styled(context, &self.environment, node.bounds, &node.style);
+            let paint_style = effective_paint_style(node);
+            widget.paint_styled(context, &self.environment, node.bounds, &paint_style);
             Self::paint_inset_shadows(node, context, theme);
             let clips_children = widget.clips_children();
             let corners = node
@@ -5647,8 +6249,10 @@ impl UiRuntime {
                 .widget
                 .as_ref()
                 .expect("widget is present outside layout call");
-            let opacity = widget.subtree_opacity() * node.style.opacity.unwrap_or(1.0);
-            let transform = widget.subtree_transform(node.bounds);
+            let opacity = widget.subtree_opacity() * effective_opacity(node);
+            let transform = widget
+                .subtree_transform(node.bounds)
+                .then(effective_transform(node));
             let has_overlay_child = (opacity < 1.0 || transform != Affine::IDENTITY)
                 && node
                     .children
@@ -5707,7 +6311,8 @@ impl UiRuntime {
                 .widget
                 .as_ref()
                 .expect("widget is present outside layout call");
-            widget.paint_styled(context, &self.environment, node.bounds, &node.style);
+            let paint_style = effective_paint_style(node);
+            widget.paint_styled(context, &self.environment, node.bounds, &paint_style);
             Self::paint_inset_shadows(node, context, theme);
             let clips_children = widget.clips_children();
             let corners = node
@@ -5786,8 +6391,10 @@ impl UiRuntime {
             .expect("widget is present outside layout call");
         // A DSS `opacity` fades the node and its descendants the same way a
         // widget-reported fade does, so the two multiply into one group.
-        let opacity = widget.subtree_opacity() * node.style.opacity.unwrap_or(1.0);
-        let transform = widget.subtree_transform(node.bounds);
+        let opacity = widget.subtree_opacity() * effective_opacity(node);
+        let transform = widget
+            .subtree_transform(node.bounds)
+            .then(effective_transform(node));
         if opacity >= 1.0 && transform == Affine::IDENTITY {
             self.paint_node_content(node, context);
             return;
@@ -5835,10 +6442,11 @@ impl UiRuntime {
         context.set_transition(node.transition.eased(transition_curve(&node.style, theme)));
         Self::paint_elevation(node, context, theme);
         Self::paint_backdrop_blur(node, context);
+        let paint_style = effective_paint_style(node);
         node.widget
             .as_ref()
             .expect("widget is present outside layout call")
-            .paint_styled(context, &self.environment, node.bounds, &node.style);
+            .paint_styled(context, &self.environment, node.bounds, &paint_style);
         Self::paint_inset_shadows(node, context, theme);
         let clips_children = node
             .widget
@@ -5907,7 +6515,7 @@ impl UiRuntime {
         if bounds.is_empty() {
             return;
         }
-        let elevation = node.style.elevation.unwrap_or(0.0);
+        let elevation = effective_elevation(node);
         let has_outer_shadows = node
             .style
             .box_shadows
@@ -5975,7 +6583,8 @@ impl UiRuntime {
         if bounds.is_empty() {
             return;
         }
-        let filter = node.style.backdrop_filter();
+        let mut filter = node.style.backdrop_filter();
+        filter.blur = effective_backdrop_blur(node);
         if filter.is_identity() {
             return;
         }
@@ -7416,7 +8025,9 @@ impl UiRuntime {
             style: Arc::default(),
             style_dirty: true,
             subtree_style_dirty: false,
+            style_initialized: false,
             transition: NodeTransition::default(),
+            style_motion: None,
             overlay: None,
             style_overrides: None,
             retained: None,
@@ -7463,6 +8074,8 @@ impl UiRuntime {
             .retain(|painter| !removed.contains(painter));
         self.transition_active
             .retain(|transition| !removed.contains(transition));
+        self.style_motion_active
+            .retain(|motion| !removed.contains(motion));
         self.animating_widgets
             .retain(|widget| !removed.contains(widget));
         for id in &removed {
@@ -14486,6 +15099,118 @@ mod tests {
             Some(DisplayCommand::BackdropBlur { radius, .. })
                 if (*radius - 16.0).abs() <= f32::EPSILON
         ));
+    }
+
+    #[test]
+    fn dss_transition_animates_opacity_elevation_backdrop_blur_and_transform() {
+        let (mut runtime, _, _) = card_runtime(
+            r"
+                card {
+                    opacity: 0.4;
+                    elevation: 0;
+                    backdrop-blur: 0;
+                    transform: translateY(0px) scale(1);
+                    transition: 100ms linear;
+                }
+                card.active {
+                    opacity: 1.0;
+                    elevation: 16px;
+                    backdrop-blur: 12px;
+                    transform: translateY(-10px) scale(1.2);
+                }
+            ",
+        );
+        let card = runtime.root();
+        // Idle after initial mount (no transition on first mount).
+        assert_eq!(runtime.next_frame_in(), None);
+
+        runtime
+            .add_class(card, "active")
+            .expect("add_class succeeds");
+        let _ = runtime.layout(Constraints::tight(size(20.0, 20.0)).expect("valid"));
+        assert!(
+            runtime.next_frame_in().is_some(),
+            "transition scheduled frames"
+        );
+
+        // Halfway through 100ms linear transition: all four properties are mid-flight.
+        runtime.advance_animations(std::time::Duration::from_millis(50));
+        let mut mid = DisplayList::new();
+        runtime
+            .paint(&mut PaintContext::new(&mut mid))
+            .expect("mid paint succeeds");
+        assert!(mid.commands().iter().any(|c| matches!(
+            c,
+            DisplayCommand::PushLayer { opacity, .. } if (*opacity - 0.7).abs() < 0.05
+        )));
+        assert!(mid.commands().iter().any(|c| matches!(
+            c,
+            DisplayCommand::BackdropBlur { radius, .. } if (*radius - 6.0).abs() < 0.5
+        )));
+        assert!(mid.commands().iter().any(|c| matches!(
+            c,
+            DisplayCommand::Transform { transform } if (transform.xx - 1.1).abs() < 0.05
+        )));
+        assert!(
+            mid.commands()
+                .iter()
+                .any(|c| matches!(c, DisplayCommand::Shadow { .. }))
+        );
+
+        // Finish the transition and verify the runtime returns to idle.
+        runtime.advance_animations(std::time::Duration::from_millis(60));
+        assert_eq!(runtime.next_frame_in(), None);
+        let mut end = DisplayList::new();
+        runtime
+            .paint(&mut PaintContext::new(&mut end))
+            .expect("end paint succeeds");
+        assert!(end.commands().iter().any(|c| matches!(
+            c,
+            DisplayCommand::BackdropBlur { radius, .. } if (*radius - 12.0).abs() < 1e-4
+        )));
+    }
+
+    #[test]
+    fn dss_keyframes_animation_runs_alternates_and_respects_reduced_motion() {
+        let (mut runtime, _, _) = card_runtime(
+            r"
+                @keyframes pulse {
+                    0% { opacity: 0.2; transform: scale(0.8); }
+                    100% { opacity: 1.0; transform: scale(1.2); }
+                }
+                card {
+                    animation: pulse 100ms linear infinite alternate;
+                }
+            ",
+        );
+        assert!(runtime.next_frame_in().is_some());
+
+        // Advance to 50ms -> halfway through forward iteration (opacity ~0.6, scale ~1.0).
+        runtime.advance_animations(std::time::Duration::from_millis(50));
+        let mut half = DisplayList::new();
+        runtime
+            .paint(&mut PaintContext::new(&mut half))
+            .expect("paint succeeds");
+        assert!(half.commands().iter().any(|c| matches!(
+            c,
+            DisplayCommand::PushLayer { opacity, .. } if (*opacity - 0.6).abs() < 0.05
+        )));
+
+        // Advance another 100ms (total 150ms) -> halfway through reversed iteration (opacity ~0.6).
+        runtime.advance_animations(std::time::Duration::from_millis(100));
+        let mut rev = DisplayList::new();
+        runtime
+            .paint(&mut PaintContext::new(&mut rev))
+            .expect("paint succeeds");
+        assert!(rev.commands().iter().any(|c| matches!(
+            c,
+            DisplayCommand::PushLayer { opacity, .. } if (*opacity - 0.6).abs() < 0.05
+        )));
+
+        // Turning off animations stops decorative infinite loops.
+        runtime.environment_mut().set_animations_enabled(false);
+        runtime.advance_animations(std::time::Duration::from_millis(16));
+        assert_eq!(runtime.next_frame_in(), None);
     }
 
     #[test]

@@ -17,10 +17,13 @@ mod tests;
 
 pub use error::DssError;
 pub use selector::{Ancestors, ChildPosition, PseudoClass, Selector, StyleTarget};
-pub use style::{DssStyle, DssTokens, TransitionStyle};
+pub use style::{
+    AnimationDirection, AnimationFillMode, AnimationIterations, AnimationStyle, DssStyle,
+    DssTokens, Keyframe, Keyframes, TransformStyle, TransitionStyle,
+};
 pub use theme::DssTheme;
 
-use std::{collections::HashMap, str::FromStr};
+use std::{collections::HashMap, str::FromStr, sync::Arc};
 
 use parser::ParsedRule;
 use variables::CustomProperties;
@@ -120,6 +123,8 @@ impl RuleIndex {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct StyleSheet {
     rules: Vec<StyleRule>,
+    /// Named `@keyframes` animation sequences declared in this stylesheet.
+    keyframes: HashMap<String, Arc<Keyframes>>,
     /// Indexed normal-layer rules ordered by `(specificity, source order)`.
     normal_index: RuleIndex,
     /// Indexed `!important` rules applied after every normal declaration.
@@ -142,10 +147,54 @@ impl StyleSheet {
     ///
     /// Returns [`DssError`] when `source` is not valid DSS.
     pub fn parse(source: &str) -> Result<Self, DssError> {
-        let parsed = parser::Parser::new(source).parse_rules()?;
-        let properties = collect_custom_properties(&parsed);
-        let mut rules = Vec::with_capacity(parsed.len());
-        for rule in parsed {
+        let parsed = parser::Parser::new(source).parse_sheet()?;
+        let properties = collect_custom_properties(&parsed.rules);
+
+        let mut keyframes = HashMap::with_capacity(parsed.keyframes.len());
+        for block in parsed.keyframes {
+            let mut frames: Vec<Keyframe> = Vec::with_capacity(block.frames.len());
+            for raw_frame in block.frames {
+                let mut frame_style = DssStyle::default();
+                for declaration in raw_frame.declarations {
+                    if declaration.property.starts_with("--") {
+                        continue;
+                    }
+                    let value = variables::substitute(
+                        &declaration.value,
+                        &properties,
+                        declaration.position,
+                    )?;
+                    value::set_property(
+                        &mut frame_style,
+                        &declaration.property,
+                        value.trim(),
+                        declaration.position,
+                    )?;
+                }
+                if let Some(existing) = frames
+                    .iter_mut()
+                    .find(|f| (f.offset - raw_frame.offset).abs() <= f32::EPSILON)
+                {
+                    existing.style.apply(&frame_style);
+                } else {
+                    frames.push(Keyframe {
+                        offset: raw_frame.offset,
+                        style: frame_style,
+                    });
+                }
+            }
+            frames.sort_by(|a, b| a.offset.total_cmp(&b.offset));
+            keyframes.insert(
+                block.name.clone(),
+                Arc::new(Keyframes {
+                    name: block.name,
+                    frames,
+                }),
+            );
+        }
+
+        let mut rules = Vec::with_capacity(parsed.rules.len());
+        for rule in parsed.rules {
             let mut style = DssStyle::default();
             let mut important = DssStyle::default();
             for declaration in rule.declarations {
@@ -171,6 +220,18 @@ impl StyleSheet {
                     value.trim(),
                     declaration.position,
                 )?;
+                if declaration.property == "animation"
+                    && let Some(animation) = target.animation.as_mut()
+                    && !animation.name.is_empty()
+                {
+                    let Some(resolved) = keyframes.get(&animation.name) else {
+                        return Err(DssError::new(
+                            declaration.position,
+                            format!("unknown `@keyframes` name `{}`", animation.name),
+                        ));
+                    };
+                    animation.keyframes = Some(Arc::clone(resolved));
+                }
             }
             rules.push(StyleRule {
                 selector: rule.selector,
@@ -180,6 +241,7 @@ impl StyleSheet {
         }
         let mut stylesheet = Self {
             rules,
+            keyframes,
             normal_index: RuleIndex::default(),
             important_index: RuleIndex::default(),
             uses_structural_pseudo_classes: false,
@@ -193,6 +255,12 @@ impl StyleSheet {
     #[must_use]
     pub fn rules(&self) -> &[StyleRule] {
         &self.rules
+    }
+
+    /// Returns a named `@keyframes` definition from this stylesheet, if present.
+    #[must_use]
+    pub fn keyframes(&self, name: &str) -> Option<&Arc<Keyframes>> {
+        self.keyframes.get(name)
     }
 
     /// Returns whether any rule in this stylesheet uses structural

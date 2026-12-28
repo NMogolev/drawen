@@ -1435,3 +1435,100 @@ fn parses_squircle_and_liquid_glass_properties() {
         );
     }
 }
+
+#[test]
+fn parses_transform_and_transform_origin() {
+    use super::TransformStyle;
+
+    let style = resolve(
+        r"
+            .dock-icon {
+                transform: translate(-4px, 8px) translateY(-2px) scale(1.2) scaleX(0.5) rotate(45deg);
+                transform-origin: left bottom;
+            }
+        ",
+        &StyleTarget::new("box").with_class("dock-icon"),
+    );
+    let tr = style.transform.expect("transform");
+    assert!((tr.translate_x - (-4.0)).abs() < 1e-5);
+    assert!((tr.translate_y - 6.0).abs() < 1e-5);
+    assert!((tr.scale_x - 0.6).abs() < 1e-5);
+    assert!((tr.scale_y - 1.2).abs() < 1e-5);
+    assert!((tr.rotate_deg - 45.0).abs() < 1e-5);
+    assert_eq!(style.transform_origin, Some((0.0, 1.0)));
+
+    let reset = resolve(
+        "box { transform: scale(0.95); } box.idle { transform: none; }",
+        &StyleTarget::new("box").with_class("idle"),
+    );
+    assert_eq!(reset.transform, Some(TransformStyle::IDENTITY));
+
+    for bad in [
+        "transform: translate(10)",
+        "transform: scale(1, 2, 3)",
+        "transform: rotate(90px)",
+        "transform: skew(10deg)",
+        "transform-origin: 10% 20% 30%",
+    ] {
+        assert!(
+            StyleSheet::parse(&format!("box {{ {bad}; }}")).is_err(),
+            "`{bad}` must be rejected"
+        );
+    }
+}
+
+#[test]
+fn parses_keyframes_and_animation_declarations() {
+    use super::{AnimationDirection, AnimationFillMode, AnimationIterations};
+
+    let sheet = StyleSheet::parse(
+        r"
+            :root { --peak: 1.08; }
+            .urgent {
+                animation: pulse 1.2s ease-in-out 100ms infinite alternate both;
+            }
+            .urgent.quiet {
+                animation: none;
+            }
+            @keyframes pulse {
+                0%, 100% { opacity: 0.6; transform: scale(0.96); }
+                50% { opacity: 1; transform: scale(1.08); }
+            }
+        ",
+    )
+    .expect("valid keyframes stylesheet");
+
+    let kf = sheet.keyframes("pulse").expect("pulse keyframes");
+    assert_eq!(kf.frames.len(), 3);
+    assert!((kf.frames[0].offset - 0.0).abs() < 1e-5);
+    assert!((kf.frames[1].offset - 0.5).abs() < 1e-5);
+    assert!((kf.frames[2].offset - 1.0).abs() < 1e-5);
+
+    let urgent = sheet.resolve(&StyleTarget::new("box").with_class("urgent"));
+    let anim = urgent.animation.expect("animation");
+    assert_eq!(anim.name, "pulse");
+    assert!(anim.keyframes.is_some());
+    assert!((anim.duration_ms - 1200.0).abs() < 1e-3);
+    assert!((anim.delay_ms - 100.0).abs() < 1e-3);
+    assert_eq!(anim.curve, Easing::EASE_IN_OUT);
+    assert_eq!(anim.iterations, AnimationIterations::Infinite);
+    assert_eq!(anim.direction, AnimationDirection::Alternate);
+    assert_eq!(anim.fill_mode, AnimationFillMode::Both);
+
+    let quiet = sheet.resolve(
+        &StyleTarget::new("box")
+            .with_class("urgent")
+            .with_class("quiet"),
+    );
+    assert!(quiet.animation.expect("none animation").is_none());
+
+    for bad in [
+        "box { animation: missing 200ms; }",
+        "@media screen { box { opacity: 1; } }",
+        "@keyframes empty { }",
+        "@keyframes bad { 150% { opacity: 1; } }",
+        "@keyframes p { from { opacity: 0; } to { opacity: 1; } } box { animation: p; }",
+    ] {
+        assert!(StyleSheet::parse(bad).is_err(), "`{bad}` must be rejected");
+    }
+}

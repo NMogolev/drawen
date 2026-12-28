@@ -50,8 +50,9 @@ pub use drawen_signals::{
     Binding, Property, PropertyDamage, Signal, Subscription, SubscriptionGroup, batch,
 };
 pub use dss::{
-    Ancestors, ChildPosition, DssError, DssStyle, DssTheme, DssTokens, PseudoClass, Selector,
-    StyleRule, StyleSheet, StyleTarget, TransitionStyle,
+    Ancestors, AnimationDirection, AnimationFillMode, AnimationIterations, AnimationStyle,
+    ChildPosition, DssError, DssStyle, DssTheme, DssTokens, Keyframe, Keyframes, PseudoClass,
+    Selector, StyleRule, StyleSheet, StyleTarget, TransformStyle, TransitionStyle,
 };
 pub use embedded::{EmbeddedFrame, EmbeddedHost};
 pub use environment::{SharedUiContext, StyleCacheStats, UiEnvironment};

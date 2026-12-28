@@ -9,7 +9,10 @@ use drawen_render::{
 use crate::{Border, BorderSides, BoxShadow, FocusStyle};
 
 use super::DssError;
-use super::style::{DssStyle, DssTokens, TransitionStyle};
+use super::style::{
+    AnimationDirection, AnimationFillMode, AnimationIterations, AnimationStyle, DssStyle,
+    DssTokens, TransformStyle, TransitionStyle,
+};
 
 /// Largest drop-shadow height DSS `elevation` accepts, in logical pixels.
 const MAX_ELEVATION: f32 = 64.0;
@@ -120,6 +123,11 @@ pub(super) fn set_property(
                 Some(parse_duration_for(value, position, "animation-duration")?);
         }
         "transition" => style.transition = Some(parse_transition(value, position)?),
+        "transform" => style.transform = Some(parse_transform(value, position)?),
+        "transform-origin" => {
+            style.transform_origin = Some(parse_transform_origin(value, position)?);
+        }
+        "animation" => style.animation = Some(parse_animation(value, position)?),
         "opacity" => style.opacity = Some(parse_opacity(value, position)?),
         "elevation" => style.elevation = Some(parse_elevation(value, position)?),
         "box-shadow" => style.box_shadows = Some(parse_box_shadows(value, position)?),
@@ -1769,6 +1777,283 @@ fn looks_like_length_token(token: &str) -> bool {
             .is_some_and(|b| b.is_ascii_digit() || *b == b'.'),
         _ => false,
     }
+}
+
+/// Parses `transform: none | <transform-fn>+`, supporting `translate()`,
+/// `translateX()`, `translateY()`, `scale()`, `scaleX()`, `scaleY()`, and
+/// `rotate()`.
+fn parse_transform(value: &str, position: usize) -> Result<TransformStyle, DssError> {
+    let value = value.trim();
+    if value.eq_ignore_ascii_case("none") {
+        return Ok(TransformStyle::IDENTITY);
+    }
+    let tokens = split_top_level_whitespace(value);
+    if tokens.is_empty() {
+        return Err(DssError::new(
+            position,
+            "transform must be `none` or a list of `translate()`, `scale()`, `rotate()`",
+        ));
+    }
+    let mut transform = TransformStyle::IDENTITY;
+    for token in tokens {
+        if let Some(args) = function_arguments(token, "translate") {
+            let parts = split_top_level_commas(args);
+            match parts.as_slice() {
+                [dx] => transform.translate_x += parse_signed_length(dx, position)?,
+                [dx, dy] => {
+                    transform.translate_x += parse_signed_length(dx, position)?;
+                    transform.translate_y += parse_signed_length(dy, position)?;
+                }
+                _ => {
+                    return Err(DssError::new(
+                        position,
+                        "`translate()` takes one or two lengths",
+                    ));
+                }
+            }
+        } else if let Some(args) = function_arguments(token, "translatex") {
+            transform.translate_x += parse_signed_length(args, position)?;
+        } else if let Some(args) = function_arguments(token, "translatey") {
+            transform.translate_y += parse_signed_length(args, position)?;
+        } else if let Some(args) = function_arguments(token, "scale") {
+            let parts = split_top_level_commas(args);
+            match parts.as_slice() {
+                [s] => {
+                    let factor = parse_scale_factor(s, position)?;
+                    transform.scale_x *= factor;
+                    transform.scale_y *= factor;
+                }
+                [sx, sy] => {
+                    transform.scale_x *= parse_scale_factor(sx, position)?;
+                    transform.scale_y *= parse_scale_factor(sy, position)?;
+                }
+                _ => {
+                    return Err(DssError::new(
+                        position,
+                        "`scale()` takes one or two numbers",
+                    ));
+                }
+            }
+        } else if let Some(args) = function_arguments(token, "scalex") {
+            transform.scale_x *= parse_scale_factor(args, position)?;
+        } else if let Some(args) = function_arguments(token, "scaley") {
+            transform.scale_y *= parse_scale_factor(args, position)?;
+        } else if let Some(args) = function_arguments(token, "rotate") {
+            let Some(angle) = try_parse_css_angle(args.trim(), position)? else {
+                return Err(DssError::new(
+                    position,
+                    format!("invalid angle `{args}` in `rotate()`"),
+                ));
+            };
+            transform.rotate_deg += angle;
+        } else {
+            return Err(DssError::new(
+                position,
+                format!("unsupported transform `{token}`"),
+            ));
+        }
+    }
+    Ok(transform)
+}
+
+fn parse_scale_factor(value: &str, position: usize) -> Result<f32, DssError> {
+    let value = value.trim();
+    let (number, scale) = if let Some(percent) = value.strip_suffix('%') {
+        (percent, 0.01)
+    } else {
+        (value, 1.0)
+    };
+    let factor = parse_unitless_number(number, value, position)? * scale;
+    #[allow(clippy::cast_possible_truncation)]
+    let factor = factor as f32;
+    if !factor.is_finite() {
+        return Err(DssError::new(
+            position,
+            format!("invalid scale factor `{value}`"),
+        ));
+    }
+    Ok(factor)
+}
+
+/// Parses `transform-origin: <x> [<y>]` using `left`/`center`/`right`/
+/// `top`/`bottom` or percentages.
+fn parse_transform_origin(value: &str, position: usize) -> Result<(f32, f32), DssError> {
+    let tokens = split_top_level_whitespace(value);
+    if tokens.is_empty() || tokens.len() > 2 {
+        return Err(DssError::new(
+            position,
+            "transform-origin requires one or two position values",
+        ));
+    }
+    parse_radial_position(&tokens, position)
+}
+
+/// Parses `animation: none | <name> <duration> [curve] [delay] [iterations] [direction] [fill-mode]`.
+///
+/// The keyframe table is resolved in [`super::StyleSheet::parse`] once all
+/// `@keyframes` blocks in the stylesheet have been collected.
+#[allow(clippy::too_many_lines)]
+fn parse_animation(value: &str, position: usize) -> Result<AnimationStyle, DssError> {
+    let value = value.trim();
+    if value.eq_ignore_ascii_case("none") {
+        return Ok(AnimationStyle::none());
+    }
+    let tokens = split_top_level_whitespace(value);
+    if tokens.is_empty() {
+        return Err(DssError::new(
+            position,
+            "animation must be `none` or `<name> <duration> [...]`",
+        ));
+    }
+
+    let mut name: Option<String> = None;
+    let mut duration_ms: Option<f32> = None;
+    let mut delay_ms: Option<f32> = None;
+    let mut curve: Option<Easing> = None;
+    let mut iterations: Option<AnimationIterations> = None;
+    let mut direction: Option<AnimationDirection> = None;
+    let mut fill_mode: Option<AnimationFillMode> = None;
+
+    for token in tokens {
+        if is_duration_token(token) {
+            let ms = parse_transition_duration(token, position)?;
+            if duration_ms.is_none() {
+                duration_ms = Some(ms);
+            } else if delay_ms.is_none() {
+                delay_ms = Some(ms);
+            } else {
+                return Err(DssError::new(
+                    position,
+                    "animation accepts at most two durations (`<duration> [delay]`)",
+                ));
+            }
+        } else if token.eq_ignore_ascii_case("infinite") {
+            if iterations.is_some() {
+                return Err(DssError::new(
+                    position,
+                    "animation iteration count may only be set once",
+                ));
+            }
+            iterations = Some(AnimationIterations::Infinite);
+        } else if token.eq_ignore_ascii_case("normal") {
+            set_once(
+                &mut direction,
+                AnimationDirection::Normal,
+                position,
+                "direction",
+            )?;
+        } else if token.eq_ignore_ascii_case("reverse") {
+            set_once(
+                &mut direction,
+                AnimationDirection::Reverse,
+                position,
+                "direction",
+            )?;
+        } else if token.eq_ignore_ascii_case("alternate") {
+            set_once(
+                &mut direction,
+                AnimationDirection::Alternate,
+                position,
+                "direction",
+            )?;
+        } else if token.eq_ignore_ascii_case("alternate-reverse") {
+            set_once(
+                &mut direction,
+                AnimationDirection::AlternateReverse,
+                position,
+                "direction",
+            )?;
+        } else if token.eq_ignore_ascii_case("forwards") {
+            set_once(
+                &mut fill_mode,
+                AnimationFillMode::Forwards,
+                position,
+                "fill-mode",
+            )?;
+        } else if token.eq_ignore_ascii_case("backwards") {
+            set_once(
+                &mut fill_mode,
+                AnimationFillMode::Backwards,
+                position,
+                "fill-mode",
+            )?;
+        } else if token.eq_ignore_ascii_case("both") {
+            set_once(
+                &mut fill_mode,
+                AnimationFillMode::Both,
+                position,
+                "fill-mode",
+            )?;
+        } else if let Ok(parsed_curve) = parse_easing(token, position) {
+            set_once(&mut curve, parsed_curve, position, "timing curve")?;
+        } else if let Ok(count) = token.parse::<f32>() {
+            if !count.is_finite() || count < 0.0 {
+                return Err(DssError::new(
+                    position,
+                    "animation iteration count must be finite and non-negative",
+                ));
+            }
+            set_once(
+                &mut iterations,
+                AnimationIterations::Count(count),
+                position,
+                "iteration count",
+            )?;
+        } else {
+            if name.is_some() {
+                return Err(DssError::new(
+                    position,
+                    format!("unexpected token `{token}` in `animation`"),
+                ));
+            }
+            if token.eq_ignore_ascii_case("none") {
+                return Err(DssError::new(
+                    position,
+                    "`animation: none` cannot be combined with other tokens",
+                ));
+            }
+            name = Some(token.to_owned());
+        }
+    }
+
+    let Some(name) = name else {
+        return Err(DssError::new(
+            position,
+            "animation requires a `@keyframes` name",
+        ));
+    };
+    let Some(duration_ms) = duration_ms else {
+        return Err(DssError::new(
+            position,
+            "animation requires a duration in `ms` or `s`",
+        ));
+    };
+    Ok(AnimationStyle {
+        name,
+        keyframes: None,
+        duration_ms,
+        curve: curve.unwrap_or(Easing::SMOOTH),
+        delay_ms: delay_ms.unwrap_or(0.0),
+        iterations: iterations.unwrap_or(AnimationIterations::Count(1.0)),
+        direction: direction.unwrap_or(AnimationDirection::Normal),
+        fill_mode: fill_mode.unwrap_or(AnimationFillMode::None),
+    })
+}
+
+fn set_once<T>(
+    slot: &mut Option<T>,
+    value: T,
+    position: usize,
+    label: &str,
+) -> Result<(), DssError> {
+    if slot.is_some() {
+        return Err(DssError::new(
+            position,
+            format!("animation {label} may only be set once"),
+        ));
+    }
+    *slot = Some(value);
+    Ok(())
 }
 
 /// Recursive-descent evaluator for `calc()` expressions in logical pixels.

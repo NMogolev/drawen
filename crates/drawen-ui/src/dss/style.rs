@@ -1,24 +1,333 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use drawen_core::{Color, CornerRadii, Insets, ShapeCorners};
+use drawen_core::{Affine, Color, CornerRadii, Insets, Rect, ShapeCorners};
 use drawen_render::{
     BackdropFilter, DEFAULT_DPI, Easing, FontFamily, FontSize, FontStyle, FontWeight, Gradient,
 };
 
 use crate::{Border, BorderSides, BoxShadow, FocusStyle};
 
-/// Timing of one node's hover, press, and focus transition.
+/// Timing of one node's hover, press, focus, and property transitions.
 ///
 /// A node declares it through DSS `transition` to replace the theme-wide
-/// [`crate::Theme::animation_duration`] and [`crate::Theme::motion_curve`].
-/// Like every surface property it applies to the node only and never inherits.
+/// [`crate::Theme::animation_duration`] and [`crate::Theme::motion_curve`] and
+/// to smoothly animate changes in `opacity`, `elevation`, `backdrop-blur`, and
+/// `transform` across any rule or state change. Like every surface property it
+/// applies to the node only and never inherits.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TransitionStyle {
     /// Transition length in milliseconds.
     pub duration: f32,
     /// Curve applied to the linear progress.
     pub curve: Easing,
+}
+
+/// 2D visual transform decomposed into interpolatable components.
+///
+/// Keeping translation, scale, and rotation separate lets DSS `transition` and
+/// `@keyframes` interpolate smoothly without matrix decomposition artifacts.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TransformStyle {
+    /// Horizontal offset in logical pixels.
+    pub translate_x: f32,
+    /// Vertical offset in logical pixels.
+    pub translate_y: f32,
+    /// Horizontal scale factor (`1.0` is identity).
+    pub scale_x: f32,
+    /// Vertical scale factor (`1.0` is identity).
+    pub scale_y: f32,
+    /// Clockwise rotation in degrees (`0.0` is identity).
+    pub rotate_deg: f32,
+}
+
+impl Default for TransformStyle {
+    fn default() -> Self {
+        Self::IDENTITY
+    }
+}
+
+impl TransformStyle {
+    /// No-op transform (`translate(0, 0) scale(1, 1) rotate(0deg)`).
+    pub const IDENTITY: Self = Self {
+        translate_x: 0.0,
+        translate_y: 0.0,
+        scale_x: 1.0,
+        scale_y: 1.0,
+        rotate_deg: 0.0,
+    };
+
+    /// Returns whether every component is at its identity value.
+    #[must_use]
+    pub fn is_identity(self) -> bool {
+        self.translate_x.abs() <= f32::EPSILON
+            && self.translate_y.abs() <= f32::EPSILON
+            && (self.scale_x - 1.0).abs() <= f32::EPSILON
+            && (self.scale_y - 1.0).abs() <= f32::EPSILON
+            && self.rotate_deg.abs() <= f32::EPSILON
+    }
+
+    /// Component-wise linear interpolation toward `target` at progress `t`.
+    #[must_use]
+    pub fn lerp(self, target: Self, t: f32) -> Self {
+        let mix = |a: f32, b: f32| a + (b - a) * t;
+        Self {
+            translate_x: mix(self.translate_x, target.translate_x),
+            translate_y: mix(self.translate_y, target.translate_y),
+            scale_x: mix(self.scale_x, target.scale_x),
+            scale_y: mix(self.scale_y, target.scale_y),
+            rotate_deg: mix(self.rotate_deg, target.rotate_deg),
+        }
+    }
+
+    /// Builds an [`Affine`] transform anchored at normalized `origin` inside
+    /// `bounds` (defaulting to `(0.5, 0.5)`, the center of the node).
+    #[must_use]
+    pub fn to_affine(self, bounds: Rect, origin: (f32, f32)) -> Affine {
+        if self.is_identity() {
+            return Affine::IDENTITY;
+        }
+        let pivot_x = bounds.origin.x + bounds.size.width() * origin.0;
+        let pivot_y = bounds.origin.y + bounds.size.height() * origin.1;
+        let mut transform = Affine::translate(-pivot_x, -pivot_y);
+        if (self.scale_x - 1.0).abs() > f32::EPSILON || (self.scale_y - 1.0).abs() > f32::EPSILON {
+            transform = transform.then(Affine::scale(self.scale_x, self.scale_y));
+        }
+        if self.rotate_deg.abs() > f32::EPSILON {
+            transform = transform.then(Affine::rotate(self.rotate_deg.to_radians()));
+        }
+        transform.then(Affine::translate(
+            pivot_x + self.translate_x,
+            pivot_y + self.translate_y,
+        ))
+    }
+}
+
+/// One stop inside an `@keyframes` definition.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Keyframe {
+    /// Normalized stop position in `0.0..=1.0` (`from` = `0.0`, `to` = `1.0`).
+    pub offset: f32,
+    /// Sparse style values declared at this stop.
+    pub style: DssStyle,
+}
+
+/// A named `@keyframes` animation sequence, sorted by [`Keyframe::offset`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct Keyframes {
+    /// Identifier declared after `@keyframes`.
+    pub name: String,
+    /// Sorted keyframe stops.
+    pub frames: Vec<Keyframe>,
+}
+
+impl Keyframes {
+    /// Samples the animated properties at normalized progress `t` in `0.0..=1.0`,
+    /// falling back to `base` for any property a keyframe stop omits.
+    #[must_use]
+    #[allow(clippy::too_many_lines)]
+    pub fn sample(&self, t: f32, base: &DssStyle) -> DssStyle {
+        let mut out = DssStyle::default();
+        if self.frames.is_empty() {
+            return out;
+        }
+        let t = t.clamp(0.0, 1.0);
+        let sample_f32 = |get: fn(&DssStyle) -> Option<f32>, default: f32| -> Option<f32> {
+            let any = self.frames.iter().any(|f| get(&f.style).is_some());
+            if !any {
+                return None;
+            }
+            let base_val = get(base).unwrap_or(default);
+            let mut prev = (0.0_f32, base_val);
+            let mut next = (1.0_f32, base_val);
+            for frame in &self.frames {
+                if let Some(val) = get(&frame.style) {
+                    if frame.offset <= t {
+                        prev = (frame.offset, val);
+                    }
+                    if frame.offset >= t {
+                        next = (frame.offset, val);
+                        break;
+                    }
+                }
+            }
+            let span = next.0 - prev.0;
+            let local = if span <= f32::EPSILON {
+                1.0
+            } else {
+                ((t - prev.0) / span).clamp(0.0, 1.0)
+            };
+            Some(prev.1 + (next.1 - prev.1) * local)
+        };
+        let sample_color = |get: fn(&DssStyle) -> Option<Color>| -> Option<Color> {
+            let any = self.frames.iter().any(|f| get(&f.style).is_some());
+            if !any {
+                return None;
+            }
+            let fallback = get(base).unwrap_or(Color::TRANSPARENT);
+            let mut prev = (0.0_f32, fallback);
+            let mut next = (1.0_f32, fallback);
+            for frame in &self.frames {
+                if let Some(val) = get(&frame.style) {
+                    if frame.offset <= t {
+                        prev = (frame.offset, val);
+                    }
+                    if frame.offset >= t {
+                        next = (frame.offset, val);
+                        break;
+                    }
+                }
+            }
+            let span = next.0 - prev.0;
+            let local = if span <= f32::EPSILON {
+                1.0
+            } else {
+                ((t - prev.0) / span).clamp(0.0, 1.0)
+            };
+            Some(prev.1.mix(next.1, local))
+        };
+
+        out.opacity = sample_f32(|s| s.opacity, 1.0).map(|v| v.clamp(0.0, 1.0));
+        out.elevation = sample_f32(|s| s.elevation, 0.0).map(|v| v.max(0.0));
+        out.backdrop_blur = sample_f32(|s| s.backdrop_blur, 0.0).map(|v| v.max(0.0));
+        out.background = sample_color(|s| s.background);
+        out.foreground = sample_color(|s| s.foreground);
+
+        if self.frames.iter().any(|f| f.style.transform.is_some()) {
+            let base_tr = base.transform.unwrap_or(TransformStyle::IDENTITY);
+            let mut prev = (0.0_f32, base_tr);
+            let mut next = (1.0_f32, base_tr);
+            for frame in &self.frames {
+                if let Some(val) = frame.style.transform {
+                    if frame.offset <= t {
+                        prev = (frame.offset, val);
+                    }
+                    if frame.offset >= t {
+                        next = (frame.offset, val);
+                        break;
+                    }
+                }
+            }
+            let span = next.0 - prev.0;
+            let local = if span <= f32::EPSILON {
+                1.0
+            } else {
+                ((t - prev.0) / span).clamp(0.0, 1.0)
+            };
+            out.transform = Some(prev.1.lerp(next.1, local));
+        }
+
+        if self.frames.iter().any(|f| f.style.border.is_some()) {
+            let base_b = base.border.unwrap_or(Border::NONE);
+            let mut prev = (0.0_f32, base_b);
+            let mut next = (1.0_f32, base_b);
+            for frame in &self.frames {
+                if let Some(val) = frame.style.border {
+                    if frame.offset <= t {
+                        prev = (frame.offset, val);
+                    }
+                    if frame.offset >= t {
+                        next = (frame.offset, val);
+                        break;
+                    }
+                }
+            }
+            let span = next.0 - prev.0;
+            let local = if span <= f32::EPSILON {
+                1.0
+            } else {
+                ((t - prev.0) / span).clamp(0.0, 1.0)
+            };
+            let b = Border::new(
+                (prev.1.width + (next.1.width - prev.1.width) * local).max(0.0),
+                prev.1.color.mix(next.1.color, local),
+            );
+            out.border = Some(b);
+            out.border_sides = Some(BorderSides::all(b));
+        }
+        out
+    }
+}
+
+/// Number of repetitions of a DSS `animation`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum AnimationIterations {
+    /// Finite repeat count (default `1.0`).
+    Count(f32),
+    /// Loop forever while visible and animations are enabled.
+    Infinite,
+}
+
+/// Playback direction of a DSS `animation`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AnimationDirection {
+    /// Play forward (`0% -> 100%`) every iteration.
+    #[default]
+    Normal,
+    /// Play backward (`100% -> 0%`) every iteration.
+    Reverse,
+    /// Alternate forward and backward on consecutive iterations.
+    Alternate,
+    /// Alternate starting backward on the first iteration.
+    AlternateReverse,
+}
+
+/// Fill behavior before the delay and after the last iteration.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AnimationFillMode {
+    /// Do not apply keyframe styles outside the active playback window.
+    #[default]
+    None,
+    /// Retain the final keyframe's values after playback finishes.
+    Forwards,
+    /// Apply the initial keyframe's values while waiting through `delay`.
+    Backwards,
+    /// Apply both `Backwards` and `Forwards`.
+    Both,
+}
+
+/// Resolved DSS `animation` declaration on a node.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AnimationStyle {
+    /// Keyframes name (empty when `animation: none`).
+    pub name: String,
+    /// Resolved `@keyframes` table (`None` for `animation: none`).
+    pub keyframes: Option<Arc<Keyframes>>,
+    /// Single-iteration duration in milliseconds.
+    pub duration_ms: f32,
+    /// Timing curve applied to each iteration's progress.
+    pub curve: Easing,
+    /// Delay before the first iteration starts, in milliseconds.
+    pub delay_ms: f32,
+    /// Finite repeat count or `Infinite`.
+    pub iterations: AnimationIterations,
+    /// Playback direction.
+    pub direction: AnimationDirection,
+    /// Style retention before delay / after completion.
+    pub fill_mode: AnimationFillMode,
+}
+
+impl AnimationStyle {
+    /// Disables any inherited/base rule animation (`animation: none`).
+    #[must_use]
+    pub const fn none() -> Self {
+        Self {
+            name: String::new(),
+            keyframes: None,
+            duration_ms: 0.0,
+            curve: Easing::SMOOTH,
+            delay_ms: 0.0,
+            iterations: AnimationIterations::Count(0.0),
+            direction: AnimationDirection::Normal,
+            fill_mode: AnimationFillMode::None,
+        }
+    }
+
+    /// Returns whether this represents `animation: none` or a zero-length no-op.
+    #[must_use]
+    pub fn is_none(&self) -> bool {
+        self.keyframes.is_none() || self.duration_ms <= 0.0
+    }
 }
 
 /// Global theme tokens resolved from `:root` declarations.
@@ -173,8 +482,15 @@ pub struct DssStyle {
     pub max_width: Option<f32>,
     /// Upper height bound from `max-height`.
     pub max_height: Option<f32>,
-    /// Hover, press, and focus timing from `transition`.
+    /// Hover, press, focus, and property transition timing from `transition`.
     pub transition: Option<TransitionStyle>,
+    /// 2D visual transform from `transform` (`translate`, `scale`, `rotate`).
+    pub transform: Option<TransformStyle>,
+    /// Normalized transform pivot from `transform-origin`, defaulting to
+    /// `(0.5, 0.5)` (center of the node).
+    pub transform_origin: Option<(f32, f32)>,
+    /// Keyframe animation from `animation` referencing an `@keyframes` block.
+    pub animation: Option<AnimationStyle>,
     /// Layer opacity from `opacity`, in `0.0..=1.0`.
     pub opacity: Option<f32>,
     /// Drop-shadow height from `elevation`, in logical pixels.
@@ -284,6 +600,15 @@ impl DssStyle {
         if style.transition.is_some() {
             self.transition = style.transition;
         }
+        if style.transform.is_some() {
+            self.transform = style.transform;
+        }
+        if style.transform_origin.is_some() {
+            self.transform_origin = style.transform_origin;
+        }
+        if style.animation.is_some() {
+            self.animation.clone_from(&style.animation);
+        }
         if style.opacity.is_some() {
             self.opacity = style.opacity;
         }
@@ -371,6 +696,9 @@ impl DssStyle {
             && self.max_width.is_none()
             && self.max_height.is_none()
             && self.transition.is_none()
+            && self.transform.is_none()
+            && self.transform_origin.is_none()
+            && self.animation.is_none()
             && self.opacity.is_none()
             && self.elevation.is_none()
             && self.box_shadows.is_none()
