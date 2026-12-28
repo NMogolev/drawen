@@ -74,7 +74,7 @@ mod texture;
 pub use camera::{Camera, Frustum, Projection};
 pub use graph::Node;
 pub use math::{Mat3, Mat4, Quat, Transform, Vec2, Vec3, Vec4};
-pub use mesh::{Bounds, Mesh, MeshError, Triangles, Vertex};
+pub use mesh::{Bounds, CompactVertex, Mesh, MeshError, Triangles, Vertex};
 pub use ray::{Ray, RayHit};
 pub use render::{Frame, RenderError, Renderer};
 pub use scene::{

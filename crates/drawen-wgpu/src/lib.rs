@@ -888,6 +888,69 @@ fn vertex(input: VertexInput, @builtin(instance_index) instance_index: u32) -> V
     return output;
 }
 
+fn srgb_channel_to_linear(v: f32) -> f32 {
+    if (v <= 0.04045) {
+        return v / 12.92;
+    }
+    return pow((v + 0.055) / 1.055, 2.4);
+}
+
+fn decode_oct_normal(packed: u32) -> vec3<f32> {
+    let raw_x = i32(packed << 24u) >> 24u;
+    let raw_y = i32(packed << 16u) >> 24u;
+    if (raw_x == -128 && raw_y == -128) {
+        return vec3(0.0);
+    }
+    let ox = clamp(f32(raw_x) / 127.0, -1.0, 1.0);
+    let oy = clamp(f32(raw_y) / 127.0, -1.0, 1.0);
+    let oz = 1.0 - abs(ox) - abs(oy);
+    var nx = ox;
+    var ny = oy;
+    if (oz < 0.0) {
+        nx = (1.0 - abs(oy)) * select(-1.0, 1.0, ox >= 0.0);
+        ny = (1.0 - abs(ox)) * select(-1.0, 1.0, oy >= 0.0);
+    }
+    return normalize_or_zero(vec3(nx, ny, oz));
+}
+
+struct CompactVertexInput {
+    @location(0) position: vec3<f32>,
+    @location(1) uv: vec2<f32>,
+    @location(2) color_srgb: vec4<f32>,
+    @location(3) normal_and_layer: u32,
+};
+
+@vertex
+fn vertex_compact(input: CompactVertexInput, @builtin(instance_index) instance_index: u32) -> VertexOutput {
+    let instance = instances[instance_index];
+    let world = instance.model * vec4(input.position, 1.0);
+    let view_pos = globals.view * world;
+    let normal_matrix = mat3x3<f32>(
+        instance.normal_x.xyz,
+        instance.normal_y.xyz,
+        instance.normal_z.xyz,
+    );
+    let decoded_normal = decode_oct_normal(input.normal_and_layer);
+    let linear_color = vec4(
+        srgb_channel_to_linear(input.color_srgb.r),
+        srgb_channel_to_linear(input.color_srgb.g),
+        srgb_channel_to_linear(input.color_srgb.b),
+        input.color_srgb.a,
+    );
+    var output: VertexOutput;
+    output.position = globals.view_projection * world;
+    output.normal = normal_matrix * decoded_normal;
+    output.color = instance.base_color * linear_color;
+    output.flags = instance.flags;
+    output.uv = input.uv;
+    output.world_position = world.xyz;
+    output.emissive = instance.emissive.xyz;
+    output.params = instance.params;
+    output.texture_layer = input.normal_and_layer >> 16u;
+    output.view_depth = -view_pos.z;
+    return output;
+}
+
 fn shadow_tap(texel: vec2<f32>, layer: i32, depth: f32) -> f32 {
     let clamped = clamp(texel, vec2(0.0), vec2(SHADOW_SIZE - 1.0));
     let uv = (clamped + vec2(0.5)) / SHADOW_SIZE;
@@ -1611,7 +1674,11 @@ pub struct GpuRenderer {
     #[cfg(feature = "cubex")]
     scene_pipeline: wgpu::RenderPipeline,
     #[cfg(feature = "cubex")]
+    scene_compact_pipeline: wgpu::RenderPipeline,
+    #[cfg(feature = "cubex")]
     scene_transparent_pipeline: wgpu::RenderPipeline,
+    #[cfg(feature = "cubex")]
+    scene_compact_transparent_pipeline: wgpu::RenderPipeline,
     #[cfg(feature = "cubex")]
     scene_line_pipeline: wgpu::RenderPipeline,
     #[cfg(feature = "cubex")]
@@ -1642,6 +1709,8 @@ pub struct GpuRenderer {
     scene_background_pipeline: wgpu::RenderPipeline,
     #[cfg(feature = "cubex")]
     scene_shadow_pipeline: wgpu::RenderPipeline,
+    #[cfg(feature = "cubex")]
+    scene_compact_shadow_pipeline: wgpu::RenderPipeline,
     #[cfg(feature = "cubex")]
     scene_shadow_bind_group_layout: wgpu::BindGroupLayout,
     #[cfg(feature = "cubex")]
@@ -1933,6 +2002,19 @@ impl GpuRenderer {
             SCENE_TARGET_FORMAT,
             scene_sample_count,
             false,
+            false,
+        );
+        #[cfg(feature = "cubex")]
+        let scene_compact_pipeline = create_scene_pipeline(
+            &device,
+            &scene_shader,
+            &scene_bind_group_layout,
+            &scene_texture_bind_group_layout,
+            &scene_shadow_bind_group_layout,
+            SCENE_TARGET_FORMAT,
+            scene_sample_count,
+            false,
+            true,
         );
         #[cfg(feature = "cubex")]
         let scene_transparent_pipeline = create_scene_pipeline(
@@ -1943,6 +2025,19 @@ impl GpuRenderer {
             &scene_shadow_bind_group_layout,
             SCENE_TARGET_FORMAT,
             scene_sample_count,
+            true,
+            false,
+        );
+        #[cfg(feature = "cubex")]
+        let scene_compact_transparent_pipeline = create_scene_pipeline(
+            &device,
+            &scene_shader,
+            &scene_bind_group_layout,
+            &scene_texture_bind_group_layout,
+            &scene_shadow_bind_group_layout,
+            SCENE_TARGET_FORMAT,
+            scene_sample_count,
+            true,
             true,
         );
         #[cfg(feature = "cubex")]
@@ -1996,6 +2091,14 @@ impl GpuRenderer {
             &device,
             &scene_shadow_shader,
             &scene_shadow_globals_bind_group_layout,
+            false,
+        );
+        #[cfg(feature = "cubex")]
+        let scene_compact_shadow_pipeline = create_scene_shadow_pipeline(
+            &device,
+            &scene_shadow_shader,
+            &scene_shadow_globals_bind_group_layout,
+            true,
         );
         #[cfg(feature = "cubex")]
         let scene_shadow_globals_stride = align_up(
@@ -2057,7 +2160,11 @@ impl GpuRenderer {
             #[cfg(feature = "cubex")]
             scene_pipeline,
             #[cfg(feature = "cubex")]
+            scene_compact_pipeline,
+            #[cfg(feature = "cubex")]
             scene_transparent_pipeline,
+            #[cfg(feature = "cubex")]
+            scene_compact_transparent_pipeline,
             #[cfg(feature = "cubex")]
             scene_line_pipeline,
             #[cfg(feature = "cubex")]
@@ -2088,6 +2195,8 @@ impl GpuRenderer {
             scene_background_pipeline,
             #[cfg(feature = "cubex")]
             scene_shadow_pipeline,
+            #[cfg(feature = "cubex")]
+            scene_compact_shadow_pipeline,
             #[cfg(feature = "cubex")]
             scene_shadow_bind_group_layout,
             #[cfg(feature = "cubex")]
@@ -3218,6 +3327,7 @@ impl GpuRenderer {
                     instance_start,
                     instance_count,
                     texture_bind_group,
+                    compact: handle.compact,
                 });
             }
             scene.shadow_draw_start = prepared.scene_draws.len();
@@ -3261,6 +3371,7 @@ impl GpuRenderer {
                     instance_start,
                     instance_count,
                     texture_bind_group,
+                    compact: handle.compact,
                 });
             }
             scene.draw_count = prepared.scene_draws.len() - scene.draw_start;
@@ -3289,6 +3400,7 @@ impl GpuRenderer {
                     instance_start,
                     instance_count,
                     texture_bind_group: self.scene_default_texture_bind_group.clone(),
+                    compact: handle.compact,
                 });
             }
             scene.shadow_draw_count = prepared.scene_draws.len() - scene.shadow_draw_start;
@@ -3330,6 +3442,7 @@ impl GpuRenderer {
                     instance_start,
                     instance_count: 1,
                     texture_bind_group,
+                    compact: handle.compact,
                 });
             }
             scene.transparent_count = prepared.scene_draws.len() - scene.transparent_start;
@@ -3453,11 +3566,20 @@ impl GpuRenderer {
                         }),
                         ..Default::default()
                     });
+                    let mut active_compact = false;
                     shadow_pass.set_pipeline(&self.scene_shadow_pipeline);
                     shadow_pass.set_bind_group(0, sg_bind_group, &[offset]);
                     for draw in &prepared.scene_draws
                         [scene.shadow_draw_start..scene.shadow_draw_start + scene.shadow_draw_count]
                     {
+                        if draw.compact != active_compact {
+                            active_compact = draw.compact;
+                            shadow_pass.set_pipeline(if active_compact {
+                                &self.scene_compact_shadow_pipeline
+                            } else {
+                                &self.scene_shadow_pipeline
+                            });
+                        }
                         shadow_pass.set_vertex_buffer(0, draw.vertex_buffer.slice(..));
                         shadow_pass.set_index_buffer(
                             draw.index_buffer.slice(..),
@@ -3519,8 +3641,17 @@ impl GpuRenderer {
                 pass.draw(0..3, 0..1);
                 pass.set_pipeline(&self.scene_pipeline);
             }
+            let mut active_compact = false;
             for draw in &prepared.scene_draws[scene.draw_start..scene.draw_start + scene.draw_count]
             {
+                if draw.compact != active_compact {
+                    active_compact = draw.compact;
+                    pass.set_pipeline(if active_compact {
+                        &self.scene_compact_pipeline
+                    } else {
+                        &self.scene_pipeline
+                    });
+                }
                 pass.set_bind_group(1, &draw.texture_bind_group, &[]);
                 pass.set_vertex_buffer(0, draw.vertex_buffer.slice(..));
                 pass.set_index_buffer(draw.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
@@ -3538,10 +3669,19 @@ impl GpuRenderer {
                 pass.draw(scene.line_start..scene.line_start + scene.line_count, 0..1);
             }
             if scene.transparent_count > 0 {
+                let mut active_transparent_compact = false;
                 pass.set_pipeline(&self.scene_transparent_pipeline);
                 for draw in &prepared.scene_draws
                     [scene.transparent_start..scene.transparent_start + scene.transparent_count]
                 {
+                    if draw.compact != active_transparent_compact {
+                        active_transparent_compact = draw.compact;
+                        pass.set_pipeline(if active_transparent_compact {
+                            &self.scene_compact_transparent_pipeline
+                        } else {
+                            &self.scene_transparent_pipeline
+                        });
+                    }
                     pass.set_bind_group(1, &draw.texture_bind_group, &[]);
                     pass.set_vertex_buffer(0, draw.vertex_buffer.slice(..));
                     pass.set_index_buffer(draw.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
@@ -5123,6 +5263,7 @@ struct SceneDraw {
     instance_start: u32,
     instance_count: u32,
     texture_bind_group: wgpu::BindGroup,
+    compact: bool,
 }
 
 #[repr(C)]
@@ -5134,6 +5275,16 @@ struct SceneVertex {
     uv: [f32; 2],
     color: [f32; 4],
     texture_layer: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+#[cfg(feature = "cubex")]
+struct CompactSceneVertex {
+    position: [f32; 3],
+    uv_f16: [u16; 2],
+    color_srgb8: [u8; 4],
+    normal_and_layer: u32,
 }
 
 #[repr(C)]
@@ -5184,6 +5335,7 @@ struct SceneMeshHandle {
     vertex_buffer: wgpu::Buffer,
     index_buffer: wgpu::Buffer,
     index_count: u32,
+    compact: bool,
 }
 
 #[cfg(feature = "cubex")]
@@ -5232,33 +5384,58 @@ impl SceneMeshCache {
             return entry.handle.clone();
         }
 
-        let vertices: Vec<SceneVertex> = mesh
-            .vertices()
-            .iter()
-            .map(|vertex| SceneVertex {
-                position: [vertex.position.x, vertex.position.y, vertex.position.z],
-                normal: [vertex.normal.x, vertex.normal.y, vertex.normal.z],
-                uv: [vertex.uv.x, vertex.uv.y],
-                color: [
-                    vertex.color.red,
-                    vertex.color.green,
-                    vertex.color.blue,
-                    vertex.color.alpha,
-                ],
-                texture_layer: vertex.texture_layer,
-            })
-            .collect();
-        let vertex_bytes = bytemuck::cast_slice(&vertices);
+        let (compact, vertex_buffer, vertex_byte_len) =
+            if let Some(compact_vertices) = mesh.compact_vertices() {
+                let vertices: Vec<CompactSceneVertex> = compact_vertices
+                    .iter()
+                    .map(|vertex| CompactSceneVertex {
+                        position: vertex.position,
+                        uv_f16: vertex.uv_f16,
+                        color_srgb8: vertex.color_srgb8,
+                        normal_and_layer: vertex.normal_and_layer,
+                    })
+                    .collect();
+                let vertex_bytes = bytemuck::cast_slice(&vertices);
+                let vertex_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("Drawen CubeX compact mesh vertices"),
+                    size: vertex_bytes.len().max(4) as u64,
+                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                if !vertex_bytes.is_empty() {
+                    queue.write_buffer(&vertex_buffer, 0, vertex_bytes);
+                }
+                (true, vertex_buffer, vertex_bytes.len())
+            } else {
+                let vertices: Vec<SceneVertex> = mesh
+                    .vertices()
+                    .iter()
+                    .map(|vertex| SceneVertex {
+                        position: [vertex.position.x, vertex.position.y, vertex.position.z],
+                        normal: [vertex.normal.x, vertex.normal.y, vertex.normal.z],
+                        uv: [vertex.uv.x, vertex.uv.y],
+                        color: [
+                            vertex.color.red,
+                            vertex.color.green,
+                            vertex.color.blue,
+                            vertex.color.alpha,
+                        ],
+                        texture_layer: vertex.texture_layer,
+                    })
+                    .collect();
+                let vertex_bytes = bytemuck::cast_slice(&vertices);
+                let vertex_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("Drawen CubeX mesh vertices"),
+                    size: vertex_bytes.len().max(4) as u64,
+                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                if !vertex_bytes.is_empty() {
+                    queue.write_buffer(&vertex_buffer, 0, vertex_bytes);
+                }
+                (false, vertex_buffer, vertex_bytes.len())
+            };
         let index_bytes = bytemuck::cast_slice(mesh.indices());
-        let vertex_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Drawen CubeX mesh vertices"),
-            size: vertex_bytes.len().max(4) as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        if !vertex_bytes.is_empty() {
-            queue.write_buffer(&vertex_buffer, 0, vertex_bytes);
-        }
         let index_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Drawen CubeX mesh indices"),
             size: index_bytes.len().max(4) as u64,
@@ -5269,11 +5446,12 @@ impl SceneMeshCache {
             queue.write_buffer(&index_buffer, 0, index_bytes);
         }
         let index_count = u32::try_from(mesh.indices().len()).unwrap_or(u32::MAX);
-        let byte_count = vertex_bytes.len() + index_bytes.len().max(4);
+        let byte_count = vertex_byte_len + index_bytes.len().max(4);
         let handle = SceneMeshHandle {
             vertex_buffer,
             index_buffer,
             index_count,
+            compact,
         };
         self.bytes = self.bytes.saturating_add(byte_count);
         self.recency.insert((access, key));
@@ -9037,7 +9215,21 @@ fn create_scene_pipeline(
     format: wgpu::TextureFormat,
     sample_count: u32,
     transparent: bool,
+    compact: bool,
 ) -> wgpu::RenderPipeline {
+    const STANDARD_ATTRS: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![
+        0 => Float32x3,
+        1 => Float32x3,
+        2 => Float32x2,
+        3 => Float32x4,
+        4 => Uint32
+    ];
+    const COMPACT_ATTRS: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![
+        0 => Float32x3,
+        1 => Float16x2,
+        2 => Unorm8x4,
+        3 => Uint32
+    ];
     let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("Drawen CubeX scene pipeline layout"),
         bind_group_layouts: &[
@@ -9047,27 +9239,36 @@ fn create_scene_pipeline(
         ],
         immediate_size: 0,
     });
+    let (entry_point, array_stride, attributes): (&str, u64, &[wgpu::VertexAttribute]) = if compact
+    {
+        (
+            "vertex_compact",
+            std::mem::size_of::<CompactSceneVertex>() as u64,
+            &COMPACT_ATTRS,
+        )
+    } else {
+        (
+            "vertex",
+            std::mem::size_of::<SceneVertex>() as u64,
+            &STANDARD_ATTRS,
+        )
+    };
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some(if transparent {
-            "Drawen CubeX transparent scene pipeline"
-        } else {
-            "Drawen CubeX scene pipeline"
+        label: Some(match (transparent, compact) {
+            (false, false) => "Drawen CubeX scene pipeline",
+            (false, true) => "Drawen CubeX compact scene pipeline",
+            (true, false) => "Drawen CubeX transparent scene pipeline",
+            (true, true) => "Drawen CubeX compact transparent scene pipeline",
         }),
         layout: Some(&pipeline_layout),
         vertex: wgpu::VertexState {
             module: shader,
-            entry_point: Some("vertex"),
+            entry_point: Some(entry_point),
             compilation_options: wgpu::PipelineCompilationOptions::default(),
             buffers: &[Some(wgpu::VertexBufferLayout {
-                array_stride: std::mem::size_of::<SceneVertex>() as u64,
+                array_stride,
                 step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &wgpu::vertex_attr_array![
-                    0 => Float32x3,
-                    1 => Float32x3,
-                    2 => Float32x2,
-                    3 => Float32x4,
-                    4 => Uint32
-                ],
+                attributes,
             })],
         },
         primitive: wgpu::PrimitiveState {
@@ -9248,21 +9449,31 @@ fn create_scene_shadow_pipeline(
     device: &wgpu::Device,
     shader: &wgpu::ShaderModule,
     bind_group_layout: &wgpu::BindGroupLayout,
+    compact: bool,
 ) -> wgpu::RenderPipeline {
     let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("Drawen CubeX shadow pipeline layout"),
         bind_group_layouts: &[Some(bind_group_layout)],
         immediate_size: 0,
     });
+    let array_stride = if compact {
+        std::mem::size_of::<CompactSceneVertex>() as u64
+    } else {
+        std::mem::size_of::<SceneVertex>() as u64
+    };
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("Drawen CubeX shadow pipeline"),
+        label: Some(if compact {
+            "Drawen CubeX compact shadow pipeline"
+        } else {
+            "Drawen CubeX shadow pipeline"
+        }),
         layout: Some(&pipeline_layout),
         vertex: wgpu::VertexState {
             module: shader,
             entry_point: Some("vertex"),
             compilation_options: wgpu::PipelineCompilationOptions::default(),
             buffers: &[Some(wgpu::VertexBufferLayout {
-                array_stride: std::mem::size_of::<SceneVertex>() as u64,
+                array_stride,
                 step_mode: wgpu::VertexStepMode::Vertex,
                 attributes: &wgpu::vertex_attr_array![0 => Float32x3],
             })],
@@ -11756,6 +11967,7 @@ mod tests {
             super::SCENE_TARGET_FORMAT,
             1,
             false,
+            false,
         );
         let default_texture =
             super::create_default_scene_texture(&device, &queue, &scene_texture_layout);
@@ -12006,8 +12218,6 @@ mod tests {
         size: u32,
         sample_count: u32,
     ) -> Option<Vec<u8>> {
-        use std::collections::HashMap;
-
         struct Draw {
             vertex_buffer: wgpu::Buffer,
             index_buffer: wgpu::Buffer,
@@ -12015,6 +12225,7 @@ mod tests {
             instance_index: u32,
             texture_bind_group: wgpu::BindGroup,
             casts_shadows: bool,
+            compact: bool,
         }
 
         let instance = wgpu::Instance::default();
@@ -12043,6 +12254,18 @@ mod tests {
             super::SCENE_TARGET_FORMAT,
             sample_count,
             false,
+            false,
+        );
+        let compact_pipeline = super::create_scene_pipeline(
+            &device,
+            &shader,
+            &layout,
+            &scene_texture_layout,
+            &shadow_layout,
+            super::SCENE_TARGET_FORMAT,
+            sample_count,
+            false,
+            true,
         );
         let default_texture =
             super::create_default_scene_texture(&device, &queue, &scene_texture_layout);
@@ -12068,55 +12291,16 @@ mod tests {
         });
         queue.write_buffer(&globals_buffer, 0, bytemuck::bytes_of(&globals));
 
-        let mut meshes: HashMap<usize, (wgpu::Buffer, wgpu::Buffer, u32)> = HashMap::new();
+        let mut meshes = super::SceneMeshCache::new(16 * 1024 * 1024);
         let mut textures = super::SceneTextureCache::new(16 * 1024 * 1024);
         let mut instances: Vec<super::SceneInstance> = Vec::new();
         let mut draws: Vec<Draw> = Vec::new();
         for placed in scene.instances() {
-            let key = Arc::as_ptr(placed.shared_mesh()) as usize;
-            let (vertex_buffer, index_buffer, index_count) = meshes
-                .entry(key)
-                .or_insert_with(|| {
-                    let mesh = placed.mesh();
-                    let vertices: Vec<super::SceneVertex> = mesh
-                        .vertices()
-                        .iter()
-                        .map(|vertex| super::SceneVertex {
-                            position: [vertex.position.x, vertex.position.y, vertex.position.z],
-                            normal: [vertex.normal.x, vertex.normal.y, vertex.normal.z],
-                            uv: [vertex.uv.x, vertex.uv.y],
-                            color: [
-                                vertex.color.red,
-                                vertex.color.green,
-                                vertex.color.blue,
-                                vertex.color.alpha,
-                            ],
-                            texture_layer: vertex.texture_layer,
-                        })
-                        .collect();
-                    let vertex_bytes = bytemuck::cast_slice(&vertices);
-                    let vertex_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-                        label: Some("test scene vertices"),
-                        size: vertex_bytes.len().max(4) as u64,
-                        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                        mapped_at_creation: false,
-                    });
-                    if !vertex_bytes.is_empty() {
-                        queue.write_buffer(&vertex_buffer, 0, vertex_bytes);
-                    }
-                    let index_bytes = bytemuck::cast_slice(mesh.indices());
-                    let index_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-                        label: Some("test scene indices"),
-                        size: index_bytes.len().max(4) as u64,
-                        usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
-                        mapped_at_creation: false,
-                    });
-                    if !index_bytes.is_empty() {
-                        queue.write_buffer(&index_buffer, 0, index_bytes);
-                    }
-                    (vertex_buffer, index_buffer, mesh.indices().len() as u32)
-                })
-                .clone();
+            let handle = meshes.get_or_insert(placed.shared_mesh(), &device, &queue);
+            let vertex_buffer = handle.vertex_buffer;
+            let index_buffer = handle.index_buffer;
+            let index_count = handle.index_count;
+            let compact = handle.compact;
             let model = placed.transform().matrix();
             let normal = model.normal_matrix();
             let material = placed.material();
@@ -12166,6 +12350,7 @@ mod tests {
                 instance_index,
                 texture_bind_group,
                 casts_shadows: placed.effective_casts_shadows(),
+                compact,
             });
         }
         let instance_buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -12212,6 +12397,13 @@ mod tests {
                 &device,
                 &shadow_shader,
                 &shadow_globals_layout,
+                false,
+            );
+            let compact_shadow_pipeline = super::create_scene_shadow_pipeline(
+                &device,
+                &shadow_shader,
+                &shadow_globals_layout,
+                true,
             );
             let shadow_target = super::create_scene_shadow_target(&device, &shadow_layout);
             let stride = super::align_up(
@@ -12266,11 +12458,20 @@ mod tests {
                     }),
                     ..Default::default()
                 });
+                let mut active_compact = false;
                 shadow_pass.set_pipeline(&shadow_pipeline);
                 shadow_pass.set_bind_group(0, &sg_bind_group, &[(cascade_idx * stride) as u32]);
                 for draw in &draws {
                     if !draw.casts_shadows {
                         continue;
+                    }
+                    if draw.compact != active_compact {
+                        active_compact = draw.compact;
+                        shadow_pass.set_pipeline(if active_compact {
+                            &compact_shadow_pipeline
+                        } else {
+                            &shadow_pipeline
+                        });
                     }
                     shadow_pass.set_vertex_buffer(0, draw.vertex_buffer.slice(..));
                     shadow_pass
@@ -12354,7 +12555,16 @@ mod tests {
                 pass.draw(0..3, 0..1);
                 pass.set_pipeline(&pipeline);
             }
+            let mut active_compact = false;
             for draw in &draws {
+                if draw.compact != active_compact {
+                    active_compact = draw.compact;
+                    pass.set_pipeline(if active_compact {
+                        &compact_pipeline
+                    } else {
+                        &pipeline
+                    });
+                }
                 pass.set_bind_group(1, &draw.texture_bind_group, &[]);
                 pass.set_vertex_buffer(0, draw.vertex_buffer.slice(..));
                 pass.set_index_buffer(draw.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
@@ -12745,6 +12955,62 @@ mod tests {
             "baked shadow on GPU should darken toward ambient: {} vs {}",
             shadowed[index],
             unshadowed[index]
+        );
+    }
+
+    #[test]
+    #[cfg(feature = "cubex")]
+    fn headless_scene_compact_mesh_matches_standard_rendering_and_halves_vram() {
+        assert_eq!(core::mem::size_of::<super::CompactSceneVertex>(), 24);
+        assert_eq!(core::mem::size_of::<super::SceneVertex>(), 52);
+
+        let standard_cube = primitives::cube(1.6);
+        let compact_cube = standard_cube.to_compact();
+        assert!(compact_cube.is_compact());
+        assert_eq!(compact_cube.vertex_bytes(), compact_cube.vertex_count() * 24);
+
+        let build_scene = |mesh: cubex::Mesh| {
+            let mut scene = Scene::new()
+                .with_background(CubeColor::from_srgb8(10, 20, 30, 255))
+                .with_ambient(CubeColor::linear_rgb(0.15, 0.15, 0.15))
+                .with_shadows(true);
+            scene.clear_lights();
+            scene.add_light(DirectionalLight::new(
+                Vec3::new(0.6, 0.8, 0.5),
+                CubeColor::WHITE,
+            ));
+            scene.add(
+                primitives::plane(8.0).to_compact(),
+                Transform::from_translation(Vec3::new(0.0, -1.0, 0.0)),
+                Material::new(CubeColor::from_srgb8(160, 170, 180, 255)),
+            );
+            scene.add(
+                mesh,
+                Transform::IDENTITY,
+                Material::new(CubeColor::from_srgb8(210, 120, 50, 255)),
+            );
+            scene
+        };
+
+        let camera = Camera::new(Vec3::new(2.5, 2.2, 3.5), Vec3::ZERO);
+        let Some(std_pixels) = headless_scene_pixels(&build_scene(standard_cube), camera, 64, 1)
+        else {
+            return;
+        };
+        let Some(compact_pixels) = headless_scene_pixels(&build_scene(compact_cube), camera, 64, 1)
+        else {
+            return;
+        };
+
+        let max_diff = std_pixels
+            .iter()
+            .zip(&compact_pixels)
+            .map(|(&a, &b)| (i16::from(a) - i16::from(b)).abs())
+            .max()
+            .unwrap_or(0);
+        assert!(
+            max_diff <= 1,
+            "compact cube GPU render should match standard cube within 1 LSB, got max_diff={max_diff}"
         );
     }
 

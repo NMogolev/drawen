@@ -125,21 +125,25 @@ The `wgpu` backend:
 - performs automatic view-frustum culling (`Scene::with_frustum_culling`, on by
   default) and batches opaque instances sharing the same `Arc<Mesh>` and
   texture/texture-array into single instanced `draw_indexed` calls;
-- caches mesh vertex and index buffers by `Arc<cubex::Mesh>` identity, material
-  textures / `TextureArray`s (with full mipmap chains) by `Arc` identity, and
-  skybox `Cubemap`s by `Arc` identity, each with its own LRU byte budget;
+- caches mesh vertex and index buffers by `Arc<cubex::Mesh>` identity (uploading
+  24-byte `CompactVertex` meshes directly with zero CPU unpacking via dedicated
+  compact opaque/transparent/shadow pipelines), material textures /
+  `TextureArray`s (with full mipmap chains) by `Arc` identity, and skybox
+  `Cubemap`s by `Arc` identity, each with its own LRU byte budget;
 - renders directional shadows into a shared `1024×1024` `texture_depth_2d_array`
   (1 map by default, or 2–4 texel-snapped cascades via `ShadowConfig::cascaded`)
-  before the main pass samples it with 2×2 PCF;
+  before the main pass samples it with 2×2 PCF, honoring per-material and
+  per-instance `cast_shadows` / `receive_shadows` flags;
 - composites the finished target into the retained frame with premultiplied
   linear blending, so scenes obey the same clip, damage, and transform rules as
   every other draw command;
 - mirrors CPU shading term-for-term: per-vertex RGBA colors (`Vertex::color`)
   and texture-array layers (`Vertex::texture_layer`), cubemap skyboxes
   (`Scene::with_skybox`), ambient plus up to 8 directional, 128 point, and 32
-  spot lights, a cheap Lambert path for default materials, Cook-Torrance GGX
-  specular for metallic/rough/emissive ones, an unlit fast path, distance fog,
-  and double-sided normal flipping with back-face discard.
+  spot lights, four `ShadingMode`s (`Lambert`, Cook-Torrance GGX `Pbr`, `Unlit`,
+  and `Baked` for voxel chunks with precomputed vertex light + optional
+  directional shadows + fog), distance fog, and double-sided normal flipping
+  with back-face discard.
 
 CPU rendering remains the default and the deterministic reference. `cubex` keeps
 no GPU types, and the display list keeps no backend types.
@@ -176,14 +180,20 @@ directional, point, and spot lights, optional fog, and a shadow flag.
   `Node::mesh`, `Node::shared_mesh`, `with_transform`, `with_visible`,
   `with_child`). `Scene::add_node` / `Scene::with_node` flatten visible subtrees
   into world-space `Instance`s, so backends keep consuming the same flat list.
-- `Material` has a base color, an optional `Arc<Texture>` multiplied with it
-  (`with_base_color_texture`), an `AlphaMode` (`Opaque`, `Mask { cutoff }` via
-  `with_alpha_cutoff`, or `Blend` — automatically selected when
-  `base_color.alpha < 1.0`), and two flags: `with_unlit(true)` writes the
-  base color directly, and `with_double_sided(true)` keeps back faces and flips
-  their interpolated normal. Transparent instances render in a separate
-  back-to-front sorted pass after opaque and alpha-cutout geometry, with depth
-  testing on and depth writes off.
+- `Material` has a base color, an optional `Arc<Texture>` or `Arc<TextureArray>`
+  multiplied with it (`with_base_color_texture`, `with_base_color_texture_array`),
+  an `AlphaMode` (`Opaque`, `Mask { cutoff }` via `with_alpha_cutoff`, or `Blend`
+  — automatically selected when `base_color.alpha < 1.0`), a `ShadingMode`
+  (`with_shading_mode`: `Lambert`, `Pbr`, `Unlit` via `with_unlit(true)`, or
+  `Baked` via `Material::baked` for voxel chunks with precomputed sky/torch
+  light and AO in `Vertex::color`, skipping dynamic light loops while keeping
+  fog and optional directional shadows), `with_double_sided(true)` (flips the
+  interpolated normal on back faces), and per-material shadow controls
+  `with_cast_shadows(bool)` / `with_receive_shadows(bool)` (also overridable per
+  `Instance` and `Node`; transparent `AlphaMode::Blend` materials never cast
+  opaque shadows). Transparent instances render in a separate back-to-front
+  sorted pass after opaque and alpha-cutout geometry, with depth testing on and
+  depth writes off.
 - `LineSegment` and `LineList` (`LineList::axes`, `LineList::grid`,
   `LineList::bounds`, `LineList::wireframe`) add unlit, depth-tested 3D line
   segments to a scene (`Scene::add_line`, `Scene::add_lines`, `Scene::with_lines`)
@@ -224,7 +234,12 @@ directional, point, and spot lights, optional fog, and a shadow flag.
 
 Meshes are validated on construction: indices must be in bounds and the index
 count must be a multiple of three. `Mesh::compute_normals` derives smooth
-per-vertex normals for procedurally generated geometry. Textures are validated
+per-vertex normals for procedurally generated geometry. For large voxel worlds
+and dense chunk meshes, `Mesh::from_compact` / `Mesh::to_compact` store 24-byte
+`CompactVertex` values (`[f32; 3]` position, `f16x2` UV, `sRGB8` RGBA color,
+octahedral `i8x2` normal + `u16` texture layer) instead of 52-byte `Vertex`
+values, cutting CPU RAM, GPU VRAM, and vertex-fetch bandwidth by more than half
+while keeping all 6 cardinal voxel normals bit-exact. Textures are validated
 the same way: non-zero dimensions and exactly `width * height * 4` bytes.
 
 ## Renderer
