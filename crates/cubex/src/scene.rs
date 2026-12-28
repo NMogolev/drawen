@@ -197,6 +197,7 @@ pub enum AlphaMode {
 /// diffuse surface. Setting [`Self::with_metallic`], [`Self::with_roughness`],
 /// or [`Self::with_emissive`] opts into the Cook-Torrance specular path.
 #[derive(Clone, Debug, PartialEq)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct Material {
     base_color: Color,
     base_color_texture: Option<Arc<Texture>>,
@@ -207,6 +208,8 @@ pub struct Material {
     alpha_mode: AlphaMode,
     unlit: bool,
     double_sided: bool,
+    cast_shadows: bool,
+    receive_shadows: bool,
 }
 
 impl Material {
@@ -231,6 +234,8 @@ impl Material {
             alpha_mode,
             unlit: false,
             double_sided: false,
+            cast_shadows: true,
+            receive_shadows: true,
         }
     }
 
@@ -343,6 +348,27 @@ impl Material {
         self
     }
 
+    /// Returns this material with shadow casting enabled or disabled.
+    ///
+    /// Enabled by default. Set to `false` for glass, water, particles, or
+    /// effects that should not write into the directional shadow map. Note that
+    /// transparent (`AlphaMode::Blend`) materials never cast opaque shadows.
+    #[must_use]
+    pub const fn with_cast_shadows(mut self, cast_shadows: bool) -> Self {
+        self.cast_shadows = cast_shadows;
+        self
+    }
+
+    /// Returns this material with shadow receiving enabled or disabled.
+    ///
+    /// Enabled by default. Set to `false` to skip shadow-map sampling for this
+    /// material even when scene shadows are enabled.
+    #[must_use]
+    pub const fn with_receive_shadows(mut self, receive_shadows: bool) -> Self {
+        self.receive_shadows = receive_shadows;
+        self
+    }
+
     /// Returns the base color.
     #[must_use]
     pub const fn base_color(&self) -> Color {
@@ -398,6 +424,18 @@ impl Material {
     #[must_use]
     pub const fn is_double_sided(&self) -> bool {
         self.double_sided
+    }
+
+    /// Returns whether this material allows shadow casting.
+    #[must_use]
+    pub const fn casts_shadows(&self) -> bool {
+        self.cast_shadows
+    }
+
+    /// Returns whether this material receives directional shadows.
+    #[must_use]
+    pub const fn receives_shadows(&self) -> bool {
+        self.receive_shadows
     }
 
     /// Returns the material's [`AlphaMode`].
@@ -814,6 +852,8 @@ pub struct Instance {
     mesh: Arc<Mesh>,
     transform: Transform,
     material: Material,
+    cast_shadows: bool,
+    receive_shadows: bool,
 }
 
 impl Instance {
@@ -825,6 +865,8 @@ impl Instance {
             mesh: Arc::new(mesh),
             transform: Transform::IDENTITY,
             material,
+            cast_shadows: true,
+            receive_shadows: true,
         }
     }
 
@@ -836,6 +878,8 @@ impl Instance {
             mesh,
             transform: Transform::IDENTITY,
             material,
+            cast_shadows: true,
+            receive_shadows: true,
         }
     }
 
@@ -857,6 +901,27 @@ impl Instance {
     #[must_use]
     pub fn with_material(mut self, material: Material) -> Self {
         self.material = material;
+        self
+    }
+
+    /// Returns this instance with shadow casting enabled or disabled.
+    ///
+    /// Enabled by default. An instance casts shadows only when both the
+    /// instance and its material allow shadow casting and the material is not
+    /// [`AlphaMode::Blend`].
+    #[must_use]
+    pub const fn with_cast_shadows(mut self, cast_shadows: bool) -> Self {
+        self.cast_shadows = cast_shadows;
+        self
+    }
+
+    /// Returns this instance with shadow receiving enabled or disabled.
+    ///
+    /// Enabled by default. An instance receives shadows only when both the
+    /// instance and its material allow receiving shadows.
+    #[must_use]
+    pub const fn with_receive_shadows(mut self, receive_shadows: bool) -> Self {
+        self.receive_shadows = receive_shadows;
         self
     }
 
@@ -908,6 +973,42 @@ impl Instance {
     /// Replaces the material.
     pub fn set_material(&mut self, material: Material) {
         self.material = material;
+    }
+
+    /// Returns whether this instance allows shadow casting.
+    #[must_use]
+    pub const fn casts_shadows(&self) -> bool {
+        self.cast_shadows
+    }
+
+    /// Enables or disables shadow casting on this instance.
+    pub const fn set_cast_shadows(&mut self, cast_shadows: bool) {
+        self.cast_shadows = cast_shadows;
+    }
+
+    /// Returns whether this instance allows shadow receiving.
+    #[must_use]
+    pub const fn receives_shadows(&self) -> bool {
+        self.receive_shadows
+    }
+
+    /// Enables or disables shadow receiving on this instance.
+    pub const fn set_receive_shadows(&mut self, receive_shadows: bool) {
+        self.receive_shadows = receive_shadows;
+    }
+
+    /// Returns whether this instance actually writes into the shadow map
+    /// (combining instance flag, material flag, and non-transparent alpha mode).
+    #[must_use]
+    pub const fn effective_casts_shadows(&self) -> bool {
+        self.cast_shadows && self.material.casts_shadows() && !self.material.is_transparent()
+    }
+
+    /// Returns whether this instance actually samples the shadow map
+    /// (combining instance flag and material flag).
+    #[must_use]
+    pub const fn effective_receives_shadows(&self) -> bool {
+        self.receive_shadows && self.material.receives_shadows()
     }
 }
 
@@ -1513,6 +1614,13 @@ impl Scene {
         if !self.shadows || self.lights.is_empty() || self.instances.is_empty() {
             return None;
         }
+        if !self
+            .instances
+            .iter()
+            .any(Instance::effective_casts_shadows)
+        {
+            return None;
+        }
         let direction = self.lights[0].direction().normalize_or_zero();
         if direction.length_squared() <= f32::EPSILON {
             return None;
@@ -1520,6 +1628,9 @@ impl Scene {
         let mut min = Vec3::splat(f32::INFINITY);
         let mut max = Vec3::splat(f32::NEG_INFINITY);
         for instance in &self.instances {
+            if !instance.effective_casts_shadows() && !instance.effective_receives_shadows() {
+                continue;
+            }
             let bounds = instance.mesh().bounds();
             let transform = instance.transform();
             for x in [bounds.min.x, bounds.max.x] {
@@ -1569,6 +1680,13 @@ impl Scene {
     #[allow(clippy::too_many_lines, clippy::cast_precision_loss)]
     pub fn shadow_cascades(&self, camera: Camera, aspect: f32) -> Vec<ShadowCascade> {
         if !self.shadows || self.lights.is_empty() || self.instances.is_empty() {
+            return Vec::new();
+        }
+        if !self
+            .instances
+            .iter()
+            .any(Instance::effective_casts_shadows)
+        {
             return Vec::new();
         }
         let count = (self.shadow_config.cascade_count as usize).clamp(1, MAX_SHADOW_CASCADES);

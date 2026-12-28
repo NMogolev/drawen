@@ -452,8 +452,14 @@ impl Renderer {
             let model_view = view * model;
             let normal_matrix = model.normal_matrix();
             let material = instance.material();
+            let receive_shadows = instance.effective_receives_shadows();
+            let instance_shadow_maps = if receive_shadows { shadow_maps } else { None };
             let mut shadow_matrices = [Mat4::IDENTITY; MAX_SHADOW_CASCADES];
-            let cascade_count = cascades.len().min(MAX_SHADOW_CASCADES);
+            let cascade_count = if receive_shadows {
+                cascades.len().min(MAX_SHADOW_CASCADES)
+            } else {
+                0
+            };
             for (idx, cascade) in cascades.iter().take(cascade_count).enumerate() {
                 shadow_matrices[idx] = cascade.view_projection * model;
             }
@@ -524,7 +530,7 @@ impl Renderer {
                             &self.lights,
                             &self.point_lights,
                             &self.spot_lights,
-                            shadow_maps,
+                            instance_shadow_maps,
                             pixels,
                             &mut self.depth,
                         );
@@ -583,8 +589,14 @@ impl Renderer {
                 let model_view = view * model;
                 let normal_matrix = model.normal_matrix();
                 let material = instance.material();
+                let receive_shadows = instance.effective_receives_shadows();
+                let instance_shadow_maps = if receive_shadows { shadow_maps } else { None };
                 let mut shadow_matrices = [Mat4::IDENTITY; MAX_SHADOW_CASCADES];
-                let cascade_count = cascades.len().min(MAX_SHADOW_CASCADES);
+                let cascade_count = if receive_shadows {
+                    cascades.len().min(MAX_SHADOW_CASCADES)
+                } else {
+                    0
+                };
                 for (idx, cascade) in cascades.iter().take(cascade_count).enumerate() {
                     shadow_matrices[idx] = cascade.view_projection * model;
                 }
@@ -657,7 +669,7 @@ impl Renderer {
                                 &self.lights,
                                 &self.point_lights,
                                 &self.spot_lights,
-                                shadow_maps,
+                                instance_shadow_maps,
                                 pixels,
                                 &mut self.depth,
                             );
@@ -875,7 +887,7 @@ struct PreparedTriangle {
 fn render_shadow_cascade(scene: &Scene, light_vp: Mat4, slice: &mut [f32]) {
     let light_frustum = Frustum::from_view_projection(light_vp);
     for instance in scene.instances() {
-        if instance.material().is_transparent() {
+        if !instance.effective_casts_shadows() {
             continue;
         }
         if !light_frustum
@@ -1005,7 +1017,13 @@ fn rasterize_prepared_parallel(
                     if tri.end_y < band_y_start || tri.start_y > band_y_end {
                         continue;
                     }
-                    let material = instances[tri.instance_index].material();
+                    let instance = &instances[tri.instance_index];
+                    let material = instance.material();
+                    let tri_shadow_maps = if instance.effective_receives_shadows() {
+                        shadow_maps
+                    } else {
+                        None
+                    };
                     rasterize_prepared_band(
                         tri,
                         frame_width,
@@ -1018,7 +1036,7 @@ fn rasterize_prepared_parallel(
                         lights,
                         point_lights,
                         spot_lights,
-                        shadow_maps,
+                        tri_shadow_maps,
                         pixel_band,
                         depth_band,
                     );
@@ -3048,5 +3066,112 @@ mod tests {
 
         let auto = Renderer::new(16, 16).expect("renderer").with_threads(0);
         assert!(auto.threads() >= 1);
+    }
+
+    #[test]
+    fn cast_and_receive_shadow_flags_control_occluders_and_receivers() {
+        let camera = Camera::new(Vec3::new(0.0, 7.0, 3.0), Vec3::new(0.5, 0.0, 0.0));
+        let build_scene = |ground_mat: Material,
+                           ground_recv_inst: bool,
+                           cube_mat: Material,
+                           cube_cast_inst: bool| {
+            let mut scene = Scene::new()
+                .with_background(background())
+                .with_ambient(Color::linear_rgb(0.1, 0.1, 0.1))
+                .with_shadows(true);
+            scene.clear_lights();
+            scene.add_light(crate::scene::DirectionalLight::new(
+                Vec3::new(1.0, 1.0, 0.0),
+                Color::WHITE,
+            ));
+            scene.add_instance(
+                crate::scene::Instance::new(primitives::plane(8.0), ground_mat)
+                    .with_cast_shadows(false)
+                    .with_receive_shadows(ground_recv_inst),
+            );
+            scene.add_instance(
+                crate::scene::Instance::new(primitives::cube(1.0), cube_mat)
+                    .with_transform(Transform::from_translation(Vec3::new(1.5, 0.5, 0.0)))
+                    .with_cast_shadows(cube_cast_inst),
+            );
+            scene
+        };
+
+        let clip = camera
+            .view_projection(1.0)
+            .transform_point(Vec3::new(0.5, 0.0, 0.0));
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let sx = ((clip.x / clip.w * 0.5 + 0.5) * 64.0) as u32;
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let sy = ((0.5 - clip.y / clip.w * 0.5) * 64.0) as u32;
+
+        let baseline_lit = render(
+            &build_scene(Material::new(Color::WHITE), true, Material::new(Color::WHITE), true)
+                .with_shadows(false),
+            &camera,
+            64,
+        )
+        .frame()
+        .pixel(sx, sy)
+        .unwrap()[0];
+
+        let shadowed = render(
+            &build_scene(Material::new(Color::WHITE), true, Material::new(Color::WHITE), true),
+            &camera,
+            64,
+        )
+        .frame()
+        .pixel(sx, sy)
+        .unwrap()[0];
+        assert!(shadowed < baseline_lit, "baseline caster should cast shadow");
+
+        // Material cast_shadows = false skips shadow pass when no caster remains.
+        let no_cast_mat = build_scene(
+            Material::new(Color::WHITE),
+            true,
+            Material::new(Color::WHITE).with_cast_shadows(false),
+            true,
+        );
+        assert!(no_cast_mat.shadow_view_projection().is_none());
+        assert_eq!(
+            render(&no_cast_mat, &camera, 64).frame().pixel(sx, sy).unwrap()[0],
+            baseline_lit
+        );
+
+        // Instance cast_shadows = false prevents casting.
+        let no_cast_inst = build_scene(
+            Material::new(Color::WHITE),
+            true,
+            Material::new(Color::WHITE),
+            false,
+        );
+        assert!(no_cast_inst.shadow_view_projection().is_none());
+        assert_eq!(
+            render(&no_cast_inst, &camera, 64).frame().pixel(sx, sy).unwrap()[0],
+            baseline_lit
+        );
+
+        // Material receive_shadows = false ignores shadow map.
+        let no_recv_mat = build_scene(
+            Material::new(Color::WHITE).with_receive_shadows(false),
+            true,
+            Material::new(Color::WHITE),
+            true,
+        );
+        assert_eq!(
+            render(&no_recv_mat, &camera, 64).frame().pixel(sx, sy).unwrap()[0],
+            baseline_lit
+        );
+
+        // Instance receive_shadows = false ignores shadow map (also check multithreaded).
+        let no_recv_inst = build_scene(
+            Material::new(Color::WHITE),
+            false,
+            Material::new(Color::WHITE),
+            true,
+        );
+        let mut parallel = Renderer::new(64, 64).expect("renderer").with_threads(2);
+        parallel.render(&no_recv_inst, &camera);
+        assert_eq!(parallel.frame().pixel(sx, sy).unwrap()[0], baseline_lit);
     }
 }

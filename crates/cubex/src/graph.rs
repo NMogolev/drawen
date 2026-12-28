@@ -20,6 +20,8 @@ pub struct Node {
     mesh: Option<Arc<Mesh>>,
     material: Option<Material>,
     visible: bool,
+    cast_shadows: bool,
+    receive_shadows: bool,
     children: Vec<Self>,
 }
 
@@ -33,6 +35,8 @@ impl Node {
             mesh: None,
             material: None,
             visible: true,
+            cast_shadows: true,
+            receive_shadows: true,
             children: Vec::new(),
         }
     }
@@ -54,6 +58,8 @@ impl Node {
             mesh: Some(mesh),
             material: Some(material),
             visible: true,
+            cast_shadows: true,
+            receive_shadows: true,
             children: Vec::new(),
         }
     }
@@ -79,6 +85,22 @@ impl Node {
     #[must_use]
     pub const fn with_visible(mut self, visible: bool) -> Self {
         self.visible = visible;
+        self
+    }
+
+    /// Returns this node with shadow casting enabled or disabled on its
+    /// flattened [`Instance`].
+    #[must_use]
+    pub const fn with_cast_shadows(mut self, cast_shadows: bool) -> Self {
+        self.cast_shadows = cast_shadows;
+        self
+    }
+
+    /// Returns this node with shadow receiving enabled or disabled on its
+    /// flattened [`Instance`].
+    #[must_use]
+    pub const fn with_receive_shadows(mut self, receive_shadows: bool) -> Self {
+        self.receive_shadows = receive_shadows;
         self
     }
 
@@ -180,8 +202,10 @@ impl Node {
         }
         let world = parent_transform.mul_transform(self.transform);
         if let (Some(mesh), Some(material)) = (&self.mesh, &self.material) {
-            let mut instance =
-                Instance::from_shared(Arc::clone(mesh), material.clone()).with_transform(world);
+            let mut instance = Instance::from_shared(Arc::clone(mesh), material.clone())
+                .with_transform(world)
+                .with_cast_shadows(self.cast_shadows)
+                .with_receive_shadows(self.receive_shadows);
             if let Some(id) = self.id {
                 instance = instance.with_id(id);
             }

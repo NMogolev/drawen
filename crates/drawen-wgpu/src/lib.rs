@@ -859,7 +859,7 @@ struct VertexOutput {
     @location(3) uv: vec2<f32>,
     @location(4) world_position: vec3<f32>,
     @location(5) emissive: vec3<f32>,
-    @location(6) metallic_roughness: vec2<f32>,
+    @location(6) params: vec4<f32>,
     @location(7) @interpolate(flat) texture_layer: u32,
     @location(8) view_depth: f32,
 };
@@ -882,7 +882,7 @@ fn vertex(input: VertexInput, @builtin(instance_index) instance_index: u32) -> V
     output.uv = input.uv;
     output.world_position = world.xyz;
     output.emissive = instance.emissive.xyz;
-    output.metallic_roughness = instance.params.xy;
+    output.params = instance.params;
     output.texture_layer = input.texture_layer;
     output.view_depth = -view_pos.z;
     return output;
@@ -1153,11 +1153,12 @@ fn fragment(input: VertexOutput, @builtin(front_facing) front_facing: bool) -> @
     let max_layer = max(textureNumLayers(base_color_texture), 1u) - 1u;
     let layer = min(input.texture_layer, max_layer);
     let sampled = textureSample(base_color_texture, base_color_sampler, input.uv, layer);
-    // The shadow gate is scene-uniform, so the comparison taps stay in uniform
-    // control flow even though the back-face discard below does not.
+    // Shadow comparison uses textureSampleCompareLevel (explicit LOD), so
+    // gating on per-instance receive_shadows is safe and skips 4 taps when off.
+    let receive_shadows = input.params.z > 0.5;
     var shadow = 1.0;
     let cascade_count = min(u32(globals.counts.w), MAX_CASCADES);
-    if (cascade_count > 0u) {
+    if (cascade_count > 0u && receive_shadows) {
         shadow = shadow_factor(input.world_position, input.view_depth, cascade_count);
     }
     // Back faces are discarded unless the material is double sided. Rendering
@@ -1185,7 +1186,7 @@ fn fragment(input: VertexOutput, @builtin(front_facing) front_facing: bool) -> @
     if (input.flags.x > 0.5) {
         rgb = base.rgb;
     } else if (input.flags.z > 0.5) {
-        rgb = shade_pbr(base.rgb, normal, input.world_position, input.emissive, input.metallic_roughness, shadow);
+        rgb = shade_pbr(base.rgb, normal, input.world_position, input.emissive, input.params.xy, shadow);
     } else {
         rgb = shade_lambert(base.rgb, normal, input.world_position, shadow);
     }
@@ -3065,10 +3066,13 @@ impl GpuRenderer {
                 None
             };
 
-            // Group opaque instances by (mesh ptr, texture ptr) for GPU
-            // instancing, and also track off-frustum opaque shadow casters.
-            let mut opaque_batches: HashMap<(usize, usize), Vec<usize>> = HashMap::new();
-            let mut opaque_order: Vec<(usize, usize)> = Vec::new();
+            // Group visible opaque instances by (mesh ptr, texture ptr) for GPU
+            // instancing, splitting non-casters before casters so the shadow
+            // pass draws [visible casters .. off-frustum casters] contiguously.
+            let mut opaque_non_caster_batches: HashMap<(usize, usize), Vec<usize>> = HashMap::new();
+            let mut opaque_non_caster_order: Vec<(usize, usize)> = Vec::new();
+            let mut opaque_caster_batches: HashMap<(usize, usize), Vec<usize>> = HashMap::new();
+            let mut opaque_caster_order: Vec<(usize, usize)> = Vec::new();
             let mut shadow_only_batches: HashMap<usize, Vec<usize>> = HashMap::new();
             let mut shadow_only_order: Vec<usize> = Vec::new();
             let mut transparent_entries: Vec<(usize, f32)> = Vec::new();
@@ -3088,6 +3092,7 @@ impl GpuRenderer {
                     continue;
                 }
                 let mesh_key = Arc::as_ptr(instance.shared_mesh()) as usize;
+                let casts_shadows = instance.effective_casts_shadows();
                 if visible {
                     let tex_key = instance
                         .material()
@@ -3101,12 +3106,17 @@ impl GpuRenderer {
                         })
                         .unwrap_or(0);
                     let batch_key = (mesh_key, tex_key);
-                    let list = opaque_batches.entry(batch_key).or_insert_with(|| {
-                        opaque_order.push(batch_key);
+                    let (batches, order) = if casts_shadows {
+                        (&mut opaque_caster_batches, &mut opaque_caster_order)
+                    } else {
+                        (&mut opaque_non_caster_batches, &mut opaque_non_caster_order)
+                    };
+                    let list = batches.entry(batch_key).or_insert_with(|| {
+                        order.push(batch_key);
                         Vec::new()
                     });
                     list.push(index);
-                } else if scene.shadow_cascade_count > 0 {
+                } else if casts_shadows && scene.shadow_cascade_count > 0 {
                     let list = shadow_only_batches.entry(mesh_key).or_insert_with(|| {
                         shadow_only_order.push(mesh_key);
                         Vec::new()
@@ -3128,7 +3138,16 @@ impl GpuRenderer {
                     normal_z: vec3_column(normal.col(2)),
                     base_color: [base.red, base.green, base.blue, base.alpha],
                     emissive: [emissive.red, emissive.green, emissive.blue, 0.0],
-                    params: [material.metallic(), material.roughness(), 0.0, 0.0],
+                    params: [
+                        material.metallic(),
+                        material.roughness(),
+                        if instance.effective_receives_shadows() {
+                            1.0
+                        } else {
+                            0.0
+                        },
+                        0.0,
+                    ],
                     flags: [
                         if material.is_unlit() { 1.0 } else { 0.0 },
                         if material.is_double_sided() { 1.0 } else { 0.0 },
@@ -3143,8 +3162,51 @@ impl GpuRenderer {
             };
 
             scene.draw_start = prepared.scene_draws.len();
-            for batch_key in opaque_order {
-                let indices = &opaque_batches[&batch_key];
+            for batch_key in opaque_non_caster_order {
+                let indices = &opaque_non_caster_batches[&batch_key];
+                let first = &scene.scene.instances()[indices[0]];
+                let handle = self.scene_meshes.get_or_insert(
+                    first.shared_mesh(),
+                    &self.device,
+                    &self.queue,
+                );
+                let material = first.material();
+                let texture_bind_group = if let Some(array) = material.base_color_texture_array() {
+                    self.scene_textures.get_or_insert_array(
+                        array,
+                        &self.device,
+                        &self.queue,
+                        &self.scene_texture_bind_group_layout,
+                    )
+                } else if let Some(texture) = material.base_color_texture() {
+                    self.scene_textures.get_or_insert(
+                        texture,
+                        &self.device,
+                        &self.queue,
+                        &self.scene_texture_bind_group_layout,
+                    )
+                } else {
+                    self.scene_default_texture_bind_group.clone()
+                };
+                let instance_start =
+                    u32::try_from(instances.len()).map_err(|_| GpuRendererError::SceneTooLarge)?;
+                for &idx in indices {
+                    instances.push(build_instance(&scene.scene.instances()[idx], false));
+                }
+                let instance_count =
+                    u32::try_from(indices.len()).map_err(|_| GpuRendererError::SceneTooLarge)?;
+                prepared.scene_draws.push(SceneDraw {
+                    vertex_buffer: handle.vertex_buffer,
+                    index_buffer: handle.index_buffer,
+                    index_count: handle.index_count,
+                    instance_start,
+                    instance_count,
+                    texture_bind_group,
+                });
+            }
+            scene.shadow_draw_start = prepared.scene_draws.len();
+            for batch_key in opaque_caster_order {
+                let indices = &opaque_caster_batches[&batch_key];
                 let first = &scene.scene.instances()[indices[0]];
                 let handle = self.scene_meshes.get_or_insert(
                     first.shared_mesh(),
@@ -3188,8 +3250,7 @@ impl GpuRenderer {
             scene.draw_count = prepared.scene_draws.len() - scene.draw_start;
 
             // Off-frustum opaque shadow casters appended right after visible
-            // opaque draws so the shadow pass draws both ranges contiguously.
-            scene.shadow_draw_start = scene.draw_start;
+            // casters so the shadow pass draws both ranges contiguously.
             for mesh_key in shadow_only_order {
                 let indices = &shadow_only_batches[&mesh_key];
                 let first = &scene.scene.instances()[indices[0]];
@@ -11753,7 +11814,7 @@ mod tests {
             normal_z: super::vec3_column(normal.col(2)),
             base_color: [base.red, base.green, base.blue, base.alpha],
             emissive: [0.0; 4],
-            params: [0.0, 1.0, 0.0, 0.0],
+            params: [0.0, 1.0, 1.0, 0.0],
             flags: [0.0, 0.0, 0.0, 0.0],
         };
         let instance_buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -11937,6 +11998,7 @@ mod tests {
             index_count: u32,
             instance_index: u32,
             texture_bind_group: wgpu::BindGroup,
+            casts_shadows: bool,
         }
 
         let instance = wgpu::Instance::default();
@@ -12059,7 +12121,16 @@ mod tests {
                 normal_z: super::vec3_column(normal.col(2)),
                 base_color: [base.red, base.green, base.blue, base.alpha],
                 emissive: [emissive.red, emissive.green, emissive.blue, 0.0],
-                params: [material.metallic(), material.roughness(), 0.0, 0.0],
+                params: [
+                    material.metallic(),
+                    material.roughness(),
+                    if placed.effective_receives_shadows() {
+                        1.0
+                    } else {
+                        0.0
+                    },
+                    0.0,
+                ],
                 flags: [
                     if material.is_unlit() { 1.0 } else { 0.0 },
                     if material.is_double_sided() { 1.0 } else { 0.0 },
@@ -12073,6 +12144,7 @@ mod tests {
                 index_count,
                 instance_index,
                 texture_bind_group,
+                casts_shadows: placed.effective_casts_shadows(),
             });
         }
         let instance_buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -12176,6 +12248,9 @@ mod tests {
                 shadow_pass.set_pipeline(&shadow_pipeline);
                 shadow_pass.set_bind_group(0, &sg_bind_group, &[(cascade_idx * stride) as u32]);
                 for draw in &draws {
+                    if !draw.casts_shadows {
+                        continue;
+                    }
                     shadow_pass.set_vertex_buffer(0, draw.vertex_buffer.slice(..));
                     shadow_pass
                         .set_index_buffer(draw.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
@@ -12511,6 +12586,58 @@ mod tests {
             shadowed[index],
             lit[index]
         );
+
+        // Disabling cast_shadows on the cube removes its shadow from the ground.
+        let mut no_cast_scene = Scene::new()
+            .with_background(CubeColor::from_srgb8(10, 20, 30, 255))
+            .with_ambient(CubeColor::linear_rgb(0.1, 0.1, 0.1))
+            .with_shadows(true);
+        no_cast_scene.clear_lights();
+        no_cast_scene.add_light(DirectionalLight::new(
+            Vec3::new(1.0, 1.0, 0.0),
+            CubeColor::WHITE,
+        ));
+        no_cast_scene.add_instance(
+            cubex::Instance::new(primitives::plane(8.0), Material::new(CubeColor::WHITE))
+                .with_cast_shadows(false),
+        );
+        no_cast_scene.add_instance(
+            cubex::Instance::new(
+                primitives::cube(1.0),
+                Material::new(CubeColor::WHITE).with_cast_shadows(false),
+            )
+            .with_transform(Transform::from_translation(Vec3::new(1.5, 0.5, 0.0))),
+        );
+        let Some(no_cast) = headless_scene_pixels(&no_cast_scene, camera, 64, 1) else {
+            return;
+        };
+        assert_eq!(no_cast[index], lit[index], "cast_shadows=false should not darken ground");
+
+        // Disabling receive_shadows on the ground ignores the cube's cast shadow.
+        let mut no_recv_scene = Scene::new()
+            .with_background(CubeColor::from_srgb8(10, 20, 30, 255))
+            .with_ambient(CubeColor::linear_rgb(0.1, 0.1, 0.1))
+            .with_shadows(true);
+        no_recv_scene.clear_lights();
+        no_recv_scene.add_light(DirectionalLight::new(
+            Vec3::new(1.0, 1.0, 0.0),
+            CubeColor::WHITE,
+        ));
+        no_recv_scene.add_instance(
+            cubex::Instance::new(
+                primitives::plane(8.0),
+                Material::new(CubeColor::WHITE).with_receive_shadows(false),
+            )
+            .with_cast_shadows(false),
+        );
+        no_recv_scene.add_instance(
+            cubex::Instance::new(primitives::cube(1.0), Material::new(CubeColor::WHITE))
+                .with_transform(Transform::from_translation(Vec3::new(1.5, 0.5, 0.0))),
+        );
+        let Some(no_recv) = headless_scene_pixels(&no_recv_scene, camera, 64, 1) else {
+            return;
+        };
+        assert_eq!(no_recv[index], lit[index], "receive_shadows=false should ignore shadow map");
     }
 
     #[test]
