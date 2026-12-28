@@ -71,7 +71,7 @@ mod render;
 mod scene;
 mod texture;
 
-pub use camera::{Camera, Projection};
+pub use camera::{Camera, Frustum, Projection};
 pub use graph::Node;
 pub use math::{Mat3, Mat4, Quat, Transform, Vec2, Vec3, Vec4};
 pub use mesh::{Bounds, Mesh, MeshError, Triangles, Vertex};
@@ -79,6 +79,10 @@ pub use ray::{Ray, RayHit};
 pub use render::{Frame, RenderError, Renderer};
 pub use scene::{
     AlphaMode, Color, DirectionalLight, Fog, FogMode, Instance, InstanceId, LineList, LineSegment,
-    Material, PointLight, SHADOW_DEPTH_BIAS, SHADOW_MAP_SIZE, Scene, SpotLight,
+    MAX_SHADOW_CASCADES, Material, PointLight, SHADOW_DEPTH_BIAS, SHADOW_MAP_SIZE, Scene,
+    ShadowCascade, ShadowConfig, SpotLight,
 };
-pub use texture::{FilterMode, Sampler, Texture, TextureError, TextureFormat, WrapMode};
+pub use texture::{
+    Cubemap, FilterMode, MipLevel, MipmapMode, Sampler, Texture, TextureArray, TextureError,
+    TextureFormat, WrapMode,
+};

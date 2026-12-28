@@ -122,19 +122,24 @@ The `wgpu` backend:
   MSAA and resolves into the single-sample composite texture;
 - shares one camera/light uniform buffer and one instance storage buffer across
   every scene in a frame, using dynamic uniform offsets;
-- caches mesh vertex and index buffers by `Arc<cubex::Mesh>` identity and
-  material textures by `Arc<cubex::Texture>` identity, each with its own LRU
-  byte budget;
-- renders one shared 1024×1024 shadow map per scene from the first directional
-  light before the main pass samples it with 2×2 PCF;
+- performs automatic view-frustum culling (`Scene::with_frustum_culling`, on by
+  default) and batches opaque instances sharing the same `Arc<Mesh>` and
+  texture/texture-array into single instanced `draw_indexed` calls;
+- caches mesh vertex and index buffers by `Arc<cubex::Mesh>` identity, material
+  textures / `TextureArray`s (with full mipmap chains) by `Arc` identity, and
+  skybox `Cubemap`s by `Arc` identity, each with its own LRU byte budget;
+- renders directional shadows into a shared `1024×1024` `texture_depth_2d_array`
+  (1 map by default, or 2–4 texel-snapped cascades via `ShadowConfig::cascaded`)
+  before the main pass samples it with 2×2 PCF;
 - composites the finished target into the retained frame with premultiplied
   linear blending, so scenes obey the same clip, damage, and transform rules as
   every other draw command;
-- mirrors CPU shading term-for-term: ambient plus up to eight directional,
-  eight point, and four spot lights, a cheap Lambert path for default
-  materials, Cook-Torrance GGX specular for metallic/rough/emissive ones, an
-  unlit fast path, distance fog, and double-sided normal flipping with
-  back-face discard.
+- mirrors CPU shading term-for-term: per-vertex RGBA colors (`Vertex::color`)
+  and texture-array layers (`Vertex::texture_layer`), cubemap skyboxes
+  (`Scene::with_skybox`), ambient plus up to 8 directional, 128 point, and 32
+  spot lights, a cheap Lambert path for default materials, Cook-Torrance GGX
+  specular for metallic/rough/emissive ones, an unlit fast path, distance fog,
+  and double-sided normal flipping with back-face discard.
 
 CPU rendering remains the default and the deterministic reference. `cubex` keeps
 no GPU types, and the display list keeps no backend types.

@@ -319,6 +319,16 @@ impl Camera {
         self.projection_matrix(aspect) * self.view_matrix()
     }
 
+    /// Extracts the six view-frustum clip planes for `aspect`.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `aspect` is not finite and positive.
+    #[must_use]
+    pub fn frustum(self, aspect: f32) -> Frustum {
+        Frustum::from_view_projection(self.view_projection(aspect))
+    }
+
     /// Returns a world-space [`Ray`] passing through normalized viewport
     /// coordinates `uv` (`(0, 0)` top-left, `(1, 1)` bottom-right) for a
     /// viewport with `aspect = width / height`.
@@ -369,6 +379,112 @@ impl Camera {
 impl Default for Camera {
     fn default() -> Self {
         Self::new(Vec3::new(0.0, 0.0, 5.0), Vec3::ZERO)
+    }
+}
+
+/// A six-plane view frustum in world space, used for bounds culling.
+///
+/// Each plane is stored as `(nx, ny, nz, d)` where points inside the frustum
+/// satisfy `nx * x + ny * y + nz * z + d >= 0`. Planes follow `CubeX` / `wgpu`
+/// clip depth (`0.0 <= z_clip <= w_clip`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Frustum {
+    planes: [crate::math::Vec4; 6],
+}
+
+impl Frustum {
+    /// Extracts the six frustum planes (left, right, bottom, top, near, far)
+    /// from a combined view-projection matrix.
+    #[must_use]
+    pub fn from_view_projection(vp: Mat4) -> Self {
+        let row = |r: usize| -> crate::math::Vec4 {
+            let c0 = vp.col(0);
+            let c1 = vp.col(1);
+            let c2 = vp.col(2);
+            let c3 = vp.col(3);
+            match r {
+                0 => crate::math::Vec4::new(c0.x, c1.x, c2.x, c3.x),
+                1 => crate::math::Vec4::new(c0.y, c1.y, c2.y, c3.y),
+                2 => crate::math::Vec4::new(c0.z, c1.z, c2.z, c3.z),
+                _ => crate::math::Vec4::new(c0.w, c1.w, c2.w, c3.w),
+            }
+        };
+        let r0 = row(0);
+        let r1 = row(1);
+        let r2 = row(2);
+        let r3 = row(3);
+
+        let normalize = |p: crate::math::Vec4| -> crate::math::Vec4 {
+            let len = (p.x * p.x + p.y * p.y + p.z * p.z).sqrt();
+            if len > 1.0e-8 {
+                crate::math::Vec4::new(p.x / len, p.y / len, p.z / len, p.w / len)
+            } else {
+                p
+            }
+        };
+
+        Self {
+            planes: [
+                normalize(r3 + r0), // left:   x >= -w
+                normalize(r3 - r0), // right:  x <=  w
+                normalize(r3 + r1), // bottom: y >= -w
+                normalize(r3 - r1), // top:    y <=  w
+                normalize(r2),      // near:   z >=  0 (wgpu 0..1 depth)
+                normalize(r3 - r2), // far:    z <=  w
+            ],
+        }
+    }
+
+    /// Returns whether the world-space axis-aligned bounding box `bounds`
+    /// intersects or lies inside the frustum.
+    #[must_use]
+    pub fn intersects_bounds(self, bounds: crate::mesh::Bounds) -> bool {
+        for plane in self.planes {
+            let px = if plane.x >= 0.0 {
+                bounds.max.x
+            } else {
+                bounds.min.x
+            };
+            let py = if plane.y >= 0.0 {
+                bounds.max.y
+            } else {
+                bounds.min.y
+            };
+            let pz = if plane.z >= 0.0 {
+                bounds.max.z
+            } else {
+                bounds.min.z
+            };
+            if plane.x * px + plane.y * py + plane.z * pz + plane.w < 0.0 {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Returns whether a local-space `bounds` transformed by `transform`
+    /// intersects or lies inside the frustum.
+    #[must_use]
+    pub fn intersects_transformed_bounds(
+        self,
+        bounds: crate::mesh::Bounds,
+        transform: crate::math::Transform,
+    ) -> bool {
+        let mut min = Vec3::splat(f32::INFINITY);
+        let mut max = Vec3::splat(f32::NEG_INFINITY);
+        for x in [bounds.min.x, bounds.max.x] {
+            for y in [bounds.min.y, bounds.max.y] {
+                for z in [bounds.min.z, bounds.max.z] {
+                    let corner = transform.transform_point(Vec3::new(x, y, z));
+                    min = min.min(corner);
+                    max = max.max(corner);
+                }
+            }
+        }
+        if !min.is_finite() || !max.is_finite() {
+            return true;
+        }
+        self.intersects_bounds(crate::mesh::Bounds::new(min, max))
     }
 }
 

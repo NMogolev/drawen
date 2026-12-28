@@ -11,9 +11,12 @@
 
 use core::fmt;
 
-use crate::camera::Camera;
+use crate::camera::{Camera, Frustum};
 use crate::math::{Mat4, Vec2, Vec3};
-use crate::scene::{Color, Fog, Material, SHADOW_DEPTH_BIAS, SHADOW_MAP_SIZE, Scene};
+use crate::scene::{
+    Color, Fog, MAX_SHADOW_CASCADES, Material, SHADOW_DEPTH_BIAS, SHADOW_MAP_SIZE, Scene,
+    ShadowCascade,
+};
 
 const INFINITY: f32 = f32::INFINITY;
 const EPSILON: f32 = 1.0e-6;
@@ -249,7 +252,21 @@ impl Renderer {
             &mut self.frame.pixels
         };
 
-        if let Some((sky, horizon)) = scene.background_gradient() {
+        let aspect = width_f / height_f;
+
+        if let Some(skybox) = scene.skybox() {
+            for y in 0..height {
+                let v = (y as f32 + 0.5) / height_f;
+                let row_start = y as usize * width as usize * 4;
+                for x in 0..width {
+                    let u = (x as f32 + 0.5) / width_f;
+                    let ray = camera.ray_from_viewport(Vec2::new(u, v), aspect);
+                    let encoded = skybox.sample_direction(ray.direction).to_srgb8();
+                    let dst = row_start + x as usize * 4;
+                    pixels[dst..dst + 4].copy_from_slice(&encoded);
+                }
+            }
+        } else if let Some((sky, horizon)) = scene.background_gradient() {
             // Match the GPU fullscreen gradient: t = (y + 0.5) / height, so
             // both backends interpolate between the same texel centers.
             for y in 0..height {
@@ -275,9 +292,13 @@ impl Renderer {
         }
         self.depth.fill(INFINITY);
 
-        let aspect = width_f / height_f;
         let view = camera.view_matrix();
         let projection = camera.projection_matrix(aspect);
+        let frustum = if scene.frustum_culling() {
+            Some(Frustum::from_view_projection(projection * view))
+        } else {
+            None
+        };
         let orthographic = camera.is_orthographic();
         let ambient = scene.ambient();
         let fog = scene.fog();
@@ -309,38 +330,49 @@ impl Renderer {
                 cos_outer: light.outer_angle().cos(),
             }));
 
-        // One depth-only pass from the key directional light frames the whole
-        // scene; the main pass then compares each lit pixel against it.
-        let shadow_vp = scene.shadow_view_projection();
-        let shadow_map = if let Some(light_vp) = shadow_vp {
-            let pixels = SHADOW_MAP_SIZE as usize * SHADOW_MAP_SIZE as usize;
-            if self.shadow_depth.len() != pixels {
-                self.shadow_depth.resize(pixels, 1.0);
+        // One depth-only pass per shadow cascade from the key directional light.
+        let cascades = scene.shadow_cascades(*camera, aspect);
+        let cascade_pixels = SHADOW_MAP_SIZE as usize * SHADOW_MAP_SIZE as usize;
+        let shadow_maps = if cascades.is_empty() {
+            None
+        } else {
+            let total_pixels = cascade_pixels * cascades.len();
+            if self.shadow_depth.len() != total_pixels {
+                self.shadow_depth.resize(total_pixels, 1.0);
             }
             self.shadow_depth.fill(1.0);
-            for instance in scene.instances() {
-                if instance.material().is_transparent() {
-                    continue;
-                }
-                let light_matrix = light_vp * instance.transform().matrix();
-                for triangle in instance.mesh().triangles() {
-                    rasterize_shadow(
-                        light_matrix
-                            .transform_point(triangle[0].position)
-                            .truncate(),
-                        light_matrix
-                            .transform_point(triangle[1].position)
-                            .truncate(),
-                        light_matrix
-                            .transform_point(triangle[2].position)
-                            .truncate(),
-                        &mut self.shadow_depth,
-                    );
+            for (cascade_idx, cascade) in cascades.iter().enumerate() {
+                let slice_start = cascade_idx * cascade_pixels;
+                let slice = &mut self.shadow_depth[slice_start..slice_start + cascade_pixels];
+                let light_frustum = Frustum::from_view_projection(cascade.view_projection);
+                for instance in scene.instances() {
+                    if instance.material().is_transparent() {
+                        continue;
+                    }
+                    if !light_frustum.intersects_transformed_bounds(
+                        instance.mesh().bounds(),
+                        instance.transform(),
+                    ) {
+                        continue;
+                    }
+                    let light_matrix = cascade.view_projection * instance.transform().matrix();
+                    for triangle in instance.mesh().triangles() {
+                        rasterize_shadow(
+                            light_matrix
+                                .transform_point(triangle[0].position)
+                                .truncate(),
+                            light_matrix
+                                .transform_point(triangle[1].position)
+                                .truncate(),
+                            light_matrix
+                                .transform_point(triangle[2].position)
+                                .truncate(),
+                            slice,
+                        );
+                    }
                 }
             }
-            Some(self.shadow_depth.as_slice())
-        } else {
-            None
+            Some((cascades.as_slice(), self.shadow_depth.as_slice()))
         };
 
         // Opaque and alpha-cutout instances render first, writing depth.
@@ -349,6 +381,12 @@ impl Renderer {
         let mut transparent: Vec<(usize, f32)> = Vec::new();
 
         for (index, instance) in scene.instances().iter().enumerate() {
+            if let Some(frustum) = frustum
+                && !frustum
+                    .intersects_transformed_bounds(instance.mesh().bounds(), instance.transform())
+            {
+                continue;
+            }
             if instance.material().is_transparent() {
                 let center_world = instance
                     .transform()
@@ -361,37 +399,46 @@ impl Renderer {
             let model_view = view * model;
             let normal_matrix = model.normal_matrix();
             let material = instance.material();
-            let shadow_matrix = shadow_vp.map(|light_vp| light_vp * model);
-            let shadow_of = |position: Vec3| -> Vec3 {
-                match shadow_matrix {
-                    Some(matrix) => matrix.transform_point(position).truncate(),
-                    None => Vec3::ZERO,
+            let mut shadow_matrices = [Mat4::IDENTITY; MAX_SHADOW_CASCADES];
+            let cascade_count = cascades.len().min(MAX_SHADOW_CASCADES);
+            for (idx, cascade) in cascades.iter().take(cascade_count).enumerate() {
+                shadow_matrices[idx] = cascade.view_projection * model;
+            }
+            let shadow_of = |position: Vec3| -> [Vec3; MAX_SHADOW_CASCADES] {
+                let mut coords = [Vec3::ZERO; MAX_SHADOW_CASCADES];
+                for (coord, matrix) in coords.iter_mut().zip(&shadow_matrices).take(cascade_count) {
+                    *coord = matrix.transform_point(position).truncate();
                 }
+                coords
             };
 
             for triangle in instance.mesh().triangles() {
+                let layer = triangle[0].texture_layer;
                 let view_vertices = [
                     ViewVertex {
                         position: model_view.transform_point(triangle[0].position).truncate(),
                         normal: normal_matrix.transform_vector(triangle[0].normal),
                         uv: triangle[0].uv,
+                        color: triangle[0].color,
                         shadow: shadow_of(triangle[0].position),
                     },
                     ViewVertex {
                         position: model_view.transform_point(triangle[1].position).truncate(),
                         normal: normal_matrix.transform_vector(triangle[1].normal),
                         uv: triangle[1].uv,
+                        color: triangle[1].color,
                         shadow: shadow_of(triangle[1].position),
                     },
                     ViewVertex {
                         position: model_view.transform_point(triangle[2].position).truncate(),
                         normal: normal_matrix.transform_vector(triangle[2].normal),
                         uv: triangle[2].uv,
+                        color: triangle[2].color,
                         shadow: shadow_of(triangle[2].position),
                     },
                 ];
 
-                let polygon = clip_triangle(view_vertices, camera.near(), camera.far());
+                let polygon = clip_triangle(&view_vertices, camera.near(), camera.far());
                 for tri_index in 1..polygon.len.saturating_sub(1) {
                     rasterize(
                         &projection,
@@ -399,6 +446,7 @@ impl Renderer {
                         polygon.vertices[0],
                         polygon.vertices[tri_index],
                         polygon.vertices[tri_index + 1],
+                        layer,
                         width_f,
                         height_f,
                         material,
@@ -407,7 +455,7 @@ impl Renderer {
                         &self.lights,
                         &self.point_lights,
                         &self.spot_lights,
-                        shadow_map,
+                        shadow_maps,
                         pixels,
                         &mut self.depth,
                     );
@@ -445,37 +493,48 @@ impl Renderer {
                 let model_view = view * model;
                 let normal_matrix = model.normal_matrix();
                 let material = instance.material();
-                let shadow_matrix = shadow_vp.map(|light_vp| light_vp * model);
-                let shadow_of = |position: Vec3| -> Vec3 {
-                    match shadow_matrix {
-                        Some(matrix) => matrix.transform_point(position).truncate(),
-                        None => Vec3::ZERO,
+                let mut shadow_matrices = [Mat4::IDENTITY; MAX_SHADOW_CASCADES];
+                let cascade_count = cascades.len().min(MAX_SHADOW_CASCADES);
+                for (idx, cascade) in cascades.iter().take(cascade_count).enumerate() {
+                    shadow_matrices[idx] = cascade.view_projection * model;
+                }
+                let shadow_of = |position: Vec3| -> [Vec3; MAX_SHADOW_CASCADES] {
+                    let mut coords = [Vec3::ZERO; MAX_SHADOW_CASCADES];
+                    for (coord, matrix) in
+                        coords.iter_mut().zip(&shadow_matrices).take(cascade_count)
+                    {
+                        *coord = matrix.transform_point(position).truncate();
                     }
+                    coords
                 };
 
                 for triangle in instance.mesh().triangles() {
+                    let layer = triangle[0].texture_layer;
                     let view_vertices = [
                         ViewVertex {
                             position: model_view.transform_point(triangle[0].position).truncate(),
                             normal: normal_matrix.transform_vector(triangle[0].normal),
                             uv: triangle[0].uv,
+                            color: triangle[0].color,
                             shadow: shadow_of(triangle[0].position),
                         },
                         ViewVertex {
                             position: model_view.transform_point(triangle[1].position).truncate(),
                             normal: normal_matrix.transform_vector(triangle[1].normal),
                             uv: triangle[1].uv,
+                            color: triangle[1].color,
                             shadow: shadow_of(triangle[1].position),
                         },
                         ViewVertex {
                             position: model_view.transform_point(triangle[2].position).truncate(),
                             normal: normal_matrix.transform_vector(triangle[2].normal),
                             uv: triangle[2].uv,
+                            color: triangle[2].color,
                             shadow: shadow_of(triangle[2].position),
                         },
                     ];
 
-                    let polygon = clip_triangle(view_vertices, camera.near(), camera.far());
+                    let polygon = clip_triangle(&view_vertices, camera.near(), camera.far());
                     for tri_index in 1..polygon.len.saturating_sub(1) {
                         rasterize(
                             &projection,
@@ -483,6 +542,7 @@ impl Renderer {
                             polygon.vertices[0],
                             polygon.vertices[tri_index],
                             polygon.vertices[tri_index + 1],
+                            layer,
                             width_f,
                             height_f,
                             material,
@@ -491,7 +551,7 @@ impl Renderer {
                             &self.lights,
                             &self.point_lights,
                             &self.spot_lights,
-                            shadow_map,
+                            shadow_maps,
                             pixels,
                             &mut self.depth,
                         );
@@ -524,12 +584,25 @@ impl Renderer {
     }
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 struct ViewVertex {
     position: Vec3,
     normal: Vec3,
     uv: Vec2,
-    shadow: Vec3,
+    color: Color,
+    shadow: [Vec3; MAX_SHADOW_CASCADES],
+}
+
+impl Default for ViewVertex {
+    fn default() -> Self {
+        Self {
+            position: Vec3::ZERO,
+            normal: Vec3::ZERO,
+            uv: Vec2::ZERO,
+            color: Color::WHITE,
+            shadow: [Vec3::ZERO; MAX_SHADOW_CASCADES],
+        }
+    }
 }
 
 /// A directional light prepared once per frame for per-pixel shading.
@@ -568,12 +641,12 @@ struct Polygon {
 }
 
 impl Polygon {
-    fn from_triangle(vertices: [ViewVertex; 3]) -> Self {
+    fn from_triangle(vertices: &[ViewVertex; 3]) -> Self {
         let mut polygon = Self {
             vertices: [ViewVertex::default(); 8],
             len: 0,
         };
-        for vertex in vertices {
+        for &vertex in vertices {
             polygon.push(vertex);
         }
         polygon
@@ -587,7 +660,7 @@ impl Polygon {
     }
 }
 
-fn clip_triangle(vertices: [ViewVertex; 3], near: f32, far: f32) -> Polygon {
+fn clip_triangle(vertices: &[ViewVertex; 3], near: f32, far: f32) -> Polygon {
     let polygon = Polygon::from_triangle(vertices);
     let polygon = clip_plane(&polygon, -near, true);
     clip_plane(&polygon, -far, false)
@@ -616,11 +689,21 @@ fn clip_plane(input: &Polygon, plane_z: f32, keep_below: bool) -> Polygon {
             } else {
                 0.0
             };
+            let mut shadow = [Vec3::ZERO; MAX_SHADOW_CASCADES];
+            for i in 0..MAX_SHADOW_CASCADES {
+                shadow[i] = current.shadow[i].lerp(next.shadow[i], t);
+            }
             output.push(ViewVertex {
                 position: current.position.lerp(next.position, t),
                 normal: current.normal.lerp(next.normal, t),
                 uv: current.uv.lerp(next.uv, t),
-                shadow: current.shadow.lerp(next.shadow, t),
+                color: Color::linear_rgba(
+                    current.color.red + (next.color.red - current.color.red) * t,
+                    current.color.green + (next.color.green - current.color.green) * t,
+                    current.color.blue + (next.color.blue - current.color.blue) * t,
+                    current.color.alpha + (next.color.alpha - current.color.alpha) * t,
+                ),
+                shadow,
             });
         }
     }
@@ -635,7 +718,7 @@ fn inside(value: f32, plane: f32, keep_below: bool) -> bool {
     }
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 struct ScreenVertex {
     x: f32,
     y: f32,
@@ -643,8 +726,9 @@ struct ScreenVertex {
     inverse_w: f32,
     normal: Vec3,
     uv: Vec2,
+    color: Color,
     position: Vec3,
-    shadow: Vec3,
+    shadow: [Vec3; MAX_SHADOW_CASCADES],
 }
 
 #[allow(
@@ -660,6 +744,7 @@ fn rasterize(
     vertex0: ViewVertex,
     vertex1: ViewVertex,
     vertex2: ViewVertex,
+    texture_layer: u32,
     width: f32,
     height: f32,
     material: &Material,
@@ -668,7 +753,7 @@ fn rasterize(
     lights: &[ShadingLight],
     point_lights: &[PreparedPointLight],
     spot_lights: &[PreparedSpotLight],
-    shadow_map: Option<&[f32]>,
+    shadow_maps: Option<(&[ShadowCascade], &[f32])>,
     pixels: &mut [u8],
     depth_buffer: &mut [f32],
 ) {
@@ -710,17 +795,58 @@ fn rasterize(
 
     let base = material.base_color();
     let texture = material.base_color_texture().map(std::sync::Arc::as_ref);
+    let texture_array = material
+        .base_color_texture_array()
+        .map(std::sync::Arc::as_ref);
+    let has_texture = texture.is_some() || texture_array.is_some();
+    let has_vertex_color =
+        a.color != Color::WHITE || b.color != Color::WHITE || c.color != Color::WHITE;
     let unlit = material.is_unlit();
     let pbr = !unlit && !material.is_lambert();
     let alpha_cutoff = material.alpha_cutoff();
     let transparent = material.is_transparent();
-    // The specular view vector and positional attenuation need the interpolated
-    // view position; the plain Lambert path with only directional lights does
-    // not pay for it.
-    let needs_position =
-        pbr || fog.is_some() || !point_lights.is_empty() || !spot_lights.is_empty();
-    let needs_shadow = shadow_map.is_some() && !unlit;
+    let multi_cascade = shadow_maps.is_some_and(|(c, _)| c.len() > 1);
+    // The specular view vector, positional attenuation, and multi-cascade
+    // selection need the interpolated view position; the plain Lambert path
+    // with only directional lights does not pay for it.
+    let needs_position = pbr
+        || fog.is_some()
+        || !point_lights.is_empty()
+        || !spot_lights.is_empty()
+        || (multi_cascade && !unlit);
+    let needs_shadow = shadow_maps.is_some() && !unlit;
     let inverse_area = 1.0 / area;
+
+    // Approximate per-triangle mip LOD from the ratio of UV area to screen
+    // pixel area (fast and deterministic for the CPU reference rasterizer).
+    let mip_lod = if let Some(tex) = texture {
+        if tex.mip_level_count() > 1 {
+            let du1 = b.uv.x - a.uv.x;
+            let dv1 = b.uv.y - a.uv.y;
+            let du2 = c.uv.x - a.uv.x;
+            let dv2 = c.uv.y - a.uv.y;
+            let texel_area = (du1 * dv2 - dv1 * du2).abs() * tex.width() as f32 * tex.height() as f32;
+            let ratio = (texel_area / area.max(1.0e-6)).max(1.0);
+            0.5 * ratio.log2()
+        } else {
+            0.0
+        }
+    } else if let Some(arr) = texture_array {
+        if arr.mip_level_count() > 1 {
+            let du1 = b.uv.x - a.uv.x;
+            let dv1 = b.uv.y - a.uv.y;
+            let du2 = c.uv.x - a.uv.x;
+            let dv2 = c.uv.y - a.uv.y;
+            let texel_area =
+                (du1 * dv2 - dv1 * du2).abs() * arr.width() as f32 * arr.height() as f32;
+            let ratio = (texel_area / area.max(1.0e-6)).max(1.0);
+            0.5 * ratio.log2()
+        } else {
+            0.0
+        }
+    } else {
+        0.0
+    };
 
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let start_x = min_x as usize;
@@ -761,7 +887,7 @@ fn rasterize(
             if denominator.abs() <= EPSILON {
                 continue;
             }
-            let color = if unlit && texture.is_none() && fog.is_none() {
+            let color = if unlit && !has_texture && !has_vertex_color && fog.is_none() {
                 if let Some(cutoff) = alpha_cutoff
                     && base.alpha < cutoff
                 {
@@ -773,11 +899,33 @@ fn rasterize(
                 let perspective0 = barycentric0 * a.inverse_w * inverse_denominator;
                 let perspective1 = barycentric1 * b.inverse_w * inverse_denominator;
                 let perspective2 = barycentric2 * c.inverse_w * inverse_denominator;
-                let surface = if let Some(texture) = texture {
-                    let uv = a.uv * perspective0 + b.uv * perspective1 + c.uv * perspective2;
-                    base.multiply(texture.sample(uv))
+                let tinted_base = if has_vertex_color {
+                    let vcolor = Color::linear_rgba(
+                        a.color.red * perspective0
+                            + b.color.red * perspective1
+                            + c.color.red * perspective2,
+                        a.color.green * perspective0
+                            + b.color.green * perspective1
+                            + c.color.green * perspective2,
+                        a.color.blue * perspective0
+                            + b.color.blue * perspective1
+                            + c.color.blue * perspective2,
+                        a.color.alpha * perspective0
+                            + b.color.alpha * perspective1
+                            + c.color.alpha * perspective2,
+                    );
+                    base.multiply(vcolor)
                 } else {
                     base
+                };
+                let surface = if let Some(texture) = texture {
+                    let uv = a.uv * perspective0 + b.uv * perspective1 + c.uv * perspective2;
+                    tinted_base.multiply(texture.sample_lod(uv, mip_lod))
+                } else if let Some(array) = texture_array {
+                    let uv = a.uv * perspective0 + b.uv * perspective1 + c.uv * perspective2;
+                    tinted_base.multiply(array.sample_layer(texture_layer, uv, mip_lod))
+                } else {
+                    tinted_base
                 };
                 if let Some(cutoff) = alpha_cutoff
                     && surface.alpha < cutoff
@@ -801,10 +949,21 @@ fn rasterize(
                         normal = -normal;
                     }
                     let shadow = if needs_shadow {
-                        let coord = a.shadow * perspective0
-                            + b.shadow * perspective1
-                            + c.shadow * perspective2;
-                        shadow_map.map_or(1.0, |map| shadow_factor(coord, map))
+                        if let Some((cascades, maps)) = shadow_maps {
+                            let view_depth = -position.z;
+                            let cascade_idx = cascades
+                                .iter()
+                                .position(|c| view_depth <= c.split_depth)
+                                .unwrap_or(cascades.len() - 1);
+                            let coord = a.shadow[cascade_idx] * perspective0
+                                + b.shadow[cascade_idx] * perspective1
+                                + c.shadow[cascade_idx] * perspective2;
+                            let stride = SHADOW_MAP_SIZE as usize * SHADOW_MAP_SIZE as usize;
+                            let slice = &maps[cascade_idx * stride..(cascade_idx + 1) * stride];
+                            shadow_factor(coord, slice)
+                        } else {
+                            1.0
+                        }
                     } else {
                         1.0
                     };
@@ -885,6 +1044,7 @@ fn project(vertex: ViewVertex, projection: &Mat4, width: f32, height: f32) -> Sc
         inverse_w,
         normal: vertex.normal,
         uv: vertex.uv,
+        color: vertex.color,
         position: vertex.position,
         shadow: vertex.shadow,
     }
@@ -2024,6 +2184,190 @@ mod tests {
                 .segments()
                 .len(),
             6
+        );
+    }
+
+    #[test]
+    fn vertex_color_interpolates_and_multiplies_with_material() {
+        use crate::mesh::{Mesh, Vertex};
+        let mesh = Mesh::new(
+            vec![
+                Vertex::new(Vec3::new(-1.0, -1.0, 0.0), Vec3::Z)
+                    .with_color(Color::linear_rgb(1.0, 0.0, 0.0)),
+                Vertex::new(Vec3::new(1.0, -1.0, 0.0), Vec3::Z)
+                    .with_color(Color::linear_rgb(0.0, 1.0, 0.0)),
+                Vertex::new(Vec3::new(0.0, 1.0, 0.0), Vec3::Z)
+                    .with_color(Color::linear_rgb(0.0, 0.0, 1.0)),
+            ],
+            vec![0, 1, 2],
+        )
+        .expect("valid triangle");
+        let camera = Camera::new(Vec3::new(0.0, 0.0, 3.0), Vec3::ZERO);
+        let mut scene = Scene::new().with_background(background());
+        scene.add(
+            mesh,
+            Transform::IDENTITY,
+            Material::new(Color::WHITE).with_unlit(true),
+        );
+        let renderer = render(&scene, &camera, 64);
+        let center = renderer.frame().pixel(32, 36).expect("center pixel");
+        // Centroid mixes all three RGB channels evenly.
+        assert!(center[0] > 80 && center[1] > 80 && center[2] > 80, "{center:?}");
+    }
+
+    #[test]
+    fn texture_array_and_mipmaps_select_layer_and_downsample() {
+        use crate::math::Vec2;
+        use crate::mesh::{Mesh, Vertex};
+        use crate::texture::{FilterMode, MipmapMode, Sampler, Texture, TextureArray};
+        use std::sync::Arc;
+
+        // 4x4 checkerboard on layer 0, solid green on layer 1.
+        let mut checker = Vec::with_capacity(4 * 4 * 4);
+        for y in 0..4 {
+            for x in 0..4 {
+                let c = if (x + y) % 2 == 0 { 255 } else { 0 };
+                checker.extend_from_slice(&[c, c, c, 255]);
+            }
+        }
+        let layer0 = Texture::from_rgba8(4, 4, checker)
+            .expect("valid layer 0")
+            .with_mipmaps();
+        assert_eq!(layer0.mip_level_count(), 3); // 4x4 -> 2x2 -> 1x1
+        let mip_avg = layer0.sample_lod(Vec2::new(0.5, 0.5), 2.0);
+        assert!(
+            (mip_avg.red - 0.5).abs() < 0.05,
+            "1x1 mip of black/white checkerboard should average to 0.5 in linear light, got {}",
+            mip_avg.red
+        );
+
+        let layer1 = Texture::from_rgba8(4, 4, [0, 255, 0, 255].repeat(16))
+            .expect("valid layer 1")
+            .with_mipmaps();
+        let array = Arc::new(
+            TextureArray::new(vec![layer0, layer1])
+                .expect("valid array")
+                .with_sampler(
+                    Sampler::new()
+                        .with_filter(FilterMode::Nearest)
+                        .with_mipmap(MipmapMode::Linear),
+                ),
+        );
+
+        let quad = Mesh::new(
+            vec![
+                Vertex::new(Vec3::new(-1.0, -1.0, 0.0), Vec3::Z)
+                    .with_uv(Vec2::new(0.0, 1.0))
+                    .with_texture_layer(1),
+                Vertex::new(Vec3::new(1.0, -1.0, 0.0), Vec3::Z)
+                    .with_uv(Vec2::new(1.0, 1.0))
+                    .with_texture_layer(1),
+                Vertex::new(Vec3::new(1.0, 1.0, 0.0), Vec3::Z)
+                    .with_uv(Vec2::new(1.0, 0.0))
+                    .with_texture_layer(1),
+                Vertex::new(Vec3::new(-1.0, 1.0, 0.0), Vec3::Z)
+                    .with_uv(Vec2::new(0.0, 0.0))
+                    .with_texture_layer(1),
+            ],
+            vec![0, 1, 2, 0, 2, 3],
+        )
+        .expect("valid quad");
+
+        let camera = Camera::new(Vec3::new(0.0, 0.0, 3.0), Vec3::ZERO);
+        let mut scene = Scene::new().with_background(background());
+        scene.add(
+            quad,
+            Transform::IDENTITY,
+            Material::new(Color::WHITE)
+                .with_base_color_texture_array(array)
+                .with_unlit(true),
+        );
+        let renderer = render(&scene, &camera, 32);
+        let center = renderer.frame().pixel(16, 16).expect("center");
+        assert!(center[1] > 240 && center[0] < 10 && center[2] < 10, "{center:?}");
+    }
+
+    #[test]
+    fn frustum_culling_skips_instances_behind_the_camera() {
+        let camera = Camera::new(Vec3::new(0.0, 0.0, 5.0), Vec3::ZERO);
+        let frustum = camera.frustum(1.0);
+        let cube = primitives::cube(1.0);
+        assert!(frustum.intersects_transformed_bounds(cube.bounds(), Transform::IDENTITY));
+        assert!(!frustum.intersects_transformed_bounds(
+            cube.bounds(),
+            Transform::from_translation(Vec3::new(0.0, 0.0, 20.0)),
+        ));
+        assert!(!frustum.intersects_transformed_bounds(
+            cube.bounds(),
+            Transform::from_translation(Vec3::new(50.0, 0.0, 0.0)),
+        ));
+    }
+
+    #[test]
+    fn skybox_cubemap_renders_facing_face() {
+        use crate::texture::{Cubemap, Texture};
+        use std::sync::Arc;
+
+        let solid = |r: u8, g: u8, b: u8| {
+            Texture::from_rgba8(2, 2, [r, g, b, 255].repeat(4)).expect("face")
+        };
+        let cubemap = Arc::new(
+            Cubemap::new([
+                solid(255, 0, 0),   // +X
+                solid(0, 255, 0),   // -X
+                solid(255, 255, 0), // +Y
+                solid(255, 0, 255), // -Y
+                solid(0, 255, 255), // +Z
+                solid(30, 90, 240), // -Z
+            ])
+            .expect("valid cubemap"),
+        );
+        let scene = Scene::new().with_skybox(cubemap);
+        let camera = Camera::new(Vec3::new(0.0, 0.0, 5.0), Vec3::ZERO);
+        let renderer = render(&scene, &camera, 16);
+        let center = renderer.frame().pixel(8, 8).expect("center");
+        assert_eq!(center, [30, 90, 240, 255]);
+    }
+
+    #[test]
+    fn cascaded_shadows_produce_ordered_splits_and_darken_ground() {
+        let camera = Camera::new(Vec3::new(0.0, 7.0, 3.0), Vec3::new(0.5, 0.0, 0.0));
+        let mut scene = Scene::new()
+            .with_background(background())
+            .with_ambient(Color::linear_rgb(0.1, 0.1, 0.1))
+            .with_shadow_config(crate::scene::ShadowConfig::cascaded(3, 40.0));
+        scene.clear_lights();
+        scene.add_light(crate::scene::DirectionalLight::new(
+            Vec3::new(1.0, 1.0, 0.0),
+            Color::WHITE,
+        ));
+        scene.add(
+            primitives::plane(8.0),
+            Transform::IDENTITY,
+            Material::new(Color::WHITE),
+        );
+        scene.add(
+            primitives::cube(1.0),
+            Transform::from_translation(Vec3::new(1.5, 0.5, 0.0)),
+            Material::new(Color::WHITE),
+        );
+        let cascades = scene.shadow_cascades(camera, 1.0);
+        assert_eq!(cascades.len(), 3);
+        assert!(cascades[0].split_depth < cascades[1].split_depth);
+        assert!(cascades[1].split_depth < cascades[2].split_depth);
+
+        let lit = render(&scene.clone().with_shadows(false), &camera, 64);
+        let shadowed = render(&scene, &camera, 64);
+        let clip = camera
+            .view_projection(1.0)
+            .transform_point(Vec3::new(0.5, 0.0, 0.0));
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let sx = ((clip.x / clip.w * 0.5 + 0.5) * 64.0) as u32;
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let sy = ((0.5 - clip.y / clip.w * 0.5) * 64.0) as u32;
+        assert!(
+            shadowed.frame().pixel(sx, sy).unwrap()[0] < lit.frame().pixel(sx, sy).unwrap()[0],
+            "cascaded shadow should darken the ground"
         );
     }
 }

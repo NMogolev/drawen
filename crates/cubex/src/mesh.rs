@@ -3,29 +3,48 @@
 use core::fmt;
 
 use crate::math::{Transform, Vec2, Vec3};
+use crate::scene::Color;
 
 /// A single mesh vertex.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Vertex {
     /// Position in the mesh's local space.
     pub position: Vec3,
     /// Unit normal in the mesh's local space.
     pub normal: Vec3,
-    /// Texture coordinate. The software rasterizer does not sample textures
-    /// yet, but the attribute is carried through the pipeline for later
-    /// backends.
+    /// Texture coordinate.
     pub uv: Vec2,
+    /// Linear RGBA vertex color multiplied with the material base color and
+    /// sampled texture. Defaults to opaque white (`Color::WHITE`).
+    pub color: Color,
+    /// Texture array layer index for materials backed by a
+    /// [`crate::TextureArray`]. Ignored for single 2D textures. Defaults to `0`.
+    pub texture_layer: u32,
+}
+
+impl Default for Vertex {
+    fn default() -> Self {
+        Self {
+            position: Vec3::ZERO,
+            normal: Vec3::ZERO,
+            uv: Vec2::ZERO,
+            color: Color::WHITE,
+            texture_layer: 0,
+        }
+    }
 }
 
 impl Vertex {
-    /// Creates a vertex with a position and normal and a zero texture
-    /// coordinate.
+    /// Creates a vertex with a position and normal, zero texture coordinate,
+    /// opaque white vertex color, and texture layer `0`.
     #[must_use]
     pub const fn new(position: Vec3, normal: Vec3) -> Self {
         Self {
             position,
             normal,
             uv: Vec2::ZERO,
+            color: Color::WHITE,
+            texture_layer: 0,
         }
     }
 
@@ -36,10 +55,27 @@ impl Vertex {
         self
     }
 
-    /// Returns whether every attribute is finite.
+    /// Returns this vertex with a linear RGBA vertex color.
+    #[must_use]
+    pub const fn with_color(mut self, color: Color) -> Self {
+        self.color = color;
+        self
+    }
+
+    /// Returns this vertex with a texture array layer index.
+    #[must_use]
+    pub const fn with_texture_layer(mut self, layer: u32) -> Self {
+        self.texture_layer = layer;
+        self
+    }
+
+    /// Returns whether every floating-point attribute is finite.
     #[must_use]
     pub fn is_finite(self) -> bool {
-        self.position.is_finite() && self.normal.is_finite() && self.uv.is_finite()
+        self.position.is_finite()
+            && self.normal.is_finite()
+            && self.uv.is_finite()
+            && self.color.is_finite()
     }
 }
 
@@ -243,6 +279,8 @@ impl Mesh {
                     .transform_vector(vertex.normal)
                     .normalize_or_zero(),
                 uv: vertex.uv,
+                color: vertex.color,
+                texture_layer: vertex.texture_layer,
             })
             .collect();
         Self {

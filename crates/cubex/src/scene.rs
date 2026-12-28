@@ -3,6 +3,9 @@
 /// Resolution of the directional shadow map, shared by every backend.
 pub const SHADOW_MAP_SIZE: u32 = 1024;
 
+/// Maximum number of cascades supported for directional shadow mapping.
+pub const MAX_SHADOW_CASCADES: usize = 4;
+
 /// Constant depth bias subtracted from the receiver depth before the shadow
 /// comparison, in normalized `0.0..=1.0` light clip depth. Shared by every
 /// backend so the CPU reference and GPU images agree.
@@ -10,9 +13,10 @@ pub const SHADOW_DEPTH_BIAS: f32 = 0.0025;
 
 use std::sync::Arc;
 
+use crate::camera::Camera;
 use crate::math::{Mat4, Transform, Vec3};
 use crate::mesh::Mesh;
-use crate::texture::Texture;
+use crate::texture::{Cubemap, Texture, TextureArray};
 
 /// A linear RGB color with alpha.
 ///
@@ -196,6 +200,7 @@ pub enum AlphaMode {
 pub struct Material {
     base_color: Color,
     base_color_texture: Option<Arc<Texture>>,
+    base_color_texture_array: Option<Arc<TextureArray>>,
     metallic: f32,
     roughness: f32,
     emissive: Color,
@@ -219,6 +224,7 @@ impl Material {
         Self {
             base_color,
             base_color_texture: None,
+            base_color_texture_array: None,
             metallic: 0.0,
             roughness: 1.0,
             emissive: Color::BLACK,
@@ -270,10 +276,20 @@ impl Material {
     }
 
     /// Returns this material with an optional base-color texture multiplied with
-    /// [`Self::base_color`].
+    /// [`Self::base_color`]. Clears any attached [`TextureArray`].
     #[must_use]
     pub fn with_base_color_texture(mut self, texture: Arc<Texture>) -> Self {
         self.base_color_texture = Some(texture);
+        self.base_color_texture_array = None;
+        self
+    }
+
+    /// Returns this material with a [`TextureArray`] sampled by each vertex's
+    /// [`crate::Vertex::texture_layer`]. Clears any single 2D base-color texture.
+    #[must_use]
+    pub fn with_base_color_texture_array(mut self, array: Arc<TextureArray>) -> Self {
+        self.base_color_texture_array = Some(array);
+        self.base_color_texture = None;
         self
     }
 
@@ -337,6 +353,12 @@ impl Material {
     #[must_use]
     pub const fn base_color_texture(&self) -> Option<&Arc<Texture>> {
         self.base_color_texture.as_ref()
+    }
+
+    /// Returns the base-color texture array, if one is attached.
+    #[must_use]
+    pub const fn base_color_texture_array(&self) -> Option<&Arc<TextureArray>> {
+        self.base_color_texture_array.as_ref()
     }
 
     /// Returns the metallic factor.
@@ -1095,6 +1117,96 @@ impl LineList {
     }
 }
 
+/// Shadow cascade configuration for directional shadow mapping.
+///
+/// With `cascade_count == 1` (the default), shadows use a single orthographic
+/// map framing the scene bounds. Increasing `cascade_count` up to
+/// [`MAX_SHADOW_CASCADES`] (4) splits the camera frustum into distance bands
+/// using practical logarithmic/linear splits, giving crisp shadows near the
+/// camera and broad coverage farther away.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ShadowConfig {
+    /// Number of cascades in `1..=MAX_SHADOW_CASCADES`.
+    cascade_count: u32,
+    /// Maximum view-space distance covered by cascaded shadows.
+    max_distance: f32,
+    /// Blend between linear (`0.0`) and logarithmic (`1.0`) cascade splits.
+    split_lambda: f32,
+}
+
+impl Default for ShadowConfig {
+    fn default() -> Self {
+        Self {
+            cascade_count: 1,
+            max_distance: 100.0,
+            split_lambda: 0.75,
+        }
+    }
+}
+
+impl ShadowConfig {
+    /// Creates a shadow configuration with `cascade_count` clamped to
+    /// `1..=MAX_SHADOW_CASCADES`.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `max_distance` is not finite and positive.
+    #[must_use]
+    pub fn cascaded(cascade_count: u32, max_distance: f32) -> Self {
+        assert!(
+            max_distance.is_finite() && max_distance > 0.0,
+            "shadow max_distance must be finite and positive"
+        );
+        #[allow(clippy::cast_possible_truncation)]
+        let max_cascades = MAX_SHADOW_CASCADES as u32;
+        Self {
+            cascade_count: cascade_count.clamp(1, max_cascades),
+            max_distance,
+            split_lambda: 0.75,
+        }
+    }
+
+    /// Sets the practical split blend factor in `0.0..=1.0` (`0.0` uniform,
+    /// `1.0` logarithmic).
+    ///
+    /// # Panics
+    ///
+    /// Panics when `lambda` is not finite.
+    #[must_use]
+    pub fn with_split_lambda(mut self, lambda: f32) -> Self {
+        assert!(lambda.is_finite(), "shadow split lambda must be finite");
+        self.split_lambda = lambda.clamp(0.0, 1.0);
+        self
+    }
+
+    /// Returns the number of cascades (`1..=MAX_SHADOW_CASCADES`).
+    #[must_use]
+    pub const fn cascade_count(self) -> u32 {
+        self.cascade_count
+    }
+
+    /// Returns the maximum shadow distance in world units.
+    #[must_use]
+    pub const fn max_distance(self) -> f32 {
+        self.max_distance
+    }
+
+    /// Returns the practical split lambda in `0.0..=1.0`.
+    #[must_use]
+    pub const fn split_lambda(self) -> f32 {
+        self.split_lambda
+    }
+}
+
+/// One computed directional shadow cascade.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ShadowCascade {
+    /// Orthographic light view-projection matrix for this cascade.
+    pub view_projection: Mat4,
+    /// View-space far split distance (positive depth from the camera).
+    pub split_depth: f32,
+}
+
 /// A background, ambient light, lights, and mesh instances.
 ///
 /// The scene is a flat list for now. Hierarchical nodes, multiple material
@@ -1105,12 +1217,15 @@ impl LineList {
 pub struct Scene {
     background: Color,
     background_gradient: Option<(Color, Color)>,
+    skybox: Option<Arc<Cubemap>>,
     ambient: Color,
     fog: Option<Fog>,
     lights: Vec<DirectionalLight>,
     point_lights: Vec<PointLight>,
     spot_lights: Vec<SpotLight>,
     shadows: bool,
+    shadow_config: ShadowConfig,
+    frustum_culling: bool,
     instances: Vec<Instance>,
     lines: Vec<LineSegment>,
 }
@@ -1123,12 +1238,15 @@ impl Scene {
         Self {
             background: Color::from_srgb8(18, 20, 26, 255),
             background_gradient: None,
+            skybox: None,
             ambient: Color::linear_rgb(0.12, 0.13, 0.16),
             fog: None,
             lights: vec![DirectionalLight::default()],
             point_lights: Vec::new(),
             spot_lights: Vec::new(),
             shadows: false,
+            shadow_config: ShadowConfig::default(),
+            frustum_culling: true,
             instances: Vec::new(),
             lines: Vec::new(),
         }
@@ -1148,6 +1266,16 @@ impl Scene {
     #[must_use]
     pub const fn with_background_gradient(mut self, sky: Color, horizon: Color) -> Self {
         self.background_gradient = Some((sky, horizon));
+        self
+    }
+
+    /// Returns this scene with a cubemap skybox.
+    ///
+    /// When set, the skybox takes precedence over the solid background and
+    /// background gradient.
+    #[must_use]
+    pub fn with_skybox(mut self, skybox: Arc<Cubemap>) -> Self {
+        self.skybox = Some(skybox);
         self
     }
 
@@ -1188,12 +1316,30 @@ impl Scene {
 
     /// Returns this scene with shadow mapping enabled or disabled.
     ///
-    /// When enabled, the first directional light casts one shadow map over
-    /// every instance. Shadows are off by default, so existing scenes keep
-    /// their exact look and skip the extra depth pass.
+    /// When enabled, the first directional light casts one shadow map (or a
+    /// cascade configured with [`Self::with_shadow_config`]) over every
+    /// instance. Shadows are off by default, so existing scenes keep their
+    /// exact look and skip the extra depth pass.
     #[must_use]
     pub const fn with_shadows(mut self, shadows: bool) -> Self {
         self.shadows = shadows;
+        self
+    }
+
+    /// Configures cascaded shadow mapping and enables shadows.
+    #[must_use]
+    pub const fn with_shadow_config(mut self, config: ShadowConfig) -> Self {
+        self.shadow_config = config;
+        self.shadows = true;
+        self
+    }
+
+    /// Enables or disables automatic view-frustum culling of instances.
+    ///
+    /// Enabled by default.
+    #[must_use]
+    pub const fn with_frustum_culling(mut self, enabled: bool) -> Self {
+        self.frustum_culling = enabled;
         self
     }
 
@@ -1232,6 +1378,17 @@ impl Scene {
     #[must_use]
     pub const fn background_gradient(&self) -> Option<(Color, Color)> {
         self.background_gradient
+    }
+
+    /// Sets or clears the cubemap skybox.
+    pub fn set_skybox(&mut self, skybox: Option<Arc<Cubemap>>) {
+        self.skybox = skybox;
+    }
+
+    /// Returns the cubemap skybox, if one is set.
+    #[must_use]
+    pub const fn skybox(&self) -> Option<&Arc<Cubemap>> {
+        self.skybox.as_ref()
     }
 
     /// Sets or clears distance fog.
@@ -1315,6 +1472,28 @@ impl Scene {
         self.shadows
     }
 
+    /// Sets the shadow cascade configuration.
+    pub const fn set_shadow_config(&mut self, config: ShadowConfig) {
+        self.shadow_config = config;
+    }
+
+    /// Returns the active [`ShadowConfig`].
+    #[must_use]
+    pub const fn shadow_config(&self) -> ShadowConfig {
+        self.shadow_config
+    }
+
+    /// Enables or disables automatic view-frustum culling.
+    pub const fn set_frustum_culling(&mut self, enabled: bool) {
+        self.frustum_culling = enabled;
+    }
+
+    /// Returns whether automatic view-frustum culling is enabled.
+    #[must_use]
+    pub const fn frustum_culling(&self) -> bool {
+        self.frustum_culling
+    }
+
     /// Returns the orthographic light matrix used for the shadow map, or
     /// `None` when no shadow pass is needed.
     ///
@@ -1369,6 +1548,113 @@ impl Scene {
         let half = radius * 1.05;
         let projection = Mat4::orthographic(-half, half, -half, half, 0.5, distance + radius + 1.0);
         Some(projection * view)
+    }
+
+    /// Computes up to [`MAX_SHADOW_CASCADES`] directional shadow cascades for
+    /// `camera` and `aspect`.
+    ///
+    /// When `shadow_config().cascade_count() <= 1`, this returns a single
+    /// cascade matching [`Self::shadow_view_projection`] with `split_depth =
+    /// f32::INFINITY`, keeping single-map scenes byte-identical.
+    ///
+    /// For 2–4 cascades, each cascade fits a tight, texel-snapped orthographic
+    /// light frustum around its slice of the camera view frustum using
+    /// practical logarithmic/linear splits.
+    #[must_use]
+    #[allow(clippy::too_many_lines, clippy::cast_precision_loss)]
+    pub fn shadow_cascades(&self, camera: Camera, aspect: f32) -> Vec<ShadowCascade> {
+        if !self.shadows || self.lights.is_empty() || self.instances.is_empty() {
+            return Vec::new();
+        }
+        let count = (self.shadow_config.cascade_count as usize).clamp(1, MAX_SHADOW_CASCADES);
+        if count == 1 {
+            return self
+                .shadow_view_projection()
+                .map(|view_projection| {
+                    vec![ShadowCascade {
+                        view_projection,
+                        split_depth: f32::INFINITY,
+                    }]
+                })
+                .unwrap_or_default();
+        }
+        let direction = self.lights[0].direction().normalize_or_zero();
+        if direction.length_squared() <= f32::EPSILON {
+            return Vec::new();
+        }
+        let near = camera.near().max(1.0e-3);
+        let far = camera
+            .far()
+            .min(near + self.shadow_config.max_distance)
+            .max(near + 1.0e-2);
+        let lambda = self.shadow_config.split_lambda;
+        let ratio = far / near;
+
+        let mut splits = Vec::with_capacity(count + 1);
+        splits.push(near);
+        for i in 1..count {
+            let p = i as f32 / count as f32;
+            let log_split = near * ratio.powf(p);
+            let lin_split = near + (far - near) * p;
+            splits.push(lin_split + (log_split - lin_split) * lambda);
+        }
+        splits.push(far);
+
+        let inv_view = camera.view_matrix().inverse().unwrap_or(Mat4::IDENTITY);
+        let up = if direction.y.abs() > 0.99 {
+            Vec3::Z
+        } else {
+            Vec3::Y
+        };
+
+        let mut cascades = Vec::with_capacity(count);
+        for i in 0..count {
+            let slice_near = splits[i];
+            let slice_far = splits[i + 1];
+            let slice_corners = frustum_slice_corners(camera, aspect, slice_near, slice_far);
+            let mut center = Vec3::ZERO;
+            let mut world_corners = [Vec3::ZERO; 8];
+            for (idx, view_corner) in slice_corners.iter().enumerate() {
+                let world = inv_view.transform_point(*view_corner).truncate();
+                world_corners[idx] = world;
+                center += world;
+            }
+            center *= 0.125;
+
+            let mut radius = 0.0f32;
+            for corner in world_corners {
+                radius = radius.max(corner.distance(center));
+            }
+            radius = radius.max(1.0);
+            // Round radius up slightly so cascade rotation doesn't shimmer.
+            radius = (radius * 16.0).ceil() / 16.0;
+
+            let back_distance = radius * 2.0 + 32.0;
+            let eye = center + direction * back_distance;
+            let light_view = Mat4::look_at(eye, center, up);
+
+            // Snap cascade origin to shadow texel grid to reduce swimming.
+            let texel_world = (2.0 * radius) / SHADOW_MAP_SIZE as f32;
+            let origin_ls = light_view.transform_point(Vec3::ZERO).truncate();
+            let snapped_x = (origin_ls.x / texel_world).round() * texel_world;
+            let snapped_y = (origin_ls.y / texel_world).round() * texel_world;
+            let offset_x = snapped_x - origin_ls.x;
+            let offset_y = snapped_y - origin_ls.y;
+
+            let light_proj = Mat4::orthographic(
+                -radius - offset_x,
+                radius - offset_x,
+                -radius - offset_y,
+                radius - offset_y,
+                0.5,
+                back_distance + radius + 32.0,
+            );
+            cascades.push(ShadowCascade {
+                view_projection: light_proj * light_view,
+                split_depth: slice_far,
+            });
+        }
+        cascades
     }
 
     /// Adds a mesh with a transform and material.
@@ -1555,6 +1841,42 @@ impl Scene {
 impl Default for Scene {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+fn frustum_slice_corners(camera: Camera, aspect: f32, near: f32, far: f32) -> [Vec3; 8] {
+    match camera.projection() {
+        crate::camera::Projection::Perspective { vertical_fov } => {
+            let tan_half = (vertical_fov * 0.5).tan();
+            let nh = near * tan_half;
+            let nw = nh * aspect;
+            let fh = far * tan_half;
+            let fw = fh * aspect;
+            [
+                Vec3::new(-nw, -nh, -near),
+                Vec3::new(nw, -nh, -near),
+                Vec3::new(nw, nh, -near),
+                Vec3::new(-nw, nh, -near),
+                Vec3::new(-fw, -fh, -far),
+                Vec3::new(fw, -fh, -far),
+                Vec3::new(fw, fh, -far),
+                Vec3::new(-fw, fh, -far),
+            ]
+        }
+        crate::camera::Projection::Orthographic { vertical_size } => {
+            let hh = vertical_size * 0.5;
+            let hw = hh * aspect;
+            [
+                Vec3::new(-hw, -hh, -near),
+                Vec3::new(hw, -hh, -near),
+                Vec3::new(hw, hh, -near),
+                Vec3::new(-hw, hh, -near),
+                Vec3::new(-hw, -hh, -far),
+                Vec3::new(hw, -hh, -far),
+                Vec3::new(hw, hh, -far),
+                Vec3::new(-hw, hh, -far),
+            ]
+        }
     }
 }
 
