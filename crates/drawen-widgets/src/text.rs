@@ -845,6 +845,31 @@ impl Widget for Text {
             let color = style
                 .foreground
                 .unwrap_or_else(|| source.resolve_color(context.environment().theme()));
+            let line_height = if source.style.line_height() == LineHeight::Normal {
+                style.line_height.unwrap_or(LineHeight::Normal)
+            } else {
+                source.style.line_height()
+            };
+            let letter_spacing = if source.style.letter_spacing().abs() <= f32::EPSILON {
+                style.letter_spacing.unwrap_or(0.0)
+            } else {
+                source.style.letter_spacing()
+            };
+            let tracking = if source.style.tracking() == Tracking::Normal {
+                style.tracking.unwrap_or(Tracking::Normal)
+            } else {
+                source.style.tracking()
+            };
+            let cap_height_centering = if source.style.cap_height_centering() {
+                true
+            } else {
+                style.cap_height_centering.unwrap_or(false)
+            };
+            let grid_snap = if source.style.grid_snap() {
+                true
+            } else {
+                style.grid_snap.unwrap_or(false)
+            };
             let request = TextLayoutRequest {
                 font,
                 width,
@@ -853,11 +878,11 @@ impl Widget for Text {
                     .is_none()
                     .then(|| context.environment().text_shaper_generation()),
                 align: source.style.align(),
-                line_height: source.style.line_height(),
-                letter_spacing: source.style.letter_spacing(),
-                tracking: source.style.tracking(),
-                cap_height_centering: source.style.cap_height_centering(),
-                grid_snap: source.style.grid_snap(),
+                line_height,
+                letter_spacing,
+                tracking,
+                cap_height_centering,
+                grid_snap,
                 overflow: source.style.overflow(),
                 max_lines: source.style.max_lines(),
             };
@@ -866,13 +891,20 @@ impl Widget for Text {
                     Some(shaper) => shaper,
                     None => context.environment().text_shaper(),
                 };
-                // Keep the application's typography; only the font request and
-                // color are merged with DSS and the environment default.
-                let text_style = source
+                let mut text_style = source
                     .style
                     .clone()
                     .with_font(request.font.clone())
-                    .with_color(color);
+                    .with_color(color)
+                    .with_letter_spacing(request.letter_spacing)
+                    .with_tracking(request.tracking)
+                    .with_cap_height_centering(request.cap_height_centering)
+                    .with_grid_snap(request.grid_snap);
+                text_style = match request.line_height {
+                    LineHeight::Normal => text_style,
+                    LineHeight::Pixels(px) => text_style.with_line_height(px),
+                    LineHeight::Factor(factor) => text_style.with_line_height_factor(factor),
+                };
                 self.layout = shaper.layout_rich_with_icons(
                     &source.text,
                     &text_style,
@@ -1197,6 +1229,33 @@ mod tests {
         for line in layout.lines() {
             assert!((line.height() - 30.0).abs() < f32::EPSILON);
         }
+    }
+
+    #[test]
+    fn dss_typography_properties_flow_into_text_layout() {
+        let env = UiEnvironment::from_dss(
+            drawen_ui::LightTheme,
+            r"
+                text {
+                    line-height: 28px;
+                    letter-spacing: 1px;
+                    tracking: wide;
+                    cap-height-centering: true;
+                    grid-snap: true;
+                }
+            ",
+        )
+        .expect("valid DSS");
+        let mut runtime = UiRuntime::with_environment(Text::body("UPPER"), env);
+        runtime
+            .layout(Constraints::UNBOUNDED)
+            .expect("layout succeeds");
+        let label = runtime
+            .widget_as::<Text>(runtime.root())
+            .expect("root is Text");
+        let line = label.text_layout().lines().first().expect("one line");
+        // `line-height: 28px` + `grid-snap: true` snaps to 28px on the 4px grid.
+        assert!((line.height() - 28.0).abs() < f32::EPSILON);
     }
 
     #[test]

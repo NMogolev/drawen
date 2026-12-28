@@ -100,11 +100,15 @@ Non-negotiables:
   section.
 - DSS is a typed subset: type/id/class/state selectors, descendant and child
   combinators, structural pseudo-classes, custom application states
-  (`PseudoClass::custom`, any unrecognized `:name`), `var()`/`calc()`,
-  `!important`, `linear-gradient(...)`/`radial-gradient(...)` (with `in srgb`
-  / `in oklab`) in `background`/`background-image`, per-corner `border-radius`
-  and `border-squircle` (`2.0..=8.0`), per-side borders
-  (`border-top/right/bottom/left`), multi-layer and `inset` `box-shadow`,
+  (`PseudoClass::custom`, any unrecognized `:name`), scoped & inheritable `--*`
+  custom properties with `var()`/`calc()`, `@media` (`prefers-color-scheme`,
+  `prefers-reduced-motion`, `min-width`, `max-width`), `!important`,
+  `linear-gradient(...)`/`radial-gradient(...)` (with `in srgb` / `in oklab`)
+  in `background`/`background-image`, per-corner `border-radius` and
+  `border-squircle` (`2.0..=8.0`), per-side borders
+  (`border-top/right/bottom/left`), `margin`/`margin-top|right|bottom|left`,
+  extended typography (`line-height`, `letter-spacing`, `tracking`,
+  `cap-height-centering`, `grid-snap`), multi-layer and `inset` `box-shadow`,
   chained `backdrop-filter` (`blur()`, `saturate()`, `brightness()`), liquid
   glass `backdrop-refraction`/`backdrop-chromatic`, `transform`/`transform-origin`,
   `@keyframes`/`animation`, and the node properties `transition` (animating

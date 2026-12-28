@@ -139,12 +139,45 @@ button {
 }
 ```
 
-Custom properties are global stylesheet tokens rather than per-selector values:
-the last definition in the file wins, regardless of the selector that carried
-it. This is a deliberate simplification; it keeps a single typed token map and
-avoids resolving variables per node. `var()` accepts a fallback after a comma,
-fallbacks may themselves contain `var()`, and a missing token without a fallback
-is a parse error. Cycles are rejected at parse time through a 32-level cap.
+Custom properties (`--*`) support both `:root` defaults and per-selector
+scoping with inheritance down the widget tree:
+
+```dss
+:root { --accent: #3b82f6; }
+.dock { --accent: #22c55e; }
+.urgent { --accent: #ef4444; }
+button { background: var(--accent); }
+```
+
+A `button` inside `.dock` inherits `--accent: #22c55e`, while `.urgent`
+overrides it locally. Stylesheets that only declare `:root` custom properties
+keep the zero-overhead parse-time expansion path. `var()` accepts a fallback
+after a comma, fallbacks may themselves contain `var()`, and a missing token
+without a fallback is a parse error. Cycles are rejected at parse time through
+a 32-level cap.
+
+## `@media` queries
+
+Rules and `:root` tokens may be guarded by `@media` conditions combined with
+`and`:
+
+```dss
+@media (prefers-color-scheme: light) {
+    :root { --surface: #f8fafc; --fg: #0f172a; }
+}
+@media (prefers-reduced-motion: reduce) {
+    button { transition: 0ms; }
+}
+@media (max-width: 720px) {
+    .sidebar { width: 56px; }
+}
+```
+
+Supported features: `prefers-color-scheme` (`light` | `dark`, automatically
+derived from the active theme's background luminance unless overridden via
+`UiEnvironment::set_media_color_scheme`), `prefers-reduced-motion` (`reduce` |
+`no-preference`, mirrored from `!animations_enabled()`), `min-width`, and
+`max-width` (updated automatically from the root layout viewport width).
 
 `calc()` accepts `+`, `-`, `*`, `/`, parentheses, `px` lengths, and unitless
 numbers. Percentages, `em`, `vh`, and other units are rejected rather than
@@ -239,11 +272,17 @@ Standard widget type names include `box`, `text`, `button`, `checkbox`,
 | `accent-color` | A supported color. | Focus, selection, caret, divider, and filled-control values; inherits to descendants. |
 | `border`, `border-top`, `border-right`, `border-bottom`, `border-left` | `none` or `<length> solid <color>`. | Uniform or per-side surface outlines (mitered cleanly around rounded and squircle corners). |
 | `padding` | One to four lengths. | Inner spacing of boxes, buttons, fields, toolbars, and similar containers. |
+| `margin`, `margin-top`, `margin-right`, `margin-bottom`, `margin-left` | One to four non-negative lengths (shorthand) or one length (per side). | Outer spacing around any node, applied by the runtime during layout. |
 | `gap` | A non-negative length. | Spacing between labels and controls or toolbar items. |
 | `font-family` | A comma-separated list of family names, optionally quoted. | Text shaped during layout; inherits to descendants. |
 | `font-size` | A non-negative `px` or `pt` length. | Text shaped during layout; inherits to descendants. |
 | `font-weight` | `normal`, `bold`, or an integer from 100 through 900. | Text shaped during layout; inherits to descendants. |
 | `font-style` | `normal`, `italic`, or `oblique`. | Text shaped during layout; inherits to descendants. |
+| `line-height` | `normal`, a positive factor (e.g. `1.4`), or a `px`/`calc()` length. | Line box height of `Text`; inherits to descendants. |
+| `letter-spacing` | `normal` or a signed `px`/`calc()` length. | Extra horizontal spacing between clusters in `Text`; inherits to descendants. |
+| `tracking` | `tight`, `normal`, or `wide`. | Size-relative letter-spacing token for `Text`; inherits to descendants. |
+| `cap-height-centering` | `true` or `false` (`on`/`off`). | Centers uppercase ink inside a fixed line box; inherits to descendants. |
+| `grid-snap` | `true` or `false` (`on`/`off`). | Rounds line boxes to the 4 px baseline grid; inherits to descendants. |
 | `border-radius` | One to four non-negative lengths. | Rounded surfaces, per corner. |
 | `border-squircle` | `round` (`2`), `squircle` (`4`), or a number in `2..=8`. | Superellipse corner exponent (`ShapeCorners::with_squircle`) for fills, borders, clips, shadows, and backdrops. |
 | `focus-style` | `ring`, `border`, `bar`, `underline`, or `none`. | The keyboard focus indicator for the node; on `:root` it also sets the theme-wide default. |
