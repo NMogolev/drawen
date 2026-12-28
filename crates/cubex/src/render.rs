@@ -15,7 +15,7 @@ use crate::camera::{Camera, Frustum};
 use crate::math::{Mat4, Vec2, Vec3};
 use crate::scene::{
     Color, Fog, MAX_SHADOW_CASCADES, Material, SHADOW_DEPTH_BIAS, SHADOW_MAP_SIZE, Scene,
-    ShadowCascade,
+    ShadingMode, ShadowCascade,
 };
 
 const INFINITY: f32 = f32::INFINITY;
@@ -1091,17 +1091,20 @@ fn rasterize_prepared_band(
     let has_texture = texture.is_some() || texture_array.is_some();
     let has_vertex_color =
         a.color != Color::WHITE || b.color != Color::WHITE || c.color != Color::WHITE;
-    let unlit = material.is_unlit();
-    let pbr = !unlit && !material.is_lambert();
+    let shading_mode = material.shading_mode();
+    let unlit = shading_mode == ShadingMode::Unlit;
+    let baked = shading_mode == ShadingMode::Baked;
+    let pbr = shading_mode == ShadingMode::Pbr;
+    let emissive = material.emissive();
+    let has_emissive = emissive != Color::BLACK;
     let alpha_cutoff = material.alpha_cutoff();
     let transparent = material.is_transparent();
     let multi_cascade = shadow_maps.is_some_and(|(c, _)| c.len() > 1);
+    let needs_shadow = shadow_maps.is_some() && !unlit;
     let needs_position = pbr
         || fog.is_some()
-        || !point_lights.is_empty()
-        || !spot_lights.is_empty()
-        || (multi_cascade && !unlit);
-    let needs_shadow = shadow_maps.is_some() && !unlit;
+        || (!unlit && !baked && (!point_lights.is_empty() || !spot_lights.is_empty()))
+        || (multi_cascade && needs_shadow);
     let inverse_area = 1.0 / area;
 
     let mip_lod = if let Some(tex) = texture {
@@ -1163,7 +1166,12 @@ fn rasterize_prepared_band(
             if denominator.abs() <= EPSILON {
                 continue;
             }
-            let color = if unlit && !has_texture && !has_vertex_color && fog.is_none() {
+            let color = if (unlit || (baked && !needs_shadow))
+                && !has_texture
+                && !has_vertex_color
+                && !has_emissive
+                && fog.is_none()
+            {
                 if let Some(cutoff) = alpha_cutoff
                     && base.alpha < cutoff
                 {
@@ -1215,35 +1223,54 @@ fn rasterize_prepared_band(
                 } else {
                     Vec3::ZERO
                 };
-                let mut color = if unlit {
-                    surface
-                } else {
-                    let mut normal =
-                        a.normal * perspective0 + b.normal * perspective1 + c.normal * perspective2;
-                    normal = normal.normalize_or_zero();
-                    if flip_normal {
-                        normal = -normal;
-                    }
-                    let shadow = if needs_shadow {
-                        if let Some((cascades, maps)) = shadow_maps {
-                            let view_depth = -position.z;
-                            let cascade_idx = cascades
-                                .iter()
-                                .position(|c| view_depth <= c.split_depth)
-                                .unwrap_or(cascades.len() - 1);
-                            let coord = a.shadow[cascade_idx] * perspective0
-                                + b.shadow[cascade_idx] * perspective1
-                                + c.shadow[cascade_idx] * perspective2;
-                            let stride = SHADOW_MAP_SIZE as usize * SHADOW_MAP_SIZE as usize;
-                            let slice = &maps[cascade_idx * stride..(cascade_idx + 1) * stride];
-                            shadow_factor(coord, slice)
-                        } else {
-                            1.0
-                        }
+                let sample_shadow = || -> f32 {
+                    if needs_shadow
+                        && let Some((cascades, maps)) = shadow_maps
+                    {
+                        let view_depth = -position.z;
+                        let cascade_idx = cascades
+                            .iter()
+                            .position(|c| view_depth <= c.split_depth)
+                            .unwrap_or(cascades.len() - 1);
+                        let coord = a.shadow[cascade_idx] * perspective0
+                            + b.shadow[cascade_idx] * perspective1
+                            + c.shadow[cascade_idx] * perspective2;
+                        let stride = SHADOW_MAP_SIZE as usize * SHADOW_MAP_SIZE as usize;
+                        let slice = &maps[cascade_idx * stride..(cascade_idx + 1) * stride];
+                        shadow_factor(coord, slice)
                     } else {
                         1.0
-                    };
-                    if pbr {
+                    }
+                };
+                let mut color = match shading_mode {
+                    ShadingMode::Unlit => Color::linear_rgba(
+                        surface.red + emissive.red,
+                        surface.green + emissive.green,
+                        surface.blue + emissive.blue,
+                        surface.alpha,
+                    ),
+                    ShadingMode::Baked => {
+                        let shadow = sample_shadow();
+                        let lit_r = (ambient.red + (1.0 - ambient.red) * shadow).clamp(0.0, 1.0);
+                        let lit_g =
+                            (ambient.green + (1.0 - ambient.green) * shadow).clamp(0.0, 1.0);
+                        let lit_b = (ambient.blue + (1.0 - ambient.blue) * shadow).clamp(0.0, 1.0);
+                        Color::linear_rgba(
+                            surface.red * lit_r + emissive.red,
+                            surface.green * lit_g + emissive.green,
+                            surface.blue * lit_b + emissive.blue,
+                            surface.alpha,
+                        )
+                    }
+                    ShadingMode::Pbr => {
+                        let mut normal = a.normal * perspective0
+                            + b.normal * perspective1
+                            + c.normal * perspective2;
+                        normal = normal.normalize_or_zero();
+                        if flip_normal {
+                            normal = -normal;
+                        }
+                        let shadow = sample_shadow();
                         shade_pbr(
                             surface,
                             normal,
@@ -1256,8 +1283,17 @@ fn rasterize_prepared_band(
                             spot_lights,
                             shadow,
                         )
-                    } else {
-                        shade(
+                    }
+                    ShadingMode::Lambert => {
+                        let mut normal = a.normal * perspective0
+                            + b.normal * perspective1
+                            + c.normal * perspective2;
+                        normal = normal.normalize_or_zero();
+                        if flip_normal {
+                            normal = -normal;
+                        }
+                        let shadow = sample_shadow();
+                        let shaded = shade(
                             surface,
                             normal,
                             position,
@@ -1266,6 +1302,12 @@ fn rasterize_prepared_band(
                             point_lights,
                             spot_lights,
                             shadow,
+                        );
+                        Color::linear_rgba(
+                            shaded.red + emissive.red,
+                            shaded.green + emissive.green,
+                            shaded.blue + emissive.blue,
+                            shaded.alpha,
                         )
                     }
                 };
@@ -1377,20 +1419,23 @@ fn rasterize(
     let has_texture = texture.is_some() || texture_array.is_some();
     let has_vertex_color =
         a.color != Color::WHITE || b.color != Color::WHITE || c.color != Color::WHITE;
-    let unlit = material.is_unlit();
-    let pbr = !unlit && !material.is_lambert();
+    let shading_mode = material.shading_mode();
+    let unlit = shading_mode == ShadingMode::Unlit;
+    let baked = shading_mode == ShadingMode::Baked;
+    let pbr = shading_mode == ShadingMode::Pbr;
+    let emissive = material.emissive();
+    let has_emissive = emissive != Color::BLACK;
     let alpha_cutoff = material.alpha_cutoff();
     let transparent = material.is_transparent();
     let multi_cascade = shadow_maps.is_some_and(|(c, _)| c.len() > 1);
+    let needs_shadow = shadow_maps.is_some() && !unlit;
     // The specular view vector, positional attenuation, and multi-cascade
     // selection need the interpolated view position; the plain Lambert path
     // with only directional lights does not pay for it.
     let needs_position = pbr
         || fog.is_some()
-        || !point_lights.is_empty()
-        || !spot_lights.is_empty()
-        || (multi_cascade && !unlit);
-    let needs_shadow = shadow_maps.is_some() && !unlit;
+        || (!unlit && !baked && (!point_lights.is_empty() || !spot_lights.is_empty()))
+        || (multi_cascade && needs_shadow);
     let inverse_area = 1.0 / area;
 
     // Approximate per-triangle mip LOD from the ratio of UV area to screen
@@ -1463,7 +1508,12 @@ fn rasterize(
             if denominator.abs() <= EPSILON {
                 continue;
             }
-            let color = if unlit && !has_texture && !has_vertex_color && fog.is_none() {
+            let color = if (unlit || (baked && !needs_shadow))
+                && !has_texture
+                && !has_vertex_color
+                && !has_emissive
+                && fog.is_none()
+            {
                 if let Some(cutoff) = alpha_cutoff
                     && base.alpha < cutoff
                 {
@@ -1515,35 +1565,54 @@ fn rasterize(
                 } else {
                     Vec3::ZERO
                 };
-                let mut color = if unlit {
-                    surface
-                } else {
-                    let mut normal =
-                        a.normal * perspective0 + b.normal * perspective1 + c.normal * perspective2;
-                    normal = normal.normalize_or_zero();
-                    if flip_normal {
-                        normal = -normal;
-                    }
-                    let shadow = if needs_shadow {
-                        if let Some((cascades, maps)) = shadow_maps {
-                            let view_depth = -position.z;
-                            let cascade_idx = cascades
-                                .iter()
-                                .position(|c| view_depth <= c.split_depth)
-                                .unwrap_or(cascades.len() - 1);
-                            let coord = a.shadow[cascade_idx] * perspective0
-                                + b.shadow[cascade_idx] * perspective1
-                                + c.shadow[cascade_idx] * perspective2;
-                            let stride = SHADOW_MAP_SIZE as usize * SHADOW_MAP_SIZE as usize;
-                            let slice = &maps[cascade_idx * stride..(cascade_idx + 1) * stride];
-                            shadow_factor(coord, slice)
-                        } else {
-                            1.0
-                        }
+                let sample_shadow = || -> f32 {
+                    if needs_shadow
+                        && let Some((cascades, maps)) = shadow_maps
+                    {
+                        let view_depth = -position.z;
+                        let cascade_idx = cascades
+                            .iter()
+                            .position(|c| view_depth <= c.split_depth)
+                            .unwrap_or(cascades.len() - 1);
+                        let coord = a.shadow[cascade_idx] * perspective0
+                            + b.shadow[cascade_idx] * perspective1
+                            + c.shadow[cascade_idx] * perspective2;
+                        let stride = SHADOW_MAP_SIZE as usize * SHADOW_MAP_SIZE as usize;
+                        let slice = &maps[cascade_idx * stride..(cascade_idx + 1) * stride];
+                        shadow_factor(coord, slice)
                     } else {
                         1.0
-                    };
-                    if pbr {
+                    }
+                };
+                let mut color = match shading_mode {
+                    ShadingMode::Unlit => Color::linear_rgba(
+                        surface.red + emissive.red,
+                        surface.green + emissive.green,
+                        surface.blue + emissive.blue,
+                        surface.alpha,
+                    ),
+                    ShadingMode::Baked => {
+                        let shadow = sample_shadow();
+                        let lit_r = (ambient.red + (1.0 - ambient.red) * shadow).clamp(0.0, 1.0);
+                        let lit_g =
+                            (ambient.green + (1.0 - ambient.green) * shadow).clamp(0.0, 1.0);
+                        let lit_b = (ambient.blue + (1.0 - ambient.blue) * shadow).clamp(0.0, 1.0);
+                        Color::linear_rgba(
+                            surface.red * lit_r + emissive.red,
+                            surface.green * lit_g + emissive.green,
+                            surface.blue * lit_b + emissive.blue,
+                            surface.alpha,
+                        )
+                    }
+                    ShadingMode::Pbr => {
+                        let mut normal = a.normal * perspective0
+                            + b.normal * perspective1
+                            + c.normal * perspective2;
+                        normal = normal.normalize_or_zero();
+                        if flip_normal {
+                            normal = -normal;
+                        }
+                        let shadow = sample_shadow();
                         shade_pbr(
                             surface,
                             normal,
@@ -1556,8 +1625,17 @@ fn rasterize(
                             spot_lights,
                             shadow,
                         )
-                    } else {
-                        shade(
+                    }
+                    ShadingMode::Lambert => {
+                        let mut normal = a.normal * perspective0
+                            + b.normal * perspective1
+                            + c.normal * perspective2;
+                        normal = normal.normalize_or_zero();
+                        if flip_normal {
+                            normal = -normal;
+                        }
+                        let shadow = sample_shadow();
+                        let shaded = shade(
                             surface,
                             normal,
                             position,
@@ -1566,6 +1644,12 @@ fn rasterize(
                             point_lights,
                             spot_lights,
                             shadow,
+                        );
+                        Color::linear_rgba(
+                            shaded.red + emissive.red,
+                            shaded.green + emissive.green,
+                            shaded.blue + emissive.blue,
+                            shaded.alpha,
                         )
                     }
                 };
@@ -3173,5 +3257,90 @@ mod tests {
         let mut parallel = Renderer::new(64, 64).expect("renderer").with_threads(2);
         parallel.render(&no_recv_inst, &camera);
         assert_eq!(parallel.frame().pixel(sx, sy).unwrap()[0], baseline_lit);
+    }
+
+    #[test]
+    fn baked_shading_uses_vertex_color_fog_and_optional_shadows_without_dynamic_lights() {
+        use crate::mesh::{Mesh, Vertex};
+        let baked_color = Color::from_srgb8(180, 120, 60, 255);
+        let quad = Mesh::new(
+            vec![
+                Vertex::new(Vec3::new(-4.0, 0.0, -4.0), Vec3::Y).with_color(baked_color),
+                Vertex::new(Vec3::new(-4.0, 0.0, 4.0), Vec3::Y).with_color(baked_color),
+                Vertex::new(Vec3::new(4.0, 0.0, 4.0), Vec3::Y).with_color(baked_color),
+                Vertex::new(Vec3::new(4.0, 0.0, -4.0), Vec3::Y).with_color(baked_color),
+            ],
+            vec![0, 1, 2, 0, 2, 3],
+        )
+        .expect("quad");
+
+        let camera = Camera::new(Vec3::new(0.0, 7.0, 3.0), Vec3::new(0.5, 0.0, 0.0));
+        let mut scene = Scene::new()
+            .with_background(background())
+            .with_ambient(Color::linear_rgb(0.2, 0.2, 0.2));
+        scene.clear_lights();
+        // A very bright point light that would blow out Lambert/PBR, but Baked ignores it.
+        scene.add_point_light(
+            crate::scene::PointLight::new(Vec3::new(0.5, 1.0, 0.0), Color::WHITE)
+                .with_intensity(20.0)
+                .with_range(10.0),
+        );
+        scene.add(
+            quad.clone(),
+            Transform::IDENTITY,
+            Material::baked(Color::WHITE).with_receive_shadows(false),
+        );
+
+        let clip = camera
+            .view_projection(1.0)
+            .transform_point(Vec3::new(0.5, 0.0, 0.0));
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let sx = ((clip.x / clip.w * 0.5 + 0.5) * 64.0) as u32;
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let sy = ((0.5 - clip.y / clip.w * 0.5) * 64.0) as u32;
+
+        let unshadowed = render(&scene, &camera, 64).frame().pixel(sx, sy).unwrap();
+        assert_eq!(unshadowed, [180, 120, 60, 255]);
+
+        // Fog still blends over Baked surfaces.
+        let fogged = render(
+            &scene
+                .clone()
+                .with_fog(crate::scene::Fog::linear(Color::WHITE, 0.0, 20.0)),
+            &camera,
+            64,
+        )
+        .frame()
+        .pixel(sx, sy)
+        .unwrap();
+        assert!(fogged[0] > unshadowed[0] && fogged[2] > unshadowed[2]);
+
+        // With shadows + receive_shadows(true), an occluder darkens Baked toward ambient.
+        let mut shadowed_scene = Scene::new()
+            .with_background(background())
+            .with_ambient(Color::linear_rgb(0.2, 0.2, 0.2))
+            .with_shadows(true);
+        shadowed_scene.clear_lights();
+        shadowed_scene.add_light(crate::scene::DirectionalLight::new(
+            Vec3::new(1.0, 1.0, 0.0),
+            Color::WHITE,
+        ));
+        shadowed_scene.add_instance(
+            crate::scene::Instance::new(quad, Material::baked(Color::WHITE))
+                .with_cast_shadows(false),
+        );
+        shadowed_scene.add(
+            primitives::cube(1.0),
+            Transform::from_translation(Vec3::new(1.5, 0.5, 0.0)),
+            Material::new(Color::WHITE),
+        );
+        let shadowed = render(&shadowed_scene, &camera, 64)
+            .frame()
+            .pixel(sx, sy)
+            .unwrap();
+        assert!(
+            shadowed[0] < unshadowed[0] && shadowed[0] > 0,
+            "baked shadow should darken toward ambient without going black: {shadowed:?}"
+        );
     }
 }

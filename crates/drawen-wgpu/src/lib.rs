@@ -1154,11 +1154,13 @@ fn fragment(input: VertexOutput, @builtin(front_facing) front_facing: bool) -> @
     let layer = min(input.texture_layer, max_layer);
     let sampled = textureSample(base_color_texture, base_color_sampler, input.uv, layer);
     // Shadow comparison uses textureSampleCompareLevel (explicit LOD), so
-    // gating on per-instance receive_shadows is safe and skips 4 taps when off.
+    // gating on per-instance receive_shadows and shading mode is safe and skips
+    // 4 taps when off or unlit.
+    let shading_mode = u32(input.flags.x + 0.5);
     let receive_shadows = input.params.z > 0.5;
     var shadow = 1.0;
     let cascade_count = min(u32(globals.counts.w), MAX_CASCADES);
-    if (cascade_count > 0u && receive_shadows) {
+    if (cascade_count > 0u && receive_shadows && shading_mode != 2u) {
         shadow = shadow_factor(input.world_position, input.view_depth, cascade_count);
     }
     // Back faces are discarded unless the material is double sided. Rendering
@@ -1168,27 +1170,36 @@ fn fragment(input: VertexOutput, @builtin(front_facing) front_facing: bool) -> @
     if (!front_facing && !double_sided) {
         discard;
     }
-    var normal = input.normal;
-    if (!front_facing) {
-        normal = -normal;
-    }
-    let normal_length_squared = dot(normal, normal);
-    if (normal_length_squared > 0.0) {
-        normal = normal * inverseSqrt(normal_length_squared);
-    } else {
-        normal = vec3(0.0);
-    }
     let base = input.color * sampled;
     if (input.flags.w >= 0.0 && base.a < input.flags.w) {
         discard;
     }
     var rgb: vec3<f32>;
-    if (input.flags.x > 0.5) {
-        rgb = base.rgb;
-    } else if (input.flags.z > 0.5) {
-        rgb = shade_pbr(base.rgb, normal, input.world_position, input.emissive, input.params.xy, shadow);
+    if (shading_mode == 2u) {
+        rgb = base.rgb + input.emissive;
+    } else if (shading_mode == 3u) {
+        let lit = clamp(
+            globals.ambient.rgb + (vec3(1.0) - globals.ambient.rgb) * shadow,
+            vec3(0.0),
+            vec3(1.0),
+        );
+        rgb = base.rgb * lit + input.emissive;
     } else {
-        rgb = shade_lambert(base.rgb, normal, input.world_position, shadow);
+        var normal = input.normal;
+        if (!front_facing) {
+            normal = -normal;
+        }
+        let normal_length_squared = dot(normal, normal);
+        if (normal_length_squared > 0.0) {
+            normal = normal * inverseSqrt(normal_length_squared);
+        } else {
+            normal = vec3(0.0);
+        }
+        if (shading_mode == 1u) {
+            rgb = shade_pbr(base.rgb, normal, input.world_position, input.emissive, input.params.xy, shadow);
+        } else {
+            rgb = shade_lambert(base.rgb, normal, input.world_position, shadow) + input.emissive;
+        }
     }
     // Fog blends every surface, unlit ones included, in linear space.
     if (globals.fog_params.x > 0.5) {
@@ -3149,9 +3160,14 @@ impl GpuRenderer {
                         0.0,
                     ],
                     flags: [
-                        if material.is_unlit() { 1.0 } else { 0.0 },
+                        match material.shading_mode() {
+                            cubex::ShadingMode::Lambert => 0.0,
+                            cubex::ShadingMode::Pbr => 1.0,
+                            cubex::ShadingMode::Unlit => 2.0,
+                            cubex::ShadingMode::Baked => 3.0,
+                        },
                         if material.is_double_sided() { 1.0 } else { 0.0 },
-                        if material.is_lambert() { 0.0 } else { 1.0 },
+                        0.0,
                         if transparent {
                             -1.0
                         } else {
@@ -12132,9 +12148,14 @@ mod tests {
                     0.0,
                 ],
                 flags: [
-                    if material.is_unlit() { 1.0 } else { 0.0 },
+                    match material.shading_mode() {
+                        cubex::ShadingMode::Lambert => 0.0,
+                        cubex::ShadingMode::Pbr => 1.0,
+                        cubex::ShadingMode::Unlit => 2.0,
+                        cubex::ShadingMode::Baked => 3.0,
+                    },
                     if material.is_double_sided() { 1.0 } else { 0.0 },
-                    if material.is_lambert() { 0.0 } else { 1.0 },
+                    0.0,
                     material.alpha_cutoff().unwrap_or(-1.0),
                 ],
             });
@@ -12638,6 +12659,93 @@ mod tests {
             return;
         };
         assert_eq!(no_recv[index], lit[index], "receive_shadows=false should ignore shadow map");
+    }
+
+    #[test]
+    #[cfg(feature = "cubex")]
+    fn headless_scene_baked_shading_matches_vertex_color_fog_and_optional_shadows() {
+        let baked_color = CubeColor::from_srgb8(180, 120, 60, 255);
+        let quad = cubex::Mesh::new(
+            vec![
+                cubex::Vertex::new(Vec3::new(-4.0, 0.0, -4.0), Vec3::Y).with_color(baked_color),
+                cubex::Vertex::new(Vec3::new(-4.0, 0.0, 4.0), Vec3::Y).with_color(baked_color),
+                cubex::Vertex::new(Vec3::new(4.0, 0.0, 4.0), Vec3::Y).with_color(baked_color),
+                cubex::Vertex::new(Vec3::new(4.0, 0.0, -4.0), Vec3::Y).with_color(baked_color),
+            ],
+            vec![0, 1, 2, 0, 2, 3],
+        )
+        .expect("quad");
+
+        let camera = Camera::new(Vec3::new(0.0, 7.0, 3.0), Vec3::new(0.5, 0.0, 0.0));
+        let mut scene = Scene::new()
+            .with_background(CubeColor::from_srgb8(10, 20, 30, 255))
+            .with_ambient(CubeColor::linear_rgb(0.2, 0.2, 0.2));
+        scene.clear_lights();
+        scene.add_point_light(
+            cubex::PointLight::new(Vec3::new(0.5, 1.0, 0.0), CubeColor::WHITE)
+                .with_intensity(20.0)
+                .with_range(10.0),
+        );
+        scene.add(
+            quad.clone(),
+            Transform::IDENTITY,
+            Material::baked(CubeColor::WHITE).with_receive_shadows(false),
+        );
+
+        let clip = camera
+            .view_projection(1.0)
+            .transform_point(Vec3::new(0.5, 0.0, 0.0));
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let x = ((clip.x / clip.w * 0.5 + 0.5) * 64.0) as usize;
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let y = ((0.5 - clip.y / clip.w * 0.5) * 64.0) as usize;
+        let index = (y * 64 + x) * 4;
+
+        let Some(unshadowed) = headless_scene_pixels(&scene, camera, 64, 1) else {
+            return;
+        };
+        assert!((i16::from(unshadowed[index]) - 180).abs() <= 1);
+        assert!((i16::from(unshadowed[index + 1]) - 120).abs() <= 1);
+        assert!((i16::from(unshadowed[index + 2]) - 60).abs() <= 1);
+
+        let Some(fogged) = headless_scene_pixels(
+            &scene
+                .clone()
+                .with_fog(cubex::Fog::linear(CubeColor::WHITE, 0.0, 20.0)),
+            camera,
+            64,
+            1,
+        ) else {
+            return;
+        };
+        assert!(fogged[index] > unshadowed[index]);
+
+        let mut shadowed_scene = Scene::new()
+            .with_background(CubeColor::from_srgb8(10, 20, 30, 255))
+            .with_ambient(CubeColor::linear_rgb(0.2, 0.2, 0.2))
+            .with_shadows(true);
+        shadowed_scene.clear_lights();
+        shadowed_scene.add_light(DirectionalLight::new(
+            Vec3::new(1.0, 1.0, 0.0),
+            CubeColor::WHITE,
+        ));
+        shadowed_scene.add_instance(
+            cubex::Instance::new(quad, Material::baked(CubeColor::WHITE)).with_cast_shadows(false),
+        );
+        shadowed_scene.add(
+            primitives::cube(1.0),
+            Transform::from_translation(Vec3::new(1.5, 0.5, 0.0)),
+            Material::new(CubeColor::WHITE),
+        );
+        let Some(shadowed) = headless_scene_pixels(&shadowed_scene, camera, 64, 1) else {
+            return;
+        };
+        assert!(
+            shadowed[index] < unshadowed[index] && shadowed[index] > 0,
+            "baked shadow on GPU should darken toward ambient: {} vs {}",
+            shadowed[index],
+            unshadowed[index]
+        );
     }
 
     #[test]

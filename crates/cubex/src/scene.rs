@@ -190,14 +190,38 @@ pub enum AlphaMode {
     Blend,
 }
 
+/// How a [`Material`] computes surface lighting.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ShadingMode {
+    /// Diffuse Lambert shading across ambient, directional, point, and spot
+    /// lights (plus optional shadow map and `emissive`), without specular
+    /// highlights.
+    #[default]
+    Lambert,
+    /// Cook-Torrance GGX physically based shading (metallic, roughness,
+    /// emissive) across all scene lights and optional shadow map.
+    Pbr,
+    /// Unlit surface: multiplies `base_color`, `vertex.color`, and the
+    /// base-color texture, adds `emissive`, and applies scene fog. Skips all
+    /// dynamic lights and shadow-map sampling.
+    Unlit,
+    /// Baked vertex lighting for voxel worlds and pre-lit geometry: treats
+    /// `vertex.color` as precomputed light (e.g. sky/torch light and vertex
+    /// AO), skips all dynamic directional/point/spot light loops and specular
+    /// shading, optionally attenuates by the directional shadow map toward
+    /// `scene.ambient()` when `receive_shadows` is enabled, adds `emissive`,
+    /// and applies scene fog.
+    Baked,
+}
+
 /// How a surface responds to light.
 ///
 /// The defaults keep the classic Lambert path: with zero metallic, full
 /// roughness, and no emissive the material shades exactly like a plain
 /// diffuse surface. Setting [`Self::with_metallic`], [`Self::with_roughness`],
-/// or [`Self::with_emissive`] opts into the Cook-Torrance specular path.
+/// or [`Self::with_emissive`] opts into the Cook-Torrance specular path unless
+/// an explicit [`ShadingMode`] is selected with [`Self::with_shading_mode`].
 #[derive(Clone, Debug, PartialEq)]
-#[allow(clippy::struct_excessive_bools)]
 pub struct Material {
     base_color: Color,
     base_color_texture: Option<Arc<Texture>>,
@@ -206,7 +230,7 @@ pub struct Material {
     roughness: f32,
     emissive: Color,
     alpha_mode: AlphaMode,
-    unlit: bool,
+    shading_mode: Option<ShadingMode>,
     double_sided: bool,
     cast_shadows: bool,
     receive_shadows: bool,
@@ -232,11 +256,19 @@ impl Material {
             roughness: 1.0,
             emissive: Color::BLACK,
             alpha_mode,
-            unlit: false,
+            shading_mode: None,
             double_sided: false,
             cast_shadows: true,
             receive_shadows: true,
         }
+    }
+
+    /// Creates a material configured for [`ShadingMode::Baked`] vertex lighting
+    /// (ideal for voxel chunks with precomputed sky/torch light and AO in
+    /// `Vertex::color`).
+    #[must_use]
+    pub const fn baked(base_color: Color) -> Self {
+        Self::new(base_color).with_shading_mode(ShadingMode::Baked)
     }
 
     /// Returns this material with a metallic factor in `0.0..=1.0`.
@@ -298,13 +330,30 @@ impl Material {
         self
     }
 
+    /// Returns this material with an explicit [`ShadingMode`].
+    ///
+    /// Use [`ShadingMode::Baked`] for voxel/chunk geometry with precomputed
+    /// vertex lighting, [`ShadingMode::Lambert`] to force diffuse-only shading
+    /// without specular highlights, [`ShadingMode::Unlit`] to skip all lighting
+    /// and shadows, or [`ShadingMode::Pbr`] for Cook-Torrance GGX shading.
+    #[must_use]
+    pub const fn with_shading_mode(mut self, mode: ShadingMode) -> Self {
+        self.shading_mode = Some(mode);
+        self
+    }
+
     /// Returns this material with lighting enabled or disabled.
     ///
-    /// An unlit material writes its base color directly and ignores ambient and
-    /// directional light.
+    /// An unlit material writes its base color directly and ignores ambient,
+    /// dynamic lights, and shadow maps (fog still applies). Equivalent to
+    /// `with_shading_mode(ShadingMode::Unlit)` when `unlit` is `true`.
     #[must_use]
     pub fn with_unlit(mut self, unlit: bool) -> Self {
-        self.unlit = unlit;
+        if unlit {
+            self.shading_mode = Some(ShadingMode::Unlit);
+        } else if self.shading_mode == Some(ShadingMode::Unlit) {
+            self.shading_mode = None;
+        }
         self
     }
 
@@ -405,19 +454,33 @@ impl Material {
         self.emissive
     }
 
-    /// Returns whether this material shades on the cheap Lambert path.
+    /// Returns the effective [`ShadingMode`] for this material.
     ///
-    /// True when metallic is zero, roughness is one, and emissive is black:
-    /// the defaults, so existing scenes keep their exact diffuse look.
+    /// When no explicit mode was set via [`Self::with_shading_mode`] or
+    /// [`Self::with_unlit`], defaults to [`ShadingMode::Lambert`] when metallic
+    /// is zero, roughness is one, and emissive is black, and [`ShadingMode::Pbr`]
+    /// otherwise.
     #[must_use]
-    pub fn is_lambert(&self) -> bool {
-        self.metallic == 0.0 && self.roughness >= 1.0 && self.emissive == Color::BLACK
+    pub fn shading_mode(&self) -> ShadingMode {
+        if let Some(mode) = self.shading_mode {
+            mode
+        } else if self.metallic == 0.0 && self.roughness >= 1.0 && self.emissive == Color::BLACK {
+            ShadingMode::Lambert
+        } else {
+            ShadingMode::Pbr
+        }
     }
 
-    /// Returns whether lighting is disabled.
+    /// Returns whether this material shades on the cheap Lambert path.
     #[must_use]
-    pub const fn is_unlit(&self) -> bool {
-        self.unlit
+    pub fn is_lambert(&self) -> bool {
+        self.shading_mode() == ShadingMode::Lambert
+    }
+
+    /// Returns whether lighting is disabled ([`ShadingMode::Unlit`]).
+    #[must_use]
+    pub fn is_unlit(&self) -> bool {
+        self.shading_mode() == ShadingMode::Unlit
     }
 
     /// Returns whether back faces are rendered.

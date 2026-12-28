@@ -80,7 +80,7 @@ pub use render::{Frame, RenderError, Renderer};
 pub use scene::{
     AlphaMode, Color, DirectionalLight, Fog, FogMode, Instance, InstanceId, LineList, LineSegment,
     MAX_SHADOW_CASCADES, Material, PointLight, SHADOW_DEPTH_BIAS, SHADOW_MAP_SIZE, Scene,
-    ShadowCascade, ShadowConfig, SpotLight,
+    ShadingMode, ShadowCascade, ShadowConfig, SpotLight,
 };
 pub use texture::{
     Cubemap, FilterMode, MipLevel, MipmapMode, Sampler, Texture, TextureArray, TextureError,
