@@ -1,5 +1,6 @@
 use super::DssError;
 use super::selector::{Combinator, CompoundSelector, Condition, NthChild, PseudoClass, Selector};
+use super::style::{MediaColorScheme, MediaCondition};
 
 /// A declaration before custom properties are expanded and values are typed.
 #[derive(Clone, Debug, PartialEq)]
@@ -15,6 +16,7 @@ pub(super) struct RawDeclaration {
 pub(super) struct ParsedRule {
     pub(super) selector: Selector,
     pub(super) declarations: Vec<RawDeclaration>,
+    pub(super) media: Vec<MediaCondition>,
 }
 
 /// One stop inside a parsed `@keyframes` block before value typing.
@@ -54,7 +56,7 @@ impl<'a> Parser<'a> {
         self.skip_ignored()?;
         while !self.is_eof() {
             if self.peek_char() == Some('@') {
-                sheet.keyframes.push(self.parse_at_rule()?);
+                self.parse_at_rule(&mut sheet)?;
                 self.skip_ignored()?;
                 continue;
             }
@@ -68,22 +70,74 @@ impl<'a> Parser<'a> {
                 .extend(selectors.into_iter().map(|selector| ParsedRule {
                     selector,
                     declarations: declarations.clone(),
+                    media: Vec::new(),
                 }));
             self.skip_ignored()?;
         }
         Ok(sheet)
     }
 
-    fn parse_at_rule(&mut self) -> Result<ParsedKeyframes, DssError> {
+    fn parse_at_rule(&mut self, sheet: &mut ParsedSheet) -> Result<(), DssError> {
         let position = self.cursor;
         self.advance_char(); // consume '@'
         let keyword = self.read_property_name()?;
-        if !keyword.eq_ignore_ascii_case("keyframes") {
-            return Err(DssError::new(
-                position,
-                format!("unsupported at-rule `@{keyword}`; only `@keyframes` is supported"),
-            ));
+        if keyword.eq_ignore_ascii_case("keyframes") {
+            sheet.keyframes.push(self.parse_keyframes(position)?);
+            return Ok(());
         }
+        if keyword.eq_ignore_ascii_case("media") {
+            self.parse_media_block(position, sheet)?;
+            return Ok(());
+        }
+        Err(DssError::new(
+            position,
+            format!(
+                "unsupported at-rule `@{keyword}`; only `@keyframes` and `@media` are supported"
+            ),
+        ))
+    }
+
+    fn parse_media_block(
+        &mut self,
+        position: usize,
+        sheet: &mut ParsedSheet,
+    ) -> Result<(), DssError> {
+        self.skip_ignored()?;
+        let query_pos = self.cursor;
+        let query_source = self.read_until_open_brace()?;
+        let conditions = parse_media_conditions(query_source, query_pos)?;
+        self.advance_char(); // consume '{'
+        loop {
+            self.skip_ignored()?;
+            if self.consume_char('}') {
+                break;
+            }
+            if self.is_eof() {
+                return Err(DssError::new(
+                    position,
+                    "expected `}` to close `@media` block",
+                ));
+            }
+            if self.peek_char() == Some('@') {
+                return Err(self.error("nested at-rules inside `@media` are not supported"));
+            }
+            let selector_position = self.cursor;
+            let selector_source = self.read_until_open_brace()?;
+            let selectors = parse_selectors(selector_source, selector_position)?;
+            self.advance_char();
+            let declarations = self.parse_declarations()?;
+            sheet
+                .rules
+                .extend(selectors.into_iter().map(|selector| ParsedRule {
+                    selector,
+                    declarations: declarations.clone(),
+                    media: conditions.clone(),
+                }));
+        }
+        Ok(())
+    }
+
+    fn parse_keyframes(&mut self, position: usize) -> Result<ParsedKeyframes, DssError> {
         self.skip_ignored()?;
         let name_pos = self.cursor;
         let name_start = self.cursor;
@@ -686,4 +740,116 @@ fn parse_keyframe_offsets(source: &str, position: usize) -> Result<Vec<f32>, Dss
         ));
     }
     Ok(offsets)
+}
+
+/// Parses `@media (<feature>: <value>) [and (<feature>: <value>)]*`.
+#[allow(clippy::too_many_lines)]
+fn parse_media_conditions(source: &str, position: usize) -> Result<Vec<MediaCondition>, DssError> {
+    let source = source.trim();
+    if source.is_empty() {
+        return Err(DssError::new(position, "`@media` requires a media query"));
+    }
+    let mut conditions = Vec::new();
+    let mut cursor = 0;
+    loop {
+        skip_whitespace(source, &mut cursor);
+        if cursor >= source.len() {
+            break;
+        }
+        if !conditions.is_empty() {
+            let rest = &source[cursor..];
+            if rest.len() >= 3
+                && rest[..3].eq_ignore_ascii_case("and")
+                && rest[3..]
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_whitespace() || c == '(')
+            {
+                cursor += 3;
+                skip_whitespace(source, &mut cursor);
+            } else {
+                return Err(DssError::new(
+                    position + cursor,
+                    "expected `and` between `@media` conditions",
+                ));
+            }
+        }
+        if peek_char(source, cursor) != Some('(') {
+            return Err(DssError::new(
+                position + cursor,
+                "`@media` conditions must be parenthesized, e.g. `(prefers-color-scheme: dark)`",
+            ));
+        }
+        cursor += 1;
+        let start = cursor;
+        while cursor < source.len() && peek_char(source, cursor) != Some(')') {
+            let ch = peek_char(source, cursor).expect("char in bounds");
+            cursor += ch.len_utf8();
+        }
+        if peek_char(source, cursor) != Some(')') {
+            return Err(DssError::new(
+                position + start,
+                "unterminated `(` in `@media` condition",
+            ));
+        }
+        let inner = source[start..cursor].trim();
+        cursor += 1; // consume ')'
+        let Some((feature, value)) = inner.split_once(':') else {
+            return Err(DssError::new(
+                position + start,
+                format!("expected `<feature>: <value>` in `@media ({inner})`"),
+            ));
+        };
+        let feature = feature.trim().to_ascii_lowercase();
+        let value = value.trim();
+        let condition = match feature.as_str() {
+            "prefers-color-scheme" => {
+                if value.eq_ignore_ascii_case("light") {
+                    MediaCondition::PrefersColorScheme(MediaColorScheme::Light)
+                } else if value.eq_ignore_ascii_case("dark") {
+                    MediaCondition::PrefersColorScheme(MediaColorScheme::Dark)
+                } else {
+                    return Err(DssError::new(
+                        position + start,
+                        format!(
+                            "invalid `prefers-color-scheme` value `{value}`; expected `light` or `dark`"
+                        ),
+                    ));
+                }
+            }
+            "prefers-reduced-motion" => {
+                if value.eq_ignore_ascii_case("reduce") {
+                    MediaCondition::PrefersReducedMotion(true)
+                } else if value.eq_ignore_ascii_case("no-preference") {
+                    MediaCondition::PrefersReducedMotion(false)
+                } else {
+                    return Err(DssError::new(
+                        position + start,
+                        format!(
+                            "invalid `prefers-reduced-motion` value `{value}`; expected `reduce` or `no-preference`"
+                        ),
+                    ));
+                }
+            }
+            "min-width" => {
+                let len = super::value::parse_length(value, position + start)?;
+                MediaCondition::MinWidth(len)
+            }
+            "max-width" => {
+                let len = super::value::parse_length(value, position + start)?;
+                MediaCondition::MaxWidth(len)
+            }
+            _ => {
+                return Err(DssError::new(
+                    position + start,
+                    format!("unsupported `@media` feature `{feature}`"),
+                ));
+            }
+        };
+        conditions.push(condition);
+    }
+    if conditions.is_empty() {
+        return Err(DssError::new(position, "`@media` requires a media query"));
+    }
+    Ok(conditions)
 }

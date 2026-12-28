@@ -19,13 +19,18 @@ pub use error::DssError;
 pub use selector::{Ancestors, ChildPosition, PseudoClass, Selector, StyleTarget};
 pub use style::{
     AnimationDirection, AnimationFillMode, AnimationIterations, AnimationStyle, DssStyle,
-    DssTokens, Keyframe, Keyframes, TransformStyle, TransitionStyle,
+    DssTokens, Keyframe, Keyframes, MediaColorScheme, MediaCondition, MediaContext, TransformStyle,
+    TransitionStyle,
 };
 pub use theme::DssTheme;
 
-use std::{collections::HashMap, str::FromStr, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    str::FromStr,
+    sync::Arc,
+};
 
-use parser::ParsedRule;
+use parser::{ParsedRule, RawDeclaration};
 use variables::CustomProperties;
 
 /// Rule index bucketed by the rightmost compound's most selective key
@@ -120,11 +125,15 @@ impl RuleIndex {
 /// with `var()`; `calc()`; `!important`; the `:root` rule; typed visual
 /// properties; and size properties that the runtime folds into the constraints
 /// it offers a child.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct StyleSheet {
     rules: Vec<StyleRule>,
     /// Named `@keyframes` animation sequences declared in this stylesheet.
     keyframes: HashMap<String, Arc<Keyframes>>,
+    /// Unconditional `:root` custom properties used as the default variable
+    /// scope for every node.
+    root_vars: CustomProperties,
     /// Indexed normal-layer rules ordered by `(specificity, source order)`.
     normal_index: RuleIndex,
     /// Indexed `!important` rules applied after every normal declaration.
@@ -134,6 +143,12 @@ pub struct StyleSheet {
     uses_structural_pseudo_classes: bool,
     /// True when any rule references `:disabled`, `:checked`, or `:selected`.
     uses_semantic_states: bool,
+    /// True when any rule is guarded by `@media`.
+    uses_media_queries: bool,
+    /// True when any `@media` rule checks `min-width` or `max-width`.
+    uses_viewport_media_queries: bool,
+    /// True when any non-`:root` or `@media`-guarded rule defines `--*`.
+    uses_scoped_custom_properties: bool,
 }
 
 impl StyleSheet {
@@ -146,9 +161,11 @@ impl StyleSheet {
     /// # Errors
     ///
     /// Returns [`DssError`] when `source` is not valid DSS.
+    #[allow(clippy::too_many_lines)]
     pub fn parse(source: &str) -> Result<Self, DssError> {
         let parsed = parser::Parser::new(source).parse_sheet()?;
-        let properties = collect_custom_properties(&parsed.rules);
+        let (all_properties, root_vars, dynamic_vars) = collect_custom_properties(&parsed.rules);
+        let uses_scoped_custom_properties = !dynamic_vars.is_empty();
 
         let mut keyframes = HashMap::with_capacity(parsed.keyframes.len());
         for block in parsed.keyframes {
@@ -161,7 +178,7 @@ impl StyleSheet {
                     }
                     let value = variables::substitute(
                         &declaration.value,
-                        &properties,
+                        &all_properties,
                         declaration.position,
                     )?;
                     value::set_property(
@@ -197,6 +214,9 @@ impl StyleSheet {
         for rule in parsed.rules {
             let mut style = DssStyle::default();
             let mut important = DssStyle::default();
+            let mut deferred = Vec::new();
+            let mut deferred_important = Vec::new();
+            let is_scoped_rule = !rule.selector.is_root || !rule.media.is_empty();
             for declaration in rule.declarations {
                 if declaration.property.starts_with("--") {
                     if declaration.property.len() == 2 {
@@ -205,11 +225,30 @@ impl StyleSheet {
                             "custom properties require a name after `--`",
                         ));
                     }
+                    if is_scoped_rule {
+                        let target = if declaration.important {
+                            &mut important
+                        } else {
+                            &mut style
+                        };
+                        target
+                            .custom_properties
+                            .get_or_insert_with(Box::<HashMap<String, String>>::default)
+                            .insert(declaration.property, declaration.value);
+                    }
                     continue;
                 }
-                let value =
-                    variables::substitute(&declaration.value, &properties, declaration.position)?;
-                let target = if declaration.important {
+                let needs_defer =
+                    uses_scoped_custom_properties && declaration.value.contains("var(");
+                let value = variables::substitute(
+                    &declaration.value,
+                    &all_properties,
+                    declaration.position,
+                )?;
+                let mut check_style = DssStyle::default();
+                let target = if needs_defer {
+                    &mut check_style
+                } else if declaration.important {
                     &mut important
                 } else {
                     &mut style
@@ -232,20 +271,34 @@ impl StyleSheet {
                     };
                     animation.keyframes = Some(Arc::clone(resolved));
                 }
+                if needs_defer {
+                    if declaration.important {
+                        deferred_important.push(declaration);
+                    } else {
+                        deferred.push(declaration);
+                    }
+                }
             }
             rules.push(StyleRule {
                 selector: rule.selector,
+                media: rule.media,
                 style,
                 important,
+                deferred,
+                deferred_important,
             });
         }
         let mut stylesheet = Self {
             rules,
             keyframes,
+            root_vars,
             normal_index: RuleIndex::default(),
             important_index: RuleIndex::default(),
             uses_structural_pseudo_classes: false,
             uses_semantic_states: false,
+            uses_media_queries: false,
+            uses_viewport_media_queries: false,
+            uses_scoped_custom_properties,
         };
         stylesheet.rebuild_cascade();
         Ok(stylesheet)
@@ -278,22 +331,65 @@ impl StyleSheet {
         self.uses_semantic_states
     }
 
+    /// Returns whether any rule in this stylesheet is guarded by `@media`.
+    #[must_use]
+    pub const fn uses_media_queries(&self) -> bool {
+        self.uses_media_queries
+    }
+
+    /// Returns whether any `@media` rule checks `min-width` or `max-width`.
+    #[must_use]
+    pub const fn uses_viewport_media_queries(&self) -> bool {
+        self.uses_viewport_media_queries
+    }
+
+    /// Returns whether any non-`:root` or `@media`-guarded rule declares a
+    /// `--*` custom property.
+    #[must_use]
+    pub const fn uses_scoped_custom_properties(&self) -> bool {
+        self.uses_scoped_custom_properties
+    }
+
     /// Resolves all matching rules for `target` using CSS specificity and
-    /// source order.
-    ///
-    /// The returned style is sparse: a missing value means that no matching
-    /// rule supplied it. Widgets can therefore use a local value, the resolved
-    /// DSS value, or their semantic theme default in that order.
+    /// source order under the default [`MediaContext`].
     #[must_use]
     pub fn resolve(&self, target: &StyleTarget) -> DssStyle {
+        self.resolve_with_context(target, &MediaContext::default(), None)
+    }
+
+    /// Resolves all matching rules for `target` under `media`.
+    #[must_use]
+    pub fn resolve_with_media(&self, target: &StyleTarget, media: &MediaContext) -> DssStyle {
+        self.resolve_with_context(target, media, None)
+    }
+
+    /// Resolves all matching rules for `target` under `media` with optional
+    /// scoped `--*` custom properties inherited from the parent node.
+    #[must_use]
+    #[allow(clippy::too_many_lines)]
+    pub fn resolve_with_context(
+        &self,
+        target: &StyleTarget,
+        media: &MediaContext,
+        inherited_vars: Option<&HashMap<String, String>>,
+    ) -> DssStyle {
         let mut resolved = DssStyle::default();
         let mut candidates = Vec::new();
+        let mut deferred_normal: Vec<&RawDeclaration> = Vec::new();
+        let mut deferred_important: Vec<&RawDeclaration> = Vec::new();
+
         self.normal_index
             .collect_candidates(target, &mut candidates);
         for &(_, index) in &candidates {
             let rule = &self.rules[index];
+            if !rule.media.is_empty() && !media.matches_all(&rule.media) {
+                continue;
+            }
             if rule.selector.matches(target) {
                 resolved.apply(&rule.style);
+                if !rule.deferred.is_empty() {
+                    deferred_normal.extend(rule.deferred.iter());
+                }
             }
         }
         // `!important` declarations form a second cascade layer: no normal
@@ -303,8 +399,58 @@ impl StyleSheet {
                 .collect_candidates(target, &mut candidates);
             for &(_, index) in &candidates {
                 let rule = &self.rules[index];
+                if !rule.media.is_empty() && !media.matches_all(&rule.media) {
+                    continue;
+                }
                 if rule.selector.matches(target) {
                     resolved.apply(&rule.important);
+                    if !rule.deferred_important.is_empty() {
+                        deferred_important.extend(rule.deferred_important.iter());
+                    }
+                }
+            }
+        }
+
+        if !deferred_normal.is_empty() || !deferred_important.is_empty() {
+            let mut vars = self.root_vars.clone();
+            if self.uses_media_queries && !target.is_root {
+                for &(_, index) in &self.normal_index.root {
+                    let rule = &self.rules[index];
+                    if !rule.media.is_empty()
+                        && media.matches_all(&rule.media)
+                        && let Some(root_media_vars) = &rule.style.custom_properties
+                    {
+                        for (k, v) in root_media_vars.as_ref() {
+                            vars.insert(k.clone(), v.clone());
+                        }
+                    }
+                }
+            }
+            if let Some(parent_vars) = inherited_vars {
+                for (k, v) in parent_vars {
+                    vars.insert(k.clone(), v.clone());
+                }
+            }
+            if let Some(own_vars) = &resolved.custom_properties {
+                for (k, v) in own_vars.as_ref() {
+                    vars.insert(k.clone(), v.clone());
+                }
+            }
+            for decl in deferred_normal.into_iter().chain(deferred_important) {
+                if let Ok(expanded) = variables::substitute(&decl.value, &vars, decl.position) {
+                    let _ = value::set_property(
+                        &mut resolved,
+                        &decl.property,
+                        expanded.trim(),
+                        decl.position,
+                    );
+                    if decl.property == "animation"
+                        && let Some(animation) = resolved.animation.as_mut()
+                        && !animation.name.is_empty()
+                        && let Some(kf) = self.keyframes.get(&animation.name)
+                    {
+                        animation.keyframes = Some(Arc::clone(kf));
+                    }
                 }
             }
         }
@@ -316,13 +462,25 @@ impl StyleSheet {
         let mut important = Vec::new();
         let mut uses_structural = false;
         let mut uses_semantic = false;
+        let mut uses_media = false;
+        let mut uses_viewport_media = false;
         for (index, rule) in self.rules.iter().enumerate() {
             uses_structural |= rule.selector.uses_structural_pseudo_classes();
             uses_semantic |= rule.selector.uses_semantic_states();
-            if !rule.style.is_empty() {
+            if !rule.media.is_empty() {
+                uses_media = true;
+                if rule
+                    .media
+                    .iter()
+                    .any(|c| matches!(c, MediaCondition::MinWidth(_) | MediaCondition::MaxWidth(_)))
+                {
+                    uses_viewport_media = true;
+                }
+            }
+            if !rule.style.is_empty() || !rule.deferred.is_empty() {
                 normal.push(index);
             }
-            if !rule.important.is_empty() {
+            if !rule.important.is_empty() || !rule.deferred_important.is_empty() {
                 important.push(index);
             }
         }
@@ -338,17 +496,26 @@ impl StyleSheet {
         self.important_index = RuleIndex::from_cascade(&important, &self.rules);
         self.uses_structural_pseudo_classes = uses_structural;
         self.uses_semantic_states = uses_semantic;
+        self.uses_media_queries = uses_media;
+        self.uses_viewport_media_queries = uses_viewport_media;
     }
 
     /// Resolves the sheet into a [`Theme`](crate::Theme) while preserving
     /// missing values from `fallback`.
-    ///
-    /// `:root` supplies global semantic values. Control-specific selectors are
-    /// resolved per node by the runtime and are intentionally not mapped onto
-    /// the semantic theme.
     #[must_use]
     pub fn theme<T: crate::Theme>(&self, fallback: T) -> DssTheme<T> {
         DssTheme::new(fallback, self)
+    }
+
+    /// Resolves the sheet into a [`Theme`](crate::Theme) under an explicit
+    /// [`MediaContext`].
+    #[must_use]
+    pub fn theme_with_media<T: crate::Theme>(
+        &self,
+        fallback: T,
+        media: MediaContext,
+    ) -> DssTheme<T> {
+        DssTheme::with_media(fallback, self, media)
     }
 }
 
@@ -364,8 +531,11 @@ impl FromStr for StyleSheet {
 #[derive(Clone, Debug, PartialEq)]
 pub struct StyleRule {
     selector: Selector,
+    media: Vec<MediaCondition>,
     style: DssStyle,
     important: DssStyle,
+    deferred: Vec<RawDeclaration>,
+    deferred_important: Vec<RawDeclaration>,
 }
 
 impl StyleRule {
@@ -375,6 +545,12 @@ impl StyleRule {
         &self.selector
     }
 
+    /// Returns the `@media` conditions guarding this rule (empty if unconditional).
+    #[must_use]
+    pub fn media(&self) -> &[MediaCondition] {
+        &self.media
+    }
+
     /// Returns the normal declarations defined by this rule.
     #[must_use]
     pub const fn style(&self) -> &DssStyle {
@@ -382,29 +558,34 @@ impl StyleRule {
     }
 
     /// Returns the declarations this rule marked `!important`.
-    ///
-    /// The runtime applies this layer after every normal declaration, so it is
-    /// exposed mainly for tooling that inspects a parsed stylesheet.
     #[must_use]
     pub const fn important_style(&self) -> &DssStyle {
         &self.important
     }
 }
 
-/// Collects custom properties into a global token map in source order.
-///
-/// DSS custom properties are stylesheet tokens, not per-selector values: every
-/// definition contributes to the same map and later definitions win. This is a
-/// deliberate simplification over browser CSS that keeps the typed resolution
-/// path free of per-node variable environments.
-fn collect_custom_properties(rules: &[ParsedRule]) -> CustomProperties {
-    let mut properties = HashMap::new();
+/// Collects custom properties into:
+/// - `all`: every `--*` declaration (for parse-time `var()` validation)
+/// - `root_vars`: unconditional `:root` definitions
+/// - `dynamic_vars`: `--*` names overridden in any non-`:root` or `@media` rule
+fn collect_custom_properties(
+    rules: &[ParsedRule],
+) -> (CustomProperties, CustomProperties, HashSet<String>) {
+    let mut all = HashMap::new();
+    let mut root_vars = HashMap::new();
+    let mut dynamic_vars = HashSet::new();
     for rule in rules {
+        let is_unconditional_root = rule.selector.is_root && rule.media.is_empty();
         for declaration in &rule.declarations {
             if declaration.property.starts_with("--") && declaration.property.len() > 2 {
-                properties.insert(declaration.property.clone(), declaration.value.clone());
+                all.insert(declaration.property.clone(), declaration.value.clone());
+                if is_unconditional_root {
+                    root_vars.insert(declaration.property.clone(), declaration.value.clone());
+                } else {
+                    dynamic_vars.insert(declaration.property.clone());
+                }
             }
         }
     }
-    properties
+    (all, root_vars, dynamic_vars)
 }

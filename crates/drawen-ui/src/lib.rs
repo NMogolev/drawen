@@ -34,7 +34,7 @@ mod widget;
 
 pub use drawen_render::{
     BackdropFilter, DEFAULT_DPI, Font, FontDatabase, FontDescriptor, FontFamily, FontMetrics,
-    FontSize, FontStyle, FontWeight,
+    FontSize, FontStyle, FontWeight, LineHeight, Tracking,
 };
 
 pub(crate) use accessibility::SemanticsBuilder;
@@ -51,8 +51,9 @@ pub use drawen_signals::{
 };
 pub use dss::{
     Ancestors, AnimationDirection, AnimationFillMode, AnimationIterations, AnimationStyle,
-    ChildPosition, DssError, DssStyle, DssTheme, DssTokens, Keyframe, Keyframes, PseudoClass,
-    Selector, StyleRule, StyleSheet, StyleTarget, TransformStyle, TransitionStyle,
+    ChildPosition, DssError, DssStyle, DssTheme, DssTokens, Keyframe, Keyframes, MediaColorScheme,
+    MediaCondition, MediaContext, PseudoClass, Selector, StyleRule, StyleSheet, StyleTarget,
+    TransformStyle, TransitionStyle,
 };
 pub use embedded::{EmbeddedFrame, EmbeddedHost};
 pub use environment::{SharedUiContext, StyleCacheStats, UiEnvironment};

@@ -4,6 +4,7 @@ use std::time::Duration;
 use drawen_core::{Color, CornerRadii, Insets};
 use drawen_render::{
     Easing, FontFamily, FontSize, FontStyle, FontWeight, Gradient, GradientSpace, GradientStop,
+    LineHeight, Tracking,
 };
 
 use crate::{Border, BorderSides, BoxShadow, FocusStyle};
@@ -76,11 +77,34 @@ pub(super) fn set_property(
             style.border_sides.get_or_insert_default().left = Some(parse_border(value, position)?);
         }
         "padding" => style.padding = Some(parse_padding(value, position)?),
+        "margin" => style.margin = Some(parse_padding(value, position)?),
+        "margin-top" => {
+            style.margin.get_or_insert(Insets::ZERO).top = parse_length(value, position)?;
+        }
+        "margin-right" => {
+            style.margin.get_or_insert(Insets::ZERO).right = parse_length(value, position)?;
+        }
+        "margin-bottom" => {
+            style.margin.get_or_insert(Insets::ZERO).bottom = parse_length(value, position)?;
+        }
+        "margin-left" => {
+            style.margin.get_or_insert(Insets::ZERO).left = parse_length(value, position)?;
+        }
         "gap" => style.spacing = Some(parse_length(value, position)?),
         "font-family" => style.font_families = Some(parse_font_families(value, position)?),
         "font-size" => style.font_size = Some(parse_font_size(value, position)?),
         "font-weight" => style.font_weight = Some(parse_font_weight(value, position)?),
         "font-style" => style.font_style = Some(parse_font_style(value, position)?),
+        "line-height" => style.line_height = Some(parse_line_height(value, position)?),
+        "letter-spacing" => style.letter_spacing = Some(parse_letter_spacing(value, position)?),
+        "tracking" => style.tracking = Some(parse_tracking(value, position)?),
+        "cap-height-centering" => {
+            style.cap_height_centering =
+                Some(parse_bool_flag(value, position, "cap-height-centering")?);
+        }
+        "grid-snap" => {
+            style.grid_snap = Some(parse_bool_flag(value, position, "grid-snap")?);
+        }
         "border-radius" => style.corner_radius = Some(parse_corner_radii(value, position)?),
         "border-squircle" => style.corner_squircle = Some(parse_squircle(value, position)?),
         "focus-style" => style.focus_style = Some(parse_focus_style(value, position)?),
@@ -875,6 +899,57 @@ fn parse_font_style(value: &str, position: usize) -> Result<FontStyle, DssError>
         _ => Err(DssError::new(
             position,
             format!("invalid font-style `{value}`"),
+        )),
+    }
+}
+
+fn parse_line_height(value: &str, position: usize) -> Result<LineHeight, DssError> {
+    let value = value.trim();
+    if value.eq_ignore_ascii_case("normal") {
+        return Ok(LineHeight::Normal);
+    }
+    if value.ends_with("px") || value.ends_with("PX") || function_arguments(value, "calc").is_some()
+    {
+        return Ok(LineHeight::Pixels(parse_length(value, position)?));
+    }
+    let factor = parse_unitless_number(value, value, position)?;
+    if factor <= 0.0 {
+        return Err(DssError::new(
+            position,
+            "line-height factor must be positive",
+        ));
+    }
+    #[allow(clippy::cast_possible_truncation)]
+    Ok(LineHeight::Factor(factor as f32))
+}
+
+fn parse_letter_spacing(value: &str, position: usize) -> Result<f32, DssError> {
+    let value = value.trim();
+    if value.eq_ignore_ascii_case("normal") {
+        return Ok(0.0);
+    }
+    parse_signed_length(value, position)
+}
+
+fn parse_tracking(value: &str, position: usize) -> Result<Tracking, DssError> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "tight" => Ok(Tracking::Tight),
+        "normal" => Ok(Tracking::Normal),
+        "wide" => Ok(Tracking::Wide),
+        _ => Err(DssError::new(
+            position,
+            format!("invalid tracking `{value}`; expected `tight`, `normal`, or `wide`"),
+        )),
+    }
+}
+
+fn parse_bool_flag(value: &str, position: usize, property: &str) -> Result<bool, DssError> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "true" | "on" | "yes" | "1" => Ok(true),
+        "false" | "off" | "no" | "0" | "none" => Ok(false),
+        _ => Err(DssError::new(
+            position,
+            format!("invalid `{property}` value `{value}`; expected `true` or `false`"),
         )),
     }
 }

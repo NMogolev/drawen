@@ -37,9 +37,29 @@ impl<T: Theme> DssTheme<T> {
     /// Resolves `stylesheet` against the standard theme targets.
     #[must_use]
     pub fn new(fallback: T, stylesheet: &StyleSheet) -> Self {
+        let color_scheme = if fallback.background().relative_luminance() > 0.5 {
+            crate::dss::MediaColorScheme::Light
+        } else {
+            crate::dss::MediaColorScheme::Dark
+        };
+        let media = crate::dss::MediaContext {
+            color_scheme,
+            reduced_motion: false,
+            viewport_width: None,
+        };
+        Self::with_media(fallback, stylesheet, media)
+    }
+
+    /// Resolves `stylesheet` against `:root` under an explicit [`MediaContext`].
+    #[must_use]
+    pub fn with_media(
+        fallback: T,
+        stylesheet: &StyleSheet,
+        media: crate::dss::MediaContext,
+    ) -> Self {
         Self {
             fallback,
-            root: stylesheet.resolve(&StyleTarget::root()),
+            root: stylesheet.resolve_with_media(&StyleTarget::root(), &media),
         }
     }
 }

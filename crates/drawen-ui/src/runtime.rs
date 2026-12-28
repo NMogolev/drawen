@@ -12,8 +12,8 @@ use std::{
 
 use drawen_core::{
     Affine, Clipboard, Color, Constraints, CornerRadii, Diagnostic, DiagnosticReporter,
-    FocusChanged, InputEvent, Key, Modifiers, NamedKey, Point, PointerButton, PointerId, Rect,
-    Size, WidgetId,
+    FocusChanged, InputEvent, Insets, Key, Modifiers, NamedKey, Point, PointerButton, PointerId,
+    Rect, Size, WidgetId,
 };
 use drawen_render::{
     DamageRegion, DisplayCommand, DisplayList, DisplayListStats, Easing, FrameDamage, PaintContext,
@@ -1386,6 +1386,27 @@ fn offset_rect(rect: Rect, offset: Point) -> Rect {
         Point::new(rect.origin.x + offset.x, rect.origin.y + offset.y),
         rect.size,
     )
+}
+
+fn shrink_constraints_by_insets(constraints: Constraints, insets: Insets) -> Constraints {
+    let h = insets.horizontal();
+    let v = insets.vertical();
+    let min_w = (constraints.min().width() - h).max(0.0);
+    let min_h = (constraints.min().height() - v).max(0.0);
+    let max_w = if constraints.max().width().is_finite() {
+        (constraints.max().width() - h).max(min_w)
+    } else {
+        f32::INFINITY
+    };
+    let max_h = if constraints.max().height().is_finite() {
+        (constraints.max().height() - v).max(min_h)
+    } else {
+        f32::INFINITY
+    };
+    let (Ok(min), Ok(max)) = (Size::new(min_w, min_h), Size::new(max_w, max_h)) else {
+        return constraints;
+    };
+    Constraints::new(min, max).unwrap_or(constraints)
 }
 
 fn viewport_for(constraints: Constraints) -> Option<Rect> {
@@ -4200,6 +4221,17 @@ impl UiRuntime {
         // surface opened later paints and hit tests above earlier ones.
         let previous_roots = std::mem::take(&mut self.overlay_roots);
         self.viewport = viewport_for(constraints);
+        let viewport_width = constraints
+            .max()
+            .width()
+            .is_finite()
+            .then_some(constraints.max().width());
+        if self.environment.set_viewport_width(viewport_width) {
+            self.mark_style_dirty(self.root);
+            if let Some(node) = self.node_mut(self.root) {
+                node.layout_dirty = true;
+            }
+        }
         for slot in &mut self.nodes {
             if let Some(node) = &mut slot.node {
                 node.overlay = None;
@@ -5749,10 +5781,16 @@ impl UiRuntime {
             // avoids cloning its target for every child.
             let style = if let Some(parent_node) = parent.and_then(|parent| self.node(parent)) {
                 target = target.with_parent(&parent_node.style_target);
-                Self::inherit_style(self.environment.style_for(&target), &parent_node.style)
+                let resolved = self
+                    .environment
+                    .style_for_with_vars(&target, parent_node.style.custom_properties.as_deref());
+                Self::inherit_style(resolved, &parent_node.style)
             } else {
                 let inherited = self.environment.root_style();
-                Self::inherit_style(self.environment.style_for(&target), &inherited)
+                let resolved = self
+                    .environment
+                    .style_for_with_vars(&target, inherited.custom_properties.as_deref());
+                Self::inherit_style(resolved, &inherited)
             };
             let animations_enabled = self.environment.animations_enabled();
             let mut activate_motion = false;
@@ -5926,7 +5964,22 @@ impl UiRuntime {
         offered: Constraints,
         origin: Point,
     ) -> Result<LayoutResult, UiRuntimeError> {
-        let constraints = self.style_constraints(id, offered);
+        let margin = self
+            .node(id)
+            .and_then(|node| node.style.margin)
+            .unwrap_or(Insets::ZERO);
+        let has_margin = margin != Insets::ZERO;
+        let inner_offered = if has_margin {
+            shrink_constraints_by_insets(offered, margin)
+        } else {
+            offered
+        };
+        let inner_origin = if has_margin {
+            Point::new(origin.x + margin.left, origin.y + margin.top)
+        } else {
+            origin
+        };
+        let constraints = self.style_constraints(id, inner_offered);
         let is_boundary = id == self.root || is_tight_finite(offered);
         if let Some(node) = self.node(id)
             && !node.layout_dirty
@@ -5934,13 +5987,13 @@ impl UiRuntime {
             && node.last_layout_constraints == Some(constraints)
             && let Some(cached) = node.last_layout_result.clone()
         {
-            let needs_translate = node.bounds.origin != origin;
+            let needs_translate = node.bounds.origin != inner_origin;
             if let Some(node) = self.node_mut(id) {
                 node.last_offered_constraints = Some(offered);
                 node.is_relayout_boundary = is_boundary;
             }
             if needs_translate {
-                self.translate_subtree(id, origin);
+                self.translate_subtree(id, inner_origin);
             }
             return Ok(cached);
         }
@@ -5954,7 +6007,7 @@ impl UiRuntime {
             let mut context = LayoutContext {
                 runtime: self,
                 parent: id,
-                parent_origin: origin,
+                parent_origin: inner_origin,
             };
             widget.layout(&mut context, constraints)
         }));
@@ -5964,16 +6017,26 @@ impl UiRuntime {
             Err(payload) => resume_unwind(payload),
         };
 
-        self.apply_layout(id, origin, &result)?;
+        self.apply_layout(id, inner_origin, &result)?;
+        let outer_result = if has_margin {
+            let outer_size = Size::new(
+                result.size().width() + margin.horizontal(),
+                result.size().height() + margin.vertical(),
+            )
+            .map_or_else(|_| result.size(), |s| offered.constrain(s));
+            LayoutResult::with_children(outer_size, result.children().to_vec())
+        } else {
+            result
+        };
         if let Some(node) = self.node_mut(id) {
             node.last_offered_constraints = Some(offered);
             node.last_layout_constraints = Some(constraints);
-            node.last_layout_result = Some(result.clone());
+            node.last_layout_result = Some(outer_result.clone());
             node.layout_dirty = false;
             node.subtree_layout_dirty = false;
             node.is_relayout_boundary = is_boundary;
         }
-        Ok(result)
+        Ok(outer_result)
     }
 
     fn apply_layout(
@@ -15211,6 +15274,64 @@ mod tests {
         runtime.environment_mut().set_animations_enabled(false);
         runtime.advance_animations(std::time::Duration::from_millis(16));
         assert_eq!(runtime.next_frame_in(), None);
+    }
+
+    #[test]
+    fn dss_margin_insets_node_bounds_and_grows_parent_outer_size() {
+        let env = UiEnvironment::from_dss(
+            LightTheme,
+            ".card { width: 20px; height: 10px; margin: 4px 6px 8px 2px; }",
+        )
+        .expect("valid DSS");
+        let mut runtime =
+            UiRuntime::with_environment(Styled::new(crate::Column::new()).with_class("card"), env);
+        let root = runtime.root();
+        let layout = runtime
+            .layout(Constraints::UNBOUNDED)
+            .expect("layout succeeds");
+        // Outer size = (20 + 2 + 6, 10 + 4 + 8) = (28, 22).
+        assert_eq!(layout.size(), size(28.0, 22.0));
+        // Visual bounds are offset by (margin.left, margin.top) = (2, 4).
+        let bounds = runtime.bounds(root).expect("root bounds");
+        assert_eq!(bounds.origin, Point::new(2.0, 4.0));
+        assert_eq!(bounds.size, size(20.0, 10.0));
+    }
+
+    #[test]
+    fn dss_media_queries_react_to_theme_and_viewport_width() {
+        let env = UiEnvironment::from_dss(
+            crate::DarkTheme,
+            r"
+                .card { width: 100px; height: 20px; }
+                @media (prefers-color-scheme: light) {
+                    .card { height: 40px; }
+                }
+                @media (max-width: 500px) {
+                    .card { width: 50px; }
+                }
+            ",
+        )
+        .expect("valid DSS");
+        let mut runtime =
+            UiRuntime::with_environment(Styled::new(crate::Column::new()).with_class("card"), env);
+        let root = runtime.root();
+        runtime
+            .layout(Constraints::loose(size(800.0, 600.0)))
+            .expect("wide dark layout");
+        assert_eq!(runtime.bounds(root).unwrap().size, size(100.0, 20.0));
+
+        // Crossing `max-width: 500px` re-resolves `@media`.
+        runtime
+            .layout(Constraints::loose(size(400.0, 600.0)))
+            .expect("narrow dark layout");
+        assert_eq!(runtime.bounds(root).unwrap().size, size(50.0, 20.0));
+
+        // Switching to LightTheme activates `@media (prefers-color-scheme: light)`.
+        runtime.environment_mut().set_theme(LightTheme);
+        runtime
+            .layout(Constraints::loose(size(400.0, 600.0)))
+            .expect("narrow light layout");
+        assert_eq!(runtime.bounds(root).unwrap().size, size(50.0, 40.0));
     }
 
     #[test]

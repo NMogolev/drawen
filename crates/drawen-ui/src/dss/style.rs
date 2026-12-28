@@ -1,12 +1,67 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
 use drawen_core::{Affine, Color, CornerRadii, Insets, Rect, ShapeCorners};
 use drawen_render::{
     BackdropFilter, DEFAULT_DPI, Easing, FontFamily, FontSize, FontStyle, FontWeight, Gradient,
+    LineHeight, Tracking,
 };
 
 use crate::{Border, BorderSides, BoxShadow, FocusStyle};
+
+/// Color scheme preference matched by `@media (prefers-color-scheme: ...)`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum MediaColorScheme {
+    /// Light desktop appearance.
+    Light,
+    /// Dark desktop appearance (the default when unspecified).
+    #[default]
+    Dark,
+}
+
+/// One predicate inside an `@media (...)` query.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum MediaCondition {
+    /// `(prefers-color-scheme: light | dark)`
+    PrefersColorScheme(MediaColorScheme),
+    /// `(prefers-reduced-motion: reduce | no-preference)`
+    PrefersReducedMotion(bool),
+    /// `(min-width: <length>)`
+    MinWidth(f32),
+    /// `(max-width: <length>)`
+    MaxWidth(f32),
+}
+
+/// Runtime media environment evaluated against `@media` rules.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct MediaContext {
+    /// Active light/dark preference.
+    pub color_scheme: MediaColorScheme,
+    /// Whether reduced motion is active (`!animations_enabled`).
+    pub reduced_motion: bool,
+    /// Current viewport width in logical pixels, if known.
+    pub viewport_width: Option<f32>,
+}
+
+impl MediaContext {
+    /// Returns whether `condition` matches this environment.
+    #[must_use]
+    pub fn matches_condition(&self, condition: MediaCondition) -> bool {
+        match condition {
+            MediaCondition::PrefersColorScheme(scheme) => self.color_scheme == scheme,
+            MediaCondition::PrefersReducedMotion(reduce) => self.reduced_motion == reduce,
+            MediaCondition::MinWidth(min) => self.viewport_width.is_some_and(|w| w >= min),
+            MediaCondition::MaxWidth(max) => self.viewport_width.is_some_and(|w| w <= max),
+        }
+    }
+
+    /// Returns whether every condition in a conjunctive `@media` query matches.
+    #[must_use]
+    pub fn matches_all(&self, conditions: &[MediaCondition]) -> bool {
+        conditions.iter().all(|&c| self.matches_condition(c))
+    }
+}
 
 /// Timing of one node's hover, press, focus, and property transitions.
 ///
@@ -452,6 +507,8 @@ pub struct DssStyle {
     pub border_sides: Option<BorderSides>,
     /// Inner surface inset from `padding`.
     pub padding: Option<Insets>,
+    /// Outer spacing around the node from `margin` / `margin-top|right|bottom|left`.
+    pub margin: Option<Insets>,
     /// Standard sibling spacing from `gap`.
     pub spacing: Option<f32>,
     /// Ordered family preferences from `font-family`.
@@ -462,6 +519,16 @@ pub struct DssStyle {
     pub font_weight: Option<FontWeight>,
     /// Text slant from `font-style`.
     pub font_style: Option<FontStyle>,
+    /// Line box height from `line-height` (`normal`, factor, or `px`).
+    pub line_height: Option<LineHeight>,
+    /// Extra horizontal spacing between grapheme clusters from `letter-spacing`.
+    pub letter_spacing: Option<f32>,
+    /// Size-relative tracking token from `tracking` (`tight`, `normal`, `wide`).
+    pub tracking: Option<Tracking>,
+    /// Optical cap-height centering inside fixed line boxes from `cap-height-centering`.
+    pub cap_height_centering: Option<bool>,
+    /// 4px baseline grid snapping from `grid-snap`.
+    pub grid_snap: Option<bool>,
     /// Per-corner surface radii from `border-radius`, in CSS shorthand order.
     pub corner_radius: Option<CornerRadii>,
     /// Lp superellipse corner exponent from `border-squircle`, clamped to
@@ -513,6 +580,9 @@ pub struct DssStyle {
     /// Liquid-glass edge chromatic dispersion from `backdrop-chromatic`, in
     /// logical pixels.
     pub backdrop_chromatic: Option<f32>,
+    /// Scoped `--*` custom properties declared on or inherited by this node.
+    /// Allocated lazily only when scoped variables are in use.
+    pub custom_properties: Option<Box<HashMap<String, String>>>,
     /// Global theme tokens from `:root` declarations, allocated on demand.
     pub tokens: Option<Box<DssTokens>>,
 }
@@ -555,6 +625,9 @@ impl DssStyle {
         if style.padding.is_some() {
             self.padding = style.padding;
         }
+        if style.margin.is_some() {
+            self.margin = style.margin;
+        }
         if style.spacing.is_some() {
             self.spacing = style.spacing;
         }
@@ -569,6 +642,21 @@ impl DssStyle {
         }
         if style.font_style.is_some() {
             self.font_style = style.font_style;
+        }
+        if style.line_height.is_some() {
+            self.line_height = style.line_height;
+        }
+        if style.letter_spacing.is_some() {
+            self.letter_spacing = style.letter_spacing;
+        }
+        if style.tracking.is_some() {
+            self.tracking = style.tracking;
+        }
+        if style.cap_height_centering.is_some() {
+            self.cap_height_centering = style.cap_height_centering;
+        }
+        if style.grid_snap.is_some() {
+            self.grid_snap = style.grid_snap;
         }
         if style.corner_radius.is_some() {
             self.corner_radius = style.corner_radius;
@@ -633,6 +721,14 @@ impl DssStyle {
         if style.backdrop_chromatic.is_some() {
             self.backdrop_chromatic = style.backdrop_chromatic;
         }
+        if let Some(vars) = &style.custom_properties {
+            let map = self
+                .custom_properties
+                .get_or_insert_with(Box::<HashMap<String, String>>::default);
+            for (name, value) in vars.as_ref() {
+                map.insert(name.clone(), value.clone());
+            }
+        }
         if let Some(tokens) = &style.tokens {
             self.tokens
                 .get_or_insert_with(Box::<DssTokens>::default)
@@ -650,16 +746,24 @@ impl DssStyle {
             || (self.font_size.is_none() && parent.font_size.is_some())
             || (self.font_weight.is_none() && parent.font_weight.is_some())
             || (self.font_style.is_none() && parent.font_style.is_some())
+            || (self.line_height.is_none() && parent.line_height.is_some())
+            || (self.letter_spacing.is_none() && parent.letter_spacing.is_some())
+            || (self.tracking.is_none() && parent.tracking.is_some())
+            || (self.cap_height_centering.is_none() && parent.cap_height_centering.is_some())
+            || (self.grid_snap.is_none() && parent.grid_snap.is_some())
             || (self.accent.is_none() && parent.accent.is_some())
+            || parent.custom_properties.is_some()
     }
 
     /// Fills inheritable properties that this style does not define.
     ///
-    /// `color`, `font-family`, `font-size`, `font-weight`, `font-style`, and
-    /// `accent-color` inherit from a parent node. Surface properties such as
-    /// `background`, `border`, `padding`, `gap`, and `border-radius` do not,
-    /// and neither do `transition`, `opacity`, `elevation`, and `backdrop-blur`.
-    /// Theme tokens are global `:root` values and never inherit.
+    /// Typography (`color`, `font-family`, `font-size`, `font-weight`,
+    /// `font-style`, `line-height`, `letter-spacing`, `tracking`,
+    /// `cap-height-centering`, `grid-snap`), `accent-color`, and scoped `--*`
+    /// custom properties inherit from a parent node. Surface and layout
+    /// properties (`background`, `border`, `padding`, `margin`, `gap`,
+    /// `border-radius`, `transition`, `transform`, `animation`, `opacity`,
+    /// `elevation`, `box-shadow`, `backdrop-*`) do not.
     pub fn inherit_from(&mut self, parent: &Self) {
         self.foreground = self.foreground.or(parent.foreground);
         if self.font_families.is_none() {
@@ -668,7 +772,20 @@ impl DssStyle {
         self.font_size = self.font_size.or(parent.font_size);
         self.font_weight = self.font_weight.or(parent.font_weight);
         self.font_style = self.font_style.or(parent.font_style);
+        self.line_height = self.line_height.or(parent.line_height);
+        self.letter_spacing = self.letter_spacing.or(parent.letter_spacing);
+        self.tracking = self.tracking.or(parent.tracking);
+        self.cap_height_centering = self.cap_height_centering.or(parent.cap_height_centering);
+        self.grid_snap = self.grid_snap.or(parent.grid_snap);
         self.accent = self.accent.or(parent.accent);
+        if let Some(parent_vars) = &parent.custom_properties {
+            let map = self
+                .custom_properties
+                .get_or_insert_with(Box::<HashMap<String, String>>::default);
+            for (name, value) in parent_vars.as_ref() {
+                map.entry(name.clone()).or_insert_with(|| value.clone());
+            }
+        }
     }
 
     /// Returns whether no declaration produced a value.
@@ -681,11 +798,17 @@ impl DssStyle {
             && self.border.is_none()
             && self.border_sides.is_none()
             && self.padding.is_none()
+            && self.margin.is_none()
             && self.spacing.is_none()
             && self.font_families.is_none()
             && self.font_size.is_none()
             && self.font_weight.is_none()
             && self.font_style.is_none()
+            && self.line_height.is_none()
+            && self.letter_spacing.is_none()
+            && self.tracking.is_none()
+            && self.cap_height_centering.is_none()
+            && self.grid_snap.is_none()
             && self.corner_radius.is_none()
             && self.corner_squircle.is_none()
             && self.focus_style.is_none()
@@ -707,6 +830,7 @@ impl DssStyle {
             && self.backdrop_brightness.is_none()
             && self.backdrop_refraction.is_none()
             && self.backdrop_chromatic.is_none()
+            && self.custom_properties.is_none()
             && self.tokens.is_none()
     }
 

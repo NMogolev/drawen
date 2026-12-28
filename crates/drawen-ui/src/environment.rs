@@ -189,6 +189,8 @@ pub struct UiEnvironment {
     text_shaper_generation: u64,
     locale: String,
     animations_enabled: bool,
+    media_color_scheme: Option<crate::MediaColorScheme>,
+    viewport_width: Option<f32>,
     shared_revision: u64,
 }
 
@@ -209,6 +211,8 @@ impl UiEnvironment {
             text_shaper_generation: 0,
             locale: "und".to_owned(),
             animations_enabled: true,
+            media_color_scheme: None,
+            viewport_width: None,
             shared_revision: 0,
         }
     }
@@ -230,6 +234,8 @@ impl UiEnvironment {
             text_shaper_generation: 0,
             locale: inner.locale.clone(),
             animations_enabled: inner.animations_enabled,
+            media_color_scheme: None,
+            viewport_width: None,
             shared_revision: inner.revision,
         }
     }
@@ -290,6 +296,82 @@ impl UiEnvironment {
         self.style_cache.get_mut().entries.clear();
     }
 
+    /// Returns the active [`MediaContext`](crate::MediaContext) used when
+    /// evaluating `@media` rules in the attached stylesheet.
+    ///
+    /// When no explicit color scheme override is set, `color_scheme` derives
+    /// from the active theme's background luminance (`> 0.5` -> `Light`, else
+    /// `Dark`), and `reduced_motion` mirrors `!animations_enabled()`.
+    #[must_use]
+    pub fn media_context(&self) -> crate::MediaContext {
+        let color_scheme = self.media_color_scheme.unwrap_or_else(|| {
+            if self.theme.background().relative_luminance() > 0.5 {
+                crate::MediaColorScheme::Light
+            } else {
+                crate::MediaColorScheme::Dark
+            }
+        });
+        crate::MediaContext {
+            color_scheme,
+            reduced_motion: !self.animations_enabled,
+            viewport_width: self.viewport_width,
+        }
+    }
+
+    /// Overrides the `prefers-color-scheme` value reported to `@media` rules
+    /// (`None` derives it automatically from the active theme).
+    pub fn set_media_color_scheme(&mut self, scheme: Option<crate::MediaColorScheme>) {
+        if self.media_color_scheme != scheme {
+            self.media_color_scheme = scheme;
+            self.style_cache.get_mut().entries.clear();
+        }
+    }
+
+    /// Updates the viewport width used by `@media (min-width / max-width)`.
+    /// Returns `true` when the width changed and the stylesheet uses viewport
+    /// media queries.
+    pub fn set_viewport_width(&mut self, width: Option<f32>) -> bool {
+        let changed = match (self.viewport_width, width) {
+            (Some(a), Some(b)) => (a - b).abs() > f32::EPSILON,
+            (None, None) => false,
+            _ => true,
+        };
+        if !changed {
+            return false;
+        }
+        self.viewport_width = width;
+        if self
+            .stylesheet
+            .as_ref()
+            .is_some_and(StyleSheet::uses_viewport_media_queries)
+        {
+            self.style_cache.get_mut().entries.clear();
+            return true;
+        }
+        false
+    }
+
+    /// Resolves the cascade for `target`, optionally inheriting scoped `--*`
+    /// custom properties from a parent node.
+    #[must_use]
+    pub fn style_for_with_vars(
+        &self,
+        target: &StyleTarget,
+        inherited_vars: Option<&std::collections::HashMap<String, String>>,
+    ) -> Arc<DssStyle> {
+        let Some(stylesheet) = self.stylesheet.as_ref() else {
+            return Arc::clone(&self.empty_style);
+        };
+        if let Some(vars) = inherited_vars
+            && !vars.is_empty()
+            && stylesheet.uses_scoped_custom_properties()
+        {
+            let media = self.media_context();
+            return Arc::new(stylesheet.resolve_with_context(target, &media, Some(vars)));
+        }
+        self.style_for(target)
+    }
+
     /// Resolves the cascade for `target`.
     ///
     /// Results are cached because the runtime asks for the same control style
@@ -306,6 +388,7 @@ impl UiEnvironment {
         let Some(stylesheet) = self.stylesheet.as_ref() else {
             return Arc::clone(&self.empty_style);
         };
+        let media = self.media_context();
         // A single mutable borrow spans the hit check, the (pure, non-reentrant)
         // cascade resolve, and the insert. The hit path borrows the key by
         // reference and never clones it; only a miss clones the target to own it
@@ -320,7 +403,7 @@ impl UiEnvironment {
             return style;
         }
         cache.misses += 1;
-        let style = Arc::new(stylesheet.resolve(target));
+        let style = Arc::new(stylesheet.resolve_with_media(target, &media));
         if cache.entries.len() >= STYLE_CACHE_CAPACITY {
             // The capacity is small, so scanning for the oldest access is
             // cheaper than maintaining a second ordered index of targets.
@@ -364,12 +447,19 @@ impl UiEnvironment {
 
     /// Replaces the theme used by standard widgets.
     pub fn set_theme(&mut self, theme: impl Theme + 'static) {
-        self.theme = Arc::new(theme);
+        self.set_theme_arc(Arc::new(theme));
     }
 
     /// Replaces the theme with a shared [`Arc<dyn Theme>`] handle.
     pub fn set_theme_arc(&mut self, theme: Arc<dyn Theme>) {
         self.theme = theme;
+        if self
+            .stylesheet
+            .as_ref()
+            .is_some_and(StyleSheet::uses_media_queries)
+        {
+            self.style_cache.get_mut().entries.clear();
+        }
     }
 
     /// Returns a shared [`Arc<dyn Theme>`] handle to the active theme.
@@ -554,8 +644,17 @@ impl UiEnvironment {
     /// Applications can set this to `false` to honor a reduced-motion
     /// preference. Disabling animation makes every transition snap directly to
     /// its target state on the next frame.
-    pub const fn set_animations_enabled(&mut self, enabled: bool) {
-        self.animations_enabled = enabled;
+    pub fn set_animations_enabled(&mut self, enabled: bool) {
+        if self.animations_enabled != enabled {
+            self.animations_enabled = enabled;
+            if self
+                .stylesheet
+                .as_ref()
+                .is_some_and(StyleSheet::uses_media_queries)
+            {
+                self.style_cache.get_mut().entries.clear();
+            }
+        }
     }
 }
 

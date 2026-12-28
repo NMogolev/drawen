@@ -768,9 +768,9 @@ fn accepts_crlf_and_unicode_comments() {
 
 #[test]
 fn rejects_unknown_properties_and_invalid_values() {
-    let error = StyleSheet::parse("button { margin: 24px; }").expect_err("property is unsupported");
-    assert!(error.message().contains("unsupported property `margin`"));
-    assert_eq!(error.position(), 17);
+    let error = StyleSheet::parse("button { float: left; }").expect_err("property is unsupported");
+    assert!(error.message().contains("unsupported property `float`"));
+    assert_eq!(error.position(), 16);
 
     let error = StyleSheet::parse("button { padding: -1px; }").expect_err("negative padding");
     assert!(error.message().contains("non-negative"));
@@ -1531,4 +1531,144 @@ fn parses_keyframes_and_animation_declarations() {
     ] {
         assert!(StyleSheet::parse(bad).is_err(), "`{bad}` must be rejected");
     }
+}
+
+#[test]
+fn scoped_custom_properties_override_locally_and_inherit() {
+    let sheet = StyleSheet::parse(
+        r"
+            :root { --accent: #3b82f6; --surface: #111111; }
+            .dock { --accent: #22c55e; }
+            .urgent { --accent: #ef4444; }
+            button { background: var(--accent); color: var(--surface); }
+        ",
+    )
+    .expect("valid scoped vars");
+    assert!(sheet.uses_scoped_custom_properties());
+
+    let plain = sheet.resolve(&StyleTarget::new("button"));
+    assert_eq!(plain.background, Some(Color::rgba8(0x3b, 0x82, 0xf6, 255)));
+
+    let urgent = sheet.resolve(&StyleTarget::new("button").with_class("urgent"));
+    assert_eq!(urgent.background, Some(Color::rgba8(0xef, 0x44, 0x44, 255)));
+
+    // Inheriting `.dock`'s scoped `--accent` into a child `button`:
+    let dock = sheet.resolve(&StyleTarget::new("box").with_class("dock"));
+    let child = sheet.resolve_with_context(
+        &StyleTarget::new("button"),
+        &super::MediaContext::default(),
+        dock.custom_properties.as_deref(),
+    );
+    assert_eq!(child.background, Some(Color::rgba8(0x22, 0xc5, 0x5e, 255)));
+    assert_eq!(child.foreground, Some(Color::rgba8(0x11, 0x11, 0x11, 255)));
+}
+
+#[test]
+fn parses_and_evaluates_media_queries() {
+    use super::{MediaColorScheme, MediaContext};
+
+    let sheet = StyleSheet::parse(
+        r"
+            :root { --surface: #101014; }
+            .panel { background: var(--surface); width: 240px; transition: 150ms; }
+            @media (prefers-color-scheme: light) {
+                :root { --surface: #f4f6f8; }
+            }
+            @media (prefers-reduced-motion: reduce) {
+                .panel { transition: 0ms; }
+            }
+            @media (max-width: 720px) and (prefers-color-scheme: dark) {
+                .panel { width: 64px; }
+            }
+        ",
+    )
+    .expect("valid @media stylesheet");
+    assert!(sheet.uses_media_queries());
+    assert!(sheet.uses_viewport_media_queries());
+
+    let dark = MediaContext {
+        color_scheme: MediaColorScheme::Dark,
+        reduced_motion: false,
+        viewport_width: Some(1200.0),
+    };
+    let light = MediaContext {
+        color_scheme: MediaColorScheme::Light,
+        reduced_motion: true,
+        viewport_width: Some(1200.0),
+    };
+    let compact_dark = MediaContext {
+        color_scheme: MediaColorScheme::Dark,
+        reduced_motion: false,
+        viewport_width: Some(640.0),
+    };
+
+    let target = StyleTarget::new("box").with_class("panel");
+    let s_dark = sheet.resolve_with_media(&target, &dark);
+    assert_eq!(s_dark.background, Some(Color::rgba8(0x10, 0x10, 0x14, 255)));
+    assert_eq!(s_dark.width, Some(240.0));
+    assert_eq!(s_dark.transition.expect("transition").duration, 150.0);
+
+    let s_light = sheet.resolve_with_media(&target, &light);
+    assert_eq!(
+        s_light.background,
+        Some(Color::rgba8(0xf4, 0xf6, 0xf8, 255))
+    );
+    assert_eq!(s_light.transition.expect("transition").duration, 0.0);
+
+    let s_compact = sheet.resolve_with_media(&target, &compact_dark);
+    assert_eq!(s_compact.width, Some(64.0));
+
+    for bad in [
+        "@media { box { opacity: 1; } }",
+        "@media (prefers-color-scheme: sepia) { box { opacity: 1; } }",
+        "@media (prefers-reduced-motion: maybe) { box { opacity: 1; } }",
+        "@media (min-height: 400px) { box { opacity: 1; } }",
+    ] {
+        assert!(StyleSheet::parse(bad).is_err(), "`{bad}` must be rejected");
+    }
+}
+
+#[test]
+fn parses_typography_and_margin_properties_with_inheritance() {
+    use drawen_render::{LineHeight, Tracking};
+
+    let sheet = StyleSheet::parse(
+        r"
+            :root {
+                line-height: 1.5;
+                letter-spacing: 0.5px;
+                tracking: wide;
+                cap-height-centering: true;
+                grid-snap: true;
+            }
+            .item {
+                margin: 4px 8px;
+                margin-bottom: 12px;
+                line-height: 22px;
+                letter-spacing: -0.25px;
+                tracking: tight;
+            }
+        ",
+    )
+    .expect("valid typography & margin");
+
+    let root = sheet.resolve(&StyleTarget::root());
+    assert_eq!(root.line_height, Some(LineHeight::Factor(1.5)));
+    assert_eq!(root.letter_spacing, Some(0.5));
+    assert_eq!(root.tracking, Some(Tracking::Wide));
+    assert_eq!(root.cap_height_centering, Some(true));
+    assert_eq!(root.grid_snap, Some(true));
+
+    let mut child = sheet.resolve(&StyleTarget::new("text"));
+    child.inherit_from(&root);
+    assert_eq!(child.line_height, Some(LineHeight::Factor(1.5)));
+    assert_eq!(child.tracking, Some(Tracking::Wide));
+    assert_eq!(child.cap_height_centering, Some(true));
+    assert_eq!(child.grid_snap, Some(true));
+
+    let item = sheet.resolve(&StyleTarget::new("box").with_class("item"));
+    assert_eq!(item.margin, Some(Insets::new(4.0, 8.0, 12.0, 8.0)));
+    assert_eq!(item.line_height, Some(LineHeight::Pixels(22.0)));
+    assert_eq!(item.letter_spacing, Some(-0.25));
+    assert_eq!(item.tracking, Some(Tracking::Tight));
 }
