@@ -72,8 +72,9 @@ use drawen::{
 use drawen::{
     CubeXView,
     cubex::{
-        Camera, Color as SceneColor, DirectionalLight, Material, Quat, Scene, Transform, Vec3,
-        primitives,
+        AlphaMode, Camera, Color as SceneColor, DirectionalLight, FilterMode, Fog, Material, Mesh,
+        PointLight, Sampler, Scene, Texture, TextureArray, Transform, Vec2, Vec3, Vertex,
+        WrapMode,
     },
 };
 
@@ -3454,7 +3455,7 @@ fn append_overview_page(runtime: &mut UiRuntime, tabs: drawen::WidgetId) {
         "Layout — Splitter, Row / Column / Stack / Align / Padding / SizedBox, and horizontal scrolling.",
         "Dock — DockArea with a serializable panel model, tabs, and draggable splits.",
         "Media — Video and AudioPlayer with configurable controls, plus frame-based AnimatedImage.",
-        "3D — CubeXView: a deterministic software rasterizer presenting a rotating lit scene.",
+        "3D — CubeXView: Minecraft-style voxel diorama with wgpu 4x MSAA (automatic CPU fallback), TextureArray, AO, shadows, and fog.",
         "Theme — live semantic theme, desktop color-scheme sync, palette, typography, density, radius, motion.",
         "DSS — scoped stylesheet: custom properties, calc(), combinators, pseudo-classes, !important.",
         "Layers — Tooltip, Popover, Menu, Modal, CommandPalette, SplitButton, and refined ToastHost cards.",
@@ -5281,7 +5282,7 @@ fn append_media_page(
 }
 
 // ---------------------------------------------------------------------------
-// Page content: software 3D
+// Page content: 3D (CubeX voxel diorama)
 // ---------------------------------------------------------------------------
 
 #[cfg(feature = "cubex")]
@@ -5295,17 +5296,17 @@ fn append_cubex_page(
     let card = append_card(
         runtime,
         stack,
-        "CubeX · software 3D",
-        "Experimental CPU renderer. It rasterizes an indexed scene into a cached image and can noticeably load the system while rotating.",
+        "CubeX · Voxel Diorama (wgpu)",
+        "A face-culled Minecraft-style island rendered with wgpu 4x MSAA (and automatic software fallback). Drag to orbit, scroll to zoom.",
     );
     runtime
         .append_child(
             card,
             Chips::new(&[
-                "Deterministic rasterizer",
-                "CPU rendering",
-                "Starts on demand",
-                "Cached frame",
+                "wgpu 4x MSAA + CPU fallback",
+                "16×16 TextureArray",
+                "Per-vertex AO",
+                "Shadows · Fog · Water",
             ]),
         )
         .expect("cubex card exists");
@@ -5313,7 +5314,7 @@ fn append_cubex_page(
     append_label(
         runtime,
         card,
-        "The scene and its CPU buffers are not created until you choose to run this interactive example.",
+        "Includes a culled opaque chunk mesh, translucent water pass, emissive lanterns with warm point lighting, oak trees, and a cozy cottage.",
         0.88,
         TextTone::Muted,
     );
@@ -5328,7 +5329,7 @@ fn append_cubex_page(
     append_label(
         runtime,
         start,
-        "Run interactive 3D example",
+        "Launch voxel diorama",
         0.96,
         TextTone::Primary,
     );
@@ -5339,40 +5340,698 @@ fn append_cubex_page(
 
 #[cfg(feature = "cubex")]
 fn cubex_demo_view() -> CubeXView {
+    let (opaque_mesh, water_mesh, emissive_mesh, lantern_positions) = build_voxel_diorama();
+    let atlas = Arc::new(build_voxel_texture_array());
+
     let mut scene = Scene::new()
-        .with_background(SceneColor::from_srgb8(16, 18, 24, 255))
-        .with_ambient(SceneColor::linear_rgb(0.12, 0.13, 0.16));
+        .with_background_gradient(
+            SceneColor::from_srgb8(76, 138, 224, 255),
+            SceneColor::from_srgb8(212, 228, 248, 255),
+        )
+        .with_ambient(SceneColor::linear_rgb(0.24, 0.27, 0.34))
+        .with_fog(Fog::linear(
+            SceneColor::from_srgb8(204, 222, 244, 255),
+            26.0,
+            62.0,
+        ))
+        .with_shadows(true);
+
+    // Warm afternoon sun casting crisp blocky shadows across the island.
     scene.add_light(
-        DirectionalLight::new(Vec3::new(-0.4, 0.9, 0.6), SceneColor::WHITE).with_intensity(1.1),
+        DirectionalLight::new(
+            Vec3::new(-0.55, 0.85, 0.45),
+            SceneColor::from_srgb8(255, 242, 214, 255),
+        )
+        .with_intensity(1.25),
+    );
+
+    // Warm glowing point lights emitted from the cottage & dock lanterns.
+    for pos in lantern_positions {
+        scene.add_point_light(
+            PointLight::new(pos, SceneColor::from_srgb8(255, 178, 86, 255))
+                .with_intensity(4.2)
+                .with_range(9.0),
+        );
+    }
+
+    // Center the 16x16 island around the origin.
+    let center = Transform::from_translation(Vec3::new(-8.0, -3.5, -8.0));
+
+    scene.add(
+        opaque_mesh,
+        center,
+        Material::new(SceneColor::WHITE).with_base_color_texture_array(Arc::clone(&atlas)),
     );
     scene.add(
-        primitives::plane(12.0),
-        Transform::from_translation(Vec3::new(0.0, -1.2, 0.0)),
-        Material::new(SceneColor::from_srgb8(48, 54, 66, 255)),
+        emissive_mesh,
+        center,
+        Material::new(SceneColor::WHITE)
+            .with_base_color_texture_array(Arc::clone(&atlas))
+            .with_emissive(SceneColor::from_srgb8(255, 190, 92, 255))
+            .with_unlit(true),
     );
     scene.add(
-        primitives::cube(1.4),
-        Transform::from_rotation(Quat::from_axis_angle(Vec3::Y, 0.5)),
-        Material::new(SceneColor::from_srgb8(230, 126, 48, 255)),
-    );
-    scene.add(
-        primitives::sphere(0.7, 32, 16),
-        Transform::from_translation(Vec3::new(1.8, -0.5, 0.8)),
-        Material::new(SceneColor::from_srgb8(80, 150, 230, 255)),
-    );
-    scene.add(
-        primitives::cube(0.6),
-        Transform::from_translation(Vec3::new(-1.9, -0.9, 0.6)),
-        Material::new(SceneColor::from_srgb8(94, 234, 212, 255)),
+        water_mesh,
+        center,
+        Material::new(SceneColor::linear_rgba(0.85, 0.94, 1.0, 0.72))
+            .with_base_color_texture_array(atlas)
+            .with_alpha_mode(AlphaMode::Blend)
+            .with_roughness(0.18),
     );
 
     CubeXView::new(
         scene,
-        Camera::orbiting(Vec3::new(0.0, 0.0, 0.0), 5.5, 0.0, 0.28),
+        Camera::orbiting(Vec3::new(0.0, 0.6, 0.0), 21.5, 0.65, 0.48),
     )
     .with_resolution(1_360, 470)
-    .with_auto_rotate(0.35)
-    .with_label("Rotating CubeX scene")
+    // wgpu rasterizes with 4x MSAA at live widget bounds; software falls back
+    // to the exact same scene on the CPU.
+    .with_gpu(true)
+    .with_auto_rotate(0.22)
+    .with_label("Minecraft-style voxel diorama")
+}
+
+#[cfg(feature = "cubex")]
+const VOXEL_W: usize = 16;
+#[cfg(feature = "cubex")]
+const VOXEL_H: usize = 14;
+#[cfg(feature = "cubex")]
+const VOXEL_D: usize = 16;
+
+#[cfg(feature = "cubex")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Block {
+    Air,
+    Grass,
+    Dirt,
+    Stone,
+    Cobble,
+    Log,
+    Planks,
+    Leaves,
+    Sand,
+    Water,
+    Roof,
+    Glass,
+    Lantern,
+}
+
+#[cfg(feature = "cubex")]
+impl Block {
+    fn is_opaque(self) -> bool {
+        !matches!(self, Self::Air | Self::Water)
+    }
+
+    fn is_emissive(self) -> bool {
+        matches!(self, Self::Lantern)
+    }
+
+    /// TextureArray layer index for a face normal `(nx, ny, nz)`.
+    fn layer(self, ny: i32) -> u32 {
+        match self {
+            Self::Air => 0,
+            Self::Grass => {
+                if ny > 0 {
+                    0 // grass top
+                } else if ny < 0 {
+                    2 // dirt bottom
+                } else {
+                    1 // grass side
+                }
+            }
+            Self::Dirt => 2,
+            Self::Stone => 3,
+            Self::Cobble => 4,
+            Self::Log => {
+                if ny != 0 {
+                    6 // log rings
+                } else {
+                    5 // log bark
+                }
+            }
+            Self::Planks => 7,
+            Self::Leaves => 8,
+            Self::Sand => 9,
+            Self::Water => 10,
+            Self::Roof => 11,
+            Self::Glass => 12,
+            Self::Lantern => 13,
+        }
+    }
+}
+
+#[cfg(feature = "cubex")]
+struct VoxelGrid {
+    cells: Vec<Block>,
+}
+
+#[cfg(feature = "cubex")]
+impl VoxelGrid {
+    fn new() -> Self {
+        Self {
+            cells: vec![Block::Air; VOXEL_W * VOXEL_H * VOXEL_D],
+        }
+    }
+
+    fn index(x: usize, y: usize, z: usize) -> usize {
+        (y * VOXEL_D + z) * VOXEL_W + x
+    }
+
+    fn get(&self, x: i32, y: i32, z: i32) -> Block {
+        if x < 0
+            || y < 0
+            || z < 0
+            || x >= VOXEL_W as i32
+            || y >= VOXEL_H as i32
+            || z >= VOXEL_D as i32
+        {
+            return Block::Air;
+        }
+        self.cells[Self::index(x as usize, y as usize, z as usize)]
+    }
+
+    fn set(&mut self, x: usize, y: usize, z: usize, block: Block) {
+        if x < VOXEL_W && y < VOXEL_H && z < VOXEL_D {
+            self.cells[Self::index(x, y, z)] = block;
+        }
+    }
+
+    fn is_occluder(&self, x: i32, y: i32, z: i32) -> bool {
+        let b = self.get(x, y, z);
+        b.is_opaque() && !matches!(b, Block::Glass | Block::Leaves)
+    }
+
+    /// Classic Minecraft corner ambient occlusion (0.48..=1.0).
+    fn vertex_ao(&self, s1: bool, s2: bool, c: bool) -> f32 {
+        let level = if s1 && s2 {
+            0
+        } else {
+            3 - (u8::from(s1) + u8::from(s2) + u8::from(c))
+        };
+        match level {
+            0 => 0.48,
+            1 => 0.66,
+            2 => 0.83,
+            _ => 1.0,
+        }
+    }
+}
+
+#[cfg(feature = "cubex")]
+fn place_tree(grid: &mut VoxelGrid, tx: usize, ty: usize, tz: usize, height: usize) {
+    for y in 0..height {
+        grid.set(tx, ty + y, tz, Block::Log);
+    }
+    let top = ty + height;
+    for dy in -2i32..=1 {
+        let radius = if dy <= -1 { 2i32 } else { 1i32 };
+        for dz in -radius..=radius {
+            for dx in -radius..=radius {
+                if dx.abs() == radius && dz.abs() == radius && (dy == -2 || dy == 1) {
+                    continue;
+                }
+                let x = tx as i32 + dx;
+                let y = top as i32 + dy;
+                let z = tz as i32 + dz;
+                if x >= 0
+                    && y >= 0
+                    && z >= 0
+                    && grid.get(x, y, z) == Block::Air
+                {
+                    grid.set(x as usize, y as usize, z as usize, Block::Leaves);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(feature = "cubex")]
+fn build_voxel_diorama() -> (Mesh, Mesh, Mesh, Vec<Vec3>) {
+    let mut grid = VoxelGrid::new();
+    let water_level = 3usize;
+
+    // 1. Layered island terrain with a meandering pond.
+    for z in 0..VOXEL_D {
+        for x in 0..VOXEL_W {
+            let fx = x as f32 - 7.5;
+            let fz = z as f32 - 7.5;
+
+            // Pond basin tucked into the front-right corner.
+            let pond_dx = x as f32 - 11.2;
+            let pond_dz = z as f32 - 10.8;
+            let pond_dist = (pond_dx * pond_dx + pond_dz * pond_dz).sqrt();
+
+            // Gentle grassy rise behind the cottage.
+            let hill = if z < 6 && x < 10 {
+                let h = 1.0 - ((fx + 3.0) * (fx + 3.0) + (fz + 4.5) * (fz + 4.5)) / 42.0;
+                (h * 2.1).max(0.0) as usize
+            } else {
+                0
+            };
+
+            let mut ground_h = 3usize + hill.min(2);
+            if pond_dist < 3.8 {
+                ground_h = 2;
+            } else if pond_dist < 4.7 {
+                ground_h = 3;
+            }
+
+            for y in 0..=ground_h {
+                let block = if y == 0 || (y == 1 && (x + z) % 3 != 0) {
+                    Block::Stone
+                } else if y < ground_h {
+                    Block::Dirt
+                } else if pond_dist < 4.65 {
+                    Block::Sand
+                } else {
+                    Block::Grass
+                };
+                grid.set(x, y, z, block);
+            }
+
+            if pond_dist < 3.8 {
+                grid.set(x, water_level, z, Block::Water);
+            }
+        }
+    }
+
+    // 2. Cozy cobblestone + oak cottage on the flat grassy terrace.
+    let cx = 3usize;
+    let cz = 4usize;
+    let cw = 6usize; // x: 3..9
+    let cd = 5usize; // z: 4..9
+    let base_y = 4usize;
+
+    // Flatten pad underneath the cottage.
+    for z in (cz - 1)..=(cz + cd) {
+        for x in (cx - 1)..=(cx + cw) {
+            for y in 0..base_y {
+                if y <= 1 {
+                    grid.set(x, y, z, Block::Stone);
+                } else if y == base_y - 1 {
+                    grid.set(x, y, z, Block::Grass);
+                } else {
+                    grid.set(x, y, z, Block::Dirt);
+                }
+            }
+            for y in base_y..VOXEL_H {
+                grid.set(x, y, z, Block::Air);
+            }
+        }
+    }
+
+    // Floor + cobblestone foundation + oak walls + log corners.
+    for z in cz..(cz + cd) {
+        for x in cx..(cx + cw) {
+            grid.set(x, base_y, z, Block::Cobble);
+            let on_x = x == cx || x == cx + cw - 1;
+            let on_z = z == cz || z == cz + cd - 1;
+            if on_x || on_z {
+                for dy in 1..=3 {
+                    let block = if on_x && on_z {
+                        Block::Log
+                    } else if dy == 1 {
+                        Block::Cobble
+                    } else {
+                        Block::Planks
+                    };
+                    grid.set(x, base_y + dy, z, block);
+                }
+            }
+        }
+    }
+
+    // Front doorway facing +Z (carved open with a warm recessed lantern inside).
+    grid.set(cx + 2, base_y + 1, cz + cd - 1, Block::Air);
+    grid.set(cx + 2, base_y + 2, cz + cd - 1, Block::Air);
+    grid.set(cx + 2, base_y + 1, cz + cd - 2, Block::Lantern);
+
+    // Side & front glass windows.
+    grid.set(cx + 4, base_y + 2, cz + cd - 1, Block::Glass);
+    grid.set(cx, base_y + 2, cz + 2, Block::Glass);
+    grid.set(cx + cw - 1, base_y + 2, cz + 2, Block::Glass);
+    grid.set(cx + 2, base_y + 2, cz, Block::Glass);
+    grid.set(cx + 3, base_y + 2, cz, Block::Glass);
+
+    // Pitched red-tiled roof with 1-block overhang.
+    for step in 0..=2usize {
+        let ry = base_y + 4 + step;
+        let z0 = (cz - 1) + step;
+        let z1 = (cz + cd) - step;
+        for x in (cx - 1)..=(cx + cw) {
+            grid.set(x, ry, z0, Block::Roof);
+            grid.set(x, ry, z1, Block::Roof);
+        }
+        // Fill gable ends with oak planks.
+        if step < 2 {
+            for z in (z0 + 1)..z1 {
+                grid.set(cx, ry, z, Block::Planks);
+                grid.set(cx + cw - 1, ry, z, Block::Planks);
+            }
+        }
+    }
+    // Roof ridge cap.
+    for x in (cx - 1)..=(cx + cw) {
+        grid.set(x, base_y + 6, cz + 2, Block::Roof);
+    }
+
+    // Cobblestone chimney rising through the roof.
+    for dy in 4..=8 {
+        grid.set(cx + 1, base_y + dy, cz + 1, Block::Cobble);
+    }
+
+    // Cobblestone garden path from the cottage door to the pond dock.
+    for (px, pz) in [
+        (5, 9),
+        (5, 10),
+        (6, 10),
+        (7, 10),
+        (7, 11),
+        (8, 11),
+        (9, 11),
+    ] {
+        grid.set(px, 3, pz, Block::Cobble);
+    }
+
+    // Small wooden dock extending over the pond.
+    for x in 8..=10 {
+        grid.set(x, water_level, 10, Block::Planks);
+    }
+    grid.set(10, water_level + 1, 10, Block::Log);
+    grid.set(10, water_level + 2, 10, Block::Lantern);
+
+    // Porch lantern post beside the doorway.
+    grid.set(cx + 1, base_y, cz + cd, Block::Log);
+    grid.set(cx + 1, base_y + 1, cz + cd, Block::Lantern);
+
+    // 3. Blocky oak trees framing the cottage.
+    place_tree(&mut grid, 12, 4, 4, 5);
+    place_tree(&mut grid, 1, 4, 12, 4);
+    place_tree(&mut grid, 13, 4, 7, 4);
+
+    let lantern_positions = vec![
+        Vec3::new((cx + 1) as f32 + 0.5 - 8.0, (base_y + 1) as f32 + 0.6 - 3.5, (cz + cd) as f32 + 0.5 - 8.0),
+        Vec3::new(10.5 - 8.0, (water_level + 2) as f32 + 0.6 - 3.5, 10.5 - 8.0),
+    ];
+
+    // 4. Emit face-culled meshes with corner ambient occlusion.
+    let mut opaque_v = Vec::new();
+    let mut opaque_i = Vec::new();
+    let mut water_v = Vec::new();
+    let mut water_i = Vec::new();
+    let mut emissive_v = Vec::new();
+    let mut emissive_i = Vec::new();
+
+    // (normal, 4 CCW corners, UV per corner)
+    let faces: [([i32; 3], [[f32; 3]; 4], [[f32; 2]; 4]); 6] = [
+        // +Y top
+        ([0, 1, 0], [[0.0, 1.0, 1.0], [1.0, 1.0, 1.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]], [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]]),
+        // -Y bottom
+        ([0, -1, 0], [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 0.0, 1.0], [0.0, 0.0, 1.0]], [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]]),
+        // +Z front
+        ([0, 0, 1], [[0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [1.0, 1.0, 1.0], [0.0, 1.0, 1.0]], [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]]),
+        // -Z back
+        ([0, 0, -1], [[1.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 1.0, 0.0]], [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]]),
+        // +X right
+        ([1, 0, 0], [[1.0, 0.0, 1.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [1.0, 1.0, 1.0]], [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]]),
+        // -X left
+        ([-1, 0, 0], [[0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0, 1.0], [0.0, 1.0, 0.0]], [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]]),
+    ];
+
+    for y in 0..VOXEL_H as i32 {
+        for z in 0..VOXEL_D as i32 {
+            for x in 0..VOXEL_W as i32 {
+                let block = grid.get(x, y, z);
+                if block == Block::Air {
+                    continue;
+                }
+                for (normal, corners, uvs) in faces {
+                    let nx = x + normal[0];
+                    let ny = y + normal[1];
+                    let nz = z + normal[2];
+                    let neighbor = grid.get(nx, ny, nz);
+
+                    let emit = if block == Block::Water {
+                        // Only emit the top surface and exposed sides of water.
+                        neighbor == Block::Air && normal[1] >= 0
+                    } else if block.is_emissive() {
+                        !neighbor.is_opaque()
+                    } else {
+                        !neighbor.is_opaque() || (neighbor == Block::Glass && block != Block::Glass)
+                    };
+                    if !emit {
+                        continue;
+                    }
+
+                    let (verts, idxs) = if block == Block::Water {
+                        (&mut water_v, &mut water_i)
+                    } else if block.is_emissive() {
+                        (&mut emissive_v, &mut emissive_i)
+                    } else {
+                        (&mut opaque_v, &mut opaque_i)
+                    };
+
+                    let base_index = verts.len() as u32;
+                    let nvec = Vec3::new(normal[0] as f32, normal[1] as f32, normal[2] as f32);
+                    let layer = block.layer(normal[1]);
+                    let mut ao = [1.0f32; 4];
+
+                    for i in 0..4 {
+                        let px = x as f32 + corners[i][0];
+                        let mut py = y as f32 + corners[i][1];
+                        let pz = z as f32 + corners[i][2];
+                        if block == Block::Water && corners[i][1] > 0.5 {
+                            py -= 0.14;
+                        }
+                        let shade = if block == Block::Water || block.is_emissive() {
+                            1.0
+                        } else {
+                            // Tangent offsets for corner AO in the neighbor plane.
+                            let dx = if corners[i][0] > 0.5 { 1 } else { -1 };
+                            let dy = if corners[i][1] > 0.5 { 1 } else { -1 };
+                            let dz = if corners[i][2] > 0.5 { 1 } else { -1 };
+                            let (s1, s2, c) = if normal[0] != 0 {
+                                (
+                                    grid.is_occluder(nx, y + dy, z),
+                                    grid.is_occluder(nx, y, z + dz),
+                                    grid.is_occluder(nx, y + dy, z + dz),
+                                )
+                            } else if normal[1] != 0 {
+                                (
+                                    grid.is_occluder(x + dx, ny, z),
+                                    grid.is_occluder(x, ny, z + dz),
+                                    grid.is_occluder(x + dx, ny, z + dz),
+                                )
+                            } else {
+                                (
+                                    grid.is_occluder(x + dx, y, nz),
+                                    grid.is_occluder(x, y + dy, nz),
+                                    grid.is_occluder(x + dx, y + dy, nz),
+                                )
+                            };
+                            grid.vertex_ao(s1, s2, c)
+                        };
+                        ao[i] = shade;
+                        verts.push(
+                            Vertex::new(Vec3::new(px, py, pz), nvec)
+                                .with_uv(Vec2::new(uvs[i][0], uvs[i][1]))
+                                .with_color(SceneColor::linear_rgb(shade, shade, shade))
+                                .with_texture_layer(layer),
+                        );
+                    }
+
+                    // Flip quad diagonal to avoid AO shading asymmetry.
+                    if ao[0] + ao[2] > ao[1] + ao[3] {
+                        idxs.extend_from_slice(&[
+                            base_index,
+                            base_index + 1,
+                            base_index + 2,
+                            base_index,
+                            base_index + 2,
+                            base_index + 3,
+                        ]);
+                    } else {
+                        idxs.extend_from_slice(&[
+                            base_index + 1,
+                            base_index + 2,
+                            base_index + 3,
+                            base_index + 1,
+                            base_index + 3,
+                            base_index,
+                        ]);
+                    }
+                }
+            }
+        }
+    }
+
+    (
+        Mesh::new(opaque_v, opaque_i).expect("opaque voxel mesh is valid"),
+        Mesh::new(water_v, water_i).expect("water voxel mesh is valid"),
+        Mesh::new(emissive_v, emissive_i).expect("emissive voxel mesh is valid"),
+        lantern_positions,
+    )
+}
+
+#[cfg(feature = "cubex")]
+fn tex_hash(x: u32, y: u32, seed: u32) -> i32 {
+    let mut h = x
+        .wrapping_mul(374_761_393)
+        .wrapping_add(y.wrapping_mul(668_265_263))
+        .wrapping_add(seed.wrapping_mul(2_246_822_519));
+    h = (h ^ (h >> 13)).wrapping_mul(1_274_126_177);
+    ((h ^ (h >> 16)) & 0xff) as i32
+}
+
+#[cfg(feature = "cubex")]
+fn shift_rgb(base: [u8; 3], delta: i32, alpha: u8) -> [u8; 4] {
+    [
+        (base[0] as i32 + delta).clamp(0, 255) as u8,
+        (base[1] as i32 + delta).clamp(0, 255) as u8,
+        (base[2] as i32 + delta).clamp(0, 255) as u8,
+        alpha,
+    ]
+}
+
+#[cfg(feature = "cubex")]
+fn make_tile(mut f: impl FnMut(u32, u32) -> [u8; 4]) -> Texture {
+    let mut pixels = Vec::with_capacity(16 * 16 * 4);
+    for y in 0..16u32 {
+        for x in 0..16u32 {
+            pixels.extend_from_slice(&f(x, y));
+        }
+    }
+    Texture::from_rgba8(16, 16, pixels).expect("16x16 voxel tile has valid byte count")
+}
+
+/// Builds a crisp 16×16 pixel-art `TextureArray` for the voxel diorama.
+#[cfg(feature = "cubex")]
+fn build_voxel_texture_array() -> TextureArray {
+    let grass_top = make_tile(|x, y| {
+        let n = (tex_hash(x, y, 1) % 28) - 14;
+        let blade = if tex_hash(x, y, 2) > 205 { 14 } else { 0 };
+        shift_rgb([92, 164, 62], n + blade, 255)
+    });
+    let grass_side = make_tile(|x, y| {
+        let overhang = 3 + ((tex_hash(x, 0, 3) % 3) as u32);
+        let n = (tex_hash(x, y, 4) % 22) - 11;
+        if y < overhang {
+            shift_rgb([92, 164, 62], n, 255)
+        } else if y == overhang {
+            shift_rgb([68, 128, 48], n / 2, 255)
+        } else {
+            shift_rgb([132, 92, 60], n, 255)
+        }
+    });
+    let dirt = make_tile(|x, y| {
+        let n = (tex_hash(x, y, 5) % 26) - 13;
+        let pebble = if tex_hash(x, y, 6) > 228 { -18 } else { 0 };
+        shift_rgb([132, 92, 60], n + pebble, 255)
+    });
+    let stone = make_tile(|x, y| {
+        let n = (tex_hash(x, y, 7) % 22) - 11;
+        let crack = if (x + y * 2) % 9 == 0 && tex_hash(x, y, 8) > 150 {
+            -22
+        } else {
+            0
+        };
+        shift_rgb([126, 130, 136], n + crack, 255)
+    });
+    let cobble = make_tile(|x, y| {
+        let seam = (y % 5 == 0) || ((x + (y / 5) * 3) % 6 == 0);
+        let n = (tex_hash(x, y, 9) % 24) - 12;
+        if seam {
+            shift_rgb([74, 78, 84], n / 2, 255)
+        } else {
+            shift_rgb([138, 140, 146], n, 255)
+        }
+    });
+    let log_side = make_tile(|x, y| {
+        let ridge = if x % 3 == 0 { -18 } else { 6 };
+        let n = (tex_hash(x, y / 2, 10) % 16) - 8;
+        shift_rgb([102, 74, 46], ridge + n, 255)
+    });
+    let log_top = make_tile(|x, y| {
+        let dx = (x as i32 - 8).abs();
+        let dy = (y as i32 - 8).abs();
+        let ring = dx.max(dy);
+        let n = (tex_hash(x, y, 11) % 12) - 6;
+        if ring >= 6 {
+            shift_rgb([92, 66, 40], n, 255)
+        } else if ring % 2 == 0 {
+            shift_rgb([168, 134, 88], n, 255)
+        } else {
+            shift_rgb([138, 106, 66], n, 255)
+        }
+    });
+    let planks = make_tile(|x, y| {
+        let seam = y % 4 == 0;
+        let butt = x == ((y / 4) * 5 + 3) % 16;
+        let n = (tex_hash(x, y, 12) % 18) - 9;
+        if seam || butt {
+            shift_rgb([108, 76, 44], n / 2, 255)
+        } else {
+            shift_rgb([176, 136, 84], n, 255)
+        }
+    });
+    let leaves = make_tile(|x, y| {
+        let n = (tex_hash(x, y, 13) % 34) - 17;
+        let shade = if tex_hash(x, y, 14) < 70 { -24 } else { 0 };
+        shift_rgb([64, 134, 52], n + shade, 255)
+    });
+    let sand = make_tile(|x, y| {
+        let n = (tex_hash(x, y, 15) % 20) - 10;
+        shift_rgb([224, 206, 142], n, 255)
+    });
+    let water = make_tile(|x, y| {
+        let wave = if (x + y * 2) % 7 == 0 { 22 } else { 0 };
+        let n = (tex_hash(x, y, 16) % 16) - 8;
+        shift_rgb([56, 146, 224], n + wave, 196)
+    });
+    let roof = make_tile(|x, y| {
+        let row = y / 4;
+        let tile_seam = y % 4 == 0 || (x + row * 2) % 4 == 0;
+        let n = (tex_hash(x, y, 17) % 16) - 8;
+        if tile_seam {
+            shift_rgb([116, 44, 38], n / 2, 255)
+        } else {
+            shift_rgb([168, 66, 54], n, 255)
+        }
+    });
+    let glass = make_tile(|x, y| {
+        let border = x == 0 || y == 0 || x == 15 || y == 15;
+        let glint = (x + y == 7 || x + y == 8) && x > 1 && x < 7;
+        if border {
+            [116, 92, 68, 255]
+        } else if glint {
+            [236, 246, 255, 255]
+        } else {
+            [198, 214, 192, 255]
+        }
+    });
+    let lantern = make_tile(|x, y| {
+        let border = x <= 1 || y <= 1 || x >= 14 || y >= 14;
+        let dx = (x as i32 - 8).abs();
+        let dy = (y as i32 - 8).abs();
+        if border {
+            [72, 54, 42, 255]
+        } else if dx <= 3 && dy <= 3 {
+            [255, 244, 186, 255]
+        } else {
+            [255, 196, 86, 255]
+        }
+    });
+
+    TextureArray::new(vec![
+        grass_top, grass_side, dirt, stone, cobble, log_side, log_top, planks, leaves, sand, water,
+        roof, glass, lantern,
+    ])
+    .expect("all voxel tiles share 16x16 dimensions")
+    .with_sampler(
+        Sampler::new()
+            .with_filter(FilterMode::Nearest)
+            .with_wrap(WrapMode::Repeat),
+    )
 }
 
 #[cfg(not(feature = "cubex"))]
