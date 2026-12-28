@@ -257,7 +257,10 @@ Standard widget type names include `box`, `text`, `button`, `checkbox`,
 | `success-color`, `warning-color`, `danger-color` | A supported color. | `:root` theme tokens for semantic state colors. |
 | `control-padding` | One to four lengths. | `:root` theme token for the control content inset. |
 | `animation-duration` | A non-negative `ms` or `s` value, or `0`. | `:root` theme token for hover, press, and focus transition length. |
-| `transition` | A non-negative `ms` or `s` duration, or `0`, with an optional curve: `linear`, `smooth`, `ease`, `ease-in`, `ease-out`, `ease-in-out`, `micro`, `enter`, `exit`, or `cubic-bezier(x1, y1, x2, y2)`. | The node's own hover, press, and focus transition. |
+| `transition` | A non-negative `ms` or `s` duration, or `0`, with an optional curve: `linear`, `smooth`, `ease`, `ease-in`, `ease-out`, `ease-in-out`, `micro`, `enter`, `exit`, or `cubic-bezier(x1, y1, x2, y2)`. | The node's own hover, press, focus, and property (`opacity`, `elevation`, `backdrop-blur`, `transform`) transitions. |
+| `transform` | `none` or a space-separated chain of `translate(<x>[, <y>])`, `translateX(<x>)`, `translateY(<y>)`, `scale(<s\|sx, sy>)`, `scaleX(<s>)`, `scaleY(<s>)`, `rotate(<angle>)`. | Visual 2D subtree transform around `transform-origin` (paint-time only; layout and hit-test stay stable). |
+| `transform-origin` | One or two positions (`left`/`center`/`right`/`top`/`bottom` or `<0..100>%`, default `50% 50%`). | Pivot point for `transform`. |
+| `animation` | `none` or `<name> <duration> [curve] [delay] [<count>\|infinite] [normal\|reverse\|alternate\|alternate-reverse] [forwards\|backwards\|both]`. | Plays a named `@keyframes <name> { ... }` sequence on the node (interpolating `opacity`, `elevation`, `backdrop-blur`, `transform`, `background`, `color`, `border`). |
 | `elevation` | A non-negative length, clamped to `64px`. | A drop shadow behind the node, in the `:root` `shadow-color`. |
 | `box-shadow` | `none` or comma-separated `[inset] <offset-x> <offset-y> [blur [spread]] [color]`. | Multi-layer outer drop shadows, colored glows, and analytic `inset` rim highlights. |
 | `backdrop-blur`, `backdrop-filter` | `none`, a length (for `backdrop-blur`), or a chain of `blur(<length>)`, `saturate(<number\|%>)`, `brightness(<number\|%>)`. | Filtered backdrop behind the node; `:root` `backdrop-blur` also feeds modal scrim blur. |
@@ -335,8 +338,34 @@ come before or after it, and a duration on its own uses `smooth`. Without a
   fade with the group instead of being clipped. A node at `opacity: 1` records
   no group at all.
 
-`transition` covers hover, press, and focus only. `opacity` and `elevation`
-change at once when their rule applies.
+When a node declares `transition`, changes to `opacity`, `elevation`,
+`backdrop-blur`, and `transform` (from `:hover`, `:pressed`, `:focus`, class
+toggles, or custom states) smoothly interpolate over that duration and curve
+with seamless mid-flight retargeting. Initial mount snaps immediately.
+
+### Transforms and `@keyframes` animations
+
+```dss
+@keyframes urgent-pulse {
+    0%, 100% { opacity: 0.75; transform: scale(1); }
+    50% { opacity: 1; transform: scale(1.04); }
+}
+
+button { transition: 120ms ease-out; }
+button:pressed { transform: scale(0.96); }
+.urgent { animation: urgent-pulse 1.2s ease-in-out infinite alternate; }
+```
+
+- `transform` composes with any widget-owned `subtree_transform` at paint time
+  around `transform-origin` (center `50% 50%` by default), so layout and
+  hit-testing stay stable during tactile press or hover scaling.
+- `@keyframes` stops accept `from`, `to`, or `0%..100%` (including
+  comma-separated lists and `var()` tokens). Unknown `@keyframes` names are
+  rejected at parse time.
+- Animations freeze automatically while the window is hidden or the node is
+  collapsed/offscreen, and respect `animations_enabled(false)` (reduced motion
+  snaps finite animations and stops decorative infinite loops so idle trees
+  schedule no frames).
 
 Font properties feed Drawen's Qt-style font model: `font-family` becomes an
 ordered family preference list, `font-size` keeps its unit so point sizes can be

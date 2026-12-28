@@ -106,9 +106,11 @@ Non-negotiables:
   and `border-squircle` (`2.0..=8.0`), per-side borders
   (`border-top/right/bottom/left`), multi-layer and `inset` `box-shadow`,
   chained `backdrop-filter` (`blur()`, `saturate()`, `brightness()`), liquid
-  glass `backdrop-refraction`/`backdrop-chromatic`, and the node properties
-  `transition`, `elevation`, and `opacity`. No sibling combinators, keyframes,
-  or full browser CSS. State-driven styling uses runtime setters
+  glass `backdrop-refraction`/`backdrop-chromatic`, `transform`/`transform-origin`,
+  `@keyframes`/`animation`, and the node properties `transition` (animating
+  `:hover`/`:pressed`/`:focus` plus `opacity`, `elevation`, `backdrop-blur`,
+  and `transform` across any state/class change), `elevation`, and `opacity`.
+  No sibling combinators or full browser CSS. State-driven styling uses runtime setters
   (`add_class`/`remove_class`/`set_classes`, `set_style_id`, `set_state`,
   `set_style_target`) — additive over `Styled`, silent on equal writes, never
   node recreation.
