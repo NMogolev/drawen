@@ -98,6 +98,7 @@ impl SoftwareRenderer {
         }
     }
 
+    #[allow(clippy::too_many_lines)]
     pub(super) fn draw_line(
         target: &mut PixelBuffer,
         from: Point,
@@ -134,20 +135,62 @@ impl SoftwareRenderer {
         let dash_sum: f32 = stroke.dash.iter().copied().filter(|&v| v > 0.0).sum();
         let has_dash = dash_sum > 0.0 && stroke.dash.len() >= 2;
         let tables = tables();
+        let lin_rgb = [
+            tables.decode(color.red),
+            tables.decode(color.green),
+            tables.decode(color.blue),
+        ];
+        let base_alpha = (color.alpha * state.opacity).clamp(0.0, 1.0);
+        if base_alpha <= 0.0 {
+            return;
+        }
+        let max_dist = radius + 0.5;
+        let max_dist_sq = max_dist * max_dist;
+        let inv_len_sq = if len_sq > f32::EPSILON {
+            1.0 / len_sq
+        } else {
+            0.0
+        };
+        let half_x_band = if dy.abs() > 1.0e-4 {
+            (max_dist * len / dy.abs()).ceil() + 1.0
+        } else {
+            0.0
+        };
+        let inv_dy = if dy.abs() > 1.0e-4 { 1.0 / dy } else { 0.0 };
 
         for py in min_y..max_y {
             let cy = py as f32 + 0.5;
-            for px in min_x..max_x {
+            // Narrow the horizontal scan to pixels within the line's diagonal
+            // band instead of scanning the empty corners of the full AABB.
+            let (row_min_x, row_max_x) = if inv_dy == 0.0 {
+                (min_x, max_x)
+            } else {
+                let t_y = ((cy - y0) * inv_dy).clamp(0.0, 1.0);
+                let x_at_y = x0 + t_y * dx;
+                (
+                    clamp_coord((x_at_y - half_x_band).floor(), min_x, max_x),
+                    clamp_coord((x_at_y + half_x_band).ceil(), min_x, max_x),
+                )
+            };
+            let Some(row) = target.row_mut(py) else {
+                continue;
+            };
+            let cy_y0 = cy - y0;
+            for px in row_min_x..row_max_x {
                 let cx = px as f32 + 0.5;
-                let (dist, t_unclamped) = if len_sq <= f32::EPSILON {
-                    ((cx - x0).hypot(cy - y0), 0.0)
+                let (dist_sq, t_unclamped) = if inv_len_sq == 0.0 {
+                    let rx = cx - x0;
+                    (rx * rx + cy_y0 * cy_y0, 0.0)
                 } else {
-                    let t = ((cx - x0) * dx + (cy - y0) * dy) / len_sq;
+                    let t = ((cx - x0) * dx + cy_y0 * dy) * inv_len_sq;
                     let t_clamped = t.clamp(0.0, 1.0);
-                    let proj_x = x0 + t_clamped * dx;
-                    let proj_y = y0 + t_clamped * dy;
-                    ((cx - proj_x).hypot(cy - proj_y), t)
+                    let rx = cx - (x0 + t_clamped * dx);
+                    let ry = cy - (y0 + t_clamped * dy);
+                    (rx * rx + ry * ry, t)
                 };
+                if dist_sq >= max_dist_sq {
+                    continue;
+                }
                 if has_dash && len > 0.0 {
                     let along = (t_unclamped * len / scale_factor + stroke.dash_offset)
                         .rem_euclid(dash_sum);
@@ -167,13 +210,14 @@ impl SoftwareRenderer {
                         continue;
                     }
                 }
+                let dist = dist_sq.sqrt();
                 let coverage = match stroke.cap {
-                    LineCap::Round => (radius + 0.5 - dist).clamp(0.0, 1.0),
+                    LineCap::Round => (max_dist - dist).clamp(0.0, 1.0),
                     LineCap::Butt => {
                         if !(0.0..=1.0).contains(&t_unclamped) && len > 0.0 {
                             0.0
                         } else {
-                            (radius + 0.5 - dist).clamp(0.0, 1.0)
+                            (max_dist - dist).clamp(0.0, 1.0)
                         }
                     }
                     LineCap::Square => {
@@ -181,12 +225,17 @@ impl SoftwareRenderer {
                         if !(-extra..=1.0 + extra).contains(&t_unclamped) && len > 0.0 {
                             0.0
                         } else {
-                            (radius + 0.5 - dist).clamp(0.0, 1.0)
+                            (max_dist - dist).clamp(0.0, 1.0)
                         }
                     }
                 };
                 if coverage > 0.0 {
-                    blend_pixel(target, px, py, color, coverage * state.opacity, tables);
+                    let src_a = (base_alpha * coverage).clamp(0.0, 1.0);
+                    if src_a > 0.0 {
+                        let premul = [lin_rgb[0] * src_a, lin_rgb[1] * src_a, lin_rgb[2] * src_a];
+                        let pixel = &mut row[px as usize];
+                        *pixel = tables.blend(*pixel, premul, src_a);
+                    }
                 }
             }
         }
@@ -214,6 +263,7 @@ impl SoftwareRenderer {
         }
     }
 
+    #[allow(clippy::too_many_lines)]
     pub(super) fn fill_path(
         target: &mut PixelBuffer,
         path: &Path,
@@ -222,11 +272,22 @@ impl SoftwareRenderer {
         state: &RenderState,
         scale_factor: f32,
     ) {
-        if color.alpha <= 0.0 || state.opacity <= 0.0 {
+        #[derive(Clone, Copy)]
+        struct ActiveEdge {
+            y_min: f32,
+            y_max: f32,
+            x_at_min: f32,
+            dx_dy: f32,
+            dir: i32,
+        }
+        const SUBSAMPLES: [f32; 4] = [0.125, 0.375, 0.625, 0.875];
+
+        let base_alpha = (color.alpha * state.opacity).clamp(0.0, 1.0);
+        if base_alpha <= 0.0 {
             return;
         }
         let subpaths = path.flatten(0.5 / scale_factor.max(1.0));
-        let mut edges: Vec<(Point, Point)> = Vec::new();
+        let mut edges: Vec<ActiveEdge> = Vec::new();
         let mut min_y = f32::INFINITY;
         let mut max_y = f32::NEG_INFINITY;
         for (points, _closed) in &subpaths {
@@ -241,60 +302,140 @@ impl SoftwareRenderer {
                 let pa = Point::new(a.x * scale_factor, a.y * scale_factor);
                 let pb = Point::new(b.x * scale_factor, b.y * scale_factor);
                 if (pa.y - pb.y).abs() > f32::EPSILON {
-                    min_y = min_y.min(pa.y).min(pb.y);
-                    max_y = max_y.max(pa.y).max(pb.y);
-                    edges.push((pa, pb));
+                    let (upper, lower, dir) = if pa.y < pb.y {
+                        (pa, pb, 1)
+                    } else {
+                        (pb, pa, -1)
+                    };
+                    min_y = min_y.min(upper.y);
+                    max_y = max_y.max(lower.y);
+                    edges.push(ActiveEdge {
+                        y_min: upper.y,
+                        y_max: lower.y,
+                        x_at_min: upper.x,
+                        dx_dy: (lower.x - upper.x) / (lower.y - upper.y),
+                        dir,
+                    });
                 }
             }
         }
         if edges.is_empty() || !min_y.is_finite() {
             return;
         }
+        edges.sort_by(|a, b| a.y_min.total_cmp(&b.y_min));
+
         let (left, top, right, bottom) =
             effective_clip_bounds(state, target.width(), target.height());
         let y_start = clamp_coord(min_y.floor(), top, bottom);
         let y_end = clamp_coord(max_y.ceil(), top, bottom);
+        if y_start >= y_end || left >= right {
+            return;
+        }
+
         let tables = tables();
+        let lin_rgb = [
+            tables.decode(color.red),
+            tables.decode(color.green),
+            tables.decode(color.blue),
+        ];
+        // Active Edge Table (AET) with 4x vertical supersampling and analytical
+        // horizontal span-edge coverage for smooth antialiased edges.
+        let row_width = (right - left) as usize;
+        let mut coverage_row = vec![0.0_f32; row_width];
+        let mut active: Vec<ActiveEdge> = Vec::new();
+        let mut next_edge = 0_usize;
         let mut hits: Vec<(f32, i32)> = Vec::new();
 
         for py in y_start..y_end {
-            let y = py as f32 + 0.5;
-            hits.clear();
-            for &(a, b) in &edges {
-                let (upper, lower, dir) = if a.y < b.y { (a, b, 1) } else { (b, a, -1) };
-                if y >= upper.y && y < lower.y {
-                    let t = (y - upper.y) / (lower.y - upper.y);
-                    let x = upper.x + t * (lower.x - upper.x);
-                    hits.push((x, dir));
+            let row_top = py as f32;
+            let row_bottom = row_top + 1.0;
+            while next_edge < edges.len() && edges[next_edge].y_min < row_bottom {
+                if edges[next_edge].y_max > row_top {
+                    active.push(edges[next_edge]);
                 }
+                next_edge += 1;
             }
-            hits.sort_by(|a, b| a.0.total_cmp(&b.0));
-            match rule {
-                FillRule::EvenOdd => {
-                    for &[start, end] in hits.as_chunks::<2>().0 {
-                        let x0 = clamp_coord(start.0.floor(), left, right);
-                        let x1 = clamp_coord(end.0.ceil(), left, right);
-                        for px in x0..x1 {
-                            blend_pixel(target, px, py, color, state.opacity, tables);
-                        }
+            active.retain(|edge| edge.y_max > row_top);
+            if active.is_empty() {
+                continue;
+            }
+
+            coverage_row.fill(0.0);
+            let mut touched_min = row_width;
+            let mut touched_max = 0_usize;
+            let left_f = left as f32;
+            let right_f = right as f32;
+
+            let mut accumulate_span = |x_start: f32, x_end: f32| {
+                let s = x_start.clamp(left_f, right_f);
+                let e = x_end.clamp(left_f, right_f);
+                if e <= s {
+                    return;
+                }
+                let first_px = s.floor() as u32;
+                let last_px = (e.ceil() as u32).saturating_sub(1).min(right - 1);
+                let first_i = (first_px - left) as usize;
+                let last_i = (last_px - left) as usize;
+                touched_min = touched_min.min(first_i);
+                touched_max = touched_max.max(last_i + 1);
+                if first_px == last_px {
+                    coverage_row[first_i] += (e - s) * 0.25;
+                } else {
+                    coverage_row[first_i] += (first_px as f32 + 1.0 - s) * 0.25;
+                    for cov in &mut coverage_row[first_i + 1..last_i] {
+                        *cov += 0.25;
+                    }
+                    coverage_row[last_i] += (e - last_px as f32) * 0.25;
+                }
+            };
+
+            for &sub in &SUBSAMPLES {
+                let y = row_top + sub;
+                hits.clear();
+                for edge in &active {
+                    if y >= edge.y_min && y < edge.y_max {
+                        let x = edge.x_at_min + (y - edge.y_min) * edge.dx_dy;
+                        hits.push((x, edge.dir));
                     }
                 }
-                FillRule::NonZero => {
-                    let mut winding = 0_i32;
-                    let mut span_start = 0.0_f32;
-                    for &(x, dir) in &hits {
-                        let prev = winding;
-                        winding += dir;
-                        if prev == 0 && winding != 0 {
-                            span_start = x;
-                        } else if prev != 0 && winding == 0 {
-                            let x0 = clamp_coord(span_start.floor(), left, right);
-                            let x1 = clamp_coord(x.ceil(), left, right);
-                            for px in x0..x1 {
-                                blend_pixel(target, px, py, color, state.opacity, tables);
+                if hits.len() < 2 {
+                    continue;
+                }
+                hits.sort_by(|a, b| a.0.total_cmp(&b.0));
+                match rule {
+                    FillRule::EvenOdd => {
+                        for &[start, end] in hits.as_chunks::<2>().0 {
+                            accumulate_span(start.0, end.0);
+                        }
+                    }
+                    FillRule::NonZero => {
+                        let mut winding = 0_i32;
+                        let mut span_start = 0.0_f32;
+                        for &(x, dir) in &hits {
+                            let prev = winding;
+                            winding += dir;
+                            if prev == 0 && winding != 0 {
+                                span_start = x;
+                            } else if prev != 0 && winding == 0 {
+                                accumulate_span(span_start, x);
                             }
                         }
                     }
+                }
+            }
+
+            if touched_min < touched_max
+                && let Some(row) = target.row_mut(py)
+            {
+                for offset in touched_min..touched_max {
+                    let cov = coverage_row[offset];
+                    if cov <= 0.0 {
+                        continue;
+                    }
+                    let src_a = (base_alpha * cov).clamp(0.0, 1.0);
+                    let premul = [lin_rgb[0] * src_a, lin_rgb[1] * src_a, lin_rgb[2] * src_a];
+                    let dst = &mut row[left as usize + offset];
+                    *dst = tables.blend(*dst, premul, src_a);
                 }
             }
         }

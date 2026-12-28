@@ -121,6 +121,10 @@ impl SoftwareRenderer {
             }
             scissors.push(span);
         }
+        let mut scratch = Scratch::default();
+        let mut saved_states = Vec::new();
+        let mut opacities = Vec::new();
+        let mut layers: Vec<LayerFrame> = Vec::new();
         for (start_x, start_y, end_x, end_y) in scissors {
             for y in start_y..end_y {
                 if let Some(row) = target.row_mut(y) {
@@ -131,32 +135,62 @@ impl SoftwareRenderer {
             }
             // The repaint is clipped to the exact pixels that were cleared, so
             // no translucent content composites a second time over a retained
-            // pixel.
-            Self::render_commands(
+            // pixel. Reuse the scratch and state stacks across disjoint damage
+            // regions to avoid per-region allocations.
+            Self::render_commands_with_scratch(
                 display_list,
                 target,
                 scale_factor,
                 Some(Scissor::exact(start_x, start_y, end_x, end_y)),
+                &mut saved_states,
+                &mut opacities,
+                &mut layers,
+                &mut scratch,
             )?;
         }
         Ok(())
     }
 
-    #[allow(clippy::too_many_lines)]
     fn render_commands(
         display_list: &DisplayList,
         target: &mut PixelBuffer,
         scale_factor: f32,
         damage: Option<Scissor>,
     ) -> Result<(), RenderError> {
-        if !scale_factor.is_finite() || scale_factor <= 0.0 {
-            return Err(RenderError::InvalidScaleFactor);
-        }
-        let mut state = RenderState::default();
         let mut saved_states = Vec::new();
         let mut opacities = Vec::new();
         let mut layers: Vec<LayerFrame> = Vec::new();
         let mut scratch = Scratch::default();
+        Self::render_commands_with_scratch(
+            display_list,
+            target,
+            scale_factor,
+            damage,
+            &mut saved_states,
+            &mut opacities,
+            &mut layers,
+            &mut scratch,
+        )
+    }
+
+    #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
+    fn render_commands_with_scratch(
+        display_list: &DisplayList,
+        target: &mut PixelBuffer,
+        scale_factor: f32,
+        damage: Option<Scissor>,
+        saved_states: &mut Vec<RenderState>,
+        opacities: &mut Vec<f32>,
+        layers: &mut Vec<LayerFrame>,
+        scratch: &mut Scratch,
+    ) -> Result<(), RenderError> {
+        if !scale_factor.is_finite() || scale_factor <= 0.0 {
+            return Err(RenderError::InvalidScaleFactor);
+        }
+        saved_states.clear();
+        opacities.clear();
+        layers.clear();
+        let mut state = RenderState::default();
         if display_list.stats().layers > 0 || display_list.stats().backdrops > 0 {
             layer::begin_frame();
         }
@@ -215,8 +249,8 @@ impl SoftwareRenderer {
                     }
                     let opacity = opacity.clamp(0.0, 1.0);
                     let outer_state = state.clone();
-                    let outer_saved = std::mem::take(&mut saved_states);
-                    let outer_opacities = std::mem::take(&mut opacities);
+                    let outer_saved = std::mem::take(saved_states);
+                    let outer_opacities = std::mem::take(opacities);
                     let parent_culled = layers.last().is_some_and(|frame| frame.culled);
                     let base_clip = layers
                         .last()
@@ -224,7 +258,7 @@ impl SoftwareRenderer {
                     if opacity >= 1.0 && corners.radii == CornerRadii::ZERO {
                         // Square and fully opaque: a plain rectangular clip
                         // costs no offscreen buffer.
-                        let target = current_target(&layers, target);
+                        let target = current_target(layers, target);
                         state.clips.push(Scissor::from_rect(
                             *bounds,
                             state.transform,
@@ -249,7 +283,7 @@ impl SoftwareRenderer {
                     let (start_x, start_y, end_x, end_y) = physical_bounds(
                         *bounds,
                         state.transform,
-                        current_target(&layers, target),
+                        current_target(layers, target),
                         scale_factor,
                     );
                     let width = end_x - start_x;
@@ -325,7 +359,7 @@ impl SoftwareRenderer {
                     }
                     if let Some((slot, buffer)) = frame.surface.take() {
                         {
-                            let parent = current_target_mut(&mut layers, &mut *target);
+                            let parent = current_target_mut(layers, &mut *target);
                             layer::composite(
                                 parent,
                                 &layer::Composite {
@@ -338,19 +372,19 @@ impl SoftwareRenderer {
                                     premultiplied: false,
                                 },
                                 scale_factor,
-                                &mut scratch,
+                                scratch,
                             )?;
                         }
                         layer::release(slot, buffer);
                     }
                     state = frame.outer_state;
-                    saved_states = frame.outer_saved;
-                    opacities = frame.outer_opacities;
+                    *saved_states = frame.outer_saved;
+                    *opacities = frame.outer_opacities;
                     continue;
                 }
                 _ => {}
             }
-            let target = current_target_mut(&mut layers, &mut *target);
+            let target = current_target_mut(layers, &mut *target);
             match command {
                 DisplayCommand::Save => saved_states.push(state.clone()),
                 DisplayCommand::Restore => {
@@ -425,7 +459,7 @@ impl SoftwareRenderer {
                         scale_factor,
                         *color,
                         Shape::fill(*rect, 0.0),
-                        &mut scratch,
+                        scratch,
                     )?;
                 }
                 DisplayCommand::FillRoundedRect {
@@ -439,7 +473,7 @@ impl SoftwareRenderer {
                         scale_factor,
                         *color,
                         Shape::fill(*rect, *corners),
-                        &mut scratch,
+                        scratch,
                     )?;
                 }
                 DisplayCommand::FillGradient {
@@ -454,7 +488,7 @@ impl SoftwareRenderer {
                         *rect,
                         *corners,
                         gradient,
-                        &mut scratch,
+                        scratch,
                     )?;
                 }
                 DisplayCommand::Shadow {
@@ -469,7 +503,7 @@ impl SoftwareRenderer {
                         scale_factor,
                         *color,
                         Shape::shadow(*rect, *corners, *blur),
-                        &mut scratch,
+                        scratch,
                     )?;
                 }
                 DisplayCommand::InsetShadow(shadow) => {
@@ -482,7 +516,7 @@ impl SoftwareRenderer {
                         scale_factor,
                         *color,
                         Shape::stroke(*rect, 0.0, *width),
-                        &mut scratch,
+                        scratch,
                     )?;
                 }
                 DisplayCommand::StrokeRoundedRect {
@@ -497,7 +531,7 @@ impl SoftwareRenderer {
                         scale_factor,
                         *color,
                         Shape::stroke(*rect, *corners, *width),
-                        &mut scratch,
+                        scratch,
                     )?;
                 }
                 DisplayCommand::DrawText { layout, origin } => {
@@ -536,7 +570,7 @@ impl SoftwareRenderer {
                             scale_factor,
                             *color,
                             Shape::fill(rect, r),
-                            &mut scratch,
+                            scratch,
                         )?;
                     }
                 }
@@ -555,7 +589,7 @@ impl SoftwareRenderer {
                             scale_factor,
                             *color,
                             Shape::stroke(rect, r, stroke.width),
-                            &mut scratch,
+                            scratch,
                         )?;
                     }
                 }
@@ -567,7 +601,7 @@ impl SoftwareRenderer {
                         scale_factor,
                         *color,
                         Shape::fill(*rect, r),
-                        &mut scratch,
+                        scratch,
                     )?;
                 }
                 DisplayCommand::StrokeEllipse {
@@ -582,7 +616,7 @@ impl SoftwareRenderer {
                         scale_factor,
                         *color,
                         Shape::stroke(*rect, r, stroke.width),
-                        &mut scratch,
+                        scratch,
                     )?;
                 }
                 DisplayCommand::DrawLine {
@@ -646,7 +680,7 @@ impl SoftwareRenderer {
                         *saturation,
                         *brightness,
                         scale_factor,
-                        &mut scratch,
+                        scratch,
                     )?;
                 }
                 // The layer commands are handled by the match above, which

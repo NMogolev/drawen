@@ -6,8 +6,8 @@
 //! Text is composed by [`compose_text_bitmap`] — the same bytes the GPU
 //! executors upload — and sampled nearest, one texel per pixel.
 
-use drawen_core::{Point, Rect, Size};
-use drawen_render::{RasterImage, TextLayout, compose_text_bitmap};
+use drawen_core::{Affine, Point, Rect, Size};
+use drawen_render::{RasterImage, TextLayout, compose_text_bitmap, quantize_subpixel};
 
 use crate::linear::{Tables, tables};
 use crate::{Pixel, PixelBuffer};
@@ -55,6 +55,12 @@ impl SoftwareRenderer {
         if width == 0 || height == 0 || !visible {
             return Ok(());
         }
+        // Fast path for pure translations (identity or scroll/layout offset):
+        // blend cached glyph coverage bitmaps directly into `target` without
+        // allocating a full-bbox RGBA Vec or shading empty whitespace pixels.
+        if is_pure_translation(state.transform) {
+            return Self::draw_text_translated(target, layout, origin, state, scale_factor);
+        }
         let left = destination_x.floor();
         let top = destination_y.floor();
         let pixels = compose_text_bitmap(
@@ -101,6 +107,111 @@ impl SoftwareRenderer {
                 }
             },
         );
+        Ok(())
+    }
+
+    fn draw_text_translated(
+        target: &mut PixelBuffer,
+        layout: &TextLayout,
+        origin: Point,
+        state: &RenderState,
+        scale_factor: f32,
+    ) -> Result<(), RenderError> {
+        let origin_x = (origin.x + state.transform.dx) * scale_factor;
+        let origin_y = (origin.y + state.transform.dy) * scale_factor;
+        if !origin_x.is_finite() || !origin_y.is_finite() {
+            return Err(RenderError::NonFiniteGeometry);
+        }
+        let (clip_left, clip_top, clip_right, clip_bottom) = match state.clips.visible() {
+            Some(scissor) => {
+                let (x0, y0, x1, y1) = scissor.bounds();
+                let x0 = x0.min(target.width());
+                let y0 = y0.min(target.height());
+                (
+                    x0,
+                    y0,
+                    x1.min(target.width()).max(x0),
+                    y1.min(target.height()).max(y0),
+                )
+            }
+            None => (0, 0, target.width(), target.height()),
+        };
+        if clip_left >= clip_right || clip_top >= clip_bottom {
+            return Ok(());
+        }
+        let linear = tables();
+        let base_color = layout.color();
+        let run_colors = layout.run_colors();
+        let opacity = state.opacity.clamp(0.0, 1.0);
+        if opacity <= 0.0 {
+            return Ok(());
+        }
+
+        for (run_index, run) in layout.glyph_runs().iter().enumerate() {
+            let raster_size = run.font_size() * scale_factor;
+            if !raster_size.is_finite() || raster_size <= 0.0 {
+                return Err(RenderError::NonFiniteGeometry);
+            }
+            let color = run_colors.map_or(base_color, |colors| colors[run_index]);
+            let run_alpha = color.alpha.clamp(0.0, 1.0) * opacity;
+            if run_alpha <= 0.0 {
+                continue;
+            }
+            let lin_r = linear.decode(color.red);
+            let lin_g = linear.decode(color.green);
+            let lin_b = linear.decode(color.blue);
+            let font = run.font();
+
+            for glyph in run.glyphs() {
+                let pen = glyph.pen();
+                let pen_x = origin_x + pen.x * scale_factor;
+                let pen_y = origin_y + pen.y * scale_factor;
+                if !pen_x.is_finite() || !pen_y.is_finite() {
+                    continue;
+                }
+                let (base_x, phase_x) = quantize_subpixel(pen_x);
+                let (base_y, phase_y) = quantize_subpixel(pen_y);
+                let bitmap =
+                    font.rasterize_cached_subpixel(glyph.glyph_id(), raster_size, phase_x, phase_y);
+                let bw = bitmap.width();
+                let bh = bitmap.height();
+                if bw == 0 || bh == 0 {
+                    continue;
+                }
+                #[allow(clippy::cast_possible_truncation)]
+                let gx = base_x as i64 + i64::from(bitmap.offset_x());
+                #[allow(clippy::cast_possible_truncation)]
+                let gy = base_y as i64 + i64::from(bitmap.offset_y());
+                let x_start = gx.max(i64::from(clip_left));
+                let y_start = gy.max(i64::from(clip_top));
+                let x_end = (gx + i64::try_from(bw).unwrap_or(i64::MAX)).min(i64::from(clip_right));
+                let y_end = (gy + i64::try_from(bh).unwrap_or(i64::MAX)).min(i64::from(clip_bottom));
+                if x_start >= x_end || y_start >= y_end {
+                    continue;
+                }
+                let coverage = bitmap.coverage();
+                for py in y_start..y_end {
+                    #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
+                    let Some(row) = target.row_mut(py as u32) else {
+                        continue;
+                    };
+                    #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
+                    let src_row = ((py - gy) as usize) * bw;
+                    for px in x_start..x_end {
+                        #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
+                        let cov = coverage[src_row + (px - gx) as usize];
+                        if cov == 0 {
+                            continue;
+                        }
+                        let src_a = (f32::from(cov) / 255.0) * run_alpha;
+                        let premul = [lin_r * src_a, lin_g * src_a, lin_b * src_a];
+                        #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
+                        let dst = &mut row[px as usize];
+                        *dst = linear.blend(*dst, premul, src_a);
+                    }
+                }
+            }
+        }
         Ok(())
     }
 
@@ -158,6 +269,16 @@ impl SoftwareRenderer {
 
 /// The size of a layout's glyph bitmap: one more pixel than the layout needs,
 /// so glyphs that overshoot their box (descenders, italics) are not cut off.
+#[allow(clippy::float_cmp)]
+fn is_pure_translation(transform: Affine) -> bool {
+    transform.xx == 1.0
+        && transform.yy == 1.0
+        && transform.yx == 0.0
+        && transform.xy == 0.0
+        && transform.dx.is_finite()
+        && transform.dy.is_finite()
+}
+
 fn bitmap_size(layout: &TextLayout, scale_factor: f32) -> Result<(u32, u32), RenderError> {
     let to_pixels = |value: f32| -> Result<u32, RenderError> {
         if !value.is_finite() || value < 0.0 {
