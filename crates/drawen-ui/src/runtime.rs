@@ -8343,7 +8343,8 @@ fn pointer_id(event: &InputEvent) -> Option<PointerId> {
         | InputEvent::PointerLeave(event)
         | InputEvent::PointerUp(event)
         | InputEvent::PointerCancel(event) => Some(event.pointer_id),
-        InputEvent::Wheel(_)
+        InputEvent::PointerMotion(_)
+        | InputEvent::Wheel(_)
         | InputEvent::Pinch(_)
         | InputEvent::Rotation(_)
         | InputEvent::KeyDown(_)

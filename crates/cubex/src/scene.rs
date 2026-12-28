@@ -895,6 +895,11 @@ impl Instance {
         &self.material
     }
 
+    /// Replaces the mesh of this instance without recreating the instance.
+    pub fn set_mesh(&mut self, mesh: Arc<Mesh>) {
+        self.mesh = mesh;
+    }
+
     /// Replaces the transform.
     pub const fn set_transform(&mut self, transform: Transform) {
         self.transform = transform;
@@ -1693,6 +1698,29 @@ impl Scene {
         self.instances
             .iter_mut()
             .find(|instance| instance.id() == Some(id))
+    }
+
+    /// Replaces the mesh of the first instance matching `id`, returning `true`
+    /// if found.
+    ///
+    /// Useful for updating a single chunk or dynamic object in place without
+    /// rebuilding the rest of the scene.
+    pub fn replace_instance_mesh(&mut self, id: InstanceId, mesh: Arc<Mesh>) -> bool {
+        if let Some(instance) = self.find_instance_mut(id) {
+            instance.set_mesh(mesh);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Removes the first instance matching `id`, returning it if found.
+    pub fn remove_instance(&mut self, id: InstanceId) -> Option<Instance> {
+        let index = self
+            .instances
+            .iter()
+            .position(|instance| instance.id() == Some(id))?;
+        Some(self.instances.swap_remove(index))
     }
 
     /// Removes every instance.

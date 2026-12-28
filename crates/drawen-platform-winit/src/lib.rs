@@ -409,6 +409,7 @@ struct ManagedWindow {
     logical_size: Option<Size>,
     needs_render: bool,
     close_requested: bool,
+    pointer_locked: bool,
     state: WindowState,
     presentation: WindowPresentation,
     cursor: Point,
@@ -481,6 +482,7 @@ impl ManagedWindow {
             logical_size: None,
             needs_render: false,
             close_requested: false,
+            pointer_locked: false,
             state,
             presentation: WindowPresentation::VISIBLE,
             cursor: Point::ZERO,
@@ -639,6 +641,9 @@ impl ManagedWindow {
                     window.set_cursor(cursor_icon(cursor));
                 }
             }
+            WindowAction::SetPointerLock(locked) => {
+                self.set_pointer_lock(locked);
+            }
             WindowAction::Focus => {
                 if let Some(window) = &self.window {
                     window.set_minimized(false);
@@ -655,6 +660,25 @@ impl ManagedWindow {
                     window.request_user_attention(user_attention_type(level));
                 }
             }
+        }
+    }
+
+    fn set_pointer_lock(&mut self, locked: bool) {
+        self.pointer_locked = locked;
+        let Some(window) = &self.window else {
+            return;
+        };
+        if locked {
+            if window
+                .set_cursor_grab(winit::window::CursorGrabMode::Locked)
+                .is_err()
+            {
+                let _ = window.set_cursor_grab(winit::window::CursorGrabMode::Confined);
+            }
+            window.set_cursor_visible(false);
+        } else {
+            let _ = window.set_cursor_grab(winit::window::CursorGrabMode::None);
+            window.set_cursor_visible(true);
         }
     }
 
@@ -690,6 +714,9 @@ impl ManagedWindow {
         }
         if observed.visible != previous.visible {
             self.dispatch(WindowEvent::Visible(observed.visible));
+        }
+        if !observed.focused && previous.focused && self.pointer_locked {
+            self.set_pointer_lock(false);
         }
         if observed.focused && !previous.focused {
             // The user may have toggled the OS animation preference while the
@@ -1447,6 +1474,32 @@ impl ApplicationHandler<UserEvent> for Adapter {
         }
     }
 
+    fn device_event(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        _device_id: winit::event::DeviceId,
+        event: winit::event::DeviceEvent,
+    ) {
+        let winit::event::DeviceEvent::MouseMotion { delta: (dx, dy) } = event else {
+            return;
+        };
+        let motion = Point::new(to_logical_coordinate(dx), to_logical_coordinate(dy));
+        let mut to_close = Vec::new();
+        for managed in self.windows.values_mut() {
+            if managed.state.focused && managed.pointer_locked {
+                managed.dispatch(WindowEvent::Input(InputEvent::PointerMotion(motion)));
+                if managed.close_requested {
+                    to_close.push(managed.id);
+                }
+            }
+        }
+        for id in to_close {
+            self.close_window(event_loop, id);
+        }
+        self.process_commands(event_loop);
+        self.schedule_control_flow(event_loop);
+    }
+
     fn window_event(
         &mut self,
         event_loop: &ActiveEventLoop,
@@ -1483,7 +1536,11 @@ fn throttle_frame_delay(
 
 fn should_refresh_accessibility(event: &WindowEvent) -> bool {
     match event {
-        WindowEvent::Input(InputEvent::PointerMove(_) | InputEvent::PointerLeave(_))
+        WindowEvent::Input(
+            InputEvent::PointerMove(_)
+            | InputEvent::PointerMotion(_)
+            | InputEvent::PointerLeave(_),
+        )
         | WindowEvent::Maximized(_)
         | WindowEvent::Fullscreen(_)
         | WindowEvent::Visible(_)

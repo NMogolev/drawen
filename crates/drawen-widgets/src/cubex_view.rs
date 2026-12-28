@@ -8,14 +8,15 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use cubex::{Camera, InstanceId, RayHit, RenderError, Renderer, Scene, Vec2};
+use cubex::{Camera, Instance, InstanceId, Mesh, RayHit, RenderError, Renderer, Scene, Vec2, Vec3};
 use drawen_core::{
-    Color, Constraints, InputEvent, Point, PointerButton, PointerId, Rect, Size, WheelDelta,
+    Color, Constraints, InputEvent, Key, NamedKey, Point, PointerButton, PointerId, Rect, Size,
+    WheelDelta,
 };
 use drawen_render::{PaintContext, RasterImage};
 use drawen_ui::{
     Accessibility, AccessibilityRole, DssStyle, EventContext, EventPhase, EventStatus,
-    LayoutContext, LayoutResult, Signal, StyleTarget, UiEnvironment, Widget,
+    LayoutContext, LayoutResult, Signal, StyleTarget, UiEnvironment, Widget, WindowCommand,
 };
 
 use crate::image::{fitted_rect, image_size};
@@ -26,12 +27,131 @@ const DEFAULT_RENDER_HEIGHT: u32 = 360;
 const DEFAULT_LOGICAL_WIDTH: f32 = 480.0;
 const DEFAULT_LOGICAL_HEIGHT: f32 = 270.0;
 const ORBIT_RADIANS_PER_PIXEL: f32 = 0.01;
+const FPS_DEFAULT_SENSITIVITY: f32 = 0.0025;
+const FPS_DEFAULT_MOVE_SPEED: f32 = 6.0;
+const FPS_DEFAULT_SPRINT_MULTIPLIER: f32 = 2.0;
+const DEFAULT_MAX_FIXED_SUBSTEPS: u32 = 5;
 const CLICK_DRAG_THRESHOLD_SQ: f32 = 16.0;
 const WHEEL_LINE_PIXELS: f32 = 40.0;
 const ZOOM_SENSITIVITY: f32 = 0.0015;
 const MINIMUM_DISTANCE: f32 = 0.5;
 const MAXIMUM_DISTANCE: f32 = 50.0;
 const MAXIMUM_PITCH: f32 = core::f32::consts::FRAC_PI_2 - 0.01;
+
+/// Camera interaction mode for [`CubeXView`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum CameraMode {
+    /// Orbit around the camera's target with primary drag and zoom with the
+    /// mouse wheel (the default).
+    Orbit,
+    /// First-person look and WASD + Space/Shift flight/movement with pointer
+    /// lock on click and release on Escape or focus loss.
+    FirstPerson(FirstPersonConfig),
+    /// Disable built-in pointer/keyboard camera movement so application code
+    /// drives the camera directly.
+    None,
+}
+
+/// Configuration for [`CameraMode::FirstPerson`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FirstPersonConfig {
+    /// Radians rotated per pixel of mouse motion.
+    pub sensitivity: f32,
+    /// Base movement speed in world units per second.
+    pub move_speed: f32,
+    /// Speed multiplier while holding Shift (or Ctrl when `vertical_fly` is
+    /// enabled).
+    pub sprint_multiplier: f32,
+    /// When `true`, Space/Shift move vertically along `+Y`/`-Y` (fly/noclip
+    /// style). When `false`, movement stays horizontal on the XZ plane.
+    pub vertical_fly: bool,
+}
+
+impl Default for FirstPersonConfig {
+    fn default() -> Self {
+        Self {
+            sensitivity: FPS_DEFAULT_SENSITIVITY,
+            move_speed: FPS_DEFAULT_MOVE_SPEED,
+            sprint_multiplier: FPS_DEFAULT_SPRINT_MULTIPLIER,
+            vertical_fly: true,
+        }
+    }
+}
+
+/// Payload emitted on each fixed-timestep tick when configured via
+/// [`CubeXView::with_fixed_step`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FixedTick {
+    /// Fixed simulation step duration in seconds.
+    pub dt: f32,
+    /// Monotonic tick counter starting at `1`.
+    pub tick: u64,
+    /// Remaining unconsumed accumulator fraction in `0.0..1.0` for
+    /// interpolation.
+    pub alpha: f32,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+#[allow(clippy::struct_excessive_bools)]
+struct FpsKeys {
+    forward: bool,
+    backward: bool,
+    left: bool,
+    right: bool,
+    up: bool,
+    down: bool,
+    sprint: bool,
+}
+
+impl FpsKeys {
+    const fn any_pressed(self) -> bool {
+        self.forward || self.backward || self.left || self.right || self.up || self.down
+    }
+
+    fn clear(&mut self) {
+        *self = Self::default();
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct FirstPersonState {
+    position: Vec3,
+    yaw: f32,
+    pitch: f32,
+}
+
+impl FirstPersonState {
+    fn from_camera(camera: &Camera) -> Self {
+        let forward = (camera.target() - camera.position())
+            .try_normalize()
+            .unwrap_or(Vec3::NEG_Z);
+        let pitch = forward.y.clamp(-1.0, 1.0).asin().clamp(-MAXIMUM_PITCH, MAXIMUM_PITCH);
+        // yaw = 0 faces -Z; +yaw turns left around +Y.
+        let yaw = (-forward.x).atan2(-forward.z);
+        Self {
+            position: camera.position(),
+            yaw,
+            pitch,
+        }
+    }
+
+    fn forward(self) -> Vec3 {
+        let cos_pitch = self.pitch.cos();
+        Vec3::new(
+            -self.yaw.sin() * cos_pitch,
+            self.pitch.sin(),
+            -self.yaw.cos() * cos_pitch,
+        )
+    }
+
+    fn forward_xz(self) -> Vec3 {
+        Vec3::new(-self.yaw.sin(), 0.0, -self.yaw.cos())
+    }
+
+    fn right_xz(self) -> Vec3 {
+        Vec3::new(self.yaw.cos(), 0.0, -self.yaw.sin())
+    }
+}
 
 /// A widget that renders a [`Scene`] from a [`Camera`] with `CubeX`.
 ///
@@ -52,7 +172,11 @@ pub struct CubeXView {
     renderer: Renderer,
     scene: Arc<Scene>,
     camera: Camera,
+    camera_mode: CameraMode,
     orbit: Orbit,
+    fps: FirstPersonState,
+    fps_keys: FpsKeys,
+    pointer_locked: bool,
     image: Arc<RasterImage>,
     fit: ImageFit,
     background: Option<Color>,
@@ -67,6 +191,13 @@ pub struct CubeXView {
     hovered_id: Option<InstanceId>,
     hovered: Signal<Option<InstanceId>>,
     clicked: Signal<InstanceId>,
+    pointer_lock_changed: Signal<bool>,
+    fixed_step: Option<Duration>,
+    max_fixed_substeps: u32,
+    fixed_accumulator: Duration,
+    fixed_tick_count: u64,
+    pending_ticks: Vec<FixedTick>,
+    fixed_tick: Signal<FixedTick>,
 }
 
 impl CubeXView {
@@ -88,7 +219,11 @@ impl CubeXView {
             renderer,
             scene: Arc::new(scene),
             camera,
+            camera_mode: CameraMode::Orbit,
             orbit: Orbit::from_camera(&camera),
+            fps: FirstPersonState::from_camera(&camera),
+            fps_keys: FpsKeys::default(),
+            pointer_locked: false,
             image,
             fit: ImageFit::Contain,
             background: None,
@@ -103,6 +238,13 @@ impl CubeXView {
             hovered_id: None,
             hovered: Signal::new(),
             clicked: Signal::new(),
+            pointer_lock_changed: Signal::new(),
+            fixed_step: None,
+            max_fixed_substeps: DEFAULT_MAX_FIXED_SUBSTEPS,
+            fixed_accumulator: Duration::ZERO,
+            fixed_tick_count: 0,
+            pending_ticks: Vec::new(),
+            fixed_tick: Signal::new(),
         }
     }
 
@@ -191,7 +333,7 @@ impl CubeXView {
         self
     }
 
-    /// Returns this view in GPU or CPU rendering mode.
+    /// Returns this view with GPU or CPU rendering mode.
     ///
     /// In GPU mode the widget records a [`drawen_render::DisplayCommand::DrawScene`]
     /// and the backend rasterizes it with a depth-tested 3D pipeline. The
@@ -205,6 +347,93 @@ impl CubeXView {
     pub const fn with_gpu(mut self, enabled: bool) -> Self {
         self.gpu = enabled;
         self
+    }
+
+    /// Configures the built-in camera control mode (`Orbit`, `FirstPerson`, or
+    /// `None`).
+    #[must_use]
+    pub const fn with_camera_mode(mut self, mode: CameraMode) -> Self {
+        self.camera_mode = mode;
+        self
+    }
+
+    /// Switches this view to first-person camera controls with `config`.
+    #[must_use]
+    pub const fn with_first_person(mut self, config: FirstPersonConfig) -> Self {
+        self.camera_mode = CameraMode::FirstPerson(config);
+        self
+    }
+
+    /// Returns the active [`CameraMode`].
+    #[must_use]
+    pub const fn camera_mode(&self) -> CameraMode {
+        self.camera_mode
+    }
+
+    /// Replaces the active [`CameraMode`] at runtime.
+    pub fn set_camera_mode(&mut self, mode: CameraMode) {
+        self.camera_mode = mode;
+        self.fps = FirstPersonState::from_camera(&self.camera);
+        self.orbit = Orbit::from_camera(&self.camera);
+        self.fps_keys.clear();
+    }
+
+    /// Enables a fixed-timestep accumulator that emits [`Self::fixed_tick`] at
+    /// `step` intervals (for example `Duration::from_secs_f64(1.0 / 60.0)`).
+    ///
+    /// At most `5` catch-up steps run per frame by default (configurable with
+    /// [`Self::with_max_fixed_substeps`]) to avoid a spiral of death after
+    /// pauses.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `step` is zero.
+    #[must_use]
+    pub fn with_fixed_step(mut self, step: Duration) -> Self {
+        assert!(!step.is_zero(), "fixed_step must be non-zero");
+        self.fixed_step = Some(step);
+        self
+    }
+
+    /// Sets the maximum number of fixed-timestep substeps executed in a single
+    /// frame (clamped to at least `1`).
+    #[must_use]
+    pub const fn with_max_fixed_substeps(mut self, max_substeps: u32) -> Self {
+        self.max_fixed_substeps = if max_substeps == 0 { 1 } else { max_substeps };
+        self
+    }
+
+    /// Sets or clears the fixed-timestep interval at runtime.
+    pub fn set_fixed_step(&mut self, step: Option<Duration>) {
+        self.fixed_step = step.filter(|d| !d.is_zero());
+        self.fixed_accumulator = Duration::ZERO;
+        self.pending_ticks.clear();
+    }
+
+    /// Returns the configured fixed timestep, if any.
+    #[must_use]
+    pub const fn fixed_step(&self) -> Option<Duration> {
+        self.fixed_step
+    }
+
+    /// Returns whether pointer lock is currently active for first-person look.
+    #[must_use]
+    pub const fn is_pointer_locked(&self) -> bool {
+        self.pointer_locked
+    }
+
+    /// Signal emitted whenever pointer lock is acquired (`true`) or released
+    /// (`false`).
+    #[must_use]
+    pub fn pointer_lock_changed(&self) -> Signal<bool> {
+        self.pointer_lock_changed.clone()
+    }
+
+    /// Signal emitted on every fixed-timestep tick (flushed at frame
+    /// boundaries via `deliver_deferred`).
+    #[must_use]
+    pub fn fixed_tick(&self) -> Signal<FixedTick> {
+        self.fixed_tick.clone()
     }
 
     /// Returns whether this view records scenes for a GPU backend.
@@ -327,10 +556,11 @@ impl CubeXView {
 
     /// Replaces the camera and re-renders the cached frame.
     ///
-    /// The orbit state is resynchronized from the new camera.
+    /// Both orbit and first-person states are resynchronized from the new camera.
     pub fn set_camera(&mut self, camera: Camera) {
         self.camera = camera;
         self.orbit = Orbit::from_camera(&camera);
+        self.fps = FirstPersonState::from_camera(&camera);
         self.refresh();
     }
 
@@ -343,7 +573,52 @@ impl CubeXView {
         let scene = Arc::make_mut(&mut self.scene);
         edit(scene, &mut self.camera);
         self.orbit = Orbit::from_camera(&self.camera);
+        self.fps = FirstPersonState::from_camera(&self.camera);
         self.refresh();
+    }
+
+    /// Mutates only the camera without touching or cloning the `Arc<Scene>`.
+    pub fn update_camera(&mut self, edit: impl FnOnce(&mut Camera)) {
+        edit(&mut self.camera);
+        self.orbit = Orbit::from_camera(&self.camera);
+        self.fps = FirstPersonState::from_camera(&self.camera);
+        self.refresh();
+    }
+
+    /// Replaces the mesh of a single instance by [`InstanceId`] in place,
+    /// leaving every other instance's `Arc<Mesh>` (and GPU buffer cache entry)
+    /// untouched. Returns `true` if the instance was found.
+    pub fn replace_instance_mesh(&mut self, id: InstanceId, mesh: Arc<Mesh>) -> bool {
+        let replaced = Arc::make_mut(&mut self.scene).replace_instance_mesh(id, mesh);
+        if replaced {
+            self.refresh();
+        }
+        replaced
+    }
+
+    /// Inserts or replaces an instance by its [`InstanceId`].
+    ///
+    /// If `instance.id()` matches an existing instance, that instance is
+    /// replaced in place; otherwise `instance` is appended.
+    pub fn upsert_instance(&mut self, instance: Instance) {
+        let scene = Arc::make_mut(&mut self.scene);
+        if let Some(id) = instance.id()
+            && let Some(existing) = scene.find_instance_mut(id)
+        {
+            *existing = instance;
+        } else {
+            scene.add_instance(instance);
+        }
+        self.refresh();
+    }
+
+    /// Removes the first instance matching `id`, returning it if found.
+    pub fn remove_instance(&mut self, id: InstanceId) -> Option<Instance> {
+        let removed = Arc::make_mut(&mut self.scene).remove_instance(id);
+        if removed.is_some() {
+            self.refresh();
+        }
+        removed
     }
 
     /// Changes the offscreen resolution and re-renders the cached frame.
@@ -391,6 +666,98 @@ impl CubeXView {
         ) * self.orbit.distance;
         self.camera = self.camera.with_position(self.orbit.target + offset);
         self.refresh();
+    }
+
+    fn apply_fps(&mut self) {
+        let forward = self.fps.forward();
+        self.camera = self
+            .camera
+            .with_position(self.fps.position)
+            .with_target(self.fps.position + forward);
+        self.refresh();
+    }
+
+    fn set_pointer_lock_internal(&mut self, context: &mut EventContext<'_>, locked: bool) {
+        if self.pointer_locked == locked {
+            return;
+        }
+        self.pointer_locked = locked;
+        if !locked {
+            self.fps_keys.clear();
+        }
+        context.request_window_command(WindowCommand::SetPointerLock(locked));
+        self.pointer_lock_changed.emit(&locked);
+        context.request_redraw();
+    }
+
+    fn update_fps_key(&mut self, key: &Key, pressed: bool) -> bool {
+        match key {
+            Key::Character(ch) if ch.eq_ignore_ascii_case("w") => {
+                self.fps_keys.forward = pressed;
+                true
+            }
+            Key::Character(ch) if ch.eq_ignore_ascii_case("s") => {
+                self.fps_keys.backward = pressed;
+                true
+            }
+            Key::Character(ch) if ch.eq_ignore_ascii_case("a") => {
+                self.fps_keys.left = pressed;
+                true
+            }
+            Key::Character(ch) if ch.eq_ignore_ascii_case("d") => {
+                self.fps_keys.right = pressed;
+                true
+            }
+            Key::Named(NamedKey::Space) => {
+                self.fps_keys.up = pressed;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn sync_fps_modifiers(&mut self, modifiers: drawen_core::Modifiers) {
+        self.fps_keys.down = modifiers.contains(drawen_core::Modifiers::SHIFT);
+        self.fps_keys.sprint = modifiers.contains(drawen_core::Modifiers::SHIFT)
+            || modifiers.contains(drawen_core::Modifiers::CONTROL);
+    }
+
+    fn step_fps_movement(&mut self, config: FirstPersonConfig, dt: f32) -> bool {
+        if !self.fps_keys.any_pressed() || dt <= 0.0 || !dt.is_finite() {
+            return false;
+        }
+        let mut dir = Vec3::ZERO;
+        if self.fps_keys.forward {
+            dir += self.fps.forward_xz();
+        }
+        if self.fps_keys.backward {
+            dir -= self.fps.forward_xz();
+        }
+        if self.fps_keys.right {
+            dir += self.fps.right_xz();
+        }
+        if self.fps_keys.left {
+            dir -= self.fps.right_xz();
+        }
+        if config.vertical_fly {
+            if self.fps_keys.up {
+                dir += Vec3::Y;
+            }
+            if self.fps_keys.down {
+                dir -= Vec3::Y;
+            }
+        }
+        let Some(unit) = dir.try_normalize() else {
+            return false;
+        };
+        let speed = if !config.vertical_fly && self.fps_keys.sprint {
+            config.move_speed * config.sprint_multiplier
+        } else {
+            config.move_speed
+        };
+        self.fps.position += unit * (speed * dt);
+        self.apply_fps();
+        true
     }
 
     fn zoom(&mut self, delta: f32) {
@@ -486,10 +853,99 @@ impl Widget for CubeXView {
         }
     }
 
+    fn accepts_focus(&self) -> bool {
+        matches!(self.camera_mode, CameraMode::FirstPerson(_))
+    }
+
+    #[allow(clippy::too_many_lines)]
     fn handle_event(&mut self, context: &mut EventContext<'_>, event: &InputEvent) -> EventStatus {
         if context.phase() != EventPhase::Target {
             return EventStatus::Ignored;
         }
+        if let CameraMode::FirstPerson(config) = self.camera_mode {
+            match event {
+                InputEvent::PointerDown(pointer)
+                    if pointer.button == Some(PointerButton::Primary) =>
+                {
+                    context.request_focus();
+                    if !self.pointer_locked {
+                        self.set_pointer_lock_internal(context, true);
+                    } else if let Some(id) = self
+                        .pick(Point::new(self.size.width() * 0.5, self.size.height() * 0.5))
+                        .and_then(|hit| hit.instance_id)
+                    {
+                        self.clicked.emit(&id);
+                    }
+                    return EventStatus::Handled;
+                }
+                InputEvent::PointerMotion(delta) if self.pointer_locked => {
+                    self.fps.yaw -= delta.x * config.sensitivity;
+                    self.fps.pitch = (self.fps.pitch - delta.y * config.sensitivity)
+                        .clamp(-MAXIMUM_PITCH, MAXIMUM_PITCH);
+                    self.apply_fps();
+                    context.request_redraw();
+                    return EventStatus::Handled;
+                }
+                InputEvent::KeyDown(key_event) => {
+                    self.sync_fps_modifiers(key_event.modifiers);
+                    if key_event.key == Key::Named(NamedKey::Escape) && self.pointer_locked {
+                        self.set_pointer_lock_internal(context, false);
+                        return EventStatus::Handled;
+                    }
+                    if self.update_fps_key(&key_event.key, true) {
+                        context.request_redraw();
+                        return EventStatus::Handled;
+                    }
+                }
+                InputEvent::KeyUp(key_event) => {
+                    self.sync_fps_modifiers(key_event.modifiers);
+                    if self.update_fps_key(&key_event.key, false) {
+                        return EventStatus::Handled;
+                    }
+                }
+                InputEvent::ModifiersChanged(modifiers) => {
+                    self.sync_fps_modifiers(*modifiers);
+                    if self.fps_keys.any_pressed() {
+                        context.request_redraw();
+                    }
+                    return EventStatus::Handled;
+                }
+                InputEvent::FocusChanged(changed) if changed.focused != Some(context.target()) => {
+                    self.set_pointer_lock_internal(context, false);
+                    return EventStatus::Handled;
+                }
+                InputEvent::WindowFocusChanged(false) => {
+                    self.set_pointer_lock_internal(context, false);
+                    return EventStatus::Handled;
+                }
+                _ => {}
+            }
+            return EventStatus::Ignored;
+        }
+
+        if matches!(self.camera_mode, CameraMode::None) {
+            return match event {
+                InputEvent::PointerMove(pointer) => {
+                    let hit_id = self.pick(pointer.position).and_then(|hit| hit.instance_id);
+                    self.update_hover(hit_id);
+                    EventStatus::Handled
+                }
+                InputEvent::PointerLeave(_) => {
+                    self.update_hover(None);
+                    EventStatus::Handled
+                }
+                InputEvent::PointerDown(pointer)
+                    if pointer.button == Some(PointerButton::Primary) =>
+                {
+                    if let Some(id) = self.pick(pointer.position).and_then(|hit| hit.instance_id) {
+                        self.clicked.emit(&id);
+                    }
+                    EventStatus::Handled
+                }
+                _ => EventStatus::Ignored,
+            };
+        }
+
         match event {
             InputEvent::PointerDown(pointer) if pointer.button == Some(PointerButton::Primary) => {
                 self.dragging = Some(pointer.pointer_id);
@@ -558,19 +1014,77 @@ impl Widget for CubeXView {
     }
 
     fn advance_animation(&mut self, delta: Duration, settle: bool) -> bool {
-        let Some(speed) = self.auto_rotate else {
-            return false;
-        };
-        if settle || self.dragging.is_some() || speed.abs() <= f32::EPSILON {
-            return false;
+        let mut changed = false;
+
+        if let Some(step) = self.fixed_step {
+            if settle {
+                self.fixed_accumulator = Duration::ZERO;
+                self.pending_ticks.clear();
+            } else {
+                // Clamp huge frame gaps (e.g. after minimize/breakpoint) to at
+                // most `max_fixed_substeps` steps so the simulation cannot
+                // spiral.
+                let max_accum = step.saturating_mul(self.max_fixed_substeps);
+                self.fixed_accumulator = self.fixed_accumulator.saturating_add(delta).min(max_accum);
+                let mut steps = 0u32;
+                while self.fixed_accumulator >= step && steps < self.max_fixed_substeps {
+                    self.fixed_accumulator -= step;
+                    self.fixed_tick_count = self.fixed_tick_count.wrapping_add(1);
+                    steps += 1;
+                    let alpha = (self.fixed_accumulator.as_secs_f32() / step.as_secs_f32())
+                        .clamp(0.0, 1.0);
+                    self.pending_ticks.push(FixedTick {
+                        dt: step.as_secs_f32(),
+                        tick: self.fixed_tick_count,
+                        alpha,
+                    });
+                }
+                if steps > 0 {
+                    changed = true;
+                }
+            }
         }
-        self.orbit.yaw += speed * delta.as_secs_f32();
-        self.apply_orbit();
-        true
+
+        if let CameraMode::FirstPerson(config) = self.camera_mode
+            && !settle
+            && self.step_fps_movement(config, delta.as_secs_f32())
+        {
+            changed = true;
+        }
+
+        if let Some(speed) = self.auto_rotate
+            && !settle
+            && self.dragging.is_none()
+            && matches!(self.camera_mode, CameraMode::Orbit)
+            && speed.abs() > f32::EPSILON
+        {
+            self.orbit.yaw += speed * delta.as_secs_f32();
+            self.apply_orbit();
+            changed = true;
+        }
+
+        changed
+    }
+
+    fn deliver_deferred(&mut self) {
+        if self.pending_ticks.is_empty() {
+            return;
+        }
+        let ticks = std::mem::take(&mut self.pending_ticks);
+        for tick in ticks {
+            self.fixed_tick.emit(&tick);
+        }
     }
 
     fn is_animating(&self) -> bool {
-        self.dragging.is_none()
+        if self.fixed_step.is_some() {
+            return true;
+        }
+        if matches!(self.camera_mode, CameraMode::FirstPerson(_)) && self.fps_keys.any_pressed() {
+            return true;
+        }
+        matches!(self.camera_mode, CameraMode::Orbit)
+            && self.dragging.is_none()
             && self
                 .auto_rotate
                 .is_some_and(|speed| speed.abs() > f32::EPSILON)
@@ -875,5 +1389,147 @@ mod tests {
             Some(PointerButton::Primary),
         )));
         assert_eq!(*clicked_log.borrow(), vec![id]);
+    }
+
+    #[test]
+    fn first_person_locks_pointer_looks_moves_and_releases_on_escape() {
+        use super::FirstPersonConfig;
+        use drawen_core::{
+            InputEvent, Key, KeyEvent, Modifiers, NamedKey, Point, PointerButton, PointerButtons,
+            PointerEvent, PointerId,
+        };
+        use drawen_ui::WindowCommand;
+
+        let view = CubeXView::new(scene(), camera())
+            .with_gpu(true)
+            .with_first_person(FirstPersonConfig::default());
+        let mut runtime = UiRuntime::new(view);
+        runtime
+            .layout(
+                Constraints::tight(Size::new(320.0, 180.0).expect("valid size"))
+                    .expect("valid constraints"),
+            )
+            .expect("layout succeeds");
+
+        // Primary click locks the pointer and focuses the view.
+        runtime.dispatch_event(&InputEvent::PointerDown(PointerEvent {
+            pointer_id: PointerId(1),
+            position: Point::new(160.0, 90.0),
+            button: Some(PointerButton::Primary),
+            buttons: PointerButtons::PRIMARY,
+            modifiers: Modifiers::NONE,
+            ..Default::default()
+        }));
+        assert_eq!(
+            runtime.take_window_commands(),
+            vec![WindowCommand::SetPointerLock(true)]
+        );
+
+        let before = *runtime
+            .widget_as::<CubeXView>(runtime.root())
+            .expect("view")
+            .camera();
+        // Relative mouse motion turns the camera.
+        runtime.dispatch_event(&InputEvent::PointerMotion(Point::new(40.0, -20.0)));
+        let turned = *runtime
+            .widget_as::<CubeXView>(runtime.root())
+            .expect("view")
+            .camera();
+        assert_ne!(turned.target(), before.target());
+
+        // Holding W and advancing moves the camera forward.
+        runtime.dispatch_event(&InputEvent::KeyDown(KeyEvent {
+            key: Key::Character("w".to_owned()),
+            modifiers: Modifiers::NONE,
+            repeat: false,
+            code: drawen_core::KeyCode::Unidentified,
+        }));
+        runtime.tick(Duration::from_millis(250));
+        let moved = *runtime
+            .widget_as::<CubeXView>(runtime.root())
+            .expect("view")
+            .camera();
+        assert_ne!(moved.position(), turned.position());
+
+        // Escape unlocks the pointer.
+        runtime.dispatch_event(&InputEvent::KeyDown(KeyEvent {
+            key: Key::Named(NamedKey::Escape),
+            modifiers: Modifiers::NONE,
+            repeat: false,
+            code: drawen_core::KeyCode::Unidentified,
+        }));
+        assert_eq!(
+            runtime.take_window_commands(),
+            vec![WindowCommand::SetPointerLock(false)]
+        );
+    }
+
+    #[test]
+    fn fixed_step_accumulates_and_emits_deferred_ticks() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        let step = Duration::from_millis(20); // 50 Hz
+        let view = CubeXView::new(scene(), camera())
+            .with_gpu(true)
+            .with_fixed_step(step)
+            .with_max_fixed_substeps(3);
+        let ticks = Rc::new(RefCell::new(Vec::new()));
+        let ticks_ref = Rc::clone(&ticks);
+        let _sub = view
+            .fixed_tick()
+            .subscribe(move |&t| ticks_ref.borrow_mut().push(t));
+
+        let mut runtime = UiRuntime::new(view);
+        runtime
+            .layout(
+                Constraints::tight(Size::new(320.0, 180.0).expect("valid size"))
+                    .expect("valid constraints"),
+            )
+            .expect("layout succeeds");
+
+        // 50ms -> 2 steps of 20ms, 10ms remainder (alpha = 0.5).
+        runtime.tick(Duration::from_millis(50));
+        assert_eq!(ticks.borrow().len(), 2);
+        assert_eq!(ticks.borrow()[0].tick, 1);
+        assert_eq!(ticks.borrow()[1].tick, 2);
+        assert!((ticks.borrow()[1].alpha - 0.5).abs() < 1e-4);
+
+        // Large 1s stall is clamped to max_fixed_substeps (3).
+        ticks.borrow_mut().clear();
+        runtime.tick(Duration::from_secs(1));
+        assert_eq!(ticks.borrow().len(), 3);
+    }
+
+    #[test]
+    fn replace_instance_mesh_and_update_camera_keep_other_instances_intact() {
+        use cubex::{Instance, InstanceId};
+        use std::sync::Arc;
+
+        let id_a = InstanceId::new(1);
+        let id_b = InstanceId::new(2);
+        let mesh_a = Arc::new(primitives::cube(1.0));
+        let mesh_b = Arc::new(primitives::sphere(0.5, 8, 6));
+        let mut s = Scene::new();
+        s.add_instance(Instance::from_shared(Arc::clone(&mesh_a), Material::default()).with_id(id_a));
+        s.add_instance(Instance::from_shared(Arc::clone(&mesh_b), Material::default()).with_id(id_b));
+
+        let mut view = CubeXView::new(s, camera()).with_gpu(true);
+        let replacement = Arc::new(primitives::plane(2.0));
+        assert!(view.replace_instance_mesh(id_a, Arc::clone(&replacement)));
+        assert!(Arc::ptr_eq(
+            view.scene().find_instance(id_a).unwrap().shared_mesh(),
+            &replacement
+        ));
+        // Unrelated instance keeps the exact same Arc<Mesh> identity.
+        assert!(Arc::ptr_eq(
+            view.scene().find_instance(id_b).unwrap().shared_mesh(),
+            &mesh_b
+        ));
+
+        view.update_camera(|cam| *cam = cam.with_position(Vec3::new(1.0, 2.0, 3.0)));
+        assert_eq!(view.camera().position(), Vec3::new(1.0, 2.0, 3.0));
+        assert!(view.remove_instance(id_a).is_some());
+        assert!(view.scene().find_instance(id_a).is_none());
     }
 }

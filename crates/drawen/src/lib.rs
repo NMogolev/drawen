@@ -118,7 +118,7 @@ pub use drawen_widgets::Box;
 /// container.
 pub use drawen_widgets::Column as TableColumn;
 #[cfg(feature = "cubex")]
-pub use drawen_widgets::CubeXView;
+pub use drawen_widgets::{CameraMode, CubeXView, FirstPersonConfig, FixedTick};
 pub use drawen_widgets::{
     Accordion, Alert, AlertTone, Align, Alignment, AspectRatio, Autocomplete, AutocompletePopup,
     Avatar, AvatarStatus, Background, BackgroundCacheStats, Badge, BadgeTone, Bar, BarChart,
@@ -820,6 +820,7 @@ pub mod platform {
                 ResizeEdge::BottomRight => WindowResizeDirection::SouthEast,
             }),
             WindowCommand::SetCursor(cursor) => WindowAction::SetCursor(cursor),
+            WindowCommand::SetPointerLock(locked) => WindowAction::SetPointerLock(locked),
         }
     }
 }
@@ -947,7 +948,7 @@ pub mod vulkan {
 #[cfg(feature = "cubex")]
 pub mod cubex {
     pub use ::cubex::*;
-    pub use drawen_widgets::CubeXView;
+    pub use drawen_widgets::{CameraMode, CubeXView, FirstPersonConfig, FixedTick};
 }
 
 /// Servo browser surfaces and their Drawen widget.

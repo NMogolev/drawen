@@ -552,6 +552,9 @@ pub enum InputEvent {
     PointerDown(PointerEvent),
     /// A pointing-device contact moved.
     PointerMove(PointerEvent),
+    /// Relative pointing-device motion in logical/raw pixels, typically emitted
+    /// while pointer lock is active (`WindowAction::SetPointerLock(true)`).
+    PointerMotion(Point),
     /// A pointing-device contact entered a widget's hit-test bounds.
     PointerEnter(PointerEvent),
     /// A pointing-device contact left a widget's hit-test bounds.

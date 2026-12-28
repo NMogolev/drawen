@@ -704,6 +704,8 @@ pub enum WindowAction {
     StartResize(WindowResizeDirection),
     /// Show `cursor` while the pointer is over the window's content area.
     SetCursor(CursorIcon),
+    /// Lock (hide + confine/lock for relative motion) or unlock the pointer.
+    SetPointerLock(bool),
     /// Restore and request keyboard focus for this window.
     Focus,
     /// Enable or disable user resizing for this window.

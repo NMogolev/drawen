@@ -207,7 +207,7 @@ pub use command_palette::{CommandPalette, PaletteCommand};
 pub use context_menu::ContextMenu;
 pub use copy_button::CopyButton;
 #[cfg(feature = "cubex")]
-pub use cubex_view::CubeXView;
+pub use cubex_view::{CameraMode, CubeXView, FirstPersonConfig, FixedTick};
 pub use date_picker::{Date, DatePicker};
 pub use date_range_picker::DateRangePicker;
 pub use dialog::Dialog;

@@ -269,19 +269,31 @@ changes.
 
 - `CubeXView::new(scene, camera)` renders at 640 by 360 by default.
 - `with_resolution`, `with_fit`, `with_background`, `with_label`,
-  `with_auto_rotate`, `with_supersampling`, and `with_gpu` are chainable
-  builders. `with_supersampling(2)` antialiases the cached CPU frame at four
-  times the render cost; GPU mode ignores it because the backend applies its
-  own MSAA.
+  `with_auto_rotate`, `with_supersampling`, `with_gpu`, `with_camera_mode`,
+  `with_first_person`, `with_fixed_step`, and `with_max_fixed_substeps` are
+  chainable builders. `with_supersampling(2)` antialiases the cached CPU frame
+  at four times the render cost; GPU mode ignores it because the backend
+  applies its own MSAA.
 - `with_gpu(true)` records a `DrawScene` at the widget's own bounds, so a 3D
   backend renders at the live size and camera aspect. The cached `image()`
   remains the last CPU frame and is not updated while GPU mode is on.
 - `update(|scene, camera| ...)` mutates both values and refreshes the CPU cache
-  in one step. Use it after the widget is in a runtime.
-- Pointer drags orbit the camera around its target, and the wheel zooms
-  (moving the camera distance in perspective mode or scaling `vertical_size` in
-  orthographic mode) between 0.5 and 50 world units. Auto-rotation pauses while
-  dragging.
+  in one step. For incremental chunk/entity updates without touching unrelated
+  `Arc<Mesh>` GPU cache entries, use `replace_instance_mesh(id, mesh)`,
+  `upsert_instance(instance)`, `remove_instance(id)`, or `update_camera(...)`
+  (which avoids cloning the `Arc<Scene>`).
+- `CameraMode::Orbit` (default): pointer drags orbit the camera around its
+  target, and the wheel zooms (moving the camera distance in perspective mode
+  or scaling `vertical_size` in orthographic mode) between 0.5 and 50 world
+  units. Auto-rotation pauses while dragging.
+- `CameraMode::FirstPerson(FirstPersonConfig)`: clicking acquires native pointer
+  lock (`WindowCommand::SetPointerLock(true)` -> `WindowAction::SetPointerLock`
+  in `winit`), relative mouse deltas arrive as `InputEvent::PointerMotion` to
+  steer yaw/pitch, WASD + Space/Shift move the camera, and Escape or focus loss
+  releases the lock (emitting `pointer_lock_changed()`).
+- `with_fixed_step(step)` runs a clamped fixed-timestep accumulator inside
+  `advance_animation` and emits `fixed_tick() -> Signal<FixedTick>` at frame
+  boundaries via `deliver_deferred`.
 - `CubeXView::pick(position)` runs triangle-accurate picking under widget-local
   coordinates, and the user-only signals `hovered() -> Signal<Option<InstanceId>>`
   and `clicked() -> Signal<InstanceId>` report hover transitions and non-drag

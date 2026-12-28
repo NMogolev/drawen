@@ -29,6 +29,8 @@ pub enum WindowCommand {
     StartResize(ResizeEdge),
     /// Show `cursor` while the pointer is over the requesting widget.
     SetCursor(CursorIcon),
+    /// Lock (hide + capture relative motion) or release the native pointer.
+    SetPointerLock(bool),
 }
 
 /// An edge or corner of a window that can initiate a resize operation.
@@ -305,7 +307,8 @@ pub(crate) fn pointer_position(event: &InputEvent) -> Option<Point> {
         InputEvent::Wheel(event) => Some(event.position),
         InputEvent::Pinch(event) => Some(event.position),
         InputEvent::Rotation(event) => Some(event.position),
-        InputEvent::KeyDown(_)
+        InputEvent::PointerMotion(_)
+        | InputEvent::KeyDown(_)
         | InputEvent::KeyUp(_)
         | InputEvent::TextInput(_)
         | InputEvent::TextPreedit(_)
@@ -342,7 +345,8 @@ pub(crate) fn with_local_position(event: &InputEvent, origin: Point) -> InputEve
             rotation.position.x -= origin.x;
             rotation.position.y -= origin.y;
         }
-        InputEvent::KeyDown(_)
+        InputEvent::PointerMotion(_)
+        | InputEvent::KeyDown(_)
         | InputEvent::KeyUp(_)
         | InputEvent::TextInput(_)
         | InputEvent::TextPreedit(_)
