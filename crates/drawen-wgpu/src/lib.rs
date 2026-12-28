@@ -1603,6 +1603,10 @@ pub struct GpuRenderer {
     // frame out and putting it back keeps every Vec's capacity across frames,
     // so a steady UI never reallocates its vertex and operation lists.
     prepared: PreparedFrame,
+    text_batch_vertices: Vec<TextInstance>,
+    damage_regions: Vec<(Rect, Scissor)>,
+    damage_rects_scratch: Vec<Rect>,
+    damage_clear_instances: Vec<ShapeInstance>,
     clear_color: Color,
 }
 
@@ -1990,6 +1994,10 @@ impl GpuRenderer {
             scene_vertex_buffer: None,
             damage_clear_buffer: None,
             prepared: PreparedFrame::default(),
+            text_batch_vertices: Vec::new(),
+            damage_regions: Vec::new(),
+            damage_rects_scratch: Vec::new(),
+            damage_clear_instances: Vec::new(),
             clear_color: Color::TRANSPARENT,
         })
     }
@@ -2226,7 +2234,8 @@ impl GpuRenderer {
         let width = self.config.width;
         let height = self.config.height;
         // Partial damage is only meaningful once a complete frame is retained.
-        let mut region = None;
+        self.damage_regions.clear();
+        self.damage_rects_scratch.clear();
         let mut skip_raster = false;
         if self.retained_frame.is_some() {
             match damage {
@@ -2242,20 +2251,21 @@ impl GpuRenderer {
                     if scissor.is_empty() {
                         skip_raster = true;
                     } else {
-                        region = Some((rect, scissor));
+                        self.damage_regions.push((rect, scissor));
+                        self.damage_rects_scratch.push(rect);
                     }
                 }
                 FrameDamage::Regions(regions) => {
-                    if let Some(rect) = regions.bounds() {
+                    for &rect in regions.rects() {
                         let rect = display_list.expand_damage_rect_for_backdrops(rect);
                         let scissor =
                             Scissor::from_rect(rect, Affine::IDENTITY, scale_factor, width, height);
-                        if scissor.is_empty() {
-                            skip_raster = true;
-                        } else {
-                            region = Some((rect, scissor));
+                        if !scissor.is_empty() {
+                            self.damage_regions.push((rect, scissor));
+                            self.damage_rects_scratch.push(rect);
                         }
-                    } else {
+                    }
+                    if self.damage_regions.is_empty() {
                         skip_raster = true;
                     }
                 }
@@ -2292,7 +2302,7 @@ impl GpuRenderer {
         prepared.max_texture_dimension_2d = self.max_texture_dimension_2d;
         if let Err(error) = prepared.record_with_atlas(
             display_list,
-            region.map(|(rect, _)| rect),
+            &self.damage_rects_scratch,
             Some(&self.text_atlas),
         ) {
             self.prepared = prepared;
@@ -2306,16 +2316,14 @@ impl GpuRenderer {
                 return Err(GpuRendererError::UnknownTexture);
             }
         }
-        let text_batch = match self.create_text_batch(&prepared.texts, &prepared.text_layouts) {
-            Ok(batch) => batch,
-            Err(error) => {
-                self.prepared = prepared;
-                return Err(error);
-            }
-        };
+        if let Err(error) = self.fill_text_batch(&prepared.texts, &prepared.text_layouts) {
+            self.prepared = prepared;
+            return Err(error);
+        }
         let mut image_batch = self.prepare_image_batch(&prepared.images);
         let mut gradient_batch = self.prepare_gradient_batch(&prepared.gradients);
-        if let Some((_, damage_scissor)) = region {
+        let single_damage_scissor = (self.damage_regions.len() == 1).then(|| self.damage_regions[0].1);
+        if let Some(damage_scissor) = single_damage_scissor {
             restrict_to_damage(
                 &mut prepared,
                 &mut image_batch,
@@ -2335,9 +2343,11 @@ impl GpuRenderer {
             self.config.format,
             self.max_texture_dimension_2d,
         );
-        let clear_instance = region.map(|(_, damage_scissor)| {
-            clear_quad_instance(damage_scissor, width, height, self.clear_color)
-        });
+        self.damage_clear_instances.clear();
+        for &(_, damage_scissor) in &self.damage_regions {
+            let [quad] = clear_quad_instance(damage_scissor, width, height, self.clear_color);
+            self.damage_clear_instances.push(quad);
+        }
         // Upload into persistent buffers instead of allocating a fresh GPU
         // buffer per batch per frame; the buffers grow only when a frame needs
         // more instances/vertices than any previous one.
@@ -2359,13 +2369,13 @@ impl GpuRenderer {
                 &prepared.path_vertices,
             );
         }
-        if !text_batch.vertices.is_empty() {
+        if !self.text_batch_vertices.is_empty() {
             upload_vertices(
                 &self.device,
                 &self.queue,
                 &mut self.text_vertex_buffer,
                 "Drawen text vertices",
-                &text_batch.vertices,
+                &self.text_batch_vertices,
             );
         }
         if !prepared.image_instances.is_empty() {
@@ -2423,13 +2433,13 @@ impl GpuRenderer {
                 &prepared.scene_vertices,
             );
         }
-        if let Some(clear_instance) = &clear_instance {
+        if !self.damage_clear_instances.is_empty() {
             upload_vertices(
                 &self.device,
                 &self.queue,
                 &mut self.damage_clear_buffer,
                 "Drawen damage clear",
-                clear_instance,
+                &self.damage_clear_instances,
             );
         }
         let mut encoder = self
@@ -2482,6 +2492,8 @@ impl GpuRenderer {
             .scene_vertex_buffer
             .as_ref()
             .map(|upload| &upload.buffer);
+        let has_partial_damage = !self.damage_regions.is_empty();
+        let multi_damage = self.damage_regions.len() > 1;
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Drawen GPU paint pass"),
@@ -2490,7 +2502,7 @@ impl GpuRenderer {
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: if region.is_some() {
+                        load: if has_partial_damage {
                             wgpu::LoadOp::Load
                         } else {
                             wgpu::LoadOp::Clear(wgpu_clear_color(self.clear_color))
@@ -2500,8 +2512,8 @@ impl GpuRenderer {
                 })],
                 ..Default::default()
             });
-            if let Some((_, damage_scissor)) = region {
-                // Reset the damaged region to transparency before repainting
+            if has_partial_damage {
+                // Reset each damaged region to transparency before repainting
                 // it, so translucent content composites over a clean background
                 // instead of accumulating over the retained pixels.
                 let clear_buffer = self
@@ -2510,13 +2522,16 @@ impl GpuRenderer {
                     .expect("damage clear vertices were uploaded");
                 pass.set_pipeline(&self.clear_pipeline);
                 pass.set_vertex_buffer(0, clear_buffer.buffer.slice(..));
-                pass.set_scissor_rect(
-                    damage_scissor.x,
-                    damage_scissor.y,
-                    damage_scissor.width,
-                    damage_scissor.height,
-                );
-                pass.draw(0..4, 0..1);
+                for (index, &(_, damage_scissor)) in self.damage_regions.iter().enumerate() {
+                    let i = u32::try_from(index).unwrap_or(0);
+                    pass.set_scissor_rect(
+                        damage_scissor.x,
+                        damage_scissor.y,
+                        damage_scissor.width,
+                        damage_scissor.height,
+                    );
+                    pass.draw(0..4, i..i + 1);
+                }
             }
             let mut current_pipeline = None;
             let mut current_vertex_buffer = None;
@@ -2641,8 +2656,19 @@ impl GpuRenderer {
                             pass.set_vertex_buffer(0, buffer.slice(..));
                             current_vertex_buffer = Some(VertexBuffer::Shape);
                         }
-                        set_scissor(&mut pass, &mut current_scissor, draw.scissor);
-                        pass.draw(0..4, draw.vertices.clone());
+                        let regions = if multi_damage && open_layers.is_empty() {
+                            self.damage_regions.as_slice()
+                        } else {
+                            &[]
+                        };
+                        draw_in_damage(
+                            &mut pass,
+                            &mut current_scissor,
+                            draw.scissor,
+                            regions,
+                            0..4,
+                            draw.vertices.clone(),
+                        );
                     }
                     PreparedOperation::Path(draw) => {
                         let buffer = path_buffer.expect("path operation has a path vertex buffer");
@@ -2654,8 +2680,19 @@ impl GpuRenderer {
                             pass.set_vertex_buffer(0, buffer.slice(..));
                             current_vertex_buffer = Some(VertexBuffer::Path);
                         }
-                        set_scissor(&mut pass, &mut current_scissor, draw.scissor);
-                        pass.draw(draw.vertices.clone(), 0..1);
+                        let regions = if multi_damage && open_layers.is_empty() {
+                            self.damage_regions.as_slice()
+                        } else {
+                            &[]
+                        };
+                        draw_in_damage(
+                            &mut pass,
+                            &mut current_scissor,
+                            draw.scissor,
+                            regions,
+                            draw.vertices.clone(),
+                            0..1,
+                        );
                     }
                     PreparedOperation::Text(draw) => {
                         let buffer = text_buffer.expect("text operation has a text vertex buffer");
@@ -2671,8 +2708,19 @@ impl GpuRenderer {
                             pass.set_vertex_buffer(0, buffer.slice(..));
                             current_vertex_buffer = Some(VertexBuffer::Text);
                         }
-                        set_scissor(&mut pass, &mut current_scissor, draw.scissor);
-                        pass.draw(0..4, draw.vertices.clone());
+                        let regions = if multi_damage && open_layers.is_empty() {
+                            self.damage_regions.as_slice()
+                        } else {
+                            &[]
+                        };
+                        draw_in_damage(
+                            &mut pass,
+                            &mut current_scissor,
+                            draw.scissor,
+                            regions,
+                            0..4,
+                            draw.vertices.clone(),
+                        );
                     }
                     PreparedOperation::Image(index) => {
                         // Images that exceed the device texture limit are
@@ -2697,8 +2745,19 @@ impl GpuRenderer {
                             pass.set_bind_group(0, bind_group, &[]);
                             current_bind_group = Some(bind_group_id);
                         }
-                        set_scissor(&mut pass, &mut current_scissor, draw.scissor);
-                        pass.draw(0..4, draw.vertices.clone());
+                        let regions = if multi_damage && open_layers.is_empty() {
+                            self.damage_regions.as_slice()
+                        } else {
+                            &[]
+                        };
+                        draw_in_damage(
+                            &mut pass,
+                            &mut current_scissor,
+                            draw.scissor,
+                            regions,
+                            0..4,
+                            draw.vertices.clone(),
+                        );
                     }
                     PreparedOperation::Gradient(index) => {
                         let buffer = gradient_buffer
@@ -2717,8 +2776,19 @@ impl GpuRenderer {
                             pass.set_bind_group(0, &gradient_batch.bind_groups[*index], &[]);
                             current_bind_group = Some(bind_group_id);
                         }
-                        set_scissor(&mut pass, &mut current_scissor, draw.scissor);
-                        pass.draw(0..4, draw.vertices.clone());
+                        let regions = if multi_damage && open_layers.is_empty() {
+                            self.damage_regions.as_slice()
+                        } else {
+                            &[]
+                        };
+                        draw_in_damage(
+                            &mut pass,
+                            &mut current_scissor,
+                            draw.scissor,
+                            regions,
+                            0..4,
+                            draw.vertices.clone(),
+                        );
                     }
                     PreparedOperation::Texture(index) => {
                         let buffer =
@@ -2741,8 +2811,19 @@ impl GpuRenderer {
                             pass.set_bind_group(0, &texture.bind_group, &[]);
                             current_bind_group = Some(bind_group_id);
                         }
-                        set_scissor(&mut pass, &mut current_scissor, draw.scissor);
-                        pass.draw(0..4, draw.vertices.clone());
+                        let regions = if multi_damage && open_layers.is_empty() {
+                            self.damage_regions.as_slice()
+                        } else {
+                            &[]
+                        };
+                        draw_in_damage(
+                            &mut pass,
+                            &mut current_scissor,
+                            draw.scissor,
+                            regions,
+                            0..4,
+                            draw.vertices.clone(),
+                        );
                     }
                     #[cfg(feature = "cubex")]
                     PreparedOperation::Scene(index) => {
@@ -3536,11 +3617,11 @@ impl GpuRenderer {
         }
     }
 
-    fn create_text_batch(
+    fn fill_text_batch(
         &mut self,
         texts: &[PreparedText],
         text_layouts: &[Arc<TextLayout>],
-    ) -> Result<TextBatch, GpuRendererError> {
+    ) -> Result<(), GpuRendererError> {
         // Placements persist across frames, so a quiet frame uploads nothing:
         // every bitmap keeps the atlas rectangle it was first written to. Only
         // new keys cost a `write_texture`, and cold placements are evicted to
@@ -3548,9 +3629,8 @@ impl GpuRenderer {
         let mut compacted = false;
         'frame: loop {
             self.text_atlas.begin_frame();
-            let mut batch = TextBatch {
-                vertices: Vec::with_capacity(texts.len()),
-            };
+            self.text_batch_vertices.clear();
+            self.text_batch_vertices.reserve(texts.len());
             let atlas_extent = u32_to_f32(self.text_atlas.size);
             for text in texts {
                 let Some((x, y, upload)) = self.text_atlas.place_with_offset(
@@ -3613,14 +3693,14 @@ impl GpuRenderer {
                 let v0 = u32_to_f32(y) / atlas_extent;
                 let u_span = u32_to_f32(text.width) / atlas_extent;
                 let v_span = u32_to_f32(text.height) / atlas_extent;
-                batch.vertices.push(TextInstance {
+                self.text_batch_vertices.push(TextInstance {
                     ndc_origin: text.ndc_origin,
                     ndc_basis: text.ndc_basis,
                     uv_rect: [u0, v0, u_span, v_span],
                     tint: text.tint,
                 });
             }
-            return Ok(batch);
+            return Ok(());
         }
     }
 
@@ -3871,11 +3951,6 @@ struct PreparedGradient {
     key: usize,
     vertices: Range<u32>,
     scissor: Scissor,
-}
-
-#[derive(Default)]
-struct TextBatch {
-    vertices: Vec<TextInstance>,
 }
 
 impl PreparedText {
@@ -5692,6 +5767,59 @@ struct PreparedBackdrop {
     culled: bool,
 }
 
+type ArcSegment = (Point, f32, f32);
+
+#[derive(Default)]
+struct ArcSegmentCache {
+    entries: HashMap<(u32, u32, u32), Arc<Vec<ArcSegment>>>,
+    order: VecDeque<(u32, u32, u32)>,
+}
+
+impl ArcSegmentCache {
+    const CAPACITY: usize = 128;
+
+    fn get_or_build(
+        &mut self,
+        radius: f32,
+        start_angle: f32,
+        sweep_angle: f32,
+    ) -> Arc<Vec<ArcSegment>> {
+        let key = (radius.to_bits(), start_angle.to_bits(), sweep_angle.to_bits());
+        if let Some(cached) = self.entries.get(&key) {
+            return Arc::clone(cached);
+        }
+        let mut path = drawen_render::Path::new();
+        path.arc(Point::ZERO, radius, start_angle, sweep_angle);
+        let mut segments = Vec::new();
+        for (points, closed) in path.flatten(1.0) {
+            let count = if closed {
+                points.len()
+            } else {
+                points.len().saturating_sub(1)
+            };
+            for i in 0..count {
+                let from = points[i];
+                let to = points[(i + 1) % points.len()];
+                let dx = to.x - from.x;
+                let dy = to.y - from.y;
+                let len = dx.hypot(dy);
+                if len > 0.0 {
+                    segments.push((from, dy.atan2(dx), len));
+                }
+            }
+        }
+        if self.entries.len() >= Self::CAPACITY
+            && let Some(oldest) = self.order.pop_front()
+        {
+            self.entries.remove(&oldest);
+        }
+        let shared = Arc::new(segments);
+        self.order.push_back(key);
+        self.entries.insert(key, Arc::clone(&shared));
+        shared
+    }
+}
+
 struct PreparedFrame {
     width: u32,
     height: u32,
@@ -5709,6 +5837,8 @@ struct PreparedFrame {
     gradient_ramps: GradientRampCache,
     // Tessellated vector meshes persist across frames keyed by `Path::identity`.
     path_cache: PathTessellationCache,
+    // Flattened StrokeArc segments persist across frames keyed by arc geometry.
+    arc_cache: ArcSegmentCache,
     texture_vertices: Vec<TextInstance>,
     textures: Vec<PreparedTexture>,
     #[cfg(feature = "cubex")]
@@ -5797,6 +5927,7 @@ impl PreparedFrame {
             gradients: Vec::new(),
             gradient_ramps: GradientRampCache::default(),
             path_cache: PathTessellationCache::default(),
+            arc_cache: ArcSegmentCache::default(),
             texture_vertices: Vec::new(),
             textures: Vec::new(),
             #[cfg(feature = "cubex")]
@@ -5858,41 +5989,49 @@ impl PreparedFrame {
         self.backdrop_vertices.clear();
     }
 
-    #[cfg(test)]
+#[cfg(test)]
     fn record(
         &mut self,
         display_list: &DisplayList,
         damage: Option<Rect>,
     ) -> Result<(), GpuRendererError> {
-        self.record_with_atlas(display_list, damage, None)
+        match damage {
+            Some(rect) => self.record_with_atlas(display_list, &[rect], None),
+            None => self.record_with_atlas(display_list, &[], None),
+        }
     }
 
     #[allow(clippy::too_many_lines)]
     fn record_with_atlas(
         &mut self,
         display_list: &DisplayList,
-        damage: Option<Rect>,
+        damage_rects: &[Rect],
         atlas: Option<&TextAtlas>,
     ) -> Result<(), GpuRendererError> {
-        let damage_scissor = damage.map(|rect| {
-            Scissor::from_rect(
-                rect,
-                Affine::IDENTITY,
-                self.scale_factor,
-                self.width,
-                self.height,
-            )
-        });
+        let damage_scissors: Vec<Scissor> = damage_rects
+            .iter()
+            .map(|&rect| {
+                Scissor::from_rect(
+                    rect,
+                    Affine::IDENTITY,
+                    self.scale_factor,
+                    self.width,
+                    self.height,
+                )
+            })
+            .collect();
         for command in display_list.commands() {
-            // Commands whose conservative bounds miss the damage region cannot
-            // change any repainted pixel, so skip their vertex generation and
-            // CPU text composition entirely. State commands always run. Inside
-            // a layer the offscreen target starts empty, so every draw runs;
-            // the composite is clipped to the damage region instead.
+            // Commands whose conservative bounds miss every damage rectangle
+            // cannot change any repainted pixel, so skip their vertex
+            // generation and CPU text composition entirely. State commands
+            // always run. Inside a layer the offscreen target starts empty, so
+            // every draw runs; the composite is clipped to the damage instead.
             if self.layer_stack.is_empty()
-                && let Some(damage) = damage
+                && !damage_rects.is_empty()
                 && let Some(bounds) = command.conservative_bounds(self.state.transform)
-                && bounds.intersection(damage).is_empty()
+                && damage_rects
+                    .iter()
+                    .all(|&d| bounds.intersection(d).is_empty())
             {
                 continue;
             }
@@ -5940,7 +6079,7 @@ impl PreparedFrame {
                     bounds,
                     corners,
                     opacity,
-                } => self.push_layer(*bounds, *corners, *opacity, damage_scissor)?,
+                } => self.push_layer(*bounds, *corners, *opacity, &damage_scissors)?,
                 DisplayCommand::PopLayer => self.pop_layer()?,
                 DisplayCommand::BackdropBlur {
                     bounds,
@@ -6110,29 +6249,19 @@ impl PreparedFrame {
                     stroke,
                     color,
                 } => {
-                    let mut path = drawen_render::Path::new();
-                    path.arc(*center, *radius, *start_angle, *sweep_angle);
                     let w = stroke.width.max(0.0);
-                    for (points, closed) in path.flatten(1.0) {
-                        let count = if closed {
-                            points.len()
-                        } else {
-                            points.len().saturating_sub(1)
-                        };
-                        for i in 0..count {
-                            let from = points[i];
-                            let to = points[(i + 1) % points.len()];
-                            let dx = to.x - from.x;
-                            let dy = to.y - from.y;
-                            let len = dx.hypot(dy);
-                            if len > 0.0
-                                && w > 0.0
-                                && let Ok(size) = drawen_core::Size::new(len, w)
-                            {
-                                let angle = dy.atan2(dx);
-                                let saved = self.state.transform;
+                    if w > 0.0 {
+                        let segments = self
+                            .arc_cache
+                            .get_or_build(*radius, *start_angle, *sweep_angle);
+                        let saved = self.state.transform;
+                        for &(from_rel, angle, len) in segments.iter() {
+                            if let Ok(size) = drawen_core::Size::new(len, w) {
                                 self.state.transform = Affine::rotate(angle)
-                                    .then(Affine::translate(from.x, from.y))
+                                    .then(Affine::translate(
+                                        center.x + from_rel.x,
+                                        center.y + from_rel.y,
+                                    ))
                                     .then(saved);
                                 let rect = Rect::new(Point::new(0.0, -w * 0.5), size);
                                 self.add_shape(
@@ -6142,9 +6271,9 @@ impl PreparedFrame {
                                     0.0,
                                     *color,
                                 )?;
-                                self.state.transform = saved;
                             }
                         }
+                        self.state.transform = saved;
                     }
                 }
                 DisplayCommand::FillPath { path, rule, color } => {
@@ -6437,7 +6566,7 @@ impl PreparedFrame {
         bounds: Rect,
         corners: ShapeCorners,
         opacity: f32,
-        damage_scissor: Option<Scissor>,
+        damage_scissors: &[Scissor],
     ) -> Result<(), GpuRendererError> {
         validate_rect(bounds)?;
         validate_corners(corners)?;
@@ -6465,7 +6594,10 @@ impl PreparedFrame {
             self.target_height,
         );
         let damage_culled = in_frame_space
-            && damage_scissor.is_some_and(|damage| bbox.intersect(damage).is_empty());
+            && !damage_scissors.is_empty()
+            && damage_scissors
+                .iter()
+                .all(|&damage| bbox.intersect(damage).is_empty());
         let index = self.layers.len();
         let mut layer = PreparedLayer {
             bounds,
@@ -8915,6 +9047,28 @@ fn set_subtarget_viewport(pass: &mut wgpu::RenderPass<'_>, width: u32, height: u
     pass.set_scissor_rect(0, 0, width, height);
 }
 
+fn draw_in_damage(
+    pass: &mut wgpu::RenderPass<'_>,
+    current: &mut Option<Scissor>,
+    scissor: Scissor,
+    damage_regions: &[(Rect, Scissor)],
+    vertices: Range<u32>,
+    instances: Range<u32>,
+) {
+    if damage_regions.is_empty() {
+        set_scissor(pass, current, scissor);
+        pass.draw(vertices, instances);
+        return;
+    }
+    for &(_, damage_scissor) in damage_regions {
+        let clipped = scissor.intersect(damage_scissor);
+        if !clipped.is_empty() {
+            set_scissor(pass, current, clipped);
+            pass.draw(vertices.clone(), instances.clone());
+        }
+    }
+}
+
 fn set_scissor(pass: &mut wgpu::RenderPass<'_>, current: &mut Option<Scissor>, scissor: Scissor) {
     if *current == Some(scissor) {
         return;
@@ -10420,7 +10574,7 @@ mod tests {
         let mut atlas = TextAtlas::new(TEXT_ATLAS_INITIAL_SIZE);
         atlas.begin_frame();
         let mut cold = PreparedFrame::new(128, 64, 1.0);
-        cold.record_with_atlas(&list, None, Some(&atlas))
+        cold.record_with_atlas(&list, &[], Some(&atlas))
             .expect("cold record succeeds");
         assert!(!cold.texts.is_empty());
         for text in &cold.texts {
@@ -10435,7 +10589,7 @@ mod tests {
         // CPU rasterization (`bitmap.is_none()`) while keeping identical geometry.
         atlas.begin_frame();
         let mut warm = PreparedFrame::new(128, 64, 1.0);
-        warm.record_with_atlas(&list, None, Some(&atlas))
+        warm.record_with_atlas(&list, &[], Some(&atlas))
             .expect("warm record succeeds");
         assert_eq!(warm.texts.len(), cold.texts.len());
         for (cold_g, warm_g) in cold.texts.iter().zip(warm.texts.iter()) {
@@ -10519,6 +10673,65 @@ mod tests {
         assert_eq!(frame.texture_vertices.len(), 3);
         assert_eq!(frame.textures.len(), 1);
         assert_eq!(frame.textures[0].vertices, 0..3);
+    }
+
+    #[test]
+    fn multi_region_damage_culls_commands_between_disjoint_regions() {
+        let mut list = DisplayList::new();
+        {
+            let mut paint = PaintContext::new(&mut list);
+            // Top-left corner (inside damage 0)
+            paint.fill_rect(
+                Rect::new(Point::new(4.0, 4.0), Size::wh(12.0, 12.0)),
+                Color::WHITE,
+            );
+            // Center of screen (between the two damage rects — must be culled!)
+            paint.fill_rect(
+                Rect::new(Point::new(400.0, 300.0), Size::wh(80.0, 40.0)),
+                Color::WHITE,
+            );
+            // Bottom-right corner (inside damage 1)
+            paint.fill_rect(
+                Rect::new(Point::new(770.0, 570.0), Size::wh(20.0, 20.0)),
+                Color::WHITE,
+            );
+        }
+        let damage = [
+            Rect::new(Point::new(0.0, 0.0), Size::wh(24.0, 24.0)),
+            Rect::new(Point::new(760.0, 560.0), Size::wh(40.0, 40.0)),
+        ];
+        let mut frame = PreparedFrame::new(800, 600, 1.0);
+        frame
+            .record_with_atlas(&list, &damage, None)
+            .expect("multi-region record succeeds");
+
+        // Only the 2 corner shapes are recorded; the center shape is culled.
+        assert_eq!(frame.shape_vertices.len(), 2);
+    }
+
+    #[test]
+    fn stroke_arc_reuses_cached_segments_across_frames() {
+        use drawen_render::StrokeStyle;
+
+        let mut list = DisplayList::new();
+        PaintContext::new(&mut list).stroke_arc(
+            Point::new(50.0, 50.0),
+            20.0,
+            0.0,
+            std::f32::consts::PI,
+            StrokeStyle::new(3.0),
+            Color::WHITE,
+        );
+        let mut frame = PreparedFrame::new(128, 128, 1.0);
+        frame.record(&list, None).expect("first arc record");
+        let count_first = frame.shape_vertices.len();
+        assert!(count_first > 0);
+        assert_eq!(frame.arc_cache.entries.len(), 1);
+
+        frame.reset(128, 128, 1.0);
+        frame.record(&list, None).expect("second arc record");
+        assert_eq!(frame.shape_vertices.len(), count_first);
+        assert_eq!(frame.arc_cache.entries.len(), 1);
     }
 
     #[test]
