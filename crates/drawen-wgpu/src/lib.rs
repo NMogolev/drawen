@@ -515,23 +515,26 @@ fn fragment(input: VertexOutput) -> @location(0) vec4<f32> {
 ";
 
 const TEXTURE_SHADER: &str = r"
-struct VertexInput {
-    @location(0) position: vec2<f32>,
-    @location(1) uv: vec2<f32>,
-    @location(2) tint: vec4<f32>,
+struct InstanceInput {
+    @location(0) ndc_origin: vec2<f32>,
+    @location(1) ndc_basis: vec4<f32>,
+    @location(2) uv_rect: vec4<f32>,
+    @location(3) tint: vec4<f32>,
 };
 
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
     @location(0) uv: vec2<f32>,
-    @location(1) tint: vec4<f32>,
+    @location(1) @interpolate(flat) tint: vec4<f32>,
 };
 
 @vertex
-fn vertex(input: VertexInput) -> VertexOutput {
+fn vertex(@builtin(vertex_index) vertex_index: u32, input: InstanceInput) -> VertexOutput {
+    let corner = vec2<f32>(f32(vertex_index & 1u), f32((vertex_index >> 1u) & 1u));
+    let pos = input.ndc_origin + corner.x * input.ndc_basis.xy + corner.y * input.ndc_basis.zw;
     var output: VertexOutput;
-    output.position = vec4(input.position, 0.0, 1.0);
-    output.uv = input.uv;
+    output.position = vec4(pos, 0.0, 1.0);
+    output.uv = input.uv_rect.xy + corner * input.uv_rect.zw;
     output.tint = input.tint;
     return output;
 }
@@ -564,23 +567,26 @@ fn fragment(input: VertexOutput) -> @location(0) vec4<f32> {
 ";
 
 const IMAGE_SHADER: &str = r"
-struct VertexInput {
-    @location(0) position: vec2<f32>,
-    @location(1) uv: vec2<f32>,
-    @location(2) tint: vec4<f32>,
+struct InstanceInput {
+    @location(0) ndc_origin: vec2<f32>,
+    @location(1) ndc_basis: vec4<f32>,
+    @location(2) uv_rect: vec4<f32>,
+    @location(3) tint: vec4<f32>,
 };
 
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
     @location(0) uv: vec2<f32>,
-    @location(1) tint: vec4<f32>,
+    @location(1) @interpolate(flat) tint: vec4<f32>,
 };
 
 @vertex
-fn vertex(input: VertexInput) -> VertexOutput {
+fn vertex(@builtin(vertex_index) vertex_index: u32, input: InstanceInput) -> VertexOutput {
+    let corner = vec2<f32>(f32(vertex_index & 1u), f32((vertex_index >> 1u) & 1u));
+    let pos = input.ndc_origin + corner.x * input.ndc_basis.xy + corner.y * input.ndc_basis.zw;
     var output: VertexOutput;
-    output.position = vec4(input.position, 0.0, 1.0);
-    output.uv = input.uv;
+    output.position = vec4(pos, 0.0, 1.0);
+    output.uv = input.uv_rect.xy + corner * input.uv_rect.zw;
     output.tint = input.tint;
     return output;
 }
@@ -2362,22 +2368,22 @@ impl GpuRenderer {
                 &text_batch.vertices,
             );
         }
-        if !image_batch.vertices.is_empty() {
+        if !prepared.image_instances.is_empty() {
             upload_vertices(
                 &self.device,
                 &self.queue,
                 &mut self.image_vertex_buffer,
-                "Drawen image vertices",
-                &image_batch.vertices,
+                "Drawen image instances",
+                &prepared.image_instances,
             );
         }
-        if !gradient_batch.vertices.is_empty() {
+        if !prepared.gradient_instances.is_empty() {
             upload_vertices(
                 &self.device,
                 &self.queue,
                 &mut self.gradient_vertex_buffer,
-                "Drawen gradient vertices",
-                &gradient_batch.vertices,
+                "Drawen gradient instances",
+                &prepared.gradient_instances,
             );
         }
         if !prepared.texture_vertices.is_empty() {
@@ -2385,7 +2391,7 @@ impl GpuRenderer {
                 &self.device,
                 &self.queue,
                 &mut self.texture_vertex_buffer,
-                "Drawen external texture vertices",
+                "Drawen external texture instances",
                 &prepared.texture_vertices,
             );
         }
@@ -2692,7 +2698,7 @@ impl GpuRenderer {
                             current_bind_group = Some(bind_group_id);
                         }
                         set_scissor(&mut pass, &mut current_scissor, draw.scissor);
-                        pass.draw(draw.vertices.clone(), 0..1);
+                        pass.draw(0..4, draw.vertices.clone());
                     }
                     PreparedOperation::Gradient(index) => {
                         let buffer = gradient_buffer
@@ -2736,7 +2742,7 @@ impl GpuRenderer {
                             current_bind_group = Some(bind_group_id);
                         }
                         set_scissor(&mut pass, &mut current_scissor, draw.scissor);
-                        pass.draw(draw.vertices.clone(), 0..1);
+                        pass.draw(0..4, draw.vertices.clone());
                     }
                     #[cfg(feature = "cubex")]
                     PreparedOperation::Scene(index) => {
@@ -3347,17 +3353,17 @@ impl GpuRenderer {
     }
 
     fn prepare_image_batch(&mut self, images: &[PreparedImage]) -> ImageBatch {
-        let mut batch = ImageBatch::default();
+        let mut batch = ImageBatch {
+            draws: Vec::with_capacity(images.len()),
+            keys: Vec::with_capacity(images.len()),
+            bind_groups: Vec::with_capacity(images.len()),
+        };
         for image in images {
-            let start =
-                u32::try_from(batch.vertices.len()).expect("image vertex count fits in u32");
-            batch.vertices.extend_from_slice(&image.vertices);
             batch.draws.push(ShapeDraw {
-                vertices: start..start + 6,
+                vertices: image.vertices.clone(),
                 scissor: image.scissor,
             });
-            let key = Arc::as_ptr(&image.image) as usize;
-            batch.keys.push(key);
+            batch.keys.push(image.key);
             if !self.raster_image_fits(&image.image) {
                 // Keep the draw index aligned with the operation stream, but
                 // skip the draw: a texture larger than the device limit would
@@ -3365,27 +3371,27 @@ impl GpuRenderer {
                 batch.bind_groups.push(None);
                 continue;
             }
-            let bind_group = self.raster_image_bind_group(key, &image.image);
+            let bind_group = self.raster_image_bind_group(image.key, &image.image);
             batch.bind_groups.push(Some(bind_group));
         }
         batch
     }
 
     fn prepare_gradient_batch(&mut self, gradients: &[PreparedGradient]) -> GradientBatch {
-        let mut batch = GradientBatch::default();
+        let mut batch = GradientBatch {
+            draws: Vec::with_capacity(gradients.len()),
+            keys: Vec::with_capacity(gradients.len()),
+            bind_groups: Vec::with_capacity(gradients.len()),
+        };
         for gradient in gradients {
-            let start =
-                u32::try_from(batch.vertices.len()).expect("gradient instance count fits in u32");
-            batch.vertices.push(gradient.instance);
             batch.draws.push(ShapeDraw {
-                vertices: start..start + 1,
+                vertices: gradient.vertices.clone(),
                 scissor: gradient.scissor,
             });
-            let key = Arc::as_ptr(&gradient.ramp) as usize;
-            batch.keys.push(key);
+            batch.keys.push(gradient.key);
             // Ramps are 256x1, so they always fit the device texture limit and
             // share the raster image LRU and texture pool with ordinary images.
-            let bind_group = self.raster_image_bind_group(key, &gradient.ramp);
+            let bind_group = self.raster_image_bind_group(gradient.key, &gradient.ramp);
             batch.bind_groups.push(bind_group);
         }
         batch
@@ -3819,6 +3825,7 @@ impl ClipStack {
     }
 }
 
+#[derive(Clone)]
 struct ShapeDraw {
     vertices: Range<u32>,
     scissor: Scissor,
@@ -3853,14 +3860,16 @@ struct PreparedTexture {
 
 struct PreparedImage {
     image: Arc<RasterImage>,
-    vertices: [TextVertex; 6],
+    key: usize,
+    vertices: Range<u32>,
     scissor: Scissor,
 }
 
 struct PreparedGradient {
     /// The 256x1 stop-list ramp sampled by the gradient shader.
     ramp: Arc<RasterImage>,
-    instance: GradientInstance,
+    key: usize,
+    vertices: Range<u32>,
     scissor: Scissor,
 }
 
@@ -3869,6 +3878,69 @@ struct TextBatch {
     vertices: Vec<TextInstance>,
 }
 
+impl PreparedText {
+    fn placeholder() -> Self {
+        Self {
+            key: (0, 0, 0, 0),
+            width: 0,
+            height: 0,
+            offset_x: 0,
+            offset_y: 0,
+            bitmap: None,
+            layout_index: 0,
+            run_index: 0,
+            glyph_id: 0,
+            raster_size: 0.0,
+            phase: 0,
+            ndc_origin: [0.0; 2],
+            ndc_basis: [0.0; 4],
+            tint: [0.0; 4],
+        }
+    }
+}
+
+fn quad_ndc_bounds(origin: [f32; 2], basis: [f32; 4]) -> [f32; 4] {
+    let x0 = origin[0];
+    let y0 = origin[1];
+    let x1 = x0 + basis[0];
+    let y1 = y0 + basis[1];
+    let x2 = x0 + basis[2];
+    let y2 = y0 + basis[3];
+    let x3 = x1 + basis[2];
+    let y3 = y1 + basis[3];
+    [
+        x0.min(x1).min(x2).min(x3),
+        y0.min(y1).min(y2).min(y3),
+        x0.max(x1).max(x2).max(x3),
+        y0.max(y1).max(y2).max(y3),
+    ]
+}
+
+fn ndc_bounds_union(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]
+}
+
+fn ndc_bounds_overlap(a: [f32; 4], b: [f32; 4]) -> bool {
+    a[0] < b[2] && a[2] > b[0] && a[1] < b[3] && a[3] > b[1]
+}
+
+fn shape_range_ndc_bounds(shapes: &[ShapeInstance], range: Range<u32>) -> [f32; 4] {
+    let mut bounds = [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY];
+    for inst in &shapes[range.start as usize..range.end as usize] {
+        bounds = ndc_bounds_union(bounds, quad_ndc_bounds(inst.ndc_origin, inst.ndc_basis));
+    }
+    bounds
+}
+
+fn text_range_ndc_bounds(texts: &[PreparedText], range: Range<u32>) -> [f32; 4] {
+    let mut bounds = [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY];
+    for inst in &texts[range.start as usize..range.end as usize] {
+        bounds = ndc_bounds_union(bounds, quad_ndc_bounds(inst.ndc_origin, inst.ndc_basis));
+    }
+    bounds
+}
+
+#[derive(Clone)]
 enum PreparedOperation {
     Shape(ShapeDraw),
     Path(ShapeDraw),
@@ -4519,7 +4591,6 @@ fn merge_adjacent(a: AtlasRect, b: AtlasRect) -> Option<AtlasRect> {
 
 #[derive(Default)]
 struct ImageBatch {
-    vertices: Vec<TextVertex>,
     draws: Vec<ShapeDraw>,
     // `None` marks an image that was rejected by the device texture limit.
     // The draw and vertex range still occupy their indices so
@@ -4532,7 +4603,6 @@ struct ImageBatch {
 
 #[derive(Default)]
 struct GradientBatch {
-    vertices: Vec<GradientInstance>,
     draws: Vec<ShapeDraw>,
     bind_groups: Vec<wgpu::BindGroup>,
     // Ramp identity for bind-group caching, mirroring `ImageBatch::keys`.
@@ -5630,14 +5700,16 @@ struct PreparedFrame {
     path_vertices: Vec<PathVertex>,
     texts: Vec<PreparedText>,
     text_layouts: Vec<Arc<TextLayout>>,
+    image_instances: Vec<TextInstance>,
     images: Vec<PreparedImage>,
+    gradient_instances: Vec<GradientInstance>,
     gradients: Vec<PreparedGradient>,
     // Ramp textures persist across frames: an unchanged background keeps its
     // `Arc<Gradient>` identity, so its stop list is rasterized only once.
     gradient_ramps: GradientRampCache,
     // Tessellated vector meshes persist across frames keyed by `Path::identity`.
     path_cache: PathTessellationCache,
-    texture_vertices: Vec<TextVertex>,
+    texture_vertices: Vec<TextInstance>,
     textures: Vec<PreparedTexture>,
     #[cfg(feature = "cubex")]
     scene_vertices: Vec<TextVertex>,
@@ -5719,7 +5791,9 @@ impl PreparedFrame {
             path_vertices: Vec::new(),
             texts: Vec::new(),
             text_layouts: Vec::new(),
+            image_instances: Vec::new(),
             images: Vec::new(),
+            gradient_instances: Vec::new(),
             gradients: Vec::new(),
             gradient_ramps: GradientRampCache::default(),
             path_cache: PathTessellationCache::default(),
@@ -5759,7 +5833,9 @@ impl PreparedFrame {
         self.path_vertices.clear();
         self.texts.clear();
         self.text_layouts.clear();
+        self.image_instances.clear();
         self.images.clear();
+        self.gradient_instances.clear();
         self.gradients.clear();
         self.texture_vertices.clear();
         self.textures.clear();
@@ -6111,10 +6187,222 @@ impl PreparedFrame {
         if !self.layer_stack.is_empty() {
             return Err(GpuRendererError::UnmatchedLayerPush);
         }
-        self.saved_states
-            .is_empty()
-            .then_some(())
-            .ok_or(GpuRendererError::UnmatchedSave)
+        if !self.saved_states.is_empty() {
+            return Err(GpuRendererError::UnmatchedSave);
+        }
+        self.coalesce_batches();
+        Ok(())
+    }
+
+    /// Reorders non-overlapping `Shape` and `Text` operations within each
+    /// barrier-free segment so typical widget-by-widget trees
+    /// (`Shape -> Text -> Shape -> Text ...`) collapse into a handful of
+    /// batched draw calls without ever changing painter's-algorithm overlap.
+    #[allow(clippy::too_many_lines)]
+    fn coalesce_batches(&mut self) {
+        #[derive(Clone, Copy, Eq, PartialEq)]
+        enum BatchKind {
+            Shape,
+            Text,
+        }
+        struct Group {
+            kind: BatchKind,
+            scissor: Scissor,
+            bounds: [f32; 4],
+            ranges: Vec<Range<u32>>,
+        }
+
+        const MAX_LOOKBACK_GROUPS: usize = 8;
+
+        let op_count = self.operations.len();
+        if op_count < 3 {
+            return;
+        }
+        // Quick check: only run when a Shape/Text segment actually alternates.
+        let mut has_alternation = false;
+        let mut seg_has_shape = false;
+        let mut seg_has_text = false;
+        let mut seg_ops = 0_usize;
+        for op in &self.operations {
+            match op {
+                PreparedOperation::Shape(_) => {
+                    seg_has_shape = true;
+                    seg_ops += 1;
+                    if seg_has_shape && seg_has_text && seg_ops >= 3 {
+                        has_alternation = true;
+                        break;
+                    }
+                }
+                PreparedOperation::Text(_) => {
+                    seg_has_text = true;
+                    seg_ops += 1;
+                    if seg_has_shape && seg_has_text && seg_ops >= 3 {
+                        has_alternation = true;
+                        break;
+                    }
+                }
+                _ => {
+                    seg_has_shape = false;
+                    seg_has_text = false;
+                    seg_ops = 0;
+                }
+            }
+        }
+        if !has_alternation {
+            return;
+        }
+
+        let mut new_ops: Vec<PreparedOperation> = Vec::with_capacity(op_count);
+        let mut groups: Vec<Group> = Vec::new();
+        let mut i = 0;
+        while i < op_count {
+            if !matches!(
+                self.operations[i],
+                PreparedOperation::Shape(_) | PreparedOperation::Text(_)
+            ) {
+                new_ops.push(self.operations[i].clone());
+                i += 1;
+                continue;
+            }
+            let seg_start = i;
+            groups.clear();
+            let mut merged_any = false;
+            while i < op_count {
+                let (kind, draw) = match &self.operations[i] {
+                    PreparedOperation::Shape(d) => (BatchKind::Shape, d),
+                    PreparedOperation::Text(d) => (BatchKind::Text, d),
+                    _ => break,
+                };
+                let bounds = match kind {
+                    BatchKind::Shape => {
+                        shape_range_ndc_bounds(&self.shape_vertices, draw.vertices.clone())
+                    }
+                    BatchKind::Text => text_range_ndc_bounds(&self.texts, draw.vertices.clone()),
+                };
+                // Walk backwards through open groups in this segment: we can
+                // merge into a matching group iff no subsequent group overlaps
+                // our AABB.
+                let min_group = groups.len().saturating_sub(MAX_LOOKBACK_GROUPS);
+                let mut target_group = None;
+                for g_idx in (min_group..groups.len()).rev() {
+                    let g = &groups[g_idx];
+                    if g.kind == kind && g.scissor == draw.scissor {
+                        target_group = Some(g_idx);
+                        break;
+                    }
+                    if ndc_bounds_overlap(g.bounds, bounds) {
+                        break;
+                    }
+                }
+                if let Some(g_idx) = target_group {
+                    let g = &mut groups[g_idx];
+                    g.bounds = ndc_bounds_union(g.bounds, bounds);
+                    if let Some(last) = g.ranges.last_mut()
+                        && last.end == draw.vertices.start
+                    {
+                        last.end = draw.vertices.end;
+                    } else {
+                        g.ranges.push(draw.vertices.clone());
+                    }
+                    merged_any = true;
+                } else {
+                    groups.push(Group {
+                        kind,
+                        scissor: draw.scissor,
+                        bounds,
+                        ranges: vec![draw.vertices.clone()],
+                    });
+                }
+                i += 1;
+            }
+            if !merged_any {
+                for op in &self.operations[seg_start..i] {
+                    new_ops.push(op.clone());
+                }
+                continue;
+            }
+            // Compact reordered shapes and texts for this segment in place.
+            let mut shape_min = u32::MAX;
+            let mut shape_max = 0_u32;
+            let mut text_min = u32::MAX;
+            let mut text_max = 0_u32;
+            for g in &groups {
+                for r in &g.ranges {
+                    match g.kind {
+                        BatchKind::Shape => {
+                            shape_min = shape_min.min(r.start);
+                            shape_max = shape_max.max(r.end);
+                        }
+                        BatchKind::Text => {
+                            text_min = text_min.min(r.start);
+                            text_max = text_max.max(r.end);
+                        }
+                    }
+                }
+            }
+            let mut shape_scratch = Vec::new();
+            let mut text_scratch = Vec::new();
+            if shape_min < shape_max {
+                shape_scratch.reserve((shape_max - shape_min) as usize);
+            }
+            if text_min < text_max {
+                text_scratch.reserve((text_max - text_min) as usize);
+            }
+            // Move texts out via swap/placeholder or drain for this slice.
+            let mut drained_texts: Vec<Option<PreparedText>> = if text_min < text_max {
+                self.texts[text_min as usize..text_max as usize]
+                    .iter_mut()
+                    .map(|t| Some(std::mem::replace(t, PreparedText::placeholder())))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            for g in &groups {
+                match g.kind {
+                    BatchKind::Shape => {
+                        let start = shape_min + u32::try_from(shape_scratch.len()).unwrap_or(0);
+                        for r in &g.ranges {
+                            shape_scratch.extend_from_slice(
+                                &self.shape_vertices[r.start as usize..r.end as usize],
+                            );
+                        }
+                        let end = shape_min + u32::try_from(shape_scratch.len()).unwrap_or(0);
+                        new_ops.push(PreparedOperation::Shape(ShapeDraw {
+                            vertices: start..end,
+                            scissor: g.scissor,
+                        }));
+                    }
+                    BatchKind::Text => {
+                        let start = text_min + u32::try_from(text_scratch.len()).unwrap_or(0);
+                        for r in &g.ranges {
+                            for idx in r.start..r.end {
+                                if let Some(t) = drained_texts[(idx - text_min) as usize].take() {
+                                    text_scratch.push(t);
+                                }
+                            }
+                        }
+                        let end = text_min + u32::try_from(text_scratch.len()).unwrap_or(0);
+                        new_ops.push(PreparedOperation::Text(ShapeDraw {
+                            vertices: start..end,
+                            scissor: g.scissor,
+                        }));
+                    }
+                }
+            }
+            if shape_min < shape_max {
+                self.shape_vertices[shape_min as usize..shape_max as usize]
+                    .copy_from_slice(&shape_scratch);
+            }
+            if text_min < text_max {
+                for (dst, src) in self.texts[text_min as usize..text_max as usize]
+                    .iter_mut()
+                    .zip(text_scratch)
+                {
+                    *dst = src;
+                }
+            }
+        }
+        self.operations = new_ops;
     }
 
     /// Multiplies the layer opacity, remembering the previous value for
@@ -6896,35 +7184,48 @@ impl PreparedFrame {
         {
             return Ok(());
         }
-        let positions = [
-            destination.origin,
-            Point::new(destination.right(), destination.origin.y),
-            Point::new(destination.origin.x, destination.bottom()),
-            Point::new(destination.origin.x, destination.bottom()),
-            Point::new(destination.right(), destination.origin.y),
-            Point::new(destination.right(), destination.bottom()),
-        ];
-        let uvs = [
-            [0.0, 0.0],
-            [1.0, 0.0],
-            [0.0, 1.0],
-            [0.0, 1.0],
-            [1.0, 0.0],
-            [1.0, 1.0],
-        ];
-        let mut vertices = [TextVertex::zeroed(); 6];
-        for (vertex, (position, uv)) in vertices.iter_mut().zip(positions.into_iter().zip(uvs)) {
-            *vertex = TextVertex {
-                position: self.ndc(self.state.transform.transform_point(position)),
-                uv,
-                tint: [1.0, 1.0, 1.0, self.state.opacity],
-            };
+        let p00 = self.ndc(self.state.transform.transform_point(destination.origin));
+        let p10 = self.ndc(
+            self.state
+                .transform
+                .transform_point(Point::new(destination.right(), destination.origin.y)),
+        );
+        let p01 = self.ndc(
+            self.state
+                .transform
+                .transform_point(Point::new(destination.origin.x, destination.bottom())),
+        );
+        let start = u32::try_from(self.image_instances.len())
+            .map_err(|_| GpuRendererError::NonFiniteGeometry)?;
+        self.image_instances.push(TextInstance {
+            ndc_origin: p00,
+            ndc_basis: [
+                p10[0] - p00[0],
+                p10[1] - p00[1],
+                p01[0] - p00[0],
+                p01[1] - p00[1],
+            ],
+            uv_rect: [0.0, 0.0, 1.0, 1.0],
+            tint: [1.0, 1.0, 1.0, self.state.opacity],
+        });
+        let end = start
+            .checked_add(1)
+            .ok_or(GpuRendererError::NonFiniteGeometry)?;
+        let key = Arc::as_ptr(&image) as usize;
+        let scissor = self.scissor();
+        if let Some(&PreparedOperation::Image(prev_idx)) = self.operations.last() {
+            let prev = &mut self.images[prev_idx];
+            if prev.key == key && prev.scissor == scissor && prev.vertices.end == start {
+                prev.vertices.end = end;
+                return Ok(());
+            }
         }
         let index = self.images.len();
         self.images.push(PreparedImage {
             image,
-            vertices,
-            scissor: self.scissor(),
+            key,
+            vertices: start..end,
+            scissor,
         });
         self.operations.push(PreparedOperation::Image(index));
         Ok(())
@@ -6999,11 +7300,27 @@ impl PreparedFrame {
             radial,
             opacity: self.state.opacity,
         };
+        let start = u32::try_from(self.gradient_instances.len())
+            .map_err(|_| GpuRendererError::NonFiniteGeometry)?;
+        self.gradient_instances.push(instance);
+        let end = start
+            .checked_add(1)
+            .ok_or(GpuRendererError::NonFiniteGeometry)?;
+        let key = Arc::as_ptr(&ramp) as usize;
+        let scissor = self.scissor();
+        if let Some(&PreparedOperation::Gradient(prev_idx)) = self.operations.last() {
+            let prev = &mut self.gradients[prev_idx];
+            if prev.key == key && prev.scissor == scissor && prev.vertices.end == start {
+                prev.vertices.end = end;
+                return Ok(());
+            }
+        }
         let index = self.gradients.len();
         self.gradients.push(PreparedGradient {
             ramp,
-            instance,
-            scissor: self.scissor(),
+            key,
+            vertices: start..end,
+            scissor,
         });
         self.operations.push(PreparedOperation::Gradient(index));
         Ok(())
@@ -7018,41 +7335,46 @@ impl PreparedFrame {
         if destination.size.width() == 0.0 || destination.size.height() == 0.0 {
             return Ok(());
         }
-        let positions = [
-            destination.origin,
-            Point::new(destination.right(), destination.origin.y),
-            Point::new(destination.origin.x, destination.bottom()),
-            Point::new(destination.origin.x, destination.bottom()),
-            Point::new(destination.right(), destination.origin.y),
-            Point::new(destination.right(), destination.bottom()),
-        ];
-        let uvs = [
-            [0.0, 0.0],
-            [1.0, 0.0],
-            [0.0, 1.0],
-            [0.0, 1.0],
-            [1.0, 0.0],
-            [1.0, 1.0],
-        ];
-        let start = u32::try_from(self.texture_vertices.len()).unwrap_or(u32::MAX);
-        if start == u32::MAX {
-            return Err(GpuRendererError::NonFiniteGeometry);
-        }
-        for (position, uv) in positions.into_iter().zip(uvs) {
-            self.texture_vertices.push(TextVertex {
-                position: self.ndc(self.state.transform.transform_point(position)),
-                uv,
-                tint: [1.0, 1.0, 1.0, self.state.opacity],
-            });
-        }
+        let p00 = self.ndc(self.state.transform.transform_point(destination.origin));
+        let p10 = self.ndc(
+            self.state
+                .transform
+                .transform_point(Point::new(destination.right(), destination.origin.y)),
+        );
+        let p01 = self.ndc(
+            self.state
+                .transform
+                .transform_point(Point::new(destination.origin.x, destination.bottom())),
+        );
+        let start = u32::try_from(self.texture_vertices.len())
+            .map_err(|_| GpuRendererError::NonFiniteGeometry)?;
+        self.texture_vertices.push(TextInstance {
+            ndc_origin: p00,
+            ndc_basis: [
+                p10[0] - p00[0],
+                p10[1] - p00[1],
+                p01[0] - p00[0],
+                p01[1] - p00[1],
+            ],
+            uv_rect: [0.0, 0.0, 1.0, 1.0],
+            tint: [1.0, 1.0, 1.0, self.state.opacity],
+        });
         let end = start
-            .checked_add(6)
+            .checked_add(1)
             .ok_or(GpuRendererError::NonFiniteGeometry)?;
+        let scissor = self.scissor();
+        if let Some(&PreparedOperation::Texture(prev_idx)) = self.operations.last() {
+            let prev = &mut self.textures[prev_idx];
+            if prev.texture == texture && prev.scissor == scissor && prev.vertices.end == start {
+                prev.vertices.end = end;
+                return Ok(());
+            }
+        }
         let index = self.textures.len();
         self.textures.push(PreparedTexture {
             vertices: start..end,
             texture,
-            scissor: self.scissor(),
+            scissor,
         });
         self.operations.push(PreparedOperation::Texture(index));
         Ok(())
@@ -8217,7 +8539,7 @@ fn create_texture_pipeline(
     format: wgpu::TextureFormat,
     bind_group_layout: &wgpu::BindGroupLayout,
 ) -> wgpu::RenderPipeline {
-    create_textured_pipeline(
+    create_instanced_textured_pipeline(
         device,
         shader,
         format,
@@ -8232,7 +8554,60 @@ fn create_image_pipeline(
     format: wgpu::TextureFormat,
     bind_group_layout: &wgpu::BindGroupLayout,
 ) -> wgpu::RenderPipeline {
-    create_textured_pipeline(device, shader, format, bind_group_layout, "raster image")
+    create_instanced_textured_pipeline(device, shader, format, bind_group_layout, "raster image")
+}
+
+fn create_instanced_textured_pipeline(
+    device: &wgpu::Device,
+    shader: &wgpu::ShaderModule,
+    format: wgpu::TextureFormat,
+    bind_group_layout: &wgpu::BindGroupLayout,
+    kind: &str,
+) -> wgpu::RenderPipeline {
+    let pipeline_label = format!("Drawen {kind} pipeline");
+    let layout_label = format!("Drawen {kind} pipeline layout");
+    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some(&layout_label),
+        bind_group_layouts: &[Some(bind_group_layout)],
+        immediate_size: 0,
+    });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(&pipeline_label),
+        layout: Some(&pipeline_layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vertex"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            buffers: &[Some(wgpu::VertexBufferLayout {
+                array_stride: std::mem::size_of::<TextInstance>() as u64,
+                step_mode: wgpu::VertexStepMode::Instance,
+                attributes: &wgpu::vertex_attr_array![
+                    0 => Float32x2,
+                    1 => Float32x4,
+                    2 => Float32x4,
+                    3 => Float32x4
+                ],
+            })],
+        },
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleStrip,
+            ..wgpu::PrimitiveState::default()
+        },
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some("fragment"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
 }
 
 fn create_gradient_pipeline(
@@ -8289,6 +8664,7 @@ fn create_gradient_pipeline(
     })
 }
 
+#[cfg(feature = "cubex")]
 fn create_textured_pipeline(
     device: &wgpu::Device,
     shader: &wgpu::ShaderModule,
@@ -9038,7 +9414,7 @@ mod tests {
         frame.record(&list, None).expect("valid display list");
 
         assert_eq!(frame.textures.len(), 1);
-        assert_eq!(frame.texture_vertices.len(), 6);
+        assert_eq!(frame.texture_vertices.len(), 1);
     }
 
     #[test]
@@ -9069,9 +9445,9 @@ mod tests {
 
         assert!((frame.shape_vertices[0].color[3] - 0.5).abs() < f32::EPSILON);
         assert!((frame.shape_vertices[1].color[3] - 1.0).abs() < f32::EPSILON);
-        assert!((frame.gradients[0].instance.opacity - 0.5).abs() < f32::EPSILON);
+        assert!((frame.gradient_instances[0].opacity - 0.5).abs() < f32::EPSILON);
         assert!((frame.texts[0].tint[3] - 0.5).abs() < f32::EPSILON);
-        assert!((frame.images[0].vertices[0].tint[3] - 0.5).abs() < f32::EPSILON);
+        assert!((frame.image_instances[0].tint[3] - 0.5).abs() < f32::EPSILON);
         assert!((frame.texture_vertices[0].tint[3] - 0.5).abs() < f32::EPSILON);
         assert_eq!(frame.opacities.len(), 0);
         assert!((frame.state.opacity - 1.0).abs() < f32::EPSILON);
@@ -9795,7 +10171,7 @@ mod tests {
         ));
         let prepared = &frame.gradients[0];
         assert_eq!((prepared.ramp.width(), prepared.ramp.height()), (256, 1));
-        let vertex = prepared.instance;
+        let vertex = frame.gradient_instances[0];
         assert_eq!(vertex.size, [100.0, 100.0]);
         assert_eq!(vertex.radii, [8.0, 8.0, 8.0, 8.0]);
         assert_eq!(vertex.squircle, 2.0);
@@ -9820,7 +10196,7 @@ mod tests {
         PaintContext::new(&mut list).fill_gradient(rect, gradient);
         let mut frame = PreparedFrame::new(40, 20, 1.0);
         frame.record(&list, None).expect("valid display list");
-        let vertex = frame.gradients[0].instance;
+        let vertex = frame.gradient_instances[0];
         assert!((vertex.axis[3] - 1.0).abs() < f32::EPSILON, "radial kind");
         assert!(
             (vertex.radial[0] - 10.0).abs() < 1.0e-4,
@@ -10068,6 +10444,81 @@ mod tests {
             assert_eq!(warm_g.ndc_origin, cold_g.ndc_origin);
             assert_eq!(warm_g.ndc_basis, cold_g.ndc_basis);
         }
+    }
+
+    #[test]
+    fn coalesces_non_overlapping_shape_and_text_across_widgets() {
+        let layout = Arc::new(FontdueTextShaper::ubuntu_light().layout(
+            "Btn",
+            &TextStyle::new(12.0, Color::WHITE),
+            None,
+        ));
+        let mut list = DisplayList::new();
+        {
+            let mut paint = PaintContext::new(&mut list);
+            for i in 0u16..8 {
+                let x = f32::from(i) * 80.0;
+                paint.fill_rect(
+                    Rect::new(Point::new(x, 10.0), Size::wh(60.0, 28.0)),
+                    Color::rgb(0.2, 0.3, 0.4),
+                );
+                paint.draw_text(Arc::clone(&layout), Point::new(x + 8.0, 16.0));
+            }
+        }
+        let mut frame = PreparedFrame::new(800, 100, 1.0);
+        frame.record(&list, None).expect("valid display list");
+
+        // 8 buttons (Shape -> Text repeated 8 times) coalesce into just 2
+        // draw calls: 1 Shape batch (8 instances) + 1 Text batch (all glyphs).
+        assert_eq!(frame.operations.len(), 2);
+        assert!(matches!(
+            &frame.operations[0],
+            PreparedOperation::Shape(draw) if draw.vertices == (0..8)
+        ));
+        assert!(matches!(
+            &frame.operations[1],
+            PreparedOperation::Text(draw) if draw.vertices == (0..u32::try_from(frame.texts.len()).unwrap())
+        ));
+    }
+
+    #[test]
+    fn batches_adjacent_images_gradients_and_textures_with_instancing() {
+        let img = Arc::new(RasterImage::new(2, 2, vec![255; 16]).expect("valid image"));
+        let grad = Arc::new(Gradient::linear(
+            90.0,
+            GradientStop::even(&[Color::WHITE, Color::BLACK]),
+        ));
+        let mut list = DisplayList::new();
+        {
+            let mut paint = PaintContext::new(&mut list);
+            for i in 0u16..3 {
+                let rect = Rect::new(Point::new(f32::from(i) * 20.0, 0.0), Size::wh(16.0, 16.0));
+                paint.draw_image(Arc::clone(&img), rect);
+            }
+            for i in 0u16..3 {
+                let rect = Rect::new(Point::new(f32::from(i) * 20.0, 20.0), Size::wh(16.0, 16.0));
+                paint.fill_gradient(rect, Arc::clone(&grad));
+            }
+            for i in 0u16..3 {
+                let rect = Rect::new(Point::new(f32::from(i) * 20.0, 40.0), Size::wh(16.0, 16.0));
+                paint.draw_texture(TextureId::new(7), rect);
+            }
+        }
+        let mut frame = PreparedFrame::new(128, 128, 1.0);
+        frame.record(&list, None).expect("valid display list");
+
+        assert_eq!(frame.operations.len(), 3);
+        assert_eq!(frame.image_instances.len(), 3);
+        assert_eq!(frame.images.len(), 1);
+        assert_eq!(frame.images[0].vertices, 0..3);
+
+        assert_eq!(frame.gradient_instances.len(), 3);
+        assert_eq!(frame.gradients.len(), 1);
+        assert_eq!(frame.gradients[0].vertices, 0..3);
+
+        assert_eq!(frame.texture_vertices.len(), 3);
+        assert_eq!(frame.textures.len(), 1);
+        assert_eq!(frame.textures[0].vertices, 0..3);
     }
 
     #[test]
