@@ -256,9 +256,16 @@ resolution on each axis and box-downsamples in linear light, antialiasing
 silhouette edges. The default `1` keeps the direct path; the logical frame size
 never changes.
 
+`Renderer::with_threads(n)` (and `CubeXView::with_threads(n)`) enables
+deterministic multi-threaded CPU rasterization using `std::thread::scope` with
+zero external dependencies (`0` auto-detects available parallelism, `1` stays
+single-threaded). Shadow cascades, skybox clearing, opaque and transparent
+triangles (via disjoint scanline bands), and supersample downsampling all run
+in parallel and produce bit-identical frames to single-threaded rendering.
+
 The renderer is deterministic: the same `Scene` and `Camera` produce the same
-frame on the same platform. There is no threading, sampling jitter, or hidden
-state.
+frame on the same platform, regardless of thread count. There is no sampling
+jitter or hidden state.
 
 ## The `CubeXView` widget
 

@@ -300,6 +300,26 @@ impl CubeXView {
         self.refresh_cpu();
     }
 
+    /// Configures the worker thread count for CPU rendering (`0` = auto-detect
+    /// available parallelism, `1` = single-threaded). Ignored in GPU mode.
+    #[must_use]
+    pub fn with_threads(mut self, threads: usize) -> Self {
+        self.renderer.set_threads(threads);
+        self
+    }
+
+    /// Sets the worker thread count for CPU rendering (`0` = auto-detect,
+    /// `1` = single-threaded).
+    pub fn set_threads(&mut self, threads: usize) {
+        self.renderer.set_threads(threads);
+    }
+
+    /// Returns the active CPU renderer worker thread count.
+    #[must_use]
+    pub const fn threads(&self) -> usize {
+        self.renderer.threads()
+    }
+
     /// Returns this view with a different image fit.
     #[must_use]
     pub const fn with_fit(mut self, fit: ImageFit) -> Self {

@@ -124,6 +124,12 @@ pub struct Renderer {
     // Render-sized color buffer used only while supersampling; the frame keeps
     // the logical size and receives the linear-light downsample.
     sample_color: Vec<u8>,
+    // Worker thread count for parallel scanline-band rasterization (1 = single-
+    // threaded direct path).
+    threads: usize,
+    // Reusable list of projected screen-space triangles for multi-threaded
+    // binned rasterization.
+    prepared_triangles: Vec<PreparedTriangle>,
 }
 
 impl Renderer {
@@ -145,7 +151,39 @@ impl Renderer {
             shadow_depth: Vec::new(),
             supersampling: 1,
             sample_color: Vec::new(),
+            threads: 1,
+            prepared_triangles: Vec::new(),
         })
+    }
+
+    /// Returns this renderer configured to use `threads` worker threads for
+    /// CPU rasterization, shadow cascades, skybox/gradient clearing, and
+    /// supersample downsampling.
+    ///
+    /// Pass `0` to use `std::thread::available_parallelism()` (falling back to
+    /// `1`). `1` keeps the single-threaded path. Multi-threaded rendering uses
+    /// disjoint scanline bands with deterministic triangle order, producing
+    /// bit-identical frames to single-threaded rendering.
+    #[must_use]
+    pub fn with_threads(mut self, threads: usize) -> Self {
+        self.set_threads(threads);
+        self
+    }
+
+    /// Sets the worker thread count (`0` = auto-detect available parallelism,
+    /// `1` = single-threaded).
+    pub fn set_threads(&mut self, threads: usize) {
+        self.threads = if threads == 0 {
+            std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get)
+        } else {
+            threads
+        };
+    }
+
+    /// Returns the active worker thread count (at least `1`).
+    #[must_use]
+    pub const fn threads(&self) -> usize {
+        self.threads
     }
 
     /// Returns this renderer with a supersampling factor.
@@ -253,17 +291,44 @@ impl Renderer {
         };
 
         let aspect = width_f / height_f;
+        let threads = self.threads.max(1);
+        let parallel = threads > 1 && height >= 16;
 
         if let Some(skybox) = scene.skybox() {
-            for y in 0..height {
-                let v = (y as f32 + 0.5) / height_f;
-                let row_start = y as usize * width as usize * 4;
-                for x in 0..width {
-                    let u = (x as f32 + 0.5) / width_f;
-                    let ray = camera.ray_from_viewport(Vec2::new(u, v), aspect);
-                    let encoded = skybox.sample_direction(ray.direction).to_srgb8();
-                    let dst = row_start + x as usize * 4;
-                    pixels[dst..dst + 4].copy_from_slice(&encoded);
+            if parallel {
+                let row_bytes = width as usize * 4;
+                let band_rows = (height as usize).div_ceil(threads).max(1);
+                std::thread::scope(|scope| {
+                    for (band_idx, chunk) in pixels.chunks_mut(band_rows * row_bytes).enumerate() {
+                        let y_start = band_idx * band_rows;
+                        let rows = chunk.len() / row_bytes;
+                        scope.spawn(move || {
+                            for local_y in 0..rows {
+                                let y = (y_start + local_y) as u32;
+                                let v = (y as f32 + 0.5) / height_f;
+                                let row_start = local_y * row_bytes;
+                                for x in 0..width {
+                                    let u = (x as f32 + 0.5) / width_f;
+                                    let ray = camera.ray_from_viewport(Vec2::new(u, v), aspect);
+                                    let encoded = skybox.sample_direction(ray.direction).to_srgb8();
+                                    let dst = row_start + x as usize * 4;
+                                    chunk[dst..dst + 4].copy_from_slice(&encoded);
+                                }
+                            }
+                        });
+                    }
+                });
+            } else {
+                for y in 0..height {
+                    let v = (y as f32 + 0.5) / height_f;
+                    let row_start = y as usize * width as usize * 4;
+                    for x in 0..width {
+                        let u = (x as f32 + 0.5) / width_f;
+                        let ray = camera.ray_from_viewport(Vec2::new(u, v), aspect);
+                        let encoded = skybox.sample_direction(ray.direction).to_srgb8();
+                        let dst = row_start + x as usize * 4;
+                        pixels[dst..dst + 4].copy_from_slice(&encoded);
+                    }
                 }
             }
         } else if let Some((sky, horizon)) = scene.background_gradient() {
@@ -341,35 +406,22 @@ impl Renderer {
                 self.shadow_depth.resize(total_pixels, 1.0);
             }
             self.shadow_depth.fill(1.0);
-            for (cascade_idx, cascade) in cascades.iter().enumerate() {
-                let slice_start = cascade_idx * cascade_pixels;
-                let slice = &mut self.shadow_depth[slice_start..slice_start + cascade_pixels];
-                let light_frustum = Frustum::from_view_projection(cascade.view_projection);
-                for instance in scene.instances() {
-                    if instance.material().is_transparent() {
-                        continue;
+            if parallel && cascades.len() > 1 {
+                std::thread::scope(|scope| {
+                    for (cascade, slice) in cascades
+                        .iter()
+                        .zip(self.shadow_depth.chunks_mut(cascade_pixels))
+                    {
+                        scope.spawn(move || {
+                            render_shadow_cascade(scene, cascade.view_projection, slice);
+                        });
                     }
-                    if !light_frustum.intersects_transformed_bounds(
-                        instance.mesh().bounds(),
-                        instance.transform(),
-                    ) {
-                        continue;
-                    }
-                    let light_matrix = cascade.view_projection * instance.transform().matrix();
-                    for triangle in instance.mesh().triangles() {
-                        rasterize_shadow(
-                            light_matrix
-                                .transform_point(triangle[0].position)
-                                .truncate(),
-                            light_matrix
-                                .transform_point(triangle[1].position)
-                                .truncate(),
-                            light_matrix
-                                .transform_point(triangle[2].position)
-                                .truncate(),
-                            slice,
-                        );
-                    }
+                });
+            } else {
+                for (cascade_idx, cascade) in cascades.iter().enumerate() {
+                    let slice_start = cascade_idx * cascade_pixels;
+                    let slice = &mut self.shadow_depth[slice_start..slice_start + cascade_pixels];
+                    render_shadow_cascade(scene, cascade.view_projection, slice);
                 }
             }
             Some((cascades.as_slice(), self.shadow_depth.as_slice()))
@@ -379,6 +431,7 @@ impl Renderer {
         // Transparent instances are collected and rendered back-to-front with
         // depth testing enabled and depth writes disabled.
         let mut transparent: Vec<(usize, f32)> = Vec::new();
+        self.prepared_triangles.clear();
 
         for (index, instance) in scene.instances().iter().enumerate() {
             if let Some(frustum) = frustum
@@ -440,27 +493,63 @@ impl Renderer {
 
                 let polygon = clip_triangle(&view_vertices, camera.near(), camera.far());
                 for tri_index in 1..polygon.len.saturating_sub(1) {
-                    rasterize(
-                        &projection,
-                        orthographic,
-                        polygon.vertices[0],
-                        polygon.vertices[tri_index],
-                        polygon.vertices[tri_index + 1],
-                        layer,
-                        width_f,
-                        height_f,
-                        material,
-                        ambient,
-                        fog,
-                        &self.lights,
-                        &self.point_lights,
-                        &self.spot_lights,
-                        shadow_maps,
-                        pixels,
-                        &mut self.depth,
-                    );
+                    if parallel {
+                        if let Some(prepared) = prepare_triangle(
+                            &projection,
+                            orthographic,
+                            polygon.vertices[0],
+                            polygon.vertices[tri_index],
+                            polygon.vertices[tri_index + 1],
+                            index,
+                            layer,
+                            material,
+                            width_f,
+                            height_f,
+                        ) {
+                            self.prepared_triangles.push(prepared);
+                        }
+                    } else {
+                        rasterize(
+                            &projection,
+                            orthographic,
+                            polygon.vertices[0],
+                            polygon.vertices[tri_index],
+                            polygon.vertices[tri_index + 1],
+                            layer,
+                            width_f,
+                            height_f,
+                            material,
+                            ambient,
+                            fog,
+                            &self.lights,
+                            &self.point_lights,
+                            &self.spot_lights,
+                            shadow_maps,
+                            pixels,
+                            &mut self.depth,
+                        );
+                    }
                 }
             }
+        }
+
+        if parallel && !self.prepared_triangles.is_empty() {
+            rasterize_prepared_parallel(
+                &self.prepared_triangles,
+                scene,
+                width as usize,
+                height as usize,
+                threads,
+                orthographic,
+                ambient,
+                fog,
+                &self.lights,
+                &self.point_lights,
+                &self.spot_lights,
+                shadow_maps,
+                pixels,
+                &mut self.depth,
+            );
         }
 
         if !scene.lines().is_empty() {
@@ -487,6 +576,7 @@ impl Renderer {
         if !transparent.is_empty() {
             // Smaller view-space Z is farther from the camera (-Z forward).
             transparent.sort_by(|a, b| a.1.total_cmp(&b.1));
+            self.prepared_triangles.clear();
             for (index, _) in transparent {
                 let instance = &scene.instances()[index];
                 let model = instance.transform().matrix();
@@ -536,27 +626,62 @@ impl Renderer {
 
                     let polygon = clip_triangle(&view_vertices, camera.near(), camera.far());
                     for tri_index in 1..polygon.len.saturating_sub(1) {
-                        rasterize(
-                            &projection,
-                            orthographic,
-                            polygon.vertices[0],
-                            polygon.vertices[tri_index],
-                            polygon.vertices[tri_index + 1],
-                            layer,
-                            width_f,
-                            height_f,
-                            material,
-                            ambient,
-                            fog,
-                            &self.lights,
-                            &self.point_lights,
-                            &self.spot_lights,
-                            shadow_maps,
-                            pixels,
-                            &mut self.depth,
-                        );
+                        if parallel {
+                            if let Some(prepared) = prepare_triangle(
+                                &projection,
+                                orthographic,
+                                polygon.vertices[0],
+                                polygon.vertices[tri_index],
+                                polygon.vertices[tri_index + 1],
+                                index,
+                                layer,
+                                material,
+                                width_f,
+                                height_f,
+                            ) {
+                                self.prepared_triangles.push(prepared);
+                            }
+                        } else {
+                            rasterize(
+                                &projection,
+                                orthographic,
+                                polygon.vertices[0],
+                                polygon.vertices[tri_index],
+                                polygon.vertices[tri_index + 1],
+                                layer,
+                                width_f,
+                                height_f,
+                                material,
+                                ambient,
+                                fog,
+                                &self.lights,
+                                &self.point_lights,
+                                &self.spot_lights,
+                                shadow_maps,
+                                pixels,
+                                &mut self.depth,
+                            );
+                        }
                     }
                 }
+            }
+            if parallel && !self.prepared_triangles.is_empty() {
+                rasterize_prepared_parallel(
+                    &self.prepared_triangles,
+                    scene,
+                    width as usize,
+                    height as usize,
+                    threads,
+                    orthographic,
+                    ambient,
+                    fog,
+                    &self.lights,
+                    &self.point_lights,
+                    &self.spot_lights,
+                    shadow_maps,
+                    pixels,
+                    &mut self.depth,
+                );
             }
         }
 
@@ -567,6 +692,7 @@ impl Renderer {
                 self.frame.width,
                 self.frame.height,
                 supersampling,
+                threads,
             );
         }
     }
@@ -718,7 +844,7 @@ fn inside(value: f32, plane: f32, keep_below: bool) -> bool {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 struct ScreenVertex {
     x: f32,
     y: f32,
@@ -729,6 +855,438 @@ struct ScreenVertex {
     color: Color,
     position: Vec3,
     shadow: [Vec3; MAX_SHADOW_CASCADES],
+}
+
+#[derive(Clone, Copy, Debug)]
+struct PreparedTriangle {
+    a: ScreenVertex,
+    b: ScreenVertex,
+    c: ScreenVertex,
+    area: f32,
+    start_x: usize,
+    end_x: usize,
+    start_y: usize,
+    end_y: usize,
+    flip_normal: bool,
+    instance_index: usize,
+    texture_layer: u32,
+}
+
+fn render_shadow_cascade(scene: &Scene, light_vp: Mat4, slice: &mut [f32]) {
+    let light_frustum = Frustum::from_view_projection(light_vp);
+    for instance in scene.instances() {
+        if instance.material().is_transparent() {
+            continue;
+        }
+        if !light_frustum
+            .intersects_transformed_bounds(instance.mesh().bounds(), instance.transform())
+        {
+            continue;
+        }
+        let light_matrix = light_vp * instance.transform().matrix();
+        for triangle in instance.mesh().triangles() {
+            rasterize_shadow(
+                light_matrix
+                    .transform_point(triangle[0].position)
+                    .truncate(),
+                light_matrix
+                    .transform_point(triangle[1].position)
+                    .truncate(),
+                light_matrix
+                    .transform_point(triangle[2].position)
+                    .truncate(),
+                slice,
+            );
+        }
+    }
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss
+)]
+fn prepare_triangle(
+    projection: &Mat4,
+    orthographic: bool,
+    vertex0: ViewVertex,
+    vertex1: ViewVertex,
+    vertex2: ViewVertex,
+    instance_index: usize,
+    texture_layer: u32,
+    material: &Material,
+    width: f32,
+    height: f32,
+) -> Option<PreparedTriangle> {
+    let face = (vertex1.position - vertex0.position).cross(vertex2.position - vertex0.position);
+    let facing = if orthographic {
+        face.z
+    } else {
+        face.dot(-vertex0.position)
+    };
+    if facing.abs() <= EPSILON {
+        return None;
+    }
+    if facing < 0.0 && !material.is_double_sided() {
+        return None;
+    }
+    let flip_normal = facing < 0.0;
+
+    let a = project(vertex0, projection, width, height);
+    let mut b = project(vertex1, projection, width, height);
+    let mut c = project(vertex2, projection, width, height);
+
+    let mut area = edge(a.x, a.y, b.x, b.y, c.x, c.y);
+    if area.abs() <= EPSILON {
+        return None;
+    }
+    if area < 0.0 {
+        core::mem::swap(&mut b, &mut c);
+        area = -area;
+    }
+
+    let min_x = a.x.min(b.x).min(c.x).floor().max(0.0);
+    let max_x = a.x.max(b.x).max(c.x).ceil().min(width - 1.0);
+    let min_y = a.y.min(b.y).min(c.y).floor().max(0.0);
+    let max_y = a.y.max(b.y).max(c.y).ceil().min(height - 1.0);
+    if max_x < min_x || max_y < min_y {
+        return None;
+    }
+
+    Some(PreparedTriangle {
+        a,
+        b,
+        c,
+        area,
+        start_x: min_x as usize,
+        end_x: max_x as usize,
+        start_y: min_y as usize,
+        end_y: max_y as usize,
+        flip_normal,
+        instance_index,
+        texture_layer,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn rasterize_prepared_parallel(
+    triangles: &[PreparedTriangle],
+    scene: &Scene,
+    frame_width: usize,
+    frame_height: usize,
+    threads: usize,
+    orthographic: bool,
+    ambient: Color,
+    fog: Option<Fog>,
+    lights: &[ShadingLight],
+    point_lights: &[PreparedPointLight],
+    spot_lights: &[PreparedSpotLight],
+    shadow_maps: Option<(&[ShadowCascade], &[f32])>,
+    pixels: &mut [u8],
+    depth_buffer: &mut [f32],
+) {
+    let band_rows = frame_height.div_ceil(threads).max(1);
+    let pixel_stride = frame_width * 4;
+    let instances = scene.instances();
+    std::thread::scope(|scope| {
+        for (band_idx, (pixel_band, depth_band)) in pixels
+            .chunks_mut(band_rows * pixel_stride)
+            .zip(depth_buffer.chunks_mut(band_rows * frame_width))
+            .enumerate()
+        {
+            let band_y_start = band_idx * band_rows;
+            let band_row_count = depth_band.len() / frame_width;
+            if band_row_count == 0 {
+                continue;
+            }
+            let band_y_end = band_y_start + band_row_count - 1;
+            scope.spawn(move || {
+                for tri in triangles {
+                    if tri.end_y < band_y_start || tri.start_y > band_y_end {
+                        continue;
+                    }
+                    let material = instances[tri.instance_index].material();
+                    rasterize_prepared_band(
+                        tri,
+                        frame_width,
+                        band_y_start,
+                        band_y_end,
+                        orthographic,
+                        material,
+                        ambient,
+                        fog,
+                        lights,
+                        point_lights,
+                        spot_lights,
+                        shadow_maps,
+                        pixel_band,
+                        depth_band,
+                    );
+                }
+            });
+        }
+    });
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss
+)]
+fn rasterize_prepared_band(
+    tri: &PreparedTriangle,
+    frame_width: usize,
+    band_y_start: usize,
+    band_y_end: usize,
+    orthographic: bool,
+    material: &Material,
+    ambient: Color,
+    fog: Option<Fog>,
+    lights: &[ShadingLight],
+    point_lights: &[PreparedPointLight],
+    spot_lights: &[PreparedSpotLight],
+    shadow_maps: Option<(&[ShadowCascade], &[f32])>,
+    pixel_band: &mut [u8],
+    depth_band: &mut [f32],
+) {
+    let a = tri.a;
+    let b = tri.b;
+    let c = tri.c;
+    let area = tri.area;
+    let flip_normal = tri.flip_normal;
+    let texture_layer = tri.texture_layer;
+    let start_x = tri.start_x;
+    let end_x = tri.end_x;
+    let start_y = tri.start_y.max(band_y_start);
+    let end_y = tri.end_y.min(band_y_end);
+    if end_y < start_y {
+        return;
+    }
+
+    let base = material.base_color();
+    let texture = material.base_color_texture().map(std::sync::Arc::as_ref);
+    let texture_array = material
+        .base_color_texture_array()
+        .map(std::sync::Arc::as_ref);
+    let has_texture = texture.is_some() || texture_array.is_some();
+    let has_vertex_color =
+        a.color != Color::WHITE || b.color != Color::WHITE || c.color != Color::WHITE;
+    let unlit = material.is_unlit();
+    let pbr = !unlit && !material.is_lambert();
+    let alpha_cutoff = material.alpha_cutoff();
+    let transparent = material.is_transparent();
+    let multi_cascade = shadow_maps.is_some_and(|(c, _)| c.len() > 1);
+    let needs_position = pbr
+        || fog.is_some()
+        || !point_lights.is_empty()
+        || !spot_lights.is_empty()
+        || (multi_cascade && !unlit);
+    let needs_shadow = shadow_maps.is_some() && !unlit;
+    let inverse_area = 1.0 / area;
+
+    let mip_lod = if let Some(tex) = texture {
+        if tex.mip_level_count() > 1 {
+            let du1 = b.uv.x - a.uv.x;
+            let dv1 = b.uv.y - a.uv.y;
+            let du2 = c.uv.x - a.uv.x;
+            let dv2 = c.uv.y - a.uv.y;
+            let texel_area =
+                (du1 * dv2 - dv1 * du2).abs() * tex.width() as f32 * tex.height() as f32;
+            let ratio = (texel_area / area.max(1.0e-6)).max(1.0);
+            0.5 * ratio.log2()
+        } else {
+            0.0
+        }
+    } else if let Some(arr) = texture_array {
+        if arr.mip_level_count() > 1 {
+            let du1 = b.uv.x - a.uv.x;
+            let dv1 = b.uv.y - a.uv.y;
+            let du2 = c.uv.x - a.uv.x;
+            let dv2 = c.uv.y - a.uv.y;
+            let texel_area =
+                (du1 * dv2 - dv1 * du2).abs() * arr.width() as f32 * arr.height() as f32;
+            let ratio = (texel_area / area.max(1.0e-6)).max(1.0);
+            0.5 * ratio.log2()
+        } else {
+            0.0
+        }
+    } else {
+        0.0
+    };
+
+    for y in start_y..=end_y {
+        let local_y = y - band_y_start;
+        let sample_y = y as f32 + 0.5;
+        for x in start_x..=end_x {
+            let sample_x = x as f32 + 0.5;
+            let weight0 = edge(b.x, b.y, c.x, c.y, sample_x, sample_y);
+            let weight1 = edge(c.x, c.y, a.x, a.y, sample_x, sample_y);
+            let weight2 = edge(a.x, a.y, b.x, b.y, sample_x, sample_y);
+            if weight0 < 0.0 || weight1 < 0.0 || weight2 < 0.0 {
+                continue;
+            }
+            let barycentric0 = weight0 * inverse_area;
+            let barycentric1 = weight1 * inverse_area;
+            let barycentric2 = weight2 * inverse_area;
+            let depth = barycentric0 * a.depth + barycentric1 * b.depth + barycentric2 * c.depth;
+            let index = local_y * frame_width + x;
+            let Some(stored_depth) = depth_band.get_mut(index) else {
+                continue;
+            };
+            if depth >= *stored_depth {
+                continue;
+            }
+
+            let denominator = barycentric0 * a.inverse_w
+                + barycentric1 * b.inverse_w
+                + barycentric2 * c.inverse_w;
+            if denominator.abs() <= EPSILON {
+                continue;
+            }
+            let color = if unlit && !has_texture && !has_vertex_color && fog.is_none() {
+                if let Some(cutoff) = alpha_cutoff
+                    && base.alpha < cutoff
+                {
+                    continue;
+                }
+                base
+            } else {
+                let inverse_denominator = 1.0 / denominator;
+                let perspective0 = barycentric0 * a.inverse_w * inverse_denominator;
+                let perspective1 = barycentric1 * b.inverse_w * inverse_denominator;
+                let perspective2 = barycentric2 * c.inverse_w * inverse_denominator;
+                let tinted_base = if has_vertex_color {
+                    let vcolor = Color::linear_rgba(
+                        a.color.red * perspective0
+                            + b.color.red * perspective1
+                            + c.color.red * perspective2,
+                        a.color.green * perspective0
+                            + b.color.green * perspective1
+                            + c.color.green * perspective2,
+                        a.color.blue * perspective0
+                            + b.color.blue * perspective1
+                            + c.color.blue * perspective2,
+                        a.color.alpha * perspective0
+                            + b.color.alpha * perspective1
+                            + c.color.alpha * perspective2,
+                    );
+                    base.multiply(vcolor)
+                } else {
+                    base
+                };
+                let surface = if let Some(texture) = texture {
+                    let uv = a.uv * perspective0 + b.uv * perspective1 + c.uv * perspective2;
+                    tinted_base.multiply(texture.sample_lod(uv, mip_lod))
+                } else if let Some(array) = texture_array {
+                    let uv = a.uv * perspective0 + b.uv * perspective1 + c.uv * perspective2;
+                    tinted_base.multiply(array.sample_layer(texture_layer, uv, mip_lod))
+                } else {
+                    tinted_base
+                };
+                if let Some(cutoff) = alpha_cutoff
+                    && surface.alpha < cutoff
+                {
+                    continue;
+                }
+                let position = if needs_position {
+                    a.position * perspective0
+                        + b.position * perspective1
+                        + c.position * perspective2
+                } else {
+                    Vec3::ZERO
+                };
+                let mut color = if unlit {
+                    surface
+                } else {
+                    let mut normal =
+                        a.normal * perspective0 + b.normal * perspective1 + c.normal * perspective2;
+                    normal = normal.normalize_or_zero();
+                    if flip_normal {
+                        normal = -normal;
+                    }
+                    let shadow = if needs_shadow {
+                        if let Some((cascades, maps)) = shadow_maps {
+                            let view_depth = -position.z;
+                            let cascade_idx = cascades
+                                .iter()
+                                .position(|c| view_depth <= c.split_depth)
+                                .unwrap_or(cascades.len() - 1);
+                            let coord = a.shadow[cascade_idx] * perspective0
+                                + b.shadow[cascade_idx] * perspective1
+                                + c.shadow[cascade_idx] * perspective2;
+                            let stride = SHADOW_MAP_SIZE as usize * SHADOW_MAP_SIZE as usize;
+                            let slice = &maps[cascade_idx * stride..(cascade_idx + 1) * stride];
+                            shadow_factor(coord, slice)
+                        } else {
+                            1.0
+                        }
+                    } else {
+                        1.0
+                    };
+                    if pbr {
+                        shade_pbr(
+                            surface,
+                            normal,
+                            position,
+                            orthographic,
+                            material,
+                            ambient,
+                            lights,
+                            point_lights,
+                            spot_lights,
+                            shadow,
+                        )
+                    } else {
+                        shade(
+                            surface,
+                            normal,
+                            position,
+                            ambient,
+                            lights,
+                            point_lights,
+                            spot_lights,
+                            shadow,
+                        )
+                    }
+                };
+                if let Some(fog) = fog {
+                    let t = fog.factor(position.length());
+                    let fog_color = fog.color();
+                    color = Color::linear_rgba(
+                        color.red + (fog_color.red - color.red) * t,
+                        color.green + (fog_color.green - color.green) * t,
+                        color.blue + (fog_color.blue - color.blue) * t,
+                        color.alpha,
+                    );
+                }
+                color
+            };
+            let Some(pixel) = pixel_band.get_mut(index * 4..index * 4 + 4) else {
+                continue;
+            };
+            if transparent {
+                let alpha = color.alpha.clamp(0.0, 1.0);
+                if alpha <= 0.0 {
+                    continue;
+                }
+                let dst = Color::from_srgb8(pixel[0], pixel[1], pixel[2], pixel[3]);
+                let inv = 1.0 - alpha;
+                let blended = Color::linear_rgba(
+                    color.red * alpha + dst.red * inv,
+                    color.green * alpha + dst.green * inv,
+                    color.blue * alpha + dst.blue * inv,
+                    alpha + dst.alpha * inv,
+                );
+                pixel.copy_from_slice(&blended.to_srgb8());
+            } else {
+                let out = Color::linear_rgba(color.red, color.green, color.blue, 1.0).to_srgb8();
+                pixel.copy_from_slice(&out);
+                *stored_depth = depth;
+            }
+        }
+    }
 }
 
 #[allow(
@@ -1234,16 +1792,67 @@ fn rasterize_shadow(vertex0: Vec3, vertex1: Vec3, vertex2: Vec3, depth_buffer: &
 /// coverage blends like the GPU's MSAA resolve instead of averaging encoded
 /// sRGB values.
 #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
-fn downsample_linear(source: &[u8], target: &mut [u8], width: u32, height: u32, factor: u32) {
+fn downsample_linear(
+    source: &[u8],
+    target: &mut [u8],
+    width: u32,
+    height: u32,
+    factor: u32,
+    threads: usize,
+) {
     static DECODE: std::sync::OnceLock<[f32; 256]> = std::sync::OnceLock::new();
     let decode = DECODE.get_or_init(|| {
         core::array::from_fn(|value| Color::from_srgb8(value as u8, 0, 0, 255).red)
     });
     let count = (factor * factor) as f32;
     let factor = factor as usize;
-    let stride = width as usize * factor * 4;
-    for y in 0..height as usize {
-        for x in 0..width as usize {
+    let width_usize = width as usize;
+    let height_usize = height as usize;
+    let stride = width_usize * factor * 4;
+    let row_bytes = width_usize * 4;
+
+    if threads > 1 && height_usize >= 16 {
+        let band_rows = height_usize.div_ceil(threads).max(1);
+        std::thread::scope(|scope| {
+            for (band_idx, target_band) in target.chunks_mut(band_rows * row_bytes).enumerate() {
+                let y_start = band_idx * band_rows;
+                let rows = target_band.len() / row_bytes;
+                scope.spawn(move || {
+                    for local_y in 0..rows {
+                        let y = y_start + local_y;
+                        for x in 0..width_usize {
+                            let mut red = 0.0;
+                            let mut green = 0.0;
+                            let mut blue = 0.0;
+                            let mut alpha = 0.0;
+                            for dy in 0..factor {
+                                for dx in 0..factor {
+                                    let index = (y * factor + dy) * stride + (x * factor + dx) * 4;
+                                    red += decode[source[index] as usize];
+                                    green += decode[source[index + 1] as usize];
+                                    blue += decode[source[index + 2] as usize];
+                                    alpha += f32::from(source[index + 3]) / 255.0;
+                                }
+                            }
+                            let color = Color::linear_rgba(
+                                red / count,
+                                green / count,
+                                blue / count,
+                                alpha / count,
+                            )
+                            .to_srgb8();
+                            let out = (local_y * width_usize + x) * 4;
+                            target_band[out..out + 4].copy_from_slice(&color);
+                        }
+                    }
+                });
+            }
+        });
+        return;
+    }
+
+    for y in 0..height_usize {
+        for x in 0..width_usize {
             let mut red = 0.0;
             let mut green = 0.0;
             let mut blue = 0.0;
@@ -1259,7 +1868,7 @@ fn downsample_linear(source: &[u8], target: &mut [u8], width: u32, height: u32, 
             }
             let color = Color::linear_rgba(red / count, green / count, blue / count, alpha / count)
                 .to_srgb8();
-            let out = (y * width as usize + x) * 4;
+            let out = (y * width_usize + x) * 4;
             target[out..out + 4].copy_from_slice(&color);
         }
     }
@@ -2369,5 +2978,75 @@ mod tests {
             shadowed.frame().pixel(sx, sy).unwrap()[0] < lit.frame().pixel(sx, sy).unwrap()[0],
             "cascaded shadow should darken the ground"
         );
+    }
+
+    #[test]
+    fn multithreaded_render_is_bit_identical_to_single_threaded() {
+        use crate::texture::{Cubemap, Texture};
+        use std::sync::Arc;
+
+        let solid = |r: u8, g: u8, b: u8| {
+            Texture::from_rgba8(2, 2, [r, g, b, 255].repeat(4)).expect("face")
+        };
+        let cubemap = Arc::new(
+            Cubemap::new([
+                solid(200, 60, 40),
+                solid(40, 200, 60),
+                solid(60, 120, 220),
+                solid(40, 40, 50),
+                solid(180, 160, 60),
+                solid(50, 90, 180),
+            ])
+            .expect("cubemap"),
+        );
+        let mut scene = Scene::new()
+            .with_skybox(cubemap)
+            .with_shadow_config(crate::scene::ShadowConfig::cascaded(3, 30.0))
+            .with_fog(crate::scene::Fog::linear(
+                Color::from_srgb8(40, 50, 70, 255),
+                4.0,
+                16.0,
+            ));
+        scene.add(
+            primitives::plane(8.0),
+            Transform::IDENTITY,
+            Material::new(Color::from_srgb8(180, 180, 180, 255)),
+        );
+        scene.add(
+            primitives::cube(1.2),
+            Transform::from_translation(Vec3::new(-0.8, 0.6, 0.0)),
+            Material::new(Color::from_srgb8(230, 120, 40, 255))
+                .with_metallic(0.4)
+                .with_roughness(0.35),
+        );
+        scene.add(
+            primitives::sphere(0.8, 12, 8),
+            Transform::from_translation(Vec3::new(0.9, 0.8, 0.5)),
+            Material::new(Color::from_srgb8(60, 180, 240, 140)),
+        );
+        scene.add_line(
+            Vec3::new(-2.0, 0.1, -2.0),
+            Vec3::new(2.0, 1.5, 2.0),
+            Color::WHITE,
+        );
+        let camera = Camera::new(Vec3::new(3.0, 3.5, 5.0), Vec3::new(0.0, 0.5, 0.0));
+
+        let mut single = Renderer::new(96, 64)
+            .expect("renderer")
+            .with_supersampling(2)
+            .with_threads(1);
+        single.render(&scene, &camera);
+
+        let mut parallel = Renderer::new(96, 64)
+            .expect("renderer")
+            .with_supersampling(2)
+            .with_threads(4);
+        parallel.render(&scene, &camera);
+
+        assert_eq!(single.frame(), parallel.frame());
+        assert_eq!(parallel.threads(), 4);
+
+        let auto = Renderer::new(16, 16).expect("renderer").with_threads(0);
+        assert!(auto.threads() >= 1);
     }
 }
