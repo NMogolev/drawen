@@ -42,6 +42,8 @@ pub(super) fn apply(
     radius: f32,
     refraction: f32,
     chromatic: f32,
+    saturation: f32,
+    brightness: f32,
     scale_factor: f32,
     scratch: &mut Scratch,
 ) -> Result<(), RenderError> {
@@ -50,6 +52,8 @@ pub(super) fn apply(
     if !radius.is_finite()
         || !refraction.is_finite()
         || !chromatic.is_finite()
+        || !saturation.is_finite()
+        || !brightness.is_finite()
         || !state.transform.is_finite()
     {
         return Err(RenderError::NonFiniteGeometry);
@@ -59,7 +63,14 @@ pub(super) fn apply(
     let width = end_x - start_x;
     let height = end_y - start_y;
     let passes = backdrop_passes(radius, scale_factor, width, height);
-    if passes == 0 || state.opacity <= 0.0 {
+    let has_color_filter = (saturation - 1.0).abs() > f32::EPSILON
+        || (brightness - 1.0).abs() > f32::EPSILON;
+    let has_glass = refraction > 0.0 || chromatic > 0.0;
+    if width == 0
+        || height == 0
+        || state.opacity <= 0.0
+        || (passes == 0 && !has_color_filter && !has_glass)
+    {
         return Ok(());
     }
     let linear = tables();
@@ -90,11 +101,14 @@ pub(super) fn apply(
         let (head, tail) = buffers.split_at_mut(index);
         upsample(linear, &tail[0], &mut head[index - 1]);
     }
+    if has_color_filter {
+        apply_color_filter(linear, &mut buffers[0], saturation.max(0.0), brightness.max(0.0));
+    }
     // Software fallback for liquid-glass refraction / chromatic dispersion:
     // add a soft top-edge Fresnel highlight to the blurred capture before
     // `layer::composite` clips it through `corners`. Plain blurs (`0.0, 0.0`)
     // skip this pass completely.
-    if refraction > 0.0 || chromatic > 0.0 {
+    if has_glass {
         apply_software_rim_fallback(linear, &mut buffers[0], refraction);
     }
     layer::composite(
@@ -248,6 +262,30 @@ fn store(linear: &Tables, dest: &mut PixelBuffer, x: u32, y: u32, sum: [f32; 4],
         linear.encode(sum[2] / divisor),
         alpha,
     );
+}
+
+/// Applies linear-light saturation and brightness to premultiplied sRGB pixels
+/// in place, preserving alpha and matching the GPU composite shader.
+fn apply_color_filter(linear: &Tables, buffer: &mut PixelBuffer, saturation: f32, brightness: f32) {
+    for pixel in buffer.pixels_mut() {
+        let alpha = f32::from(pixel.alpha) / 255.0;
+        if alpha <= 0.0 {
+            continue;
+        }
+        let r = linear.decode_byte(pixel.red);
+        let g = linear.decode_byte(pixel.green);
+        let b = linear.decode_byte(pixel.blue);
+        let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        let r = ((luma + (r - luma) * saturation) * brightness).clamp(0.0, alpha);
+        let g = ((luma + (g - luma) * saturation) * brightness).clamp(0.0, alpha);
+        let b = ((luma + (b - luma) * saturation) * brightness).clamp(0.0, alpha);
+        *pixel = Pixel::rgba(
+            linear.encode(r),
+            linear.encode(g),
+            linear.encode(b),
+            pixel.alpha,
+        );
+    }
 }
 
 /// Software fallback for liquid-glass refraction/chromatic dispersion: adds a

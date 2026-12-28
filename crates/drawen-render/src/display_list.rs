@@ -820,7 +820,7 @@ fn count_command(stats: &mut DisplayListStats, command: &DisplayCommand) {
         DisplayCommand::FillRoundedRect { .. } => stats.rounded_fills += 1,
         DisplayCommand::StrokeRect { .. } => stats.strokes += 1,
         DisplayCommand::StrokeRoundedRect { .. } => stats.rounded_strokes += 1,
-        DisplayCommand::Shadow { .. } => stats.shadows += 1,
+        DisplayCommand::Shadow { .. } | DisplayCommand::InsetShadow(_) => stats.shadows += 1,
         DisplayCommand::FillGradient { .. } => stats.gradients += 1,
         DisplayCommand::DrawText { .. } => stats.text_runs += 1,
         DisplayCommand::DrawImage { .. } | DisplayCommand::DrawImageRegion { .. } => {
@@ -861,7 +861,9 @@ fn uncount_command(stats: &mut DisplayListStats, command: &DisplayCommand) {
         DisplayCommand::StrokeRoundedRect { .. } => {
             stats.rounded_strokes = stats.rounded_strokes.saturating_sub(1);
         }
-        DisplayCommand::Shadow { .. } => stats.shadows = stats.shadows.saturating_sub(1),
+        DisplayCommand::Shadow { .. } | DisplayCommand::InsetShadow(_) => {
+            stats.shadows = stats.shadows.saturating_sub(1);
+        }
         DisplayCommand::FillGradient { .. } => {
             stats.gradients = stats.gradients.saturating_sub(1);
         }
@@ -992,6 +994,7 @@ fn command_bounds(command: &DisplayCommand) -> Option<Rect> {
             Some(inflate(*rect, width * 0.5))
         }
         DisplayCommand::Shadow { rect, blur, .. } => Some(inflate(*rect, *blur)),
+        DisplayCommand::InsetShadow(shadow) => Some(shadow.rect),
         DisplayCommand::DrawText { layout, origin } => Some(Rect::new(*origin, layout.size())),
         DisplayCommand::Save
         | DisplayCommand::Restore
@@ -1132,6 +1135,120 @@ impl TextureDrawOptions {
     }
 }
 
+/// Parameters for a backdrop filter pass behind a rounded surface.
+///
+/// Combines Kawase blur, linear-light color adjustments (`saturation`,
+/// `brightness`), and liquid-glass rim effects (`refraction`, `chromatic`) in
+/// one self-contained [`DisplayCommand::BackdropBlur`] command.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BackdropFilter {
+    /// Kawase blur radius in logical pixels (`0.0` disables blur).
+    pub blur: f32,
+    /// Linear-light saturation multiplier (`1.0` leaves colors unchanged,
+    /// `0.0` is grayscale, `> 1.0` boosts vibrancy).
+    pub saturation: f32,
+    /// Linear-light brightness multiplier (`1.0` leaves colors unchanged).
+    pub brightness: f32,
+    /// Edge lens refraction displacement in logical pixels (`0.0` disables).
+    pub refraction: f32,
+    /// Edge chromatic aberration offset in logical pixels (`0.0` disables).
+    pub chromatic: f32,
+}
+
+impl Default for BackdropFilter {
+    fn default() -> Self {
+        Self::NONE
+    }
+}
+
+impl BackdropFilter {
+    /// Identity filter that records no backdrop pass.
+    pub const NONE: Self = Self {
+        blur: 0.0,
+        saturation: 1.0,
+        brightness: 1.0,
+        refraction: 0.0,
+        chromatic: 0.0,
+    };
+
+    /// Returns whether every parameter is finite and at its identity value.
+    #[must_use]
+    pub fn is_identity(&self) -> bool {
+        self.blur.is_finite()
+            && self.saturation.is_finite()
+            && self.brightness.is_finite()
+            && self.refraction.is_finite()
+            && self.chromatic.is_finite()
+            && self.blur <= 0.0
+            && (self.saturation - 1.0).abs() <= f32::EPSILON
+            && (self.brightness - 1.0).abs() <= f32::EPSILON
+            && self.refraction <= 0.0
+            && self.chromatic <= 0.0
+    }
+
+    /// Returns whether any color-adjustment parameter differs from identity.
+    #[must_use]
+    pub fn has_color_filter(&self) -> bool {
+        (self.saturation - 1.0).abs() > f32::EPSILON
+            || (self.brightness - 1.0).abs() > f32::EPSILON
+    }
+
+    /// Returns this filter with `blur` set.
+    #[must_use]
+    pub const fn with_blur(mut self, blur: f32) -> Self {
+        self.blur = blur;
+        self
+    }
+
+    /// Returns this filter with `saturation` set.
+    #[must_use]
+    pub const fn with_saturation(mut self, saturation: f32) -> Self {
+        self.saturation = saturation;
+        self
+    }
+
+    /// Returns this filter with `brightness` set.
+    #[must_use]
+    pub const fn with_brightness(mut self, brightness: f32) -> Self {
+        self.brightness = brightness;
+        self
+    }
+
+    /// Returns this filter with `refraction` set.
+    #[must_use]
+    pub const fn with_refraction(mut self, refraction: f32) -> Self {
+        self.refraction = refraction;
+        self
+    }
+
+    /// Returns this filter with `chromatic` set.
+    #[must_use]
+    pub const fn with_chromatic(mut self, chromatic: f32) -> Self {
+        self.chromatic = chromatic;
+        self
+    }
+}
+
+/// Geometry and appearance of an inner shadow clipped to a rounded shape.
+///
+/// Boxed inside [`DisplayCommand::InsetShadow`] so [`DisplayCommand`] stays
+/// within a single 64-byte cache line.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct InsetShadow {
+    /// Outer bounds of the element receiving the inner shadow.
+    pub rect: Rect,
+    /// Corner radii and squircle curve of the element.
+    pub corners: ShapeCorners,
+    /// Shadow offset inside the element in logical pixels.
+    pub offset: Point,
+    /// Soft falloff width in logical pixels (`0.0` draws a crisp inner rim).
+    pub blur: f32,
+    /// Amount the inner cutout shrinks (`> 0`) or expands (`< 0`).
+    pub spread: f32,
+    /// Unpremultiplied sRGBA shadow color.
+    pub color: Color,
+}
+
 /// One retained paint instruction recorded into a [`DisplayList`].
 #[derive(Clone, Debug, PartialEq)]
 pub enum DisplayCommand {
@@ -1199,6 +1316,11 @@ pub enum DisplayCommand {
         /// Unpremultiplied sRGBA shadow color.
         color: Color,
     },
+    /// Paints an inner shadow clipped to the rounded shape of `rect` and
+    /// `corners`.
+    ///
+    /// Boxed to keep [`DisplayCommand`] within 64 bytes.
+    InsetShadow(Box<InsetShadow>),
     /// Paints a filled rectangle with a gradient, optionally with rounded
     /// corners.
     ///
@@ -1311,6 +1433,10 @@ pub enum DisplayCommand {
         /// Edge chromatic aberration offset in logical pixels (`0.0` disables
         /// R/G/B channel splitting).
         chromatic: f32,
+        /// Linear-light saturation multiplier (`1.0` leaves colors unchanged).
+        saturation: f32,
+        /// Linear-light brightness multiplier (`1.0` leaves colors unchanged).
+        brightness: f32,
     },
     /// Draws pre-laid-out text at the supplied top-left origin.
     DrawText {
@@ -1488,6 +1614,7 @@ impl DisplayCommand {
                 (*rect, width * 0.5 + SHAPE_CULL_MARGIN)
             }
             Self::Shadow { rect, blur, .. } => (*rect, blur + SHAPE_CULL_MARGIN),
+            Self::InsetShadow(shadow) => (shadow.rect, SHAPE_CULL_MARGIN),
             Self::DrawText { layout, origin } => {
                 // Glyph bitmaps can overshoot the advance-based layout size
                 // (negative bearings, italic overhang), so text gets a margin
@@ -1918,6 +2045,8 @@ mod tests {
             radius,
             refraction: 0.0,
             chromatic: 0.0,
+            saturation: 1.0,
+            brightness: 1.0,
         }
     }
 

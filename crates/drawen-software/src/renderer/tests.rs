@@ -2062,3 +2062,67 @@ fn backdrop_pool_reuses_buffers_across_frames() {
     assert!(second.bytes > 0);
     assert!(second.bytes <= second.budget);
 }
+
+#[test]
+fn backdrop_filter_applies_saturation_and_brightness_with_and_without_blur() {
+    let bounds = rect(0.0, 0.0, 16.0, 16.0);
+    let red = Color::rgba8(200, 40, 40, 255);
+
+    // `saturate(0)` without blur desaturates to neutral gray in linear light.
+    let mut gray = DisplayList::new();
+    {
+        let mut paint = PaintContext::new(&mut gray);
+        paint.fill_rect(bounds, red);
+        paint.backdrop_filter(
+            bounds,
+            0.0,
+            drawen_render::BackdropFilter::NONE.with_saturation(0.0),
+        );
+    }
+    let gray_out = render(&gray, 16, 16);
+    let p = gray_out.get(8, 8).expect("center pixel");
+    assert_eq!(p.red, p.green);
+    assert_eq!(p.green, p.blue);
+    assert!(p.red > 40 && p.red < 200);
+
+    // `blur(4px) brightness(1.5)` brightens the blurred backdrop.
+    let mut bright = DisplayList::new();
+    {
+        let mut paint = PaintContext::new(&mut bright);
+        paint.fill_rect(bounds, Color::rgba8(80, 80, 80, 255));
+        paint.backdrop_filter(
+            bounds,
+            0.0,
+            drawen_render::BackdropFilter::NONE
+                .with_blur(4.0)
+                .with_brightness(1.5),
+        );
+    }
+    let bright_out = render(&bright, 16, 16);
+    assert!(bright_out.get(8, 8).expect("center pixel").red > 90);
+}
+
+#[test]
+fn inset_shadow_paints_top_rim_inside_shape_and_leaves_center_clean() {
+    let bounds = rect(4.0, 4.0, 24.0, 24.0);
+    let mut list = DisplayList::new();
+    {
+        let mut paint = PaintContext::new(&mut list);
+        paint.fill_rect(rect(0.0, 0.0, 32.0, 32.0), Color::rgba8(20, 20, 20, 255));
+        paint.draw_inset_shadow(
+            bounds,
+            6.0,
+            Point::new(0.0, 2.0),
+            0.0,
+            0.0,
+            Color::rgba8(255, 255, 255, 255),
+        );
+    }
+    let out = render(&list, 32, 32);
+    // Top edge inside `bounds` (y = 4..6) receives the crisp white rim.
+    assert!(out.get(16, 4).expect("top rim").red > 200);
+    // Center and bottom inside `bounds` stay dark, and outside `bounds` stays dark.
+    assert_eq!(out.get(16, 16).expect("center").red, 20);
+    assert_eq!(out.get(16, 27).expect("bottom").red, 20);
+    assert_eq!(out.get(16, 2).expect("above bounds").red, 20);
+}

@@ -21,6 +21,8 @@ struct InstanceInput {
     @location(5) stroke_width: f32,
     @location(6) color: vec4<f32>,
     @location(7) blur: f32,
+    // Inset shadow parameters: (offset_x, offset_y, spread, is_inset).
+    @location(8) inset: vec4<f32>,
 };
 
 struct VertexOutput {
@@ -33,6 +35,7 @@ struct VertexOutput {
     // Linear RGB + clamped straight alpha, computed once per vertex.
     @location(5) @interpolate(flat) color: vec4<f32>,
     @location(6) @interpolate(flat) blur: f32,
+    @location(7) @interpolate(flat) inset: vec4<f32>,
 };
 
 fn srgb_to_linear(color: vec3<f32>) -> vec3<f32> {
@@ -46,7 +49,8 @@ fn srgb_to_linear(color: vec3<f32>) -> vec3<f32> {
 @vertex
 fn vertex(@builtin(vertex_index) vertex_index: u32, input: InstanceInput) -> VertexOutput {
     let corner = vec2<f32>(f32(vertex_index & 1u), f32((vertex_index >> 1u) & 1u));
-    let local = corner * (input.size + vec2<f32>(input.blur * 2.0)) - vec2<f32>(input.blur);
+    let expand = select(input.blur, 0.0, input.inset.w > 0.5);
+    let local = corner * (input.size + vec2<f32>(expand * 2.0)) - vec2<f32>(expand);
     let phys = input.origin + vec2<f32>(
         input.xform.x * local.x + input.xform.y * local.y,
         input.xform.z * local.x + input.xform.w * local.y,
@@ -68,6 +72,7 @@ fn vertex(@builtin(vertex_index) vertex_index: u32, input: InstanceInput) -> Ver
         clamp(input.color.a, 0.0, 1.0),
     );
     output.blur = input.blur;
+    output.inset = input.inset;
     return output;
 }
 
@@ -109,7 +114,25 @@ fn fragment(input: VertexOutput) -> @location(0) vec4<f32> {
     // so rounded corners stay smooth at every scale factor.
     let antialias_width = max(fwidth(distance), 0.001);
     var coverage = 1.0 - smoothstep(-antialias_width, antialias_width, distance);
-    if (input.blur > 0.0) {
+    if (input.inset.w > 0.5) {
+        let spread = input.inset.z;
+        let inner_half = max(input.size * 0.5 - vec2(spread), vec2(0.0));
+        let inner_limit = min(inner_half.x, inner_half.y);
+        let inner_radii = min(max(input.radii - vec4(spread), vec4(0.0)), vec4(inner_limit));
+        let inner_dist = rounded_box_distance(
+            input.local_position - input.size * 0.5 - input.inset.xy,
+            inner_half,
+            inner_radii,
+            input.squircle,
+        );
+        var inner_cov = 0.0;
+        if (input.blur > 0.0) {
+            inner_cov = smoothstep(-input.blur, 0.0, inner_dist);
+        } else {
+            inner_cov = smoothstep(-antialias_width, antialias_width, inner_dist);
+        }
+        coverage *= inner_cov;
+    } else if (input.blur > 0.0) {
         // Shadows stay solid inside the shape and fade over `blur` logical
         // pixels beyond the edge. The quad is expanded by the same amount in
         // the vertex stage, so the falloff is never clipped.

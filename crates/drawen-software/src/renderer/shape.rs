@@ -13,7 +13,7 @@
 //! light, as an sRGB GPU target blends it.
 
 use drawen_core::{Affine, Color, CornerRadii, Point, Rect, ShapeCorners, Size};
-use drawen_render::{Gradient, GradientKind, RasterImage};
+use drawen_render::{Gradient, GradientKind, InsetShadow, RasterImage};
 
 use crate::linear::{LinearColor, SOLID_TABLE_MINIMUM, SolidBlend, Tables, blend_solid, tables};
 use crate::{Pixel, PixelBuffer};
@@ -146,6 +146,120 @@ impl SoftwareRenderer {
                 }
             },
         );
+        Ok(())
+    }
+
+    /// Paints an analytic inner shadow clipped to the rounded shape of
+    /// `shadow.rect` and `shadow.corners`, matching the GPU shape shader.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same errors as [`Self::fill_shape`].
+    pub(super) fn fill_inset_shadow(
+        target: &mut PixelBuffer,
+        state: &RenderState,
+        scale_factor: f32,
+        shadow: &InsetShadow,
+    ) -> Result<(), RenderError> {
+        validate_rect(shadow.rect)?;
+        validate_corners(shadow.corners)?;
+        validate_blur(shadow.blur)?;
+        if !shadow.offset.x.is_finite()
+            || !shadow.offset.y.is_finite()
+            || !shadow.spread.is_finite()
+        {
+            return Err(RenderError::NonFiniteGeometry);
+        }
+        if shadow.rect.size.width() == 0.0 || shadow.rect.size.height() == 0.0 {
+            return Ok(());
+        }
+        let opacity = component(shadow.color.alpha) * state.opacity;
+        if opacity <= 0.0 {
+            return Ok(());
+        }
+        let inverse = state
+            .transform
+            .inverse()
+            .ok_or(RenderError::SingularTransform)?;
+        let (start_x, start_y, end_x, end_y) =
+            physical_bounds(shadow.rect, state.transform, target, scale_factor);
+        if start_x >= end_x || start_y >= end_y {
+            return Ok(());
+        }
+
+        let half = Point::new(
+            shadow.rect.size.width() * 0.5,
+            shadow.rect.size.height() * 0.5,
+        );
+        let centre = Point::new(shadow.rect.origin.x + half.x, shadow.rect.origin.y + half.y);
+        let limit = half.x.min(half.y);
+        let radii = shadow.corners.radii.clamped(limit);
+        let squircle = shadow.corners.squircle;
+
+        let inner_half = Point::new(
+            (half.x - shadow.spread).max(0.0),
+            (half.y - shadow.spread).max(0.0),
+        );
+        let inner_limit = inner_half.x.min(inner_half.y);
+        let inner_radii = radii.expanded(-shadow.spread).floored(0.0).clamped(inner_limit);
+        let inner_centre = Point::new(centre.x + shadow.offset.x, centre.y + shadow.offset.y);
+
+        // Derivative width of the SDF in local pixels for one screen pixel step.
+        let aa_width = (inverse.xx.hypot(inverse.xy) / scale_factor)
+            .max(inverse.yx.hypot(inverse.yy) / scale_factor)
+            .max(MINIMUM_EDGE_WIDTH);
+        let aa_scale = 0.5 / aa_width;
+        let blur = shadow.blur;
+        let linear = tables();
+        let source = LinearColor::srgb(shadow.color.red, shadow.color.green, shadow.color.blue);
+
+        let eval_sdf = |p: Point, c: Point, h: Point, r: CornerRadii| -> f32 {
+            let px = p.x - c.x;
+            let py = p.y - c.y;
+            let rad = r.quadrant(px > 0.0, py > 0.0);
+            let x = px.abs() - (h.x - rad).max(0.0);
+            let y = py.abs() - (h.y - rad).max(0.0);
+            let ox = x.max(0.0);
+            let oy = y.max(0.0);
+            let outside = if ox > 0.0 && oy > 0.0 {
+                lp_length(ox, oy, squircle)
+            } else {
+                ox + oy
+            };
+            outside + x.max(y).min(0.0) - rad
+        };
+
+        for y in start_y..end_y {
+            let Some((row, first, last)) = visible_row(target, state, y, start_x, end_x) else {
+                continue;
+            };
+            let line = RowLine::new(inverse, first, y, scale_factor);
+            for x in first..last {
+                let local = line.at(x);
+                let d_outer = eval_sdf(local, centre, half, radii);
+                let outer_cov = 1.0 - smooth((d_outer + aa_width) * aa_scale);
+                if outer_cov <= 0.0 {
+                    continue;
+                }
+                let d_inner = eval_sdf(local, inner_centre, inner_half, inner_radii);
+                let inner_cov = if blur > 0.0 {
+                    smooth((d_inner + blur) / blur)
+                } else {
+                    smooth((d_inner + aa_width) * aa_scale)
+                };
+                let coverage = outer_cov * inner_cov;
+                if coverage <= 0.0 {
+                    continue;
+                }
+                let alpha = opacity * coverage;
+                let pixel = &mut row[x as usize];
+                if alpha >= 1.0 {
+                    *pixel = source.opaque();
+                } else if alpha > 0.0 {
+                    *pixel = linear.blend(*pixel, source.premultiplied(alpha), alpha);
+                }
+            }
+        }
         Ok(())
     }
 

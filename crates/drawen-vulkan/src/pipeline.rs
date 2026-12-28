@@ -508,6 +508,11 @@ fn create_shape_pipeline(
             vk::Format::R32_SFLOAT,
             core::mem::offset_of!(ShapeInstance, blur),
         ),
+        attribute(
+            8,
+            vk::Format::R32G32B32A32_SFLOAT,
+            core::mem::offset_of!(ShapeInstance, inset),
+        ),
     ];
     create_pipeline(
         device,
@@ -690,7 +695,7 @@ fn create_layer_pipeline(
         ),
         attribute(
             7,
-            vk::Format::R32G32_SFLOAT,
+            vk::Format::R32G32B32A32_SFLOAT,
             core::mem::offset_of!(LayerInstance, glass),
         ),
     ];

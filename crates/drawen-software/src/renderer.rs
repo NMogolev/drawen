@@ -472,6 +472,9 @@ impl SoftwareRenderer {
                         &mut scratch,
                     )?;
                 }
+                DisplayCommand::InsetShadow(shadow) => {
+                    Self::fill_inset_shadow(target, &state, scale_factor, shadow)?;
+                }
                 DisplayCommand::StrokeRect { rect, width, color } => {
                     Self::fill_shape(
                         target,
@@ -629,6 +632,8 @@ impl SoftwareRenderer {
                     radius,
                     refraction,
                     chromatic,
+                    saturation,
+                    brightness,
                 } => {
                     backdrop::apply(
                         target,
@@ -638,6 +643,8 @@ impl SoftwareRenderer {
                         *radius,
                         *refraction,
                         *chromatic,
+                        *saturation,
+                        *brightness,
                         scale_factor,
                         &mut scratch,
                     )?;

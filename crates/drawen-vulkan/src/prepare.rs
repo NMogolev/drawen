@@ -38,6 +38,8 @@ pub(crate) struct ShapeInstance {
     pub stroke_width: f32,
     pub color: [f32; 4],
     pub blur: f32,
+    /// Inset shadow parameters: `[offset_x, offset_y, spread, is_inset]`.
+    pub inset: [f32; 4],
 }
 
 /// A scissored range of shape instances, merged with neighbours when possible.
@@ -124,8 +126,8 @@ pub(crate) struct LayerInstance {
     pub squircle: f32,
     /// Layer opacity times the opacity in effect at the push.
     pub opacity: f32,
-    /// Liquid-glass parameters in logical pixels: `[refraction, chromatic]`.
-    pub glass: [f32; 2],
+    /// Backdrop parameters: `[refraction, chromatic, saturation, brightness]`.
+    pub glass: [f32; 4],
 }
 
 /// One full-screen pass of a backdrop blur chain: the capture blit or a
@@ -623,7 +625,17 @@ impl PreparedFrame {
                     radius,
                     refraction,
                     chromatic,
-                } => self.backdrop_blur(*bounds, *corners, *radius, *refraction, *chromatic)?,
+                    saturation,
+                    brightness,
+                } => self.backdrop_blur(
+                    *bounds,
+                    *corners,
+                    *radius,
+                    *refraction,
+                    *chromatic,
+                    *saturation,
+                    *brightness,
+                )?,
                 DisplayCommand::Transform { transform } => {
                     if !transform.is_finite() {
                         return Err(Error::NonFiniteGeometry);
@@ -670,6 +682,9 @@ impl PreparedFrame {
                     color,
                 } => {
                     self.add_shape(*rect, *corners, 0.0, *blur, *color)?;
+                }
+                DisplayCommand::InsetShadow(shadow) => {
+                    self.add_inset_shadow(shadow)?;
                 }
                 DisplayCommand::FillGradient {
                     rect,
@@ -1015,7 +1030,7 @@ impl PreparedFrame {
             origin,
             (layer_width, layer_height),
             fade,
-            [0.0, 0.0],
+            [0.0, 0.0, 1.0, 1.0],
         )?;
         let scissor = self.scissor();
         let layer = &mut self.layers[index];
@@ -1037,7 +1052,7 @@ impl PreparedFrame {
         layer_origin: (u32, u32),
         dims: (u32, u32),
         fade: f32,
-        glass: [f32; 2],
+        glass: [f32; 4],
     ) -> Result<Range<u32>> {
         let start =
             u32::try_from(self.layer_instances.len()).map_err(|_| Error::NonFiniteGeometry)?;
@@ -1073,6 +1088,7 @@ impl PreparedFrame {
     /// Records a Kawase backdrop blur: the capture blit, the down/up chain,
     /// and the composite quad, all baked against the current target. The
     /// effect isolates no state, so nothing is saved or restored.
+    #[allow(clippy::too_many_arguments)]
     fn backdrop_blur(
         &mut self,
         bounds: Rect,
@@ -1080,10 +1096,17 @@ impl PreparedFrame {
         radius: f32,
         refraction: f32,
         chromatic: f32,
+        saturation: f32,
+        brightness: f32,
     ) -> Result<()> {
         validate_rect(bounds)?;
         validate_corners(corners)?;
-        if !radius.is_finite() || !refraction.is_finite() || !chromatic.is_finite() {
+        if !radius.is_finite()
+            || !refraction.is_finite()
+            || !chromatic.is_finite()
+            || !saturation.is_finite()
+            || !brightness.is_finite()
+        {
             return Err(Error::NonFiniteGeometry);
         }
         let parent_culled = self
@@ -1098,6 +1121,9 @@ impl PreparedFrame {
             self.target_height,
         );
         let passes = backdrop_passes(radius, self.scale_factor, bbox.width, bbox.height);
+        let has_color_filter = (saturation - 1.0).abs() > f32::EPSILON
+            || (brightness - 1.0).abs() > f32::EPSILON;
+        let has_glass = refraction > 0.0 || chromatic > 0.0;
         let index = self.backdrops.len();
         let mut backdrop = PreparedBackdrop {
             passes,
@@ -1108,7 +1134,12 @@ impl PreparedFrame {
             composite_scissor: Scissor::full(0, 0),
             culled: true,
         };
-        if parent_culled || passes == 0 || self.state.opacity <= 0.0 {
+        if parent_culled
+            || bbox.width == 0
+            || bbox.height == 0
+            || self.state.opacity <= 0.0
+            || (passes == 0 && !has_color_filter && !has_glass)
+        {
             self.backdrops.push(backdrop);
             return Ok(());
         }
@@ -1170,7 +1201,12 @@ impl PreparedFrame {
             (bbox.x, bbox.y),
             (bbox.width, bbox.height),
             self.state.opacity,
-            [refraction.max(0.0), chromatic.max(0.0)],
+            [
+                refraction.max(0.0),
+                chromatic.max(0.0),
+                saturation.max(0.0),
+                brightness.max(0.0),
+            ],
         )?;
         backdrop.composite_scissor = self.scissor();
         self.backdrops.push(backdrop);
@@ -1305,6 +1341,52 @@ impl PreparedFrame {
             stroke_width,
             color: [color.red, color.green, color.blue, alpha],
             blur,
+            inset: [0.0; 4],
+        });
+        let end = start.checked_add(1).ok_or(Error::NonFiniteGeometry)?;
+        self.push_shape_draw(start..end, self.scissor());
+        Ok(())
+    }
+
+    fn add_inset_shadow(&mut self, shadow: &drawen_render::InsetShadow) -> Result<()> {
+        validate_rect(shadow.rect)?;
+        validate_corners(shadow.corners)?;
+        validate_color(shadow.color)?;
+        validate_blur(shadow.blur)?;
+        if !shadow.offset.x.is_finite()
+            || !shadow.offset.y.is_finite()
+            || !shadow.spread.is_finite()
+        {
+            return Err(Error::NonFiniteGeometry);
+        }
+        if shadow.rect.size.width() == 0.0 || shadow.rect.size.height() == 0.0 {
+            return Ok(());
+        }
+        let alpha = shadow.color.alpha * self.state.opacity;
+        if alpha <= 0.0 {
+            return Ok(());
+        }
+        let start =
+            u32::try_from(self.shape_instances.len()).map_err(|_| Error::NonFiniteGeometry)?;
+        let size = [shadow.rect.size.width(), shadow.rect.size.height()];
+        let radii = shadow.corners.radii.clamped(size[0].min(size[1]) * 0.5);
+        let radii = [
+            radii.top_left,
+            radii.top_right,
+            radii.bottom_right,
+            radii.bottom_left,
+        ];
+        let (origin, xform) = self.physical_xform(shadow.rect.origin);
+        self.shape_instances.push(ShapeInstance {
+            origin,
+            xform,
+            size,
+            radii,
+            squircle: shadow.corners.squircle,
+            stroke_width: 0.0,
+            color: [shadow.color.red, shadow.color.green, shadow.color.blue, alpha],
+            blur: shadow.blur,
+            inset: [shadow.offset.x, shadow.offset.y, shadow.spread, 1.0],
         });
         let end = start.checked_add(1).ok_or(Error::NonFiniteGeometry)?;
         self.push_shape_draw(start..end, self.scissor());
@@ -1647,6 +1729,7 @@ impl PreparedFrame {
                 stroke_width: 0.0,
                 color,
                 blur: 0.0,
+                inset: [0.0; 4],
             });
         }
         let end =

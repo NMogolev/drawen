@@ -94,6 +94,9 @@ struct InstanceInput {
     @location(7) stroke_width: f32,
     @location(8) color: vec4<f32>,
     @location(9) blur: f32,
+    // Inset shadow parameters: (offset_x, offset_y, spread, is_inset).
+    // `is_inset == 0.0` keeps the normal fill / stroke / outer-shadow path.
+    @location(10) inset: vec4<f32>,
 };
 
 struct VertexOutput {
@@ -105,6 +108,7 @@ struct VertexOutput {
     @location(4) @interpolate(flat) stroke_width: f32,
     @location(5) @interpolate(flat) color: vec4<f32>,
     @location(6) @interpolate(flat) blur: f32,
+    @location(7) @interpolate(flat) inset: vec4<f32>,
 };
 
 @vertex
@@ -120,6 +124,7 @@ fn vertex(@builtin(vertex_index) vertex_index: u32, input: InstanceInput) -> Ver
     output.stroke_width = input.stroke_width;
     output.color = input.color;
     output.blur = input.blur;
+    output.inset = input.inset;
     return output;
 }
 
@@ -169,7 +174,25 @@ fn fragment(input: VertexOutput) -> @location(0) vec4<f32> {
     // so rounded corners stay smooth at every scale factor.
     let antialias_width = max(fwidth(distance), 0.001);
     var coverage = 1.0 - smoothstep(-antialias_width, antialias_width, distance);
-    if (input.blur > 0.0) {
+    if (input.inset.w > 0.5) {
+        let spread = input.inset.z;
+        let inner_half = max(input.size * 0.5 - vec2(spread), vec2(0.0));
+        let inner_limit = min(inner_half.x, inner_half.y);
+        let inner_radii = min(max(input.radii - vec4(spread), vec4(0.0)), vec4(inner_limit));
+        let inner_dist = rounded_box_distance(
+            input.local_position - input.size * 0.5 - input.inset.xy,
+            inner_half,
+            inner_radii,
+            input.squircle,
+        );
+        var inner_cov = 0.0;
+        if (input.blur > 0.0) {
+            inner_cov = smoothstep(-input.blur, 0.0, inner_dist);
+        } else {
+            inner_cov = smoothstep(-antialias_width, antialias_width, inner_dist);
+        }
+        coverage *= inner_cov;
+    } else if (input.blur > 0.0) {
         // Shadows stay solid inside the shape and fade over `blur` logical
         // pixels beyond the edge. The quad is expanded by the same amount in
         // the vertex stage, so the falloff is never clipped.
@@ -240,9 +263,9 @@ struct InstanceInput {
     @location(5) radii: vec4<f32>,
     @location(6) squircle: f32,
     @location(7) opacity: f32,
-    // Liquid-glass parameters in logical pixels: (refraction, chromatic).
-    // Both zero keeps the single-sample plain composite path.
-    @location(8) glass: vec2<f32>,
+    // Backdrop parameters: (refraction, chromatic, saturation, brightness).
+    // (0, 0, 1, 1) keeps the single-sample plain composite path.
+    @location(8) glass: vec4<f32>,
     // Valid subregion of the pooled target in UV units: (logical / physical).
     @location(9) uv_scale: vec2<f32>,
 };
@@ -255,7 +278,7 @@ struct VertexOutput {
     @location(3) @interpolate(flat) radii: vec4<f32>,
     @location(4) @interpolate(flat) squircle: f32,
     @location(5) @interpolate(flat) opacity: f32,
-    @location(6) @interpolate(flat) glass: vec2<f32>,
+    @location(6) @interpolate(flat) glass: vec4<f32>,
     @location(7) @interpolate(flat) uv_scale: vec2<f32>,
 };
 
@@ -317,10 +340,14 @@ fn fragment(input: VertexOutput) -> @location(0) vec4<f32> {
     }
     let refraction = max(input.glass.x, 0.0);
     let chromatic = max(input.glass.y, 0.0);
+    let saturation = max(input.glass.z, 0.0);
+    let brightness = max(input.glass.w, 0.0);
+    let has_glass = refraction > 0.0 || chromatic > 0.0;
+    let has_color_filter = abs(saturation - 1.0) > 0.0001 || abs(brightness - 1.0) > 0.0001;
     let half_texel = vec2(0.5) / vec2<f32>(textureDimensions(layer_texture));
     let uv_min = half_texel;
     let uv_max = max(input.uv_scale - half_texel, half_texel);
-    if (refraction <= 0.0 && chromatic <= 0.0) {
+    if (!has_glass && !has_color_filter) {
         let sample = textureSampleLevel(
             layer_texture,
             layer_sampler,
@@ -330,32 +357,49 @@ fn fragment(input: VertexOutput) -> @location(0) vec4<f32> {
         return sample * (coverage * input.opacity);
     }
 
-    let rim_width = clamp(min(input.size.x, input.size.y) * 0.22, 6.0, 32.0);
-    let edge = clamp(1.0 + distance / rim_width, 0.0, 1.0);
-    let lens = edge * edge;
-    let normal = grad_raw / max(length(grad_raw), 0.0001);
-    let uv_per_px = input.uv_scale / max(input.size, vec2(1.0));
-    let refract_uv = -normal * (refraction * lens) * uv_per_px;
-    let base_uv = clamp(input.uv + refract_uv, uv_min, uv_max);
-    let sample_g = textureSampleLevel(layer_texture, layer_sampler, base_uv, 0.0);
-
-    var rgb = sample_g.rgb;
-    if (chromatic > 0.0) {
-        let chroma_uv = -normal * (chromatic * lens) * uv_per_px;
-        let uv_r = clamp(input.uv + refract_uv + chroma_uv, uv_min, uv_max);
-        let uv_b = clamp(input.uv + refract_uv - chroma_uv, uv_min, uv_max);
-        let sample_r = textureSampleLevel(layer_texture, layer_sampler, uv_r, 0.0);
-        let sample_b = textureSampleLevel(layer_texture, layer_sampler, uv_b, 0.0);
-        rgb = vec3(sample_r.r, sample_g.g, sample_b.b);
+    var rgb: vec3<f32>;
+    var sample_a: f32;
+    if (has_glass) {
+        let rim_width = clamp(min(input.size.x, input.size.y) * 0.22, 6.0, 32.0);
+        let edge = clamp(1.0 + distance / rim_width, 0.0, 1.0);
+        let lens = edge * edge;
+        let normal = grad_raw / max(length(grad_raw), 0.0001);
+        let uv_per_px = input.uv_scale / max(input.size, vec2(1.0));
+        let refract_uv = -normal * (refraction * lens) * uv_per_px;
+        let base_uv = clamp(input.uv + refract_uv, uv_min, uv_max);
+        let sample_g = textureSampleLevel(layer_texture, layer_sampler, base_uv, 0.0);
+        sample_a = sample_g.a;
+        rgb = sample_g.rgb;
+        if (chromatic > 0.0) {
+            let chroma_uv = -normal * (chromatic * lens) * uv_per_px;
+            let uv_r = clamp(input.uv + refract_uv + chroma_uv, uv_min, uv_max);
+            let uv_b = clamp(input.uv + refract_uv - chroma_uv, uv_min, uv_max);
+            let sample_r = textureSampleLevel(layer_texture, layer_sampler, uv_r, 0.0);
+            let sample_b = textureSampleLevel(layer_texture, layer_sampler, uv_b, 0.0);
+            rgb = vec3(sample_r.r, sample_g.g, sample_b.b);
+        }
+        if (has_color_filter) {
+            let luma = dot(rgb, vec3(0.2126, 0.7152, 0.0722));
+            rgb = clamp(mix(vec3(luma), rgb, saturation) * brightness, vec3(0.0), vec3(sample_a));
+        }
+        let fresnel = edge * edge * edge;
+        let light_dir = normalize(vec2(-0.35, -0.94));
+        let specular = max(dot(normal, light_dir), 0.0) * fresnel;
+        let gain = clamp(refraction / 8.0, 0.25, 1.0);
+        let sheen = (fresnel * 0.08 + specular * 0.22) * gain;
+        rgb = min(rgb + vec3(sheen) * sample_a, vec3(sample_a));
+    } else {
+        let sample = textureSampleLevel(
+            layer_texture,
+            layer_sampler,
+            clamp(input.uv, uv_min, uv_max),
+            0.0,
+        );
+        sample_a = sample.a;
+        let luma = dot(sample.rgb, vec3(0.2126, 0.7152, 0.0722));
+        rgb = clamp(mix(vec3(luma), sample.rgb, saturation) * brightness, vec3(0.0), vec3(sample_a));
     }
-
-    let fresnel = edge * edge * edge;
-    let light_dir = normalize(vec2(-0.35, -0.94));
-    let specular = max(dot(normal, light_dir), 0.0) * fresnel;
-    let gain = clamp(refraction / 8.0, 0.25, 1.0);
-    let sheen = (fresnel * 0.08 + specular * 0.22) * gain;
-    rgb = min(rgb + vec3(sheen) * sample_g.a, vec3(sample_g.a));
-    return vec4(rgb, sample_g.a) * (coverage * input.opacity);
+    return vec4(rgb, sample_a) * (coverage * input.opacity);
 }
 ";
 
@@ -3611,6 +3655,8 @@ struct ShapeInstance {
     stroke_width: f32,
     color: [f32; 4],
     blur: f32,
+    /// Inset shadow parameters: `[offset_x, offset_y, spread, is_inset]`.
+    inset: [f32; 4],
 }
 
 #[repr(C)]
@@ -3676,8 +3722,8 @@ struct LayerInstance {
     squircle: f32,
     /// Layer opacity times the opacity in effect at the push.
     opacity: f32,
-    /// Liquid-glass parameters in logical pixels: `[refraction, chromatic]`.
-    glass: [f32; 2],
+    /// Backdrop parameters: `[refraction, chromatic, saturation, brightness]`.
+    glass: [f32; 4],
     /// Valid subregion of the pooled target in UV units: `[logical / physical]`.
     uv_scale: [f32; 2],
 }
@@ -5764,7 +5810,17 @@ impl PreparedFrame {
                     radius,
                     refraction,
                     chromatic,
-                } => self.backdrop_blur(*bounds, *corners, *radius, *refraction, *chromatic)?,
+                    saturation,
+                    brightness,
+                } => self.backdrop_blur(
+                    *bounds,
+                    *corners,
+                    *radius,
+                    *refraction,
+                    *chromatic,
+                    *saturation,
+                    *brightness,
+                )?,
                 DisplayCommand::Transform { transform } => {
                     if !transform.is_finite() {
                         return Err(GpuRendererError::NonFiniteGeometry);
@@ -5811,6 +5867,9 @@ impl PreparedFrame {
                     color,
                 } => {
                     self.add_shape(*rect, *corners, 0.0, *blur, *color)?;
+                }
+                DisplayCommand::InsetShadow(shadow) => {
+                    self.add_inset_shadow(shadow)?;
                 }
                 DisplayCommand::FillGradient {
                     rect,
@@ -6164,7 +6223,7 @@ impl PreparedFrame {
             origin,
             (layer_width, layer_height),
             fade,
-            [0.0, 0.0],
+            [0.0, 0.0, 1.0, 1.0],
         )?;
         let scissor = self.scissor();
         let layer = &mut self.layers[index];
@@ -6185,7 +6244,7 @@ impl PreparedFrame {
         origin: (u32, u32),
         dims: (u32, u32),
         fade: f32,
-        glass: [f32; 2],
+        glass: [f32; 4],
     ) -> Result<Range<u32>, GpuRendererError> {
         let start = u32::try_from(self.layer_vertices.len()).unwrap_or(u32::MAX);
         if start == u32::MAX {
@@ -6249,7 +6308,7 @@ impl PreparedFrame {
     /// Records a Kawase backdrop blur: the capture blit, the down/up chain,
     /// and the composite quad, all baked against the current target. The
     /// effect isolates no state, so nothing is saved or restored.
-    #[allow(clippy::too_many_lines)]
+    #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
     fn backdrop_blur(
         &mut self,
         bounds: Rect,
@@ -6257,10 +6316,17 @@ impl PreparedFrame {
         radius: f32,
         refraction: f32,
         chromatic: f32,
+        saturation: f32,
+        brightness: f32,
     ) -> Result<(), GpuRendererError> {
         validate_rect(bounds)?;
         validate_corners(corners)?;
-        if !radius.is_finite() || !refraction.is_finite() || !chromatic.is_finite() {
+        if !radius.is_finite()
+            || !refraction.is_finite()
+            || !chromatic.is_finite()
+            || !saturation.is_finite()
+            || !brightness.is_finite()
+        {
             return Err(GpuRendererError::NonFiniteGeometry);
         }
         let parent_culled = self
@@ -6275,6 +6341,9 @@ impl PreparedFrame {
             self.target_height,
         );
         let passes = backdrop_passes(radius, self.scale_factor, bbox.width, bbox.height);
+        let has_color_filter = (saturation - 1.0).abs() > f32::EPSILON
+            || (brightness - 1.0).abs() > f32::EPSILON;
+        let has_glass = refraction > 0.0 || chromatic > 0.0;
         let index = self.backdrops.len();
         let mut backdrop = PreparedBackdrop {
             passes,
@@ -6285,7 +6354,12 @@ impl PreparedFrame {
             composite_scissor: Scissor::full(0, 0),
             culled: true,
         };
-        if parent_culled || passes == 0 || self.state.opacity <= 0.0 {
+        if parent_culled
+            || bbox.width == 0
+            || bbox.height == 0
+            || self.state.opacity <= 0.0
+            || (passes == 0 && !has_color_filter && !has_glass)
+        {
             self.backdrops.push(backdrop);
             return Ok(());
         }
@@ -6294,70 +6368,95 @@ impl PreparedFrame {
             return Err(GpuRendererError::LayerTooLarge);
         }
         backdrop.culled = false;
-        // Start the pyramid at half resolution: the first pass fuses capture
-        // and downsample directly from the parent, and the composite samples
-        // back from half-res with hardware bilinear filtering, eliminating
-        // both full-resolution scratch passes and 75% of pyramid memory.
-        backdrop
-            .sizes
-            .push((1.max(bbox.width / 2), 1.max(bbox.height / 2)));
-        for _ in 1..passes {
-            let (w, h) = *backdrop
-                .sizes
-                .last()
-                .expect("the chain starts at the half-res size");
-            backdrop.sizes.push((1.max(w / 2), 1.max(h / 2)));
-        }
         let parent = [
             u32_to_f32(self.target_width),
             u32_to_f32(self.target_height),
         ];
-        backdrop.quads.push(push_backdrop_quad(
-            &mut self.backdrop_vertices,
-            (
-                u32_to_f32(bbox.x) / parent[0],
-                u32_to_f32(bbox.y) / parent[1],
-            ),
-            (
-                u32_to_f32(bbox.width) / parent[0],
-                u32_to_f32(bbox.height) / parent[1],
-            ),
-            [1.0 / parent[0], 1.0 / parent[1]],
-            [
-                (u32_to_f32(bbox.x) + 0.5) / parent[0],
-                (u32_to_f32(bbox.y) + 0.5) / parent[1],
-                (u32_to_f32(bbox.x + bbox.width) - 0.5) / parent[0],
-                (u32_to_f32(bbox.y + bbox.height) - 0.5) / parent[1],
-            ],
-        ));
-        let extra_passes = passes - 1;
-        let push_level_quad = |vertices: &mut Vec<BackdropVertex>, source: (u32, u32)| {
-            let texel = [1.0 / u32_to_f32(source.0), 1.0 / u32_to_f32(source.1)];
-            push_backdrop_quad(
-                vertices,
-                (0.0, 0.0),
-                (1.0, 1.0),
-                texel,
+        if passes == 0 {
+            // Color-filter / glass-only backdrop without blur: capture at full
+            // resolution with zero texel offset so all Kawase taps sample the
+            // exact same pixel, keeping the backdrop crisp.
+            backdrop.sizes.push((bbox.width, bbox.height));
+            backdrop.quads.push(push_backdrop_quad(
+                &mut self.backdrop_vertices,
+                (
+                    u32_to_f32(bbox.x) / parent[0],
+                    u32_to_f32(bbox.y) / parent[1],
+                ),
+                (
+                    u32_to_f32(bbox.width) / parent[0],
+                    u32_to_f32(bbox.height) / parent[1],
+                ),
+                [0.0, 0.0],
                 [
-                    texel[0] * 0.5,
-                    texel[1] * 0.5,
-                    1.0 - texel[0] * 0.5,
-                    1.0 - texel[1] * 0.5,
+                    (u32_to_f32(bbox.x) + 0.5) / parent[0],
+                    (u32_to_f32(bbox.y) + 0.5) / parent[1],
+                    (u32_to_f32(bbox.x + bbox.width) - 0.5) / parent[0],
+                    (u32_to_f32(bbox.y + bbox.height) - 0.5) / parent[1],
                 ],
-            )
-        };
-        for step in 0..extra_passes {
-            backdrop.quads.push(push_level_quad(
-                &mut self.backdrop_vertices,
-                backdrop.sizes[step],
             ));
-        }
-        // The up chain ping-pongs back to half-res `sizes[0]`.
-        for step in (1..=extra_passes).rev() {
-            backdrop.quads.push(push_level_quad(
+        } else {
+            // Start the pyramid at half resolution: the first pass fuses capture
+            // and downsample directly from the parent, and the composite samples
+            // back from half-res with hardware bilinear filtering, eliminating
+            // both full-resolution scratch passes and 75% of pyramid memory.
+            backdrop
+                .sizes
+                .push((1.max(bbox.width / 2), 1.max(bbox.height / 2)));
+            for _ in 1..passes {
+                let (w, h) = *backdrop
+                    .sizes
+                    .last()
+                    .expect("the chain starts at the half-res size");
+                backdrop.sizes.push((1.max(w / 2), 1.max(h / 2)));
+            }
+            backdrop.quads.push(push_backdrop_quad(
                 &mut self.backdrop_vertices,
-                backdrop.sizes[step],
+                (
+                    u32_to_f32(bbox.x) / parent[0],
+                    u32_to_f32(bbox.y) / parent[1],
+                ),
+                (
+                    u32_to_f32(bbox.width) / parent[0],
+                    u32_to_f32(bbox.height) / parent[1],
+                ),
+                [1.0 / parent[0], 1.0 / parent[1]],
+                [
+                    (u32_to_f32(bbox.x) + 0.5) / parent[0],
+                    (u32_to_f32(bbox.y) + 0.5) / parent[1],
+                    (u32_to_f32(bbox.x + bbox.width) - 0.5) / parent[0],
+                    (u32_to_f32(bbox.y + bbox.height) - 0.5) / parent[1],
+                ],
             ));
+            let extra_passes = passes - 1;
+            let push_level_quad = |vertices: &mut Vec<BackdropVertex>, source: (u32, u32)| {
+                let texel = [1.0 / u32_to_f32(source.0), 1.0 / u32_to_f32(source.1)];
+                push_backdrop_quad(
+                    vertices,
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                    texel,
+                    [
+                        texel[0] * 0.5,
+                        texel[1] * 0.5,
+                        1.0 - texel[0] * 0.5,
+                        1.0 - texel[1] * 0.5,
+                    ],
+                )
+            };
+            for step in 0..extra_passes {
+                backdrop.quads.push(push_level_quad(
+                    &mut self.backdrop_vertices,
+                    backdrop.sizes[step],
+                ));
+            }
+            // The up chain ping-pongs back to half-res `sizes[0]`.
+            for step in (1..=extra_passes).rev() {
+                backdrop.quads.push(push_level_quad(
+                    &mut self.backdrop_vertices,
+                    backdrop.sizes[step],
+                ));
+            }
         }
         backdrop.composite_vertices = self.push_composite_quad(
             bounds,
@@ -6365,7 +6464,12 @@ impl PreparedFrame {
             (bbox.x, bbox.y),
             (bbox.width, bbox.height),
             self.state.opacity,
-            [refraction.max(0.0), chromatic.max(0.0)],
+            [
+                refraction.max(0.0),
+                chromatic.max(0.0),
+                saturation.max(0.0),
+                brightness.max(0.0),
+            ],
         )?;
         backdrop.composite_scissor = self.scissor();
         self.backdrops.push(backdrop);
@@ -6462,6 +6566,72 @@ impl PreparedFrame {
             stroke_width,
             color: [color.red, color.green, color.blue, alpha],
             blur,
+            inset: [0.0; 4],
+        });
+        let end = start
+            .checked_add(1)
+            .ok_or(GpuRendererError::NonFiniteGeometry)?;
+        self.push_shape_draw(start..end, self.scissor());
+        Ok(())
+    }
+
+    fn add_inset_shadow(&mut self, shadow: &drawen_render::InsetShadow) -> Result<(), GpuRendererError> {
+        validate_rect(shadow.rect)?;
+        validate_corners(shadow.corners)?;
+        validate_color(shadow.color)?;
+        validate_blur(shadow.blur)?;
+        if !shadow.offset.x.is_finite()
+            || !shadow.offset.y.is_finite()
+            || !shadow.spread.is_finite()
+        {
+            return Err(GpuRendererError::NonFiniteGeometry);
+        }
+        if shadow.rect.size.width() == 0.0 || shadow.rect.size.height() == 0.0 {
+            return Ok(());
+        }
+        let alpha = shadow.color.alpha * self.state.opacity;
+        if alpha <= 0.0 {
+            return Ok(());
+        }
+        let start = u32::try_from(self.shape_vertices.len()).unwrap_or(u32::MAX);
+        if start == u32::MAX {
+            return Err(GpuRendererError::NonFiniteGeometry);
+        }
+        let size = [shadow.rect.size.width(), shadow.rect.size.height()];
+        let radii = shadow.corners.radii.clamped(size[0].min(size[1]) * 0.5);
+        let radii = [
+            radii.top_left,
+            radii.top_right,
+            radii.bottom_right,
+            radii.bottom_left,
+        ];
+        let corner_ndc = |x: f32, y: f32| {
+            let point = self.state.transform.transform_point(Point::new(
+                shadow.rect.origin.x + x * size[0],
+                shadow.rect.origin.y + y * size[1],
+            ));
+            self.ndc(point)
+        };
+        let p00 = corner_ndc(0.0, 0.0);
+        let p10 = corner_ndc(1.0, 0.0);
+        let p01 = corner_ndc(0.0, 1.0);
+        self.shape_vertices.push(ShapeInstance {
+            ndc_origin: p00,
+            ndc_basis: [
+                p10[0] - p00[0],
+                p10[1] - p00[1],
+                p01[0] - p00[0],
+                p01[1] - p00[1],
+            ],
+            local_origin: [0.0, 0.0],
+            local_span: size,
+            size,
+            radii,
+            squircle: shadow.corners.squircle,
+            stroke_width: 0.0,
+            color: [shadow.color.red, shadow.color.green, shadow.color.blue, alpha],
+            blur: shadow.blur,
+            inset: [shadow.offset.x, shadow.offset.y, shadow.spread, 1.0],
         });
         let end = start
             .checked_add(1)
@@ -7136,6 +7306,7 @@ fn clear_quad_instance(
         stroke_width: 0.0,
         color: [color.red, color.green, color.blue, color.alpha],
         blur: 0.0,
+        inset: [0.0; 4],
     }]
 }
 
@@ -7167,6 +7338,7 @@ fn create_shape_pipeline(
                     7 => Float32,
                     8 => Float32x4,
                     9 => Float32,
+                    10 => Float32x4,
                 ],
             })],
         },
@@ -7291,7 +7463,7 @@ fn create_layer_pipeline(
                     5 => Float32x4,
                     6 => Float32,
                     7 => Float32,
-                    8 => Float32x2,
+                    8 => Float32x4,
                     9 => Float32x2,
                 ],
             })],

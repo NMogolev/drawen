@@ -267,6 +267,106 @@ impl<'a> PaintContext<'a> {
         }
     }
 
+    /// Records an outer box shadow with arbitrary `offset`, `blur`, `spread`,
+    /// and `color`.
+    ///
+    /// A transparent color, non-finite/negative blur, or collapsed spread rect
+    /// records nothing. When `blur == 0.0`, records a crisp rounded rectangle
+    /// fill instead of a blurred shadow.
+    pub fn draw_box_shadow(
+        &mut self,
+        rect: Rect,
+        corners: impl Into<ShapeCorners>,
+        offset: Point,
+        blur: f32,
+        spread: f32,
+        color: Color,
+    ) {
+        if !blur.is_finite()
+            || blur < 0.0
+            || !spread.is_finite()
+            || !offset.x.is_finite()
+            || !offset.y.is_finite()
+            || color.alpha <= 0.0
+        {
+            return;
+        }
+        let width = rect.size.width() + 2.0 * spread;
+        let height = rect.size.height() + 2.0 * spread;
+        let Ok(size) = Size::new(width, height) else {
+            return;
+        };
+        if size.width() <= 0.0 || size.height() <= 0.0 {
+            return;
+        }
+        let corners = corners.into();
+        let shadow_rect = Rect::new(
+            Point::new(
+                rect.origin.x - spread + offset.x,
+                rect.origin.y - spread + offset.y,
+            ),
+            size,
+        );
+        let shadow_corners = ShapeCorners {
+            radii: corners.radii.expanded(spread).floored(0.0),
+            squircle: corners.squircle,
+        };
+        if blur > 0.0 {
+            self.display_list.push(DisplayCommand::Shadow {
+                rect: shadow_rect,
+                corners: shadow_corners,
+                blur,
+                color,
+            });
+        } else {
+            self.display_list.push(DisplayCommand::FillRoundedRect {
+                rect: shadow_rect,
+                corners: shadow_corners,
+                color,
+            });
+        }
+    }
+
+    /// Records an inner shadow clipped to the rounded shape of `rect` and
+    /// `corners`.
+    ///
+    /// Positive `spread` shrinks the inner cutout (thickening the inner
+    /// shadow); `offset` shifts the cutout inside the shape, so `(0.0, 1.0)`
+    /// with `blur = 0.0` draws a crisp 1px top rim highlight following the
+    /// shape's corners and squircle curve.
+    pub fn draw_inset_shadow(
+        &mut self,
+        rect: Rect,
+        corners: impl Into<ShapeCorners>,
+        offset: Point,
+        blur: f32,
+        spread: f32,
+        color: Color,
+    ) {
+        if !blur.is_finite()
+            || blur < 0.0
+            || !spread.is_finite()
+            || !offset.x.is_finite()
+            || !offset.y.is_finite()
+            || color.alpha <= 0.0
+            || rect.is_empty()
+        {
+            return;
+        }
+        if blur == 0.0 && spread <= 0.0 && offset.x == 0.0 && offset.y == 0.0 {
+            return;
+        }
+        self.display_list
+            .push(DisplayCommand::InsetShadow(Box::new(crate::InsetShadow {
+                rect,
+                corners: corners.into(),
+                offset,
+                blur,
+                spread,
+                color,
+            })));
+    }
+
     /// Records a rectangular border centered on the rectangle's edge.
     pub fn stroke_rect(&mut self, rect: Rect, width: f32, color: Color) {
         self.display_list
@@ -648,22 +748,50 @@ impl<'a> PaintContext<'a> {
         if radius <= 0.0 {
             return;
         }
-        let refraction = if refraction.is_finite() {
-            refraction.max(0.0)
-        } else {
-            refraction
-        };
-        let chromatic = if chromatic.is_finite() {
-            chromatic.max(0.0)
-        } else {
-            chromatic
+        self.backdrop_filter(
+            bounds,
+            corners,
+            crate::BackdropFilter {
+                blur: radius,
+                saturation: 1.0,
+                brightness: 1.0,
+                refraction,
+                chromatic,
+            },
+        );
+    }
+
+    /// Applies a [`BackdropFilter`](crate::BackdropFilter) (Kawase blur,
+    /// linear-light saturation/brightness, and optional liquid-glass rim
+    /// refraction/chromatic dispersion) to the content painted so far beneath
+    /// `bounds`, clipped through `corners`.
+    ///
+    /// An identity filter records nothing. Non-finite parameters are recorded
+    /// so backends report them as errors consistently.
+    pub fn backdrop_filter(
+        &mut self,
+        bounds: Rect,
+        corners: impl Into<ShapeCorners>,
+        filter: crate::BackdropFilter,
+    ) {
+        if filter.is_identity() {
+            return;
+        }
+        let clamp_non_negative = |value: f32| {
+            if value.is_finite() {
+                value.max(0.0)
+            } else {
+                value
+            }
         };
         self.display_list.push(DisplayCommand::BackdropBlur {
             bounds,
             corners: corners.into(),
-            radius,
-            refraction,
-            chromatic,
+            radius: clamp_non_negative(filter.blur),
+            refraction: clamp_non_negative(filter.refraction),
+            chromatic: clamp_non_negative(filter.chromatic),
+            saturation: clamp_non_negative(filter.saturation),
+            brightness: clamp_non_negative(filter.brightness),
         });
     }
 
