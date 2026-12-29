@@ -3358,6 +3358,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn cast_and_receive_shadow_flags_control_occluders_and_receivers() {
         let camera = Camera::new(Vec3::new(0.0, 7.0, 3.0), Vec3::new(0.5, 0.0, 0.0));
         let build_scene = |ground_mat: Material,
