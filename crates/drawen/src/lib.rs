@@ -1074,6 +1074,8 @@ pub mod software {
     };
 }
 
+pub mod testing;
+
 /// The `CubeX` software 3D engine and its Drawen view.
 ///
 /// The module re-exports the `cubex` crate: math, meshes, a perspective
