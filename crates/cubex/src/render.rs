@@ -104,6 +104,21 @@ impl Frame {
     }
 }
 
+/// Per-frame counters recorded by [`Renderer::render`].
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct RenderStats {
+    /// Total mesh instances present in the scene.
+    pub instances_total: usize,
+    /// Instances skipped by view-frustum culling.
+    pub instances_culled: usize,
+    /// Visible instances rasterized (opaque + transparent).
+    pub instances_drawn: usize,
+    /// Camera-facing billboards rasterized.
+    pub billboards_drawn: usize,
+    /// Triangles submitted to the rasterizer (before near/far clipping).
+    pub triangles_drawn: u64,
+}
+
 /// A software renderer with reusable color and depth buffers.
 ///
 /// Construct one renderer and reuse it across frames. [`Renderer::render`]
@@ -130,6 +145,7 @@ pub struct Renderer {
     // Reusable list of projected screen-space triangles for multi-threaded
     // binned rasterization.
     prepared_triangles: Vec<PreparedTriangle>,
+    last_stats: RenderStats,
 }
 
 impl Renderer {
@@ -153,7 +169,15 @@ impl Renderer {
             sample_color: Vec::new(),
             threads: 1,
             prepared_triangles: Vec::new(),
+            last_stats: RenderStats::default(),
         })
+    }
+
+    /// Returns the statistics recorded during the most recent
+    /// [`Renderer::render`] call.
+    #[must_use]
+    pub const fn last_stats(&self) -> RenderStats {
+        self.last_stats
     }
 
     /// Returns this renderer configured to use `threads` worker threads for
@@ -432,14 +456,22 @@ impl Renderer {
         // depth testing enabled and depth writes disabled.
         let mut transparent: Vec<(usize, f32)> = Vec::new();
         self.prepared_triangles.clear();
+        let mut stats = RenderStats {
+            instances_total: scene.instances().len(),
+            billboards_drawn: scene.billboards().len(),
+            ..RenderStats::default()
+        };
 
         for (index, instance) in scene.instances().iter().enumerate() {
             if let Some(frustum) = frustum
                 && !frustum
                     .intersects_transformed_bounds(instance.mesh().bounds(), instance.transform())
             {
+                stats.instances_culled += 1;
                 continue;
             }
+            stats.instances_drawn += 1;
+            stats.triangles_drawn += instance.mesh().triangle_count() as u64;
             if instance.material().is_transparent() {
                 let center_world = instance
                     .transform()
@@ -773,6 +805,8 @@ impl Renderer {
                 threads,
             );
         }
+        stats.triangles_drawn += (scene.billboards().len() * 2) as u64;
+        self.last_stats = stats;
     }
 
     /// Returns the most recently rendered frame.
@@ -3583,5 +3617,19 @@ mod tests {
             center[1] > 180 && center[0] < 80,
             "particle billboard should paint green at center: {center:?}"
         );
+        let stats = frame.last_stats();
+        assert_eq!(stats.billboards_drawn, 1);
+        assert_eq!(stats.triangles_drawn, 2);
+    }
+
+    #[test]
+    fn cubex_assets_are_send_and_sync_for_background_loading() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<crate::mesh::Mesh>();
+        assert_send_sync::<crate::mesh::CompactVertex>();
+        assert_send_sync::<crate::texture::Texture>();
+        assert_send_sync::<crate::texture::TextureArray>();
+        assert_send_sync::<crate::texture::Cubemap>();
+        assert_send_sync::<Scene>();
     }
 }

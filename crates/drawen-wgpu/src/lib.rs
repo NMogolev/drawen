@@ -1639,6 +1639,57 @@ impl Default for GpuCacheBudgets {
     }
 }
 
+/// Byte budgets for the `CubeX` 3D GPU caches (meshes, textures, and render
+/// targets). See [`GpuRenderer::set_scene_cache_budgets`].
+#[cfg(feature = "cubex")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SceneCacheBudgets {
+    /// GPU bytes retained by the `CubeX` mesh vertex/index buffer LRU.
+    pub mesh_bytes: usize,
+    /// GPU bytes retained by the `CubeX` texture / texture-array LRU.
+    pub texture_bytes: usize,
+    /// GPU bytes retained by the `CubeX` offscreen render target pool.
+    pub target_bytes: usize,
+}
+
+#[cfg(feature = "cubex")]
+impl Default for SceneCacheBudgets {
+    fn default() -> Self {
+        Self {
+            mesh_bytes: SCENE_MESH_CACHE_BYTES,
+            texture_bytes: SCENE_TEXTURE_CACHE_BYTES,
+            target_bytes: SCENE_TARGET_BUDGET_BYTES,
+        }
+    }
+}
+
+/// Per-frame `CubeX` 3D rendering counters recorded during [`GpuRenderer::render`].
+#[cfg(feature = "cubex")]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct SceneFrameStats {
+    /// Number of `DrawScene` commands rendered in the last frame.
+    pub scenes_rendered: usize,
+    /// Total mesh instances across all rendered scenes.
+    pub instances_total: usize,
+    /// Instances culled by the camera view frustum.
+    pub instances_culled: usize,
+    /// Visible mesh instances drawn (opaque + alpha-cutout + transparent).
+    pub instances_drawn: usize,
+    /// Camera-facing billboards drawn.
+    pub billboards_drawn: usize,
+    /// Instanced GPU draw calls issued in the opaque/alpha-cutout pass.
+    pub draw_calls_opaque: usize,
+    /// Instanced GPU draw calls issued in the transparent pass (after
+    /// run-length batching).
+    pub draw_calls_transparent: usize,
+    /// Instanced GPU draw calls issued across all directional shadow cascades.
+    pub draw_calls_shadow: usize,
+    /// Total triangles submitted to the main color pass.
+    pub triangles_submitted: u64,
+    /// Whether the full-window direct scene rendering fast path was used.
+    pub direct_present: bool,
+}
+
 /// A snapshot of the renderer's GPU cache occupancy.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct GpuCacheStats {
@@ -1677,12 +1728,24 @@ pub struct GpuCacheStats {
     /// GPU bytes retained by the `CubeX` mesh cache.
     #[cfg(feature = "cubex")]
     pub scene_mesh_bytes: usize,
+    /// Cumulative `CubeX` mesh uploads into GPU buffers.
+    #[cfg(feature = "cubex")]
+    pub scene_mesh_uploads: u64,
+    /// Cumulative `CubeX` mesh evictions from the GPU cache.
+    #[cfg(feature = "cubex")]
+    pub scene_mesh_evictions: u64,
     /// Number of `CubeX` textures currently cached on the GPU.
     #[cfg(feature = "cubex")]
     pub scene_texture_entries: usize,
     /// GPU bytes retained by the `CubeX` texture cache.
     #[cfg(feature = "cubex")]
     pub scene_texture_bytes: usize,
+    /// Cumulative `CubeX` texture / texture-array uploads.
+    #[cfg(feature = "cubex")]
+    pub scene_texture_uploads: u64,
+    /// Cumulative `CubeX` texture evictions from the GPU cache.
+    #[cfg(feature = "cubex")]
+    pub scene_texture_evictions: u64,
     /// GPU bytes held by the shared `CubeX` shadow map, if one was created.
     #[cfg(feature = "cubex")]
     pub scene_shadow_bytes: usize,
@@ -1768,6 +1831,8 @@ pub struct GpuRenderer {
     scene_format: wgpu::TextureFormat,
     #[cfg(feature = "cubex")]
     direct_scene_present: bool,
+    #[cfg(feature = "cubex")]
+    scene_frame_stats: SceneFrameStats,
     #[cfg(feature = "cubex")]
     scene_sample_count: u32,
     #[cfg(feature = "cubex")]
@@ -2266,6 +2331,8 @@ impl GpuRenderer {
             #[cfg(feature = "cubex")]
             direct_scene_present: true,
             #[cfg(feature = "cubex")]
+            scene_frame_stats: SceneFrameStats::default(),
+            #[cfg(feature = "cubex")]
             scene_sample_count,
             #[cfg(feature = "cubex")]
             scene_globals_buffer: None,
@@ -2449,6 +2516,26 @@ impl GpuRenderer {
         self.direct_scene_present
     }
 
+    /// Updates the byte budgets of the `CubeX` 3D mesh, texture, and target
+    /// caches and trims any entries over the new budgets immediately.
+    #[cfg(feature = "cubex")]
+    pub fn set_scene_cache_budgets(&mut self, budgets: SceneCacheBudgets) {
+        self.scene_meshes.budget = budgets.mesh_bytes;
+        self.scene_meshes.evict();
+        self.scene_textures.budget = budgets.texture_bytes;
+        self.scene_textures.evict();
+        self.scene_targets.budget = budgets.target_bytes;
+        self.scene_targets.trim();
+    }
+
+    /// Returns the `CubeX` 3D rendering counters recorded during the most
+    /// recent [`GpuRenderer::render`] call.
+    #[cfg(feature = "cubex")]
+    #[must_use]
+    pub const fn scene_frame_stats(&self) -> SceneFrameStats {
+        self.scene_frame_stats
+    }
+
     /// Returns a snapshot of the renderer's GPU cache occupancy.
     #[must_use]
     pub fn cache_stats(&self) -> GpuCacheStats {
@@ -2475,9 +2562,17 @@ impl GpuRenderer {
             #[cfg(feature = "cubex")]
             scene_mesh_bytes: self.scene_meshes.bytes,
             #[cfg(feature = "cubex")]
+            scene_mesh_uploads: self.scene_meshes.uploads,
+            #[cfg(feature = "cubex")]
+            scene_mesh_evictions: self.scene_meshes.evictions,
+            #[cfg(feature = "cubex")]
             scene_texture_entries: self.scene_textures.entries.len(),
             #[cfg(feature = "cubex")]
             scene_texture_bytes: self.scene_textures.bytes,
+            #[cfg(feature = "cubex")]
+            scene_texture_uploads: self.scene_textures.uploads,
+            #[cfg(feature = "cubex")]
+            scene_texture_evictions: self.scene_textures.evictions,
             #[cfg(feature = "cubex")]
             scene_shadow_bytes: self
                 .scene_shadow_target
@@ -3232,9 +3327,15 @@ impl GpuRenderer {
         encoder: &mut wgpu::CommandEncoder,
         direct_color_view: Option<&wgpu::TextureView>,
     ) -> Result<(), GpuRendererError> {
+        self.scene_frame_stats = SceneFrameStats::default();
         if prepared.scenes.is_empty() {
             return Ok(());
         }
+        let mut stats = SceneFrameStats {
+            scenes_rendered: prepared.scenes.len(),
+            direct_present: direct_color_view.is_some(),
+            ..SceneFrameStats::default()
+        };
         self.scene_targets.begin_frame();
         prepared.scene_draws.clear();
         let globals_stride = self.scene_globals_stride as usize;
@@ -3306,10 +3407,18 @@ impl GpuRenderer {
             let mut shadow_only_order: Vec<usize> = Vec::new();
             let mut transparent_entries: Vec<(usize, f32)> = Vec::new();
 
+            stats.instances_total += scene.scene.instances().len();
+            stats.billboards_drawn += scene.scene.billboards().len();
             for (index, instance) in scene.scene.instances().iter().enumerate() {
                 let visible = frustum.is_none_or(|f| {
                     f.intersects_transformed_bounds(instance.mesh().bounds(), instance.transform())
                 });
+                if visible {
+                    stats.instances_drawn += 1;
+                    stats.triangles_submitted += instance.mesh().triangle_count() as u64;
+                } else {
+                    stats.instances_culled += 1;
+                }
                 if instance.material().is_transparent() {
                     if visible {
                         let center_world = instance
@@ -3702,6 +3811,10 @@ impl GpuRenderer {
                 }
             }
             scene.transparent_count = prepared.scene_draws.len() - scene.transparent_start;
+            stats.draw_calls_opaque += scene.draw_count;
+            stats.draw_calls_transparent += scene.transparent_count;
+            stats.draw_calls_shadow += scene.shadow_draw_count * scene.shadow_cascade_count;
+            stats.triangles_submitted += (scene.scene.billboards().len() * 2) as u64;
             scene.line_start =
                 u32::try_from(line_vertices.len()).map_err(|_| GpuRendererError::SceneTooLarge)?;
             for segment in scene.scene.lines() {
@@ -3956,6 +4069,7 @@ impl GpuRenderer {
                 }
             }
         }
+        self.scene_frame_stats = stats;
         Ok(())
     }
 
@@ -5631,6 +5745,8 @@ struct SceneMeshCache {
     bytes: usize,
     budget: usize,
     next_access: u64,
+    uploads: u64,
+    evictions: u64,
 }
 
 #[cfg(feature = "cubex")]
@@ -5642,6 +5758,8 @@ impl SceneMeshCache {
             bytes: 0,
             budget,
             next_access: 0,
+            uploads: 0,
+            evictions: 0,
         }
     }
 
@@ -5730,6 +5848,7 @@ impl SceneMeshCache {
             compact,
         };
         self.bytes = self.bytes.saturating_add(byte_count);
+        self.uploads = self.uploads.saturating_add(1);
         self.recency.insert((access, key));
         self.entries.insert(
             key,
@@ -5762,6 +5881,7 @@ impl SceneMeshCache {
                 .remove(&key)
                 .expect("scene mesh selected for eviction");
             self.bytes = self.bytes.saturating_sub(entry.byte_count);
+            self.evictions = self.evictions.saturating_add(1);
         }
     }
 
@@ -5798,6 +5918,8 @@ struct SceneTextureCache {
     bytes: usize,
     budget: usize,
     next_access: u64,
+    uploads: u64,
+    evictions: u64,
 }
 
 #[cfg(feature = "cubex")]
@@ -5809,6 +5931,8 @@ impl SceneTextureCache {
             bytes: 0,
             budget,
             next_access: 0,
+            uploads: 0,
+            evictions: 0,
         }
     }
 
@@ -5905,6 +6029,7 @@ impl SceneTextureCache {
         });
         let byte_count = texture.byte_len().max(4);
         self.bytes = self.bytes.saturating_add(byte_count);
+        self.uploads = self.uploads.saturating_add(1);
         self.recency.insert((access, key));
         self.entries.insert(
             key,
@@ -6019,6 +6144,7 @@ impl SceneTextureCache {
         });
         let byte_count = array.byte_len().max(4);
         self.bytes = self.bytes.saturating_add(byte_count);
+        self.uploads = self.uploads.saturating_add(1);
         self.recency.insert((access, key));
         self.entries.insert(
             key,
@@ -6050,6 +6176,7 @@ impl SceneTextureCache {
                 .remove(&key)
                 .expect("scene texture selected for eviction");
             self.bytes = self.bytes.saturating_sub(entry.byte_count);
+            self.evictions = self.evictions.saturating_add(1);
         }
     }
 

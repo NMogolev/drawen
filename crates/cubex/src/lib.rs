@@ -78,7 +78,7 @@ pub use math::{Mat3, Mat4, Quat, Transform, Vec2, Vec3, Vec4};
 pub use mesh::{Bounds, CompactVertex, Mesh, MeshError, Triangles, Vertex};
 pub use particles::{Particle, ParticleEmitter, ParticleSystem};
 pub use ray::{Ray, RayHit};
-pub use render::{Frame, RenderError, Renderer};
+pub use render::{Frame, RenderError, RenderStats, Renderer};
 pub use scene::{
     AlphaMode, Billboard, BillboardMode, Color, DirectionalLight, Fog, FogMode, Instance,
     InstanceId, LineList, LineSegment, MAX_SHADOW_CASCADES, Material, PointLight,

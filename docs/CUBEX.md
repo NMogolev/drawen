@@ -123,8 +123,16 @@ The `wgpu` backend:
 - shares one camera/light uniform buffer and one instance storage buffer across
   every scene in a frame, using dynamic uniform offsets;
 - performs automatic view-frustum culling (`Scene::with_frustum_culling`, on by
-  default) and batches opaque instances sharing the same `Arc<Mesh>` and
-  texture/texture-array into single instanced `draw_indexed` calls;
+  default), batches opaque and alpha-cutout instances sharing the same
+  `Arc<Mesh>` and texture/texture-array into single instanced `draw_indexed`
+  calls, run-length batches consecutive back-to-front sorted transparent
+  instances and billboards, and uses a direct full-window rendering path
+  (`GpuRenderer::set_direct_scene_present`, on by default) that bypasses the
+  intermediate composite pass (and `blit_retained` when no 2D HUD follows);
+- exposes `GpuRenderer::set_scene_cache_budgets(SceneCacheBudgets)`,
+  `GpuRenderer::scene_frame_stats() -> SceneFrameStats` (culled/drawn counts,
+  opaque/transparent/shadow draw calls, triangles, `direct_present`), and
+  cumulative mesh/texture upload & eviction counters in `GpuCacheStats`;
 - caches mesh vertex and index buffers by `Arc<cubex::Mesh>` identity (uploading
   24-byte `CompactVertex` meshes directly with zero CPU unpacking via dedicated
   compact opaque/transparent/shadow pipelines), material textures /
@@ -194,6 +202,22 @@ directional, point, and spot lights, optional fog, and a shadow flag.
   opaque shadows). Transparent instances render in a separate back-to-front
   sorted pass after opaque and alpha-cutout geometry, with depth testing on and
   depth writes off.
+- `Material` also supports deterministic shaderless animation driven by
+  `Scene::with_time` / `Scene::set_time`: `with_uv_offset`, `with_uv_scale`,
+  `with_uv_scroll` (flowing water, lava, portals), and `with_sway(amplitude,
+  frequency)` (wind-swaying foliage, grass, crops, and synchronized shadow
+  sway), mirrored identically on CPU and GPU.
+- `Billboard` (`BillboardMode::Spherical` and `BillboardMode::CylindricalY`) and
+  `ParticleSystem` (`Particle`, `ParticleEmitter`, `Scene::add_particles`)
+  render camera-facing depth-tested sprites (smoke, debris, rain) as instanced
+  draws of a shared unit quad on the GPU and deterministic quads on the CPU.
+- Background chunk/asset loading: `Mesh`, `CompactVertex`, `Texture`,
+  `TextureArray`, `Cubemap`, and `Scene` are all `Send + Sync` plain data. Build
+  chunk meshes or decode textures on `drawen::tasks::TaskPool`, deliver the
+  `Arc<Mesh>` to the UI thread via `UiDispatcher`, and swap it in place with
+  `CubeXView::replace_instance_mesh` / `upsert_instance`; `Renderer::last_stats`
+  and `GpuRenderer::scene_frame_stats` / `cache_stats` report culling, draw
+  calls, VRAM usage, and cache churn.
 - `LineSegment` and `LineList` (`LineList::axes`, `LineList::grid`,
   `LineList::bounds`, `LineList::wireframe`) add unlit, depth-tested 3D line
   segments to a scene (`Scene::add_line`, `Scene::add_lines`, `Scene::with_lines`)
