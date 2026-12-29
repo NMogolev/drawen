@@ -2,6 +2,7 @@ use core::fmt;
 
 /// The importance of a framework diagnostic.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[non_exhaustive]
 pub enum DiagnosticSeverity {
     /// A recoverable condition that may deserve attention.
     Warning,

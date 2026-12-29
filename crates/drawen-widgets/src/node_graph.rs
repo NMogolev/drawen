@@ -739,6 +739,7 @@ impl Widget for NodeGraph {
                 let delta = match wheel.delta {
                     WheelDelta::Lines(d) => d.y * 0.12,
                     WheelDelta::Pixels(d) => d.y * 0.002,
+            _ => 0.0,
                 };
                 let old_zoom = self.zoom.get();
                 let new_zoom = normalize_zoom(old_zoom * (1.0 + delta));

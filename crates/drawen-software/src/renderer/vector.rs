@@ -228,6 +228,7 @@ impl SoftwareRenderer {
                             (max_dist - dist).clamp(0.0, 1.0)
                         }
                     }
+                    _ => (max_dist - dist).clamp(0.0, 1.0),
                 };
                 if coverage > 0.0 {
                     let src_a = (base_alpha * coverage).clamp(0.0, 1.0);
@@ -408,7 +409,7 @@ impl SoftwareRenderer {
                             accumulate_span(start.0, end.0);
                         }
                     }
-                    FillRule::NonZero => {
+                    FillRule::NonZero | _ => {
                         let mut winding = 0_i32;
                         let mut span_start = 0.0_f32;
                         for &(x, dir) in &hits {
@@ -466,7 +467,7 @@ fn sample_image(
             let iy = (src_y.floor() as i64).clamp(0, i64::from(last_y)) as usize;
             sample(ix, iy)
         }
-        ImageFilter::Linear | ImageFilter::Sharp => {
+        ImageFilter::Linear | ImageFilter::Sharp | _ => {
             let fx = (src_x - 0.5).clamp(0.0, last_x as f32);
             let fy = (src_y - 0.5).clamp(0.0, last_y as f32);
             let x0 = fx.floor() as usize;

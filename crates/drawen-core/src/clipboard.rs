@@ -36,6 +36,7 @@ impl ClipboardImage {
 
 /// A data format available in or requested from the clipboard.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
+#[non_exhaustive]
 pub enum ClipboardFormat {
     /// Plain UTF-8 text.
     Text,

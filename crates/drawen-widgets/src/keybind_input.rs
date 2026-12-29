@@ -489,8 +489,9 @@ fn format_key(key: &Key) -> String {
             NamedKey::AudioVolumeUp => "VolumeUp".to_string(),
             NamedKey::AudioVolumeDown => "VolumeDown".to_string(),
             NamedKey::AudioVolumeMute => "VolumeMute".to_string(),
+            _ => "Unknown".to_string(),
         },
-        Key::Unidentified => "Unknown".to_string(),
+        Key::Unidentified | _ => "Unknown".to_string(),
     }
 }
 

@@ -11,6 +11,7 @@ use crate::Color;
 
 /// The appearance a desktop environment prefers.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum ColorSchemePreference {
     /// The desktop expresses no preference; applications keep their own default.
     #[default]
@@ -29,6 +30,7 @@ pub enum ColorSchemePreference {
 /// and again whenever the user changes the system scheme. The accent is
 /// optional — many desktops report only a light/dark preference.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[non_exhaustive]
 pub struct SystemColorScheme {
     preference: ColorSchemePreference,
     accent: Option<Color>,
@@ -91,6 +93,7 @@ impl SystemColorScheme {
 /// palette still themes the whole app. Public fields like `WindowOptions`:
 /// the bag is filled by parsers, not built through twenty setters.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[non_exhaustive]
 pub struct SystemPalette {
     /// Main application background.
     pub background: Option<Color>,

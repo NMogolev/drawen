@@ -149,6 +149,7 @@ impl Constraints {
 
 /// Why a [`Constraints`] constructor rejected its bounds.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum ConstraintError {
     /// A minimum dimension was infinite.
     InvalidMinimum,

@@ -227,6 +227,7 @@ impl ScrollView {
         let delta = match wheel.delta {
             WheelDelta::Pixels(delta) => self.wheel_coordinate(delta),
             WheelDelta::Lines(delta) => self.wheel_coordinate(delta) * 40.0,
+            _ => 0.0,
         };
         let old = self.offset.get();
         if self.smooth && !self.reduced_motion {

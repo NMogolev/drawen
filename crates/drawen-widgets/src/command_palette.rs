@@ -865,6 +865,7 @@ impl Widget for CommandPalette {
                 let delta = match wheel.delta {
                     WheelDelta::Pixels(delta) => delta.y,
                     WheelDelta::Lines(delta) => delta.y * self.row_height * 3.0,
+            _ => 0.0,
                 };
                 let max_scroll = self.filtered.len() - MAX_VISIBLE_ROWS;
                 #[allow(

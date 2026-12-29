@@ -317,7 +317,8 @@ pub(crate) fn pointer_position(event: &InputEvent) -> Option<Point> {
         | InputEvent::ModifiersChanged(_)
         | InputEvent::HoveredFile(_)
         | InputEvent::DroppedFile(_)
-        | InputEvent::HoveredFileCancelled => None,
+        | InputEvent::HoveredFileCancelled
+        | _ => None,
     }
 }
 
@@ -355,7 +356,8 @@ pub(crate) fn with_local_position(event: &InputEvent, origin: Point) -> InputEve
         | InputEvent::ModifiersChanged(_)
         | InputEvent::HoveredFile(_)
         | InputEvent::DroppedFile(_)
-        | InputEvent::HoveredFileCancelled => {}
+        | InputEvent::HoveredFileCancelled
+        | _ => {}
     }
     event
 }

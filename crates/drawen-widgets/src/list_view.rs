@@ -142,6 +142,7 @@ impl ListView {
         let delta = match wheel.delta {
             WheelDelta::Pixels(delta) => delta.y,
             WheelDelta::Lines(delta) => delta.y * 40.0,
+            _ => 0.0,
         };
         let old = self.offset.get();
         self.set_offset(old - delta);

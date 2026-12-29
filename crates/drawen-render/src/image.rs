@@ -58,6 +58,7 @@ impl RasterImage {
 
 /// Why constructing a [`RasterImage`] failed.
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum RasterImageError {
     /// The dimensions exceed the addressable pixel count.
     TooLarge,

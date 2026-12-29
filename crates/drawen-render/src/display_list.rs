@@ -1022,6 +1022,7 @@ fn inflate(rect: Rect, amount: f32) -> Rect {
 /// One backend-neutral paint operation.
 /// 90°-step rotation and horizontal flip matching Wayland `wl_output_transform`.
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+#[non_exhaustive]
 pub enum BufferTransform {
     /// Identity (no rotation, no flip).
     #[default]
@@ -1249,6 +1250,7 @@ pub struct InsetShadow {
 
 /// One retained paint instruction recorded into a [`DisplayList`].
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum DisplayCommand {
     /// Saves the current clip, transform, and opacity state.
     Save,

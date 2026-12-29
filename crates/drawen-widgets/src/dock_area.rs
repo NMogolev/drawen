@@ -1733,6 +1733,7 @@ impl Widget for DockArea {
                 let delta = match wheel.delta {
                     WheelDelta::Pixels(point) => point.y + point.x,
                     WheelDelta::Lines(point) => (point.y + point.x) * 24.0,
+            _ => 0.0,
                 };
                 for index in 0..self.strips.len() {
                     let (max_scroll, bounds, current) = {

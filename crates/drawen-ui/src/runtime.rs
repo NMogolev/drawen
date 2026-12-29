@@ -8348,7 +8348,8 @@ fn pointer_id(event: &InputEvent) -> Option<PointerId> {
         | InputEvent::ModifiersChanged(_)
         | InputEvent::HoveredFile(_)
         | InputEvent::DroppedFile(_)
-        | InputEvent::HoveredFileCancelled => None,
+        | InputEvent::HoveredFileCancelled
+        | _ => None,
     }
 }
 

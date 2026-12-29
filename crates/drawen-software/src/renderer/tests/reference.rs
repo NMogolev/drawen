@@ -244,6 +244,7 @@ pub(super) fn draw_gradient(
                 (fraction * width.max(height)).max(1.0),
             ],
         ),
+        _ => ([1.0, 0.0, width * 0.5], [0.0; 3]),
     };
     for y in 0..target.height() {
         for x in 0..target.width() {

@@ -51,6 +51,7 @@ impl GradientStop {
 
 /// The geometry of a [`Gradient`], in coordinates relative to the painted rect.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum GradientKind {
     /// A linear ramp along `angle`, degrees clockwise from the positive x-axis
     /// (0 is left-to-right, 90 top-to-bottom). The ramp spans the rect's full
@@ -71,6 +72,7 @@ pub enum GradientKind {
 
 /// The color space a [`Gradient`] interpolates its stops in.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum GradientSpace {
     /// Interpolate the stored sRGB values, as CSS gradients do. The default.
     #[default]

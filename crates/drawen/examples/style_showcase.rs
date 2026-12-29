@@ -776,7 +776,7 @@ fn describe_scheme(scheme: &SystemColorScheme) -> String {
     let preference = match scheme.preference() {
         ColorSchemePreference::Dark => "dark",
         ColorSchemePreference::Light => "light",
-        ColorSchemePreference::NoPreference => "no preference",
+        ColorSchemePreference::NoPreference | _ => "no preference",
     };
     let palette = scheme.palette();
     let accent = palette

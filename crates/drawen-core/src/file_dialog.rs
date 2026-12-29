@@ -38,6 +38,7 @@ impl FileFilter {
 
 /// Configuration for a native open/save/folder dialog request.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[non_exhaustive]
 pub struct FileDialogOptions {
     /// Optional window title for the dialog.
     pub title: Option<String>,

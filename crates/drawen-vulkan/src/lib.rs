@@ -2560,6 +2560,7 @@ impl VulkanRenderer {
                         | drawen_render::ImageFilter::Sharp,
                     ) => Filter::Linear,
                     Some(drawen_render::ImageFilter::Nearest) => Filter::Nearest,
+                    Some(_) => Filter::Linear,
                     None => match entry.desc.upscale {
                         ExternalUpscale::Crisp | ExternalUpscale::Sharp => Filter::Linear,
                         ExternalUpscale::Default => entry.desc.filter,
@@ -2618,7 +2619,8 @@ impl VulkanRenderer {
                         Some(drawen_render::ImageFilter::Sharp) => ExternalUpscale::Sharp,
                         Some(
                             drawen_render::ImageFilter::Linear
-                            | drawen_render::ImageFilter::Nearest,
+                            | drawen_render::ImageFilter::Nearest
+                            | _,
                         ) => ExternalUpscale::Default,
                         None => entry.desc.upscale,
                     };
@@ -3272,6 +3274,7 @@ impl VulkanRenderer {
                                         | drawen_render::ImageFilter::Sharp,
                                     ) => Filter::Linear,
                                     Some(drawen_render::ImageFilter::Nearest) => Filter::Nearest,
+                    Some(_) => Filter::Linear,
                                     None => match entry.desc.upscale {
                                         ExternalUpscale::Crisp | ExternalUpscale::Sharp => {
                                             Filter::Linear

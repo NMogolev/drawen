@@ -46,6 +46,7 @@ fn next_layout_identity() -> u64 {
 /// measurement contract (the layout's width is the widest line's ink), while
 /// the other variants make the layout occupy the full wrap width.
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+#[non_exhaustive]
 pub enum TextAlign {
     /// Lines start at the left edge; the layout measures its ink width.
     #[default]
@@ -159,6 +160,7 @@ impl Tracking {
 /// `TextStyle::with_max_lines`, wrapping stays on and only the final kept line
 /// is truncated, which is the common "two lines and an ellipsis" label.
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+#[non_exhaustive]
 pub enum TextOverflow {
     /// Wrap to as many lines as needed.
     #[default]
@@ -191,6 +193,7 @@ pub enum TextOverflow {
 /// per-glyph storage — and participate in the layout cache key, so restyling
 /// never serves a stale geometry.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct TextStyle {
     font: Font,
     color: Color,

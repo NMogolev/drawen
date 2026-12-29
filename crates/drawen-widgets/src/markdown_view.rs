@@ -754,6 +754,7 @@ impl Widget for MarkdownView {
                 let vertical = match wheel.delta {
                     WheelDelta::Pixels(delta) => delta.y,
                     WheelDelta::Lines(delta) => delta.y * 20.0 * 3.0,
+            _ => 0.0,
                 };
                 let status = self.scroll_to(self.offset.get() - vertical, context);
                 if status == EventStatus::Handled {

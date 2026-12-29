@@ -816,6 +816,10 @@ impl GradientPaint {
                 centre: Point::new(center.0 * width, center.1 * height),
                 radius: (fraction * width.max(height)).max(1.0),
             },
+            _ => Coordinates::Linear {
+                axis: Point::new(1.0, 0.0),
+                half_extent: width * 0.5,
+            },
         };
         let ramp = gradient.ramp(RAMP_SAMPLES);
         let opaque = ramp

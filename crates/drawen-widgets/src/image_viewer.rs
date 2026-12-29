@@ -458,6 +458,7 @@ impl Widget for ImageViewer {
                 let delta = match wheel.delta {
                     WheelDelta::Pixels(delta) => delta.y,
                     WheelDelta::Lines(delta) => delta.y * WHEEL_LINE_PIXELS,
+            _ => 0.0,
                 };
                 if delta.abs() <= f32::EPSILON {
                     return EventStatus::Ignored;
@@ -536,7 +537,7 @@ impl ImageViewer {
                 }
                 _ => EventStatus::Ignored,
             },
-            Key::Unidentified => EventStatus::Ignored,
+            Key::Unidentified | _ => EventStatus::Ignored,
         }
     }
 }

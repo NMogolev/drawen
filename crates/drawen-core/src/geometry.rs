@@ -230,6 +230,7 @@ impl Size {
 
 /// Why a [`Size`] constructor rejected an extent.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum SizeError {
     /// The width was negative or NaN.
     InvalidWidth,

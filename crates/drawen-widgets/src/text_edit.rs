@@ -1132,6 +1132,7 @@ impl TextEdit {
         let delta = match wheel.delta {
             WheelDelta::Pixels(delta) => delta,
             WheelDelta::Lines(delta) => Point::new(delta.x * 24.0, delta.y * 24.0),
+            _ => Point::ZERO,
         };
         let max_scroll_y = self.max_scroll_y();
         if max_scroll_y == 0.0 {

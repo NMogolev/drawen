@@ -740,7 +740,8 @@ impl Widget for Autocomplete {
                 let delta = match wheel.delta {
                     WheelDelta::Pixels(delta) => delta,
                     WheelDelta::Lines(delta) => Point::new(delta.x * 24.0, delta.y * 24.0),
-                };
+            _ => Point::ZERO,
+        };
                 let total_width = self.query_layout.size().width() + self.padding.horizontal();
                 if total_width <= self.viewport_width() {
                     return EventStatus::Ignored;
@@ -971,6 +972,7 @@ impl Widget for AutocompletePopup {
                 let delta = match wheel.delta {
                     WheelDelta::Pixels(delta) => delta.y,
                     WheelDelta::Lines(delta) => delta.y * self.row_height * 3.0,
+            _ => 0.0,
                 };
                 let mut shared = self.shared.borrow_mut();
                 let visible = shared.rows.len().min(MAX_POPUP_ROWS);

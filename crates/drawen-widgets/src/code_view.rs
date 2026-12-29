@@ -1193,6 +1193,7 @@ impl Widget for CodeView {
                 let vertical = match wheel.delta {
                     WheelDelta::Pixels(delta) => delta.y,
                     WheelDelta::Lines(delta) => delta.y * self.row_height * 3.0,
+            _ => 0.0,
                 };
                 let status = self.scroll_page(-vertical, context);
                 if status == EventStatus::Handled {

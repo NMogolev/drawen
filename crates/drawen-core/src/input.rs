@@ -10,6 +10,7 @@ pub struct PointerId(pub u64);
 
 /// A pointer button.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[non_exhaustive]
 pub enum PointerButton {
     /// The primary pointer button.
     Primary,
@@ -218,6 +219,7 @@ impl Not for Modifiers {
 
 /// The kind of pointing device that produced a [`PointerEvent`].
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+#[non_exhaustive]
 pub enum PointerType {
     /// A mouse or trackpad cursor.
     #[default]
@@ -266,6 +268,7 @@ impl Default for PointerEvent {
 
 /// The amount and unit of a pointer-wheel movement.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum WheelDelta {
     /// Delta expressed in logical pixels.
     Pixels(Point),
@@ -279,6 +282,7 @@ pub enum WheelDelta {
 /// windowing backend; the host application forwards the request to its
 /// platform adapter.
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+#[non_exhaustive]
 pub enum CursorIcon {
     /// The platform's default arrow cursor.
     #[default]
@@ -332,6 +336,7 @@ pub struct WheelEvent {
 
 /// Logical meaning of a key press.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
+#[non_exhaustive]
 pub enum Key {
     /// A text-producing key value.
     Character(String),
@@ -343,6 +348,7 @@ pub enum Key {
 
 /// A named non-text key value.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[non_exhaustive]
 pub enum NamedKey {
     /// Backspace.
     Backspace,
@@ -456,6 +462,7 @@ pub enum NamedKey {
 
 /// Physical key position, independent of the active keyboard layout.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[non_exhaustive]
 pub enum KeyCode {
     /// A physical key identified by the platform.
     Platform(u32),
@@ -494,6 +501,7 @@ pub struct TextPreedit {
 
 /// Lifecycle phase of a multi-touch or trackpad gesture.
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+#[non_exhaustive]
 pub enum GesturePhase {
     /// The gesture began.
     Started,
@@ -534,6 +542,7 @@ pub struct RotationEvent {
 
 /// Framework-defined input sent through the widget event router.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum InputEvent {
     /// A pointer button was pressed.
     PointerDown(PointerEvent),

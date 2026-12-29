@@ -1223,7 +1223,7 @@ fn parses_linear_and_radial_gradients_with_oklab_and_cascade() {
             assert!((center.1 - 0.2).abs() < 1e-5);
             assert!((radius - 0.8).abs() < 1e-5);
         }
-        other @ GradientKind::Linear { .. } => {
+        other => {
             panic!("expected radial gradient, got {other:?}")
         }
     }

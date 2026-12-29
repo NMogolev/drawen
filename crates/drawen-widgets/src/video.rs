@@ -1169,7 +1169,8 @@ impl Widget for Video {
                             WheelDelta::Lines(delta) | WheelDelta::Pixels(delta) => {
                                 if delta.y < 0.0 { 1.0 } else { -1.0 }
                             }
-                        };
+            _ => 0.0,
+        };
                     self.change_volume(direction * self.behavior.volume_step, context);
                     // Consumed the wheel for volume; do not also scroll an ancestor.
                     context.stop_propagation();

@@ -6,6 +6,7 @@ use drawen_core::{Point, Rect, ShapeCorners, Size};
 
 /// How the open ends of a stroked line or path segment are terminated.
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+#[non_exhaustive]
 pub enum LineCap {
     /// Flush squared end at the exact endpoint.
     #[default]
@@ -18,6 +19,7 @@ pub enum LineCap {
 
 /// How two connected stroked segments meet at a vertex.
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+#[non_exhaustive]
 pub enum LineJoin {
     /// Sharp corner clipped by `miter_limit`.
     #[default]
@@ -30,6 +32,7 @@ pub enum LineJoin {
 
 /// Fill winding rule used when filling vector paths.
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+#[non_exhaustive]
 pub enum FillRule {
     /// Standard non-zero winding rule.
     #[default]
@@ -40,6 +43,7 @@ pub enum FillRule {
 
 /// Filtering mode used when scaling raster images and external textures.
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+#[non_exhaustive]
 pub enum ImageFilter {
     /// Smooth bilinear interpolation (default).
     #[default]
@@ -124,6 +128,7 @@ impl StrokeStyle {
 
 /// One segment command inside a vector [`Path`].
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum PathCommand {
     /// Starts a new subpath at `point`.
     MoveTo(Point),

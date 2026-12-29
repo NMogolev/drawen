@@ -266,9 +266,10 @@ fn format_key(key: &Key) -> String {
             NamedKey::AudioVolumeUp => "VolumeUp",
             NamedKey::AudioVolumeDown => "VolumeDown",
             NamedKey::AudioVolumeMute => "VolumeMute",
+            _ => "Unknown",
         }
         .to_owned(),
-        Key::Unidentified => "Unknown".to_owned(),
+        Key::Unidentified | _ => "Unknown".to_owned(),
     }
 }
 

@@ -7697,12 +7697,11 @@ impl PreparedFrame {
                 } => {
                     self.add_scene(Arc::clone(scene), **camera, *destination)?;
                 }
-                // drawen-render may carry the scene variant while this build
-                // opted out of cubex; the wildcard keeps the executor
-                // exhaustive in every feature combination.
                 #[cfg(not(feature = "cubex"))]
                 #[allow(unreachable_patterns, clippy::match_wildcard_for_single_variants)]
                 _ => return Err(GpuRendererError::UnsupportedScene),
+                #[cfg(feature = "cubex")]
+                _ => {}
             }
         }
         if !self.layer_stack.is_empty() {
@@ -8795,6 +8794,7 @@ impl PreparedFrame {
                     [center.0 * width, center.1 * height, radius_px, 0.0],
                 )
             }
+            _ => ([1.0, 0.0, width * 0.5, 0.0], [0.0; 4]),
         };
         let ramp = self.gradient_ramps.get_or_insert(gradient);
         let size = [width, height];

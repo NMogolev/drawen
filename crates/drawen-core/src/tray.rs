@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 
 /// One entry inside an [`AppMenu`].
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum AppMenuItem {
     /// A clickable item identified by an application-defined `id`.
     Item {
@@ -250,6 +251,7 @@ impl Default for TrayIconSpec {
 
 /// User interaction delivered from an OS system tray icon or its menu.
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum TrayEvent {
     /// The user clicked the tray icon.
     Clicked,

@@ -861,12 +861,11 @@ impl PreparedFrame {
                 DisplayCommand::DrawScene { .. } => {
                     return Err(Error::UnsupportedCommand("scene"));
                 }
-                // Without the `cubex` feature the scene variant may still exist
-                // in drawen-render (another crate enabled it); the wildcard
-                // keeps this executor exhaustive in every feature combination.
                 #[cfg(not(feature = "cubex"))]
                 #[allow(unreachable_patterns, clippy::match_wildcard_for_single_variants)]
                 _ => return Err(Error::UnsupportedCommand("scene")),
+                #[cfg(feature = "cubex")]
+                _ => {}
             }
         }
         if !self.layer_stack.is_empty() {
@@ -1625,6 +1624,7 @@ impl PreparedFrame {
                     [center.0 * width, center.1 * height, radius_px, 0.0],
                 )
             }
+            _ => ([1.0, 0.0, width * 0.5, 0.0], [0.0; 4]),
         };
         let ramp = self.gradient_ramps.get_or_insert(gradient);
         let (origin, xform) = self.physical_xform(rect.origin);
@@ -1905,6 +1905,7 @@ fn apply_buffer_transform(
         BufferTransform::Flipped90 => (add(add(origin, ux), vy), pack(neg(vy), neg(ux))),
         BufferTransform::Flipped180 => (add(origin, vy), pack(ux, neg(vy))),
         BufferTransform::Flipped270 => (origin, pack(vy, ux)),
+        _ => (origin, xform),
     }
 }
 

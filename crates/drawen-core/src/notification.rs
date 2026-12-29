@@ -109,6 +109,7 @@ impl SystemNotification {
 /// it through `WindowEvent::Notification`. The `id` is the correlation id the
 /// application attached with [`SystemNotification::with_id`].
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum NotificationEvent {
     /// The user activated the notification (clicked or tapped its body).
     ///

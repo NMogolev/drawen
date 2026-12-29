@@ -44,6 +44,7 @@ use crate::{FontStyle, FontWeight};
 
 /// Broad visual category for a bundled font face.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum FontCategory {
     /// Sans-serif text and UI faces.
     Sans,

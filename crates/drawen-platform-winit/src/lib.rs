@@ -1823,6 +1823,7 @@ fn cursor_icon(cursor: CursorIcon) -> WinitCursorIcon {
         CursorIcon::Help => WinitCursorIcon::Help,
         CursorIcon::Progress => WinitCursorIcon::Progress,
         CursorIcon::Wait => WinitCursorIcon::Wait,
+        _ => WinitCursorIcon::Default,
     }
 }
 

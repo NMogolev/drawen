@@ -272,7 +272,7 @@ impl Background {
         match &self.decoration {
             Decoration::Gradient(gradient) => match gradient.kind() {
                 GradientKind::Radial { center, radius } => (center, radius),
-                GradientKind::Linear { .. } => ((0.5, 0.5), 0.6),
+                GradientKind::Linear { .. } | _ => ((0.5, 0.5), 0.6),
             },
             _ => ((0.5, 0.5), 0.6),
         }

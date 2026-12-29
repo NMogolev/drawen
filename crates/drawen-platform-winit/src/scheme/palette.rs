@@ -111,23 +111,21 @@ mod omarchy {
                 .find_map(|key| values.get(key).and_then(|value| parse_hex(value)))
         };
         let surface = color(&["lighter_background", "lighter_bg"]);
-        let palette = SystemPalette {
-            background: color(&["background", "bg"]),
-            surface,
-            raised_surface: surface,
-            foreground: color(&["foreground", "fg"]),
-            accent: color(&["accent"]),
-            border: color(&["border"]),
-            control_background: surface,
-            selection: color(&["selection_background", "selection"]),
-            muted_foreground: color(&["readable_muted", "dark_foreground", "dark_fg"]),
-            disabled_foreground: color(&["muted", "dark_fg", "dark_foreground"]),
-            success: color(&["bright_green", "green"]),
-            warning: color(&["bright_yellow", "yellow"]),
-            danger: color(&["bright_red", "red"]),
-            title_bar_background: color(&["dark_background", "dark_bg"]),
-            ..SystemPalette::new()
-        };
+        let mut palette = SystemPalette::new();
+        palette.background = color(&["background", "bg"]);
+        palette.surface = surface;
+        palette.raised_surface = surface;
+        palette.foreground = color(&["foreground", "fg"]);
+        palette.accent = color(&["accent"]);
+        palette.border = color(&["border"]);
+        palette.control_background = surface;
+        palette.selection = color(&["selection_background", "selection"]);
+        palette.muted_foreground = color(&["readable_muted", "dark_foreground", "dark_fg"]);
+        palette.disabled_foreground = color(&["muted", "dark_fg", "dark_foreground"]);
+        palette.success = color(&["bright_green", "green"]);
+        palette.warning = color(&["bright_yellow", "yellow"]);
+        palette.danger = color(&["bright_red", "red"]);
+        palette.title_bar_background = color(&["dark_background", "dark_bg"]);
         if palette.is_empty() {
             return None;
         }
@@ -455,20 +453,18 @@ mod kde {
         let get = |group: &str, key: &str| colors.get(&(group.to_owned(), key.to_owned())).copied();
         let background = get("Colors:Window", "BackgroundNormal")?;
         let button = get("Colors:Button", "BackgroundNormal");
-        let palette = SystemPalette {
-            background: Some(background),
-            surface: get("Colors:View", "BackgroundNormal"),
-            raised_surface: button,
-            foreground: get("Colors:Window", "ForegroundNormal"),
-            accent: get("Colors:Selection", "BackgroundNormal"),
-            accent_foreground: get("Colors:Selection", "ForegroundNormal"),
-            control_background: button,
-            disabled_foreground: get("Colors:Window", "ForegroundInactive"),
-            success: get("Colors:Window", "ForegroundPositive"),
-            warning: get("Colors:Window", "ForegroundNeutral"),
-            danger: get("Colors:Window", "ForegroundNegative"),
-            ..SystemPalette::new()
-        };
+        let mut palette = SystemPalette::new();
+        palette.background = Some(background);
+        palette.surface = get("Colors:View", "BackgroundNormal");
+        palette.raised_surface = button;
+        palette.foreground = get("Colors:Window", "ForegroundNormal");
+        palette.accent = get("Colors:Selection", "BackgroundNormal");
+        palette.accent_foreground = get("Colors:Selection", "ForegroundNormal");
+        palette.control_background = button;
+        palette.disabled_foreground = get("Colors:Window", "ForegroundInactive");
+        palette.success = get("Colors:Window", "ForegroundPositive");
+        palette.warning = get("Colors:Window", "ForegroundNeutral");
+        palette.danger = get("Colors:Window", "ForegroundNegative");
         Some((palette, mode_for_background(background)))
     }
 

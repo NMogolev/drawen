@@ -1354,7 +1354,7 @@ impl From<ColorSchemePreference> for SystemAppearance {
             ColorSchemePreference::Light => Self::Light,
             // Drawen's default appearance is dark; a desktop that expresses no
             // preference keeps it.
-            ColorSchemePreference::Dark | ColorSchemePreference::NoPreference => Self::Dark,
+            ColorSchemePreference::Dark | ColorSchemePreference::NoPreference | _ => Self::Dark,
         }
     }
 }
@@ -2150,18 +2150,16 @@ mod tests {
 
     #[test]
     fn environment_palette_overrides_the_builtin_roles() {
-        let palette = SystemPalette {
-            background: Some(Color::rgb(0.094, 0.102, 0.122)),
-            surface: Some(Color::rgb(0.125, 0.137, 0.165)),
-            foreground: Some(Color::rgb(0.725, 0.745, 0.776)),
-            accent: Some(Color::rgb(0.678, 0.133, 0.133)),
-            border: Some(Color::rgba8(0x4b, 0x51, 0x5b, 255)),
-            selection: Some(Color::rgb(0.169, 0.184, 0.216)),
-            muted_foreground: Some(Color::rgb(0.561, 0.580, 0.612)),
-            danger: Some(Color::rgb(1.0, 0.361, 0.361)),
-            title_bar_background: Some(Color::rgb(0.063, 0.071, 0.086)),
-            ..SystemPalette::new()
-        };
+        let mut palette = SystemPalette::new();
+        palette.background = Some(Color::rgb(0.094, 0.102, 0.122));
+        palette.surface = Some(Color::rgb(0.125, 0.137, 0.165));
+        palette.foreground = Some(Color::rgb(0.725, 0.745, 0.776));
+        palette.accent = Some(Color::rgb(0.678, 0.133, 0.133));
+        palette.border = Some(Color::rgba8(0x4b, 0x51, 0x5b, 255));
+        palette.selection = Some(Color::rgb(0.169, 0.184, 0.216));
+        palette.muted_foreground = Some(Color::rgb(0.561, 0.580, 0.612));
+        palette.danger = Some(Color::rgb(1.0, 0.361, 0.361));
+        palette.title_bar_background = Some(Color::rgb(0.063, 0.071, 0.086));
         let scheme = SystemColorScheme::new(ColorSchemePreference::Dark).with_palette(palette);
         let theme = SystemTheme::from_scheme(&scheme);
         assert_eq!(theme.background(), palette.background.expect("background"));
@@ -2189,11 +2187,9 @@ mod tests {
     fn palette_interaction_states_derive_from_its_surfaces() {
         let base = Color::rgb(0.125, 0.137, 0.165);
         let foreground = Color::rgb(0.725, 0.745, 0.776);
-        let palette = SystemPalette {
-            control_background: Some(base),
-            foreground: Some(foreground),
-            ..SystemPalette::new()
-        };
+        let mut palette = SystemPalette::new();
+        palette.control_background = Some(base);
+        palette.foreground = Some(foreground);
         let theme = SystemTheme::from_scheme(
             &SystemColorScheme::new(ColorSchemePreference::Dark).with_palette(palette),
         );
@@ -2216,10 +2212,8 @@ mod tests {
     #[test]
     fn palette_accent_wins_over_the_scheme_accent() {
         let palette_accent = Color::rgb(0.678, 0.133, 0.133);
-        let palette = SystemPalette {
-            accent: Some(palette_accent),
-            ..SystemPalette::new()
-        };
+        let mut palette = SystemPalette::new();
+        palette.accent = Some(palette_accent);
         let scheme = SystemColorScheme::new(ColorSchemePreference::Dark)
             .with_accent(Color::rgb(0.2, 0.4, 0.8))
             .with_palette(palette);
