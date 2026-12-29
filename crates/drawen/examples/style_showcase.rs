@@ -1875,6 +1875,7 @@ impl WindowApplication for StyleShowcase {
                     WindowAction::None
                 }
             }
+            _ => WindowAction::None,
         }
     }
 

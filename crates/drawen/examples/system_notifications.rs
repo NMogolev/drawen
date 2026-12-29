@@ -243,6 +243,7 @@ impl WindowApplication for MessengerApp {
                 WindowAction::None
             }
             WindowEvent::Maximized(_) | WindowEvent::Fullscreen(_) => WindowAction::RequestRedraw,
+            _ => WindowAction::None,
         }
     }
 

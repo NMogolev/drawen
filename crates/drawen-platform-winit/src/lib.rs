@@ -64,6 +64,7 @@ mod scheme;
 
 /// Which GPU executor renders the window's display lists.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum GpuBackend {
     /// The mature `wgpu` executor. The default when the `gpu` feature is on.
     #[cfg(feature = "gpu")]
@@ -709,6 +710,7 @@ impl ManagedWindow {
                     window.request_user_attention(user_attention_type(level));
                 }
             }
+            _ => {}
         }
     }
 
@@ -1389,6 +1391,7 @@ impl Adapter {
                     event_loop.exit();
                     return;
                 }
+                _ => {}
             }
         }
         if self.windows.is_empty() {
@@ -1605,6 +1608,7 @@ fn should_refresh_accessibility(event: &WindowEvent) -> bool {
         | WindowEvent::DroppedFile(_)
         | WindowEvent::HoveredFileCancelled => false,
         WindowEvent::Resized(_) | WindowEvent::Input(_) => true,
+        _ => false,
     }
 }
 
@@ -1778,7 +1782,7 @@ fn user_attention_type(
 ) -> Option<winit::window::UserAttentionType> {
     level.map(|level| match level {
         UserAttentionLevel::Critical => winit::window::UserAttentionType::Critical,
-        UserAttentionLevel::Informational => winit::window::UserAttentionType::Informational,
+        UserAttentionLevel::Informational | _ => winit::window::UserAttentionType::Informational,
     })
 }
 
@@ -1795,7 +1799,7 @@ fn resize_direction(direction: WindowResizeDirection) -> ResizeDirection {
         WindowResizeDirection::NorthWest => ResizeDirection::NorthWest,
         WindowResizeDirection::NorthEast => ResizeDirection::NorthEast,
         WindowResizeDirection::SouthWest => ResizeDirection::SouthWest,
-        WindowResizeDirection::SouthEast => ResizeDirection::SouthEast,
+        WindowResizeDirection::SouthEast | _ => ResizeDirection::SouthEast,
     }
 }
 

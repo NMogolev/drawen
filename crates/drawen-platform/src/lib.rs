@@ -23,6 +23,7 @@ pub struct WindowId(pub u64);
 
 /// Urgency level for requesting user attention on a native window.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum UserAttentionLevel {
     /// A persistent alert (for example bouncing or flashing continuously).
     Critical,
@@ -63,6 +64,7 @@ impl WindowIcon {
 }
 
 /// A deferred window-management command issued by a [`WindowManager`].
+#[non_exhaustive]
 pub enum MultiWindowCommand {
     /// Opens a new native window running `application` with the assigned `id`.
     Open {
@@ -382,6 +384,7 @@ impl core::fmt::Debug for WindowWaker {
 /// Every variant is best-effort: when the active OS or compositor does not
 /// support the requested material, the window still opens normally.
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+#[non_exhaustive]
 pub enum WindowBackdrop {
     /// No OS-level backdrop blur (the default).
     #[default]
@@ -411,6 +414,7 @@ pub enum WindowBackdrop {
 // artificial state machine; every builder changes exactly one of them.
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct WindowOptions {
     /// Window title shown by the operating system.
     pub title: String,
@@ -620,6 +624,7 @@ impl WindowPresentation {
 
 /// A native-window event translated into Drawen types.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum WindowEvent {
     /// The content area changed to this logical size.
     Resized(Size),
@@ -683,6 +688,7 @@ pub enum WindowEvent {
 
 /// The application's requested action after it receives a [`WindowEvent`].
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum WindowAction {
     /// Keep processing native events without scheduling a frame.
     #[default]
@@ -716,6 +722,7 @@ pub enum WindowAction {
 
 /// An edge or corner from which a native window resize can start.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum WindowResizeDirection {
     /// Top edge.
     North,

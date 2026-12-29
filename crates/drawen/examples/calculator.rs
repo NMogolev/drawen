@@ -275,7 +275,8 @@ impl WindowApplication for CalculatorApp {
             | WindowEvent::Moved(_)
             | WindowEvent::HoveredFile(_)
             | WindowEvent::DroppedFile(_)
-            | WindowEvent::HoveredFileCancelled => WindowAction::None,
+            | WindowEvent::HoveredFileCancelled
+            | _ => WindowAction::None,
         }
     }
 

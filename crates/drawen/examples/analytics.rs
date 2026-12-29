@@ -437,7 +437,8 @@ impl WindowApplication for AnalyticsApp {
             | WindowEvent::HoveredFile(_)
             | WindowEvent::DroppedFile(_)
             | WindowEvent::HoveredFileCancelled
-            | WindowEvent::RedrawRequested => WindowAction::None,
+            | WindowEvent::RedrawRequested
+            | _ => WindowAction::None,
         }
     }
 

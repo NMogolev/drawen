@@ -1799,6 +1799,7 @@ impl WindowApplication for EmberStyleShowcase {
                     WindowAction::None
                 }
             }
+            _ => WindowAction::None,
         }
     }
 
