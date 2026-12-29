@@ -134,32 +134,110 @@ in the headings because the version itself must stay valid semver; see
 
 ### Breaking changes
 
-- Removed the deprecated `Box` alias for `Container` and duplicate widget
-  synonym aliases (`Show`, `CustomPaint`, `TextInput`, `ComboBox`, `Inspector`,
-  `ConsoleView`, `FileDropArea`, `RotaryDial`, `OtpInput`, `ShortcutBadge`,
-  `ShortcutRecorder`, `StructuredTree`, `LevelBar`, `FlowView`, `PtyView`,
-  `VideoPlayer`) in favor of canonical names with `#[doc(alias)]`.
-- Reorganized `drawen` root re-exports into thematic modules (`layout`,
-  `widgets`, `charts`, `overlays`, `theme`, `dss`, `stratagem`, `workspace`,
-  `accessibility`, `media`, `sql`); `drawen::prelude::*` remains the ergonomic
-  entry point.
-- Removed `drawen::gpu`, `drawen::vulkan`, and `drawen::browser` re-exports from
-  the `drawen` facade (use `drawen-wgpu`, `drawen-vulkan`, and `drawen-browser`
-  directly when lower-level GPU/browser handles are needed).
-- Changed `drawen`'s default features from `["gpu", "browser", "media", "cubex"]`
-  to `["window"]`.
-- Made `Size::new(width, height)` infallible (clamping negative/`NaN` to `0.0`);
-  the fallible constructor is now `Size::try_new(width, height) -> Result<Size, SizeError>`
-  (removing `Size::new_clamped` and `Size::wh`).
-- Removed `impl Not for PointerButtons`.
-- Made `RunError` an opaque struct with `RunErrorKind` instead of an enum
-  exposing `winit`/`wgpu`/`ember` error variants directly.
-- Marked extensible public enums, errors, event structs, and style/options
-  structs `#[non_exhaustive]`.
-- `UiRuntime::bind_two_way` and `bind_two_way_layout` now return a single merged
-  `Binding` instead of `(Binding, Binding)`.
-- `Text::text()` now returns `Property<String>` directly instead of
-  `Option<Property<String>>`, and `Text::set_text` is infallible.
+Enumerated with `cargo semver-checks --baseline-rev v0.7.0 --release-type patch`
+across the workspace:
+
+- **`drawen` facade**:
+  - Removed the `gpu`, `gpu-vulkan`, and `browser` features and the `drawen::gpu`,
+    `drawen::vulkan`, and `drawen::browser` modules so major upgrades to `wgpu`,
+    `ember`, or Servo never break `drawen` 1.x SemVer. Depend on `drawen-wgpu`,
+    `drawen-vulkan`, or `drawen-browser` directly when lower-level GPU/browser
+    handles are needed; for native windows, use `drawen::run` / `drawen::run_with`
+    under the `window` / `window-vulkan` features.
+  - Changed default features from `["gpu", "browser", "media", "cubex"]` to
+    `["window"]`; `media` and `cubex` are now opt-in.
+  - Reorganized flat root widget/theme/DSS/overlay/chart/workspace re-exports
+    into thematic modules (`layout`, `widgets`, `charts`, `overlays`, `theme`,
+    `dss`, `stratagem`, `workspace`, `accessibility`, `media`, `sql`).
+    `drawen::prelude::*` remains the compact entry point.
+- **`drawen-core`**:
+  - `Size::new(width, height)` is now infallible (clamping negative and `NaN`
+    extents to `0.0`, `#[must_use]`); the fallible constructor is now
+    `Size::try_new(width, height) -> Result<Size, SizeError>`.
+  - `PointerEvent` gains `pointer_type`, `pressure`, and `click_count` fields;
+    struct-literal constructors must supply them.
+  - `NamedKey` gains `Insert`, `CapsLock`, `NumLock`, `ScrollLock`,
+    `ContextMenu`, `PrintScreen`, `Pause`, `F1`–`F24`, and media/volume keys;
+    `InputEvent` gains `PointerMotion`, `Pinch`, `Rotation`, `ModifiersChanged`,
+    `HoveredFile`, `DroppedFile`, and `HoveredFileCancelled`.
+  - Removed `impl Not for PointerButtons`.
+  - Marked `SystemPalette` and the enums `ColorSchemePreference`,
+    `ConstraintError`, `CursorIcon`, `DiagnosticSeverity`, `InputEvent`, `Key`,
+    `KeyCode`, `NamedKey`, `NotificationEvent`, `PointerButton`, `SizeError`,
+    and `WheelDelta` `#[non_exhaustive]`.
+- **`drawen-render`**:
+  - `DisplayCommand` gains `InsetShadow`, `PushRoundedClip`, `PushPathClip`,
+    `DrawImageRegion`, `DrawLine`, `FillPath`, `StrokePath`, `FillCircle`,
+    `StrokeCircle`, `FillEllipse`, `StrokeEllipse`, and `StrokeArc`;
+    `DisplayCommand::BackdropBlur` gains `refraction`, `chromatic`,
+    `saturation`, and `brightness`; `DisplayCommand::DrawTexture` gains
+    `source`, `opacity`, `transform`, `opaque`, and `filter`.
+  - `FrameDamage` gains `Regions(DamageRegion)`, and `DisplayListStats` gains
+    `primitives` and `paths`.
+  - Marked `DisplayCommand`, `GradientKind`, `GradientSpace`,
+    `RasterImageError`, `TextAlign`, and `TextOverflow` `#[non_exhaustive]`.
+- **`drawen-platform` and `drawen-platform-winit`**:
+  - `WindowEvent` gains `ScaleFactorChanged`, `Moved`, `Tray`, `HoveredFile`,
+    `DroppedFile`, and `HoveredFileCancelled`; `WindowAction` gains
+    `SetPointerLock`, `Focus`, `SetResizable`, and `RequestUserAttention`.
+  - `drawen_platform_winit::RunError` changed from an enum exposing `winit` /
+    `wgpu` / `ember` variants to an opaque struct with `RunError::kind() -> RunErrorKind`
+    and `Error::source()`.
+  - Marked `WindowOptions`, `WindowEvent`, `WindowAction`,
+    `WindowResizeDirection`, and `GpuBackend` `#[non_exhaustive]`.
+- **`drawen-ui`**:
+  - `UiRuntime::bind_two_way` and `bind_two_way_layout` now return a single
+    merged `Binding` instead of `(Binding, Binding)`.
+  - `SurfaceStyle` gains `backdrop_blur`; `WindowCommand` gains
+    `SetPointerLock`.
+  - `UiRuntime::frame_damage`, `FrameDiagnostics::last_damage`, and
+    `UiEnvironment::set_animations_enabled` are no longer `const`.
+  - Marked `DssStyle`, `OverlayOptions`, `DismissPolicy`, `FocusStyle`,
+    `OverlayAlign`, `OverlaySide`, `ResizeEdge`, `StratagemError`,
+    `SystemAppearance`, `UiRuntimeError`, and `WindowCommand`
+    `#[non_exhaustive]`.
+- **`drawen-widgets`**:
+  - Removed the deprecated `Box` alias for `Container` and duplicate widget
+    synonym aliases (`ComboBox`, `ConsoleView`, `CustomPaint`, `Inspector`,
+    `TextInput`, `VideoPlayer`) in favor of canonical names with
+    `#[doc(alias)]`.
+  - `RangeSlider::new()` now takes 0 parameters (defaulting to `0.0..=1.0`,
+    configured with `.with_range(min, max).with_value(low, high)`) instead of
+    `(min, max)`.
+  - `Text::wrapping(text, max_width)` now takes 2 parameters (using the active
+    theme style, customizable via `with_*` builders) instead of 3; `Text::text()`
+    now returns `Property<String>` directly instead of
+    `Option<Property<String>>`, and `Text::set_text` is infallible.
+  - `CubeXView` is no longer `Send`/`Sync` (it now holds UI-thread `Signal`s
+    for hover/click picking, matching every other widget).
+  - Marked `ButtonStyle`, `CardStyle`, `TitleBarStyle`, and 26 widget enums
+    (`AlertTone`, `AudioPlayerLayout`, `AvatarStatus`, `BadgeTone`,
+    `CodeLanguage`, `DiffKind`, `DiffMode`, `DividerAxis`, `DockAreaError`,
+    `DockChange`, `DockTarget`, `DrawerEdge`, `IconName`, `ImageFit`,
+    `LogLevel`, `PatternKind`, `PlayerTimeDisplay`, `PopoverTrigger`,
+    `RepeatMode`, `SelectionMode`, `SortDirection`, `SplitAxis`,
+    `StepperOrientation`, `ToastCorner`, `ToastTone`, `WindowControl`)
+    `#[non_exhaustive]`.
+- **`cubex`**:
+  - `Vertex` gains `color` and `texture_layer` fields; struct-literal
+    constructors must supply them (or use `Vertex::new` + builders).
+  - `Material` no longer derives `Copy` (it now owns texture/shading metadata
+    and uses `Clone`).
+  - `Instance::with_material`, `Instance::set_material`,
+    `Material::with_unlit`, `Material::with_double_sided`, and
+    `Material::is_unlit` are no longer `const`.
+- **`drawen-wgpu`, `drawen-vulkan`, and `drawen-ember` 0.2.0**:
+  - `drawen_wgpu::GpuCacheStats` gains `scene_mesh_uploads`,
+    `scene_mesh_evictions`, `scene_texture_entries`, `scene_texture_bytes`,
+    `scene_texture_uploads`, `scene_texture_evictions`, and
+    `scene_shadow_bytes`.
+  - `drawen_vulkan::RendererStats` gains `last_cpu_prepare_ns`,
+    `last_cpu_encode_ns`, and `last_gpu_ns`.
+  - `drawen_ember::ContextBuilder` no longer implements `Clone`, `Copy`,
+    `Send`, `Sync`, `UnwindSafe`, or `RefUnwindSafe`; `Format` gains
+    `Rgbx8Unorm`, `Bgrx8Unorm`, `Rgb10a2Unorm`, `Rgbx10a2Unorm`,
+    `Bgr10a2Unorm`, `Bgrx10a2Unorm`, `Rgba16Float`, and `Rgbx16Float`;
+    `Error` gains `UnsupportedExtension` and `InvalidDmaBuf`.
 
 ### Semantic Text, compositional NodeScope, derived properties, extensible RuntimeApp, and dynamic subtrees
 
