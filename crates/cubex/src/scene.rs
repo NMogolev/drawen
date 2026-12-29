@@ -1408,6 +1408,204 @@ impl LineList {
     }
 }
 
+/// How a [`Billboard`] aligns itself to the active [`Camera`].
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum BillboardMode {
+    /// Aligns both horizontal and vertical axes with the camera (smoke, sparks,
+    /// debris, raindrops).
+    #[default]
+    Spherical,
+    /// Rotates around world `+Y` to face the camera while staying upright
+    /// (distant trees, flame columns, nameplates).
+    CylindricalY,
+}
+
+/// A camera-facing unlit 3D sprite quad rendered with depth testing and fog.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Billboard {
+    /// World-space center of the sprite.
+    pub position: Vec3,
+    /// World-space width and height of the quad.
+    pub size: Vec2,
+    /// Linear RGBA tint multiplied with the sampled texture (if any).
+    pub color: Color,
+    /// Roll angle in radians around the view axis.
+    pub rotation: f32,
+    /// Camera-facing alignment mode.
+    pub mode: BillboardMode,
+    /// Optional 2D base-color texture.
+    pub texture: Option<Arc<Texture>>,
+    /// Optional [`TextureArray`] sampled at `texture_layer`.
+    pub texture_array: Option<Arc<TextureArray>>,
+    /// Layer index for `texture_array` (ignored for single 2D textures).
+    pub texture_layer: u32,
+    /// Top-left UV coordinate (default `(0, 0)`).
+    pub uv_min: Vec2,
+    /// Bottom-right UV coordinate (default `(1, 1)`).
+    pub uv_max: Vec2,
+    /// Fragment alpha handling (`Opaque`, `Mask`, or `Blend`).
+    pub alpha_mode: AlphaMode,
+}
+
+impl Billboard {
+    /// Creates a spherical billboard at `position` with `size` and `color`.
+    ///
+    /// Automatically selects [`AlphaMode::Blend`] when `color.alpha < 1.0`,
+    /// otherwise [`AlphaMode::Opaque`].
+    #[must_use]
+    pub const fn new(position: Vec3, size: Vec2, color: Color) -> Self {
+        let alpha_mode = if color.alpha < 1.0 {
+            AlphaMode::Blend
+        } else {
+            AlphaMode::Opaque
+        };
+        Self {
+            position,
+            size,
+            color,
+            rotation: 0.0,
+            mode: BillboardMode::Spherical,
+            texture: None,
+            texture_array: None,
+            texture_layer: 0,
+            uv_min: Vec2::ZERO,
+            uv_max: Vec2::new(1.0, 1.0),
+            alpha_mode,
+        }
+    }
+
+    /// Sets the [`BillboardMode`].
+    #[must_use]
+    pub const fn with_mode(mut self, mode: BillboardMode) -> Self {
+        self.mode = mode;
+        self
+    }
+
+    /// Sets the roll angle in radians around the view axis.
+    #[must_use]
+    pub const fn with_rotation(mut self, rotation: f32) -> Self {
+        self.rotation = rotation;
+        self
+    }
+
+    /// Attaches a single 2D texture (clears any texture array).
+    #[must_use]
+    pub fn with_texture(mut self, texture: Arc<Texture>) -> Self {
+        self.texture = Some(texture);
+        self.texture_array = None;
+        self
+    }
+
+    /// Attaches a [`TextureArray`] (clears any single 2D texture).
+    #[must_use]
+    pub fn with_texture_array(mut self, array: Arc<TextureArray>) -> Self {
+        self.texture_array = Some(array);
+        self.texture = None;
+        self
+    }
+
+    /// Sets the texture array layer index.
+    #[must_use]
+    pub const fn with_texture_layer(mut self, layer: u32) -> Self {
+        self.texture_layer = layer;
+        self
+    }
+
+    /// Sets a sub-rectangle UV window (`uv_min` to `uv_max`) for sprite sheets.
+    #[must_use]
+    pub const fn with_uv_rect(mut self, uv_min: Vec2, uv_max: Vec2) -> Self {
+        self.uv_min = uv_min;
+        self.uv_max = uv_max;
+        self
+    }
+
+    /// Sets an explicit [`AlphaMode`].
+    #[must_use]
+    pub const fn with_alpha_mode(mut self, alpha_mode: AlphaMode) -> Self {
+        self.alpha_mode = alpha_mode;
+        self
+    }
+
+    /// Enables alpha cutout (`AlphaMode::Mask`).
+    ///
+    /// # Panics
+    ///
+    /// Panics when `cutoff` is not finite.
+    #[must_use]
+    pub fn with_alpha_cutoff(mut self, cutoff: f32) -> Self {
+        assert!(cutoff.is_finite(), "alpha cutoff must be finite");
+        self.alpha_mode = AlphaMode::Mask {
+            cutoff: cutoff.clamp(0.0, 1.0),
+        };
+        self
+    }
+
+    /// Returns whether this billboard renders in the sorted transparent pass.
+    #[must_use]
+    pub const fn is_transparent(&self) -> bool {
+        matches!(self.alpha_mode, AlphaMode::Blend)
+    }
+
+    /// Computes the world-space `(right, up)` unit basis vectors for this
+    /// billboard facing `camera` (shared by both CPU and GPU backends).
+    #[must_use]
+    pub fn basis(&self, camera: &Camera) -> (Vec3, Vec3) {
+        let view = camera.view_matrix();
+        let (base_right, base_up) = match self.mode {
+            BillboardMode::Spherical => {
+                let right = Vec3::new(view.col(0).x, view.col(1).x, view.col(2).x).normalize_or_zero();
+                let up = Vec3::new(view.col(0).y, view.col(1).y, view.col(2).y).normalize_or_zero();
+                (
+                    if right.length_squared() > 0.0 { right } else { Vec3::X },
+                    if up.length_squared() > 0.0 { up } else { Vec3::Y },
+                )
+            }
+            BillboardMode::CylindricalY => {
+                let to_cam = Vec3::new(
+                    camera.position().x - self.position.x,
+                    0.0,
+                    camera.position().z - self.position.z,
+                )
+                .normalize_or_zero();
+                let forward = if to_cam.length_squared() > 0.0 {
+                    to_cam
+                } else {
+                    Vec3::Z
+                };
+                let right = Vec3::Y.cross(forward).normalize_or_zero();
+                (
+                    if right.length_squared() > 0.0 { right } else { Vec3::X },
+                    Vec3::Y,
+                )
+            }
+        };
+        if self.rotation == 0.0 {
+            return (base_right, base_up);
+        }
+        let (sin, cos) = self.rotation.sin_cos();
+        (
+            base_right * cos + base_up * sin,
+            base_up * cos - base_right * sin,
+        )
+    }
+
+    /// Builds the world-space 4×4 model matrix mapping a unit XY quad
+    /// (`[-0.5..0.5]^2`) onto this camera-facing billboard.
+    #[must_use]
+    pub fn model_matrix(&self, camera: &Camera) -> Mat4 {
+        let (right, up) = self.basis(camera);
+        let r = right * self.size.x;
+        let u = up * self.size.y;
+        let f = right.cross(up);
+        Mat4::from_cols(
+            crate::math::Vec4::new(r.x, r.y, r.z, 0.0),
+            crate::math::Vec4::new(u.x, u.y, u.z, 0.0),
+            crate::math::Vec4::new(f.x, f.y, f.z, 0.0),
+            crate::math::Vec4::new(self.position.x, self.position.y, self.position.z, 1.0),
+        )
+    }
+}
+
 /// Shadow cascade configuration for directional shadow mapping.
 ///
 /// With `cascade_count == 1` (the default), shadows use a single orthographic
@@ -1520,6 +1718,7 @@ pub struct Scene {
     time: f32,
     instances: Vec<Instance>,
     lines: Vec<LineSegment>,
+    billboards: Vec<Billboard>,
 }
 
 impl Scene {
@@ -1542,6 +1741,7 @@ impl Scene {
             time: 0.0,
             instances: Vec::new(),
             lines: Vec::new(),
+            billboards: Vec::new(),
         }
     }
 
@@ -2104,10 +2304,43 @@ impl Scene {
         &self.lines
     }
 
-    /// Returns whether the scene contains no instances and no lines.
+    /// Returns this scene with one more camera-facing [`Billboard`].
+    #[must_use]
+    pub fn with_billboard(mut self, billboard: Billboard) -> Self {
+        self.billboards.push(billboard);
+        self
+    }
+
+    /// Appends one camera-facing [`Billboard`].
+    pub fn add_billboard(&mut self, billboard: Billboard) {
+        self.billboards.push(billboard);
+    }
+
+    /// Appends all [`Billboard`]s from `billboards`.
+    pub fn add_billboards(&mut self, billboards: impl IntoIterator<Item = Billboard>) {
+        self.billboards.extend(billboards);
+    }
+
+    /// Appends billboards for every live particle in `system`.
+    pub fn add_particles(&mut self, system: &crate::particles::ParticleSystem) {
+        system.append_billboards(&mut self.billboards);
+    }
+
+    /// Removes every billboard.
+    pub fn clear_billboards(&mut self) {
+        self.billboards.clear();
+    }
+
+    /// Returns the camera-facing billboards.
+    #[must_use]
+    pub fn billboards(&self) -> &[Billboard] {
+        &self.billboards
+    }
+
+    /// Returns whether the scene contains no instances, lines, or billboards.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.instances.is_empty() && self.lines.is_empty()
+        self.instances.is_empty() && self.lines.is_empty() && self.billboards.is_empty()
     }
 
     /// Casts a world-space [`crate::Ray`] against every instance in the scene

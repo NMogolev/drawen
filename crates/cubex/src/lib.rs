@@ -65,6 +65,7 @@ mod camera;
 mod graph;
 mod math;
 mod mesh;
+mod particles;
 pub mod primitives;
 mod ray;
 mod render;
@@ -75,12 +76,13 @@ pub use camera::{Camera, Frustum, Projection};
 pub use graph::Node;
 pub use math::{Mat3, Mat4, Quat, Transform, Vec2, Vec3, Vec4};
 pub use mesh::{Bounds, CompactVertex, Mesh, MeshError, Triangles, Vertex};
+pub use particles::{Particle, ParticleEmitter, ParticleSystem};
 pub use ray::{Ray, RayHit};
 pub use render::{Frame, RenderError, Renderer};
 pub use scene::{
-    AlphaMode, Color, DirectionalLight, Fog, FogMode, Instance, InstanceId, LineList, LineSegment,
-    MAX_SHADOW_CASCADES, Material, PointLight, SHADOW_DEPTH_BIAS, SHADOW_MAP_SIZE, Scene,
-    ShadingMode, ShadowCascade, ShadowConfig, SpotLight,
+    AlphaMode, Billboard, BillboardMode, Color, DirectionalLight, Fog, FogMode, Instance,
+    InstanceId, LineList, LineSegment, MAX_SHADOW_CASCADES, Material, PointLight,
+    SHADOW_DEPTH_BIAS, SHADOW_MAP_SIZE, Scene, ShadingMode, ShadowCascade, ShadowConfig, SpotLight,
 };
 pub use texture::{
     Cubemap, FilterMode, MipLevel, MipmapMode, Sampler, Texture, TextureArray, TextureError,

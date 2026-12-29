@@ -902,7 +902,7 @@ fn vertex(input: VertexInput, @builtin(instance_index) instance_index: u32) -> V
     output.world_position = world.xyz;
     output.emissive = instance.emissive.xyz;
     output.params = instance.params;
-    output.texture_layer = input.texture_layer;
+    output.texture_layer = input.texture_layer + u32(max(instance.params.w, 0.0) + 0.5);
     output.view_depth = -view_pos.z;
     return output;
 }
@@ -970,7 +970,7 @@ fn vertex_compact(input: CompactVertexInput, @builtin(instance_index) instance_i
     output.world_position = world.xyz;
     output.emissive = instance.emissive.xyz;
     output.params = instance.params;
-    output.texture_layer = input.normal_and_layer >> 16u;
+    output.texture_layer = (input.normal_and_layer >> 16u) + u32(max(instance.params.w, 0.0) + 0.5);
     output.view_depth = -view_pos.z;
     return output;
 }
@@ -1739,6 +1739,8 @@ pub struct GpuRenderer {
     #[cfg(feature = "cubex")]
     scene_meshes: SceneMeshCache,
     #[cfg(feature = "cubex")]
+    scene_billboard_quad: Arc<cubex::Mesh>,
+    #[cfg(feature = "cubex")]
     scene_textures: SceneTextureCache,
     #[cfg(feature = "cubex")]
     scene_default_texture_bind_group: wgpu::BindGroup,
@@ -2224,6 +2226,8 @@ impl GpuRenderer {
             scene_targets: SceneTargetPool::new(SCENE_TARGET_BUDGET_BYTES),
             #[cfg(feature = "cubex")]
             scene_meshes: SceneMeshCache::new(SCENE_MESH_CACHE_BYTES),
+            #[cfg(feature = "cubex")]
+            scene_billboard_quad: Arc::new(billboard_unit_quad()),
             #[cfg(feature = "cubex")]
             scene_textures: SceneTextureCache::new(SCENE_TEXTURE_CACHE_BYTES),
             #[cfg(feature = "cubex")]
@@ -3368,6 +3372,70 @@ impl GpuRenderer {
                     compact: handle.compact,
                 });
             }
+            // Opaque/Mask billboards batched by texture before shadow casters
+            // (billboards do not cast shadows).
+            if !scene.scene.billboards().is_empty() {
+                let mut opaque_bb: HashMap<usize, Vec<usize>> = HashMap::new();
+                let mut opaque_bb_order: Vec<usize> = Vec::new();
+                for (bb_idx, bb) in scene.scene.billboards().iter().enumerate() {
+                    if !bb.is_transparent() {
+                        let key = billboard_texture_key(bb);
+                        let list = opaque_bb.entry(key).or_insert_with(|| {
+                            opaque_bb_order.push(key);
+                            Vec::new()
+                        });
+                        list.push(bb_idx);
+                    }
+                }
+                if !opaque_bb_order.is_empty() {
+                    let quad = self.scene_meshes.get_or_insert(
+                        &self.scene_billboard_quad,
+                        &self.device,
+                        &self.queue,
+                    );
+                    for tex_key in opaque_bb_order {
+                        let indices = &opaque_bb[&tex_key];
+                        let first = &scene.scene.billboards()[indices[0]];
+                        let texture_bind_group = if let Some(array) = &first.texture_array {
+                            self.scene_textures.get_or_insert_array(
+                                array,
+                                &self.device,
+                                &self.queue,
+                                &self.scene_texture_bind_group_layout,
+                            )
+                        } else if let Some(texture) = &first.texture {
+                            self.scene_textures.get_or_insert(
+                                texture,
+                                &self.device,
+                                &self.queue,
+                                &self.scene_texture_bind_group_layout,
+                            )
+                        } else {
+                            self.scene_default_texture_bind_group.clone()
+                        };
+                        let instance_start = u32::try_from(instances.len())
+                            .map_err(|_| GpuRendererError::SceneTooLarge)?;
+                        for &bb_idx in indices {
+                            instances.push(build_billboard_instance(
+                                &scene.scene.billboards()[bb_idx],
+                                &scene.camera,
+                                false,
+                            ));
+                        }
+                        let instance_count = u32::try_from(indices.len())
+                            .map_err(|_| GpuRendererError::SceneTooLarge)?;
+                        prepared.scene_draws.push(SceneDraw {
+                            vertex_buffer: quad.vertex_buffer.clone(),
+                            index_buffer: quad.index_buffer.clone(),
+                            index_count: quad.index_count,
+                            instance_start,
+                            instance_count,
+                            texture_bind_group,
+                            compact: quad.compact,
+                        });
+                    }
+                }
+            }
             scene.shadow_draw_start = prepared.scene_draws.len();
             for batch_key in opaque_caster_order {
                 let indices = &opaque_caster_batches[&batch_key];
@@ -3500,6 +3568,71 @@ impl GpuRenderer {
                     compact: handle.compact,
                 });
                 last_transparent_key = Some(run_key);
+            }
+            // Transparent billboards sorted back-to-front and run-length
+            // batched by texture into instanced draws of the shared unit quad.
+            if !scene.scene.billboards().is_empty() {
+                let mut transparent_bb: Vec<(usize, f32)> = scene
+                    .scene
+                    .billboards()
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, bb)| bb.is_transparent())
+                    .map(|(bb_idx, bb)| (bb_idx, view.transform_point(bb.position).z))
+                    .collect();
+                if !transparent_bb.is_empty() {
+                    transparent_bb.sort_by(|a, b| a.1.total_cmp(&b.1));
+                    let quad = self.scene_meshes.get_or_insert(
+                        &self.scene_billboard_quad,
+                        &self.device,
+                        &self.queue,
+                    );
+                    let mut last_bb_tex: Option<usize> = None;
+                    for (bb_idx, _) in transparent_bb {
+                        let bb = &scene.scene.billboards()[bb_idx];
+                        let tex_key = billboard_texture_key(bb);
+                        if last_bb_tex == Some(tex_key)
+                            && let Some(last_draw) = prepared.scene_draws.last_mut()
+                        {
+                            instances.push(build_billboard_instance(bb, &scene.camera, true));
+                            last_draw.instance_count = last_draw
+                                .instance_count
+                                .checked_add(1)
+                                .ok_or(GpuRendererError::SceneTooLarge)?;
+                            continue;
+                        }
+                        let texture_bind_group = if let Some(array) = &bb.texture_array {
+                            self.scene_textures.get_or_insert_array(
+                                array,
+                                &self.device,
+                                &self.queue,
+                                &self.scene_texture_bind_group_layout,
+                            )
+                        } else if let Some(texture) = &bb.texture {
+                            self.scene_textures.get_or_insert(
+                                texture,
+                                &self.device,
+                                &self.queue,
+                                &self.scene_texture_bind_group_layout,
+                            )
+                        } else {
+                            self.scene_default_texture_bind_group.clone()
+                        };
+                        let instance_start = u32::try_from(instances.len())
+                            .map_err(|_| GpuRendererError::SceneTooLarge)?;
+                        instances.push(build_billboard_instance(bb, &scene.camera, true));
+                        prepared.scene_draws.push(SceneDraw {
+                            vertex_buffer: quad.vertex_buffer.clone(),
+                            index_buffer: quad.index_buffer.clone(),
+                            index_count: quad.index_count,
+                            instance_start,
+                            instance_count: 1,
+                            texture_bind_group,
+                            compact: quad.compact,
+                        });
+                        last_bb_tex = Some(tex_key);
+                    }
+                }
             }
             scene.transparent_count = prepared.scene_draws.len() - scene.transparent_start;
             scene.line_start =
@@ -6000,6 +6133,68 @@ impl SceneSkyboxCache {
         self.next_access = self.next_access.wrapping_add(1);
         self.next_access
     }
+}
+
+#[cfg(feature = "cubex")]
+fn billboard_unit_quad() -> cubex::Mesh {
+    cubex::Mesh::new(
+        vec![
+            cubex::Vertex::new(cubex::Vec3::new(-0.5, -0.5, 0.0), cubex::Vec3::Z)
+                .with_uv(cubex::Vec2::new(0.0, 1.0)),
+            cubex::Vertex::new(cubex::Vec3::new(0.5, -0.5, 0.0), cubex::Vec3::Z)
+                .with_uv(cubex::Vec2::new(1.0, 1.0)),
+            cubex::Vertex::new(cubex::Vec3::new(0.5, 0.5, 0.0), cubex::Vec3::Z)
+                .with_uv(cubex::Vec2::new(1.0, 0.0)),
+            cubex::Vertex::new(cubex::Vec3::new(-0.5, 0.5, 0.0), cubex::Vec3::Z)
+                .with_uv(cubex::Vec2::new(0.0, 0.0)),
+        ],
+        vec![0, 1, 2, 0, 2, 3],
+    )
+    .expect("unit billboard quad is valid")
+}
+
+#[cfg(feature = "cubex")]
+fn build_billboard_instance(
+    billboard: &cubex::Billboard,
+    camera: &cubex::Camera,
+    transparent: bool,
+) -> SceneInstance {
+    let model = billboard.model_matrix(camera);
+    let color = billboard.color;
+    let alpha_cutoff = if transparent {
+        -1.0
+    } else {
+        match billboard.alpha_mode {
+            cubex::AlphaMode::Mask { cutoff } => cutoff,
+            cubex::AlphaMode::Opaque | cubex::AlphaMode::Blend => -1.0,
+        }
+    };
+    let uv_scale_x = billboard.uv_max.x - billboard.uv_min.x;
+    let uv_scale_y = billboard.uv_max.y - billboard.uv_min.y;
+    #[allow(clippy::cast_precision_loss)]
+    let layer = billboard.texture_layer as f32;
+    SceneInstance {
+        model: mat4_columns(model),
+        normal_x: [1.0, 0.0, 0.0, 0.0],
+        normal_y: [0.0, 1.0, 0.0, 0.0],
+        normal_z: [0.0, 0.0, 1.0, 0.0],
+        base_color: [color.red, color.green, color.blue, color.alpha],
+        emissive: [0.0; 4],
+        params: [0.0, 1.0, 0.0, layer],
+        flags: [2.0, 1.0, 0.0, alpha_cutoff],
+        uv_transform: [billboard.uv_min.x, billboard.uv_min.y, uv_scale_x, uv_scale_y],
+        anim_params: [0.0; 4],
+    }
+}
+
+#[cfg(feature = "cubex")]
+fn billboard_texture_key(billboard: &cubex::Billboard) -> usize {
+    billboard
+        .texture_array
+        .as_ref()
+        .map(|a| Arc::as_ptr(a) as usize)
+        .or_else(|| billboard.texture.as_ref().map(|t| Arc::as_ptr(t) as usize))
+        .unwrap_or(0)
 }
 
 #[cfg(feature = "cubex")]

@@ -715,6 +715,54 @@ impl Renderer {
             }
         }
 
+        if !scene.billboards().is_empty() {
+            let mut transparent_billboards: Vec<(usize, f32)> = Vec::new();
+            for (bb_index, billboard) in scene.billboards().iter().enumerate() {
+                if billboard.is_transparent() {
+                    let view_z = view.transform_point(billboard.position).z;
+                    transparent_billboards.push((bb_index, view_z));
+                    continue;
+                }
+                rasterize_billboard(
+                    billboard,
+                    camera,
+                    &view,
+                    &projection,
+                    orthographic,
+                    width_f,
+                    height_f,
+                    ambient,
+                    fog,
+                    &self.lights,
+                    &self.point_lights,
+                    &self.spot_lights,
+                    pixels,
+                    &mut self.depth,
+                );
+            }
+            if !transparent_billboards.is_empty() {
+                transparent_billboards.sort_by(|a, b| a.1.total_cmp(&b.1));
+                for (bb_index, _) in transparent_billboards {
+                    rasterize_billboard(
+                        &scene.billboards()[bb_index],
+                        camera,
+                        &view,
+                        &projection,
+                        orthographic,
+                        width_f,
+                        height_f,
+                        ambient,
+                        fog,
+                        &self.lights,
+                        &self.point_lights,
+                        &self.spot_lights,
+                        pixels,
+                        &mut self.depth,
+                    );
+                }
+            }
+        }
+
         if supersampling > 1 {
             downsample_linear(
                 &self.sample_color,
@@ -1722,6 +1770,80 @@ fn rasterize(
                 pixel.copy_from_slice(&out);
                 *stored_depth = depth;
             }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn rasterize_billboard(
+    billboard: &crate::scene::Billboard,
+    camera: &Camera,
+    view: &Mat4,
+    projection: &Mat4,
+    orthographic: bool,
+    width: f32,
+    height: f32,
+    ambient: Color,
+    fog: Option<Fog>,
+    lights: &[ShadingLight],
+    point_lights: &[PreparedPointLight],
+    spot_lights: &[PreparedSpotLight],
+    pixels: &mut [u8],
+    depth_buffer: &mut [f32],
+) {
+    let (right, up) = billboard.basis(camera);
+    let half_w = right * (billboard.size.x * 0.5);
+    let half_h = up * (billboard.size.y * 0.5);
+    let c = billboard.position;
+    let corners = [
+        (c - half_w - half_h, Vec2::new(billboard.uv_min.x, billboard.uv_max.y)),
+        (c + half_w - half_h, Vec2::new(billboard.uv_max.x, billboard.uv_max.y)),
+        (c + half_w + half_h, Vec2::new(billboard.uv_max.x, billboard.uv_min.y)),
+        (c - half_w + half_h, Vec2::new(billboard.uv_min.x, billboard.uv_min.y)),
+    ];
+    let mut mat = Material::new(billboard.color)
+        .with_unlit(true)
+        .with_double_sided(true)
+        .with_alpha_mode(billboard.alpha_mode);
+    if let Some(tex) = &billboard.texture {
+        mat = mat.with_base_color_texture(std::sync::Arc::clone(tex));
+    } else if let Some(arr) = &billboard.texture_array {
+        mat = mat.with_base_color_texture_array(std::sync::Arc::clone(arr));
+    }
+    let to_vv = |(pos, uv): (Vec3, Vec2)| ViewVertex {
+        position: view.transform_point(pos).truncate(),
+        normal: Vec3::Z,
+        uv,
+        color: Color::WHITE,
+        shadow: [Vec3::ZERO; MAX_SHADOW_CASCADES],
+    };
+    for indices in [[0, 1, 2], [0, 2, 3]] {
+        let tri = [
+            to_vv(corners[indices[0]]),
+            to_vv(corners[indices[1]]),
+            to_vv(corners[indices[2]]),
+        ];
+        let polygon = clip_triangle(&tri, camera.near(), camera.far());
+        for tri_index in 1..polygon.len.saturating_sub(1) {
+            rasterize(
+                projection,
+                orthographic,
+                polygon.vertices[0],
+                polygon.vertices[tri_index],
+                polygon.vertices[tri_index + 1],
+                billboard.texture_layer,
+                width,
+                height,
+                &mat,
+                ambient,
+                fog,
+                lights,
+                point_lights,
+                spot_lights,
+                None,
+                pixels,
+                depth_buffer,
+            );
         }
     }
 }
@@ -3425,5 +3547,41 @@ mod tests {
         let pos1 = sway_mat.apply_sway(Vec3::new(1.0, 2.0, 3.0), 1.0);
         assert_ne!(pos0.x, pos1.x);
         assert_eq!(pos0.y, 2.0);
+    }
+
+    #[test]
+    fn billboards_and_particles_face_camera_and_render() {
+        use crate::math::Vec2;
+        use crate::particles::{Particle, ParticleSystem};
+        use crate::scene::{Billboard, BillboardMode};
+
+        // Camera orbiting at an angle still sees a spherical billboard head-on.
+        let camera = Camera::new(Vec3::new(3.0, 2.0, 3.0), Vec3::ZERO);
+        let mut particles = ParticleSystem::new(4);
+        let mut p = Particle::new(Vec3::ZERO, Vec3::ZERO, 2.0);
+        p.size_start = Vec2::new(1.5, 1.5);
+        p.size_end = Vec2::new(1.5, 1.5);
+        p.color_start = Color::from_srgb8(40, 220, 90, 255);
+        p.color_end = Color::from_srgb8(40, 220, 90, 255);
+        particles.spawn(p);
+
+        let mut scene = Scene::new()
+            .with_background(background())
+            .with_billboard(
+                Billboard::new(
+                    Vec3::new(0.0, 0.0, 0.0),
+                    Vec2::new(0.5, 0.5),
+                    Color::from_srgb8(240, 60, 60, 255),
+                )
+                .with_mode(BillboardMode::CylindricalY),
+            );
+        scene.clear_billboards();
+        scene.add_particles(&particles);
+        let frame = render(&scene, &camera, 48);
+        let center = frame.frame().pixel(24, 24).unwrap();
+        assert!(
+            center[1] > 180 && center[0] < 80,
+            "particle billboard should paint green at center: {center:?}"
+        );
     }
 }
