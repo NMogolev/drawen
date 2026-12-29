@@ -1,0 +1,472 @@
+//! Optional bundled sans-serif TrueType font pack for Drawen.
+//!
+//! This crate is an internal asset pack consumed by `drawen-render` when its
+//! `fonts-sans` feature is enabled. Every bundled TrueType face carries its
+//! license text alongside the font files in `assets/`.
+
+/// Static metadata and raw TrueType bytes for one bundled font face.
+#[derive(Clone, Copy, Debug)]
+pub struct FontAsset {
+    /// Registered font family name.
+    pub family: &'static str,
+    /// Numeric CSS/OpenType weight (for example `400` normal, `700` bold).
+    pub weight: u16,
+    /// Whether this face is italic.
+    pub italic: bool,
+    /// Raw static TrueType bytes.
+    pub bytes: &'static [u8],
+}
+
+/// All bundled font faces in this pack.
+pub const FACES: &[FontAsset] = &[
+    FontAsset {
+        family: "DM Sans",
+        weight: 700,
+        italic: false,
+        bytes: include_bytes!("../assets/dm-sans/DMSans-Bold.ttf"),
+    },
+    FontAsset {
+        family: "DM Sans",
+        weight: 500,
+        italic: false,
+        bytes: include_bytes!("../assets/dm-sans/DMSans-Medium.ttf"),
+    },
+    FontAsset {
+        family: "DM Sans",
+        weight: 400,
+        italic: false,
+        bytes: include_bytes!("../assets/dm-sans/DMSans-Regular.ttf"),
+    },
+    FontAsset {
+        family: "Fira Sans",
+        weight: 700,
+        italic: false,
+        bytes: include_bytes!("../assets/fira-sans/FiraSans-Bold.ttf"),
+    },
+    FontAsset {
+        family: "Fira Sans",
+        weight: 400,
+        italic: true,
+        bytes: include_bytes!("../assets/fira-sans/FiraSans-Italic.ttf"),
+    },
+    FontAsset {
+        family: "Fira Sans",
+        weight: 500,
+        italic: false,
+        bytes: include_bytes!("../assets/fira-sans/FiraSans-Medium.ttf"),
+    },
+    FontAsset {
+        family: "Fira Sans",
+        weight: 400,
+        italic: false,
+        bytes: include_bytes!("../assets/fira-sans/FiraSans-Regular.ttf"),
+    },
+    FontAsset {
+        family: "IBM Plex Sans",
+        weight: 700,
+        italic: false,
+        bytes: include_bytes!("../assets/ibm-plex-sans/IBMPlexSans-Bold.ttf"),
+    },
+    FontAsset {
+        family: "IBM Plex Sans",
+        weight: 400,
+        italic: true,
+        bytes: include_bytes!("../assets/ibm-plex-sans/IBMPlexSans-Italic.ttf"),
+    },
+    FontAsset {
+        family: "IBM Plex Sans",
+        weight: 500,
+        italic: false,
+        bytes: include_bytes!("../assets/ibm-plex-sans/IBMPlexSans-Medium.ttf"),
+    },
+    FontAsset {
+        family: "IBM Plex Sans",
+        weight: 400,
+        italic: false,
+        bytes: include_bytes!("../assets/ibm-plex-sans/IBMPlexSans-Regular.ttf"),
+    },
+    FontAsset {
+        family: "IBM Plex Sans",
+        weight: 600,
+        italic: false,
+        bytes: include_bytes!("../assets/ibm-plex-sans/IBMPlexSans-SemiBold.ttf"),
+    },
+    FontAsset {
+        family: "Inter",
+        weight: 700,
+        italic: false,
+        bytes: include_bytes!("../assets/inter/Inter-Bold.ttf"),
+    },
+    FontAsset {
+        family: "Inter",
+        weight: 500,
+        italic: false,
+        bytes: include_bytes!("../assets/inter/Inter-Medium.ttf"),
+    },
+    FontAsset {
+        family: "Inter",
+        weight: 400,
+        italic: false,
+        bytes: include_bytes!("../assets/inter/Inter-Regular.ttf"),
+    },
+    FontAsset {
+        family: "Inter",
+        weight: 600,
+        italic: false,
+        bytes: include_bytes!("../assets/inter/Inter-SemiBold.ttf"),
+    },
+    FontAsset {
+        family: "Lato",
+        weight: 700,
+        italic: false,
+        bytes: include_bytes!("../assets/lato/Lato-Bold.ttf"),
+    },
+    FontAsset {
+        family: "Lato",
+        weight: 400,
+        italic: true,
+        bytes: include_bytes!("../assets/lato/Lato-Italic.ttf"),
+    },
+    FontAsset {
+        family: "Lato",
+        weight: 300,
+        italic: false,
+        bytes: include_bytes!("../assets/lato/Lato-Light.ttf"),
+    },
+    FontAsset {
+        family: "Lato",
+        weight: 400,
+        italic: false,
+        bytes: include_bytes!("../assets/lato/Lato-Regular.ttf"),
+    },
+    FontAsset {
+        family: "Liberation Sans",
+        weight: 700,
+        italic: false,
+        bytes: include_bytes!("../assets/liberation-sans/LiberationSans-Bold.ttf"),
+    },
+    FontAsset {
+        family: "Liberation Sans",
+        weight: 700,
+        italic: true,
+        bytes: include_bytes!("../assets/liberation-sans/LiberationSans-BoldItalic.ttf"),
+    },
+    FontAsset {
+        family: "Liberation Sans",
+        weight: 400,
+        italic: true,
+        bytes: include_bytes!("../assets/liberation-sans/LiberationSans-Italic.ttf"),
+    },
+    FontAsset {
+        family: "Liberation Sans",
+        weight: 400,
+        italic: false,
+        bytes: include_bytes!("../assets/liberation-sans/LiberationSans-Regular.ttf"),
+    },
+    FontAsset {
+        family: "Manrope",
+        weight: 700,
+        italic: false,
+        bytes: include_bytes!("../assets/manrope/Manrope-Bold.ttf"),
+    },
+    FontAsset {
+        family: "Manrope",
+        weight: 400,
+        italic: false,
+        bytes: include_bytes!("../assets/manrope/Manrope-Regular.ttf"),
+    },
+    FontAsset {
+        family: "Manrope",
+        weight: 600,
+        italic: false,
+        bytes: include_bytes!("../assets/manrope/Manrope-SemiBold.ttf"),
+    },
+    FontAsset {
+        family: "Montserrat",
+        weight: 700,
+        italic: false,
+        bytes: include_bytes!("../assets/montserrat/Montserrat-Bold.ttf"),
+    },
+    FontAsset {
+        family: "Montserrat",
+        weight: 500,
+        italic: false,
+        bytes: include_bytes!("../assets/montserrat/Montserrat-Medium.ttf"),
+    },
+    FontAsset {
+        family: "Montserrat",
+        weight: 400,
+        italic: false,
+        bytes: include_bytes!("../assets/montserrat/Montserrat-Regular.ttf"),
+    },
+    FontAsset {
+        family: "Montserrat",
+        weight: 600,
+        italic: false,
+        bytes: include_bytes!("../assets/montserrat/Montserrat-SemiBold.ttf"),
+    },
+    FontAsset {
+        family: "Noto Sans",
+        weight: 700,
+        italic: false,
+        bytes: include_bytes!("../assets/noto-sans/NotoSans-Bold.ttf"),
+    },
+    FontAsset {
+        family: "Noto Sans",
+        weight: 700,
+        italic: true,
+        bytes: include_bytes!("../assets/noto-sans/NotoSans-BoldItalic.ttf"),
+    },
+    FontAsset {
+        family: "Noto Sans",
+        weight: 400,
+        italic: true,
+        bytes: include_bytes!("../assets/noto-sans/NotoSans-Italic.ttf"),
+    },
+    FontAsset {
+        family: "Noto Sans",
+        weight: 300,
+        italic: false,
+        bytes: include_bytes!("../assets/noto-sans/NotoSans-Light.ttf"),
+    },
+    FontAsset {
+        family: "Noto Sans",
+        weight: 500,
+        italic: false,
+        bytes: include_bytes!("../assets/noto-sans/NotoSans-Medium.ttf"),
+    },
+    FontAsset {
+        family: "Noto Sans",
+        weight: 400,
+        italic: false,
+        bytes: include_bytes!("../assets/noto-sans/NotoSans-Regular.ttf"),
+    },
+    FontAsset {
+        family: "Nunito",
+        weight: 700,
+        italic: false,
+        bytes: include_bytes!("../assets/nunito/Nunito-Bold.ttf"),
+    },
+    FontAsset {
+        family: "Nunito",
+        weight: 400,
+        italic: false,
+        bytes: include_bytes!("../assets/nunito/Nunito-Regular.ttf"),
+    },
+    FontAsset {
+        family: "Nunito",
+        weight: 600,
+        italic: false,
+        bytes: include_bytes!("../assets/nunito/Nunito-SemiBold.ttf"),
+    },
+    FontAsset {
+        family: "Open Sans",
+        weight: 700,
+        italic: false,
+        bytes: include_bytes!("../assets/open-sans/OpenSans-Bold.ttf"),
+    },
+    FontAsset {
+        family: "Open Sans",
+        weight: 400,
+        italic: true,
+        bytes: include_bytes!("../assets/open-sans/OpenSans-Italic.ttf"),
+    },
+    FontAsset {
+        family: "Open Sans",
+        weight: 400,
+        italic: false,
+        bytes: include_bytes!("../assets/open-sans/OpenSans-Regular.ttf"),
+    },
+    FontAsset {
+        family: "Open Sans",
+        weight: 600,
+        italic: false,
+        bytes: include_bytes!("../assets/open-sans/OpenSans-SemiBold.ttf"),
+    },
+    FontAsset {
+        family: "Outfit",
+        weight: 700,
+        italic: false,
+        bytes: include_bytes!("../assets/outfit/Outfit-Bold.ttf"),
+    },
+    FontAsset {
+        family: "Outfit",
+        weight: 400,
+        italic: false,
+        bytes: include_bytes!("../assets/outfit/Outfit-Regular.ttf"),
+    },
+    FontAsset {
+        family: "Outfit",
+        weight: 600,
+        italic: false,
+        bytes: include_bytes!("../assets/outfit/Outfit-SemiBold.ttf"),
+    },
+    FontAsset {
+        family: "Plus Jakarta Sans",
+        weight: 700,
+        italic: false,
+        bytes: include_bytes!("../assets/plus-jakarta-sans/PlusJakartaSans-Bold.ttf"),
+    },
+    FontAsset {
+        family: "Plus Jakarta Sans",
+        weight: 400,
+        italic: false,
+        bytes: include_bytes!("../assets/plus-jakarta-sans/PlusJakartaSans-Regular.ttf"),
+    },
+    FontAsset {
+        family: "Plus Jakarta Sans",
+        weight: 600,
+        italic: false,
+        bytes: include_bytes!("../assets/plus-jakarta-sans/PlusJakartaSans-SemiBold.ttf"),
+    },
+    FontAsset {
+        family: "Poppins",
+        weight: 700,
+        italic: false,
+        bytes: include_bytes!("../assets/poppins/Poppins-Bold.ttf"),
+    },
+    FontAsset {
+        family: "Poppins",
+        weight: 300,
+        italic: false,
+        bytes: include_bytes!("../assets/poppins/Poppins-Light.ttf"),
+    },
+    FontAsset {
+        family: "Poppins",
+        weight: 500,
+        italic: false,
+        bytes: include_bytes!("../assets/poppins/Poppins-Medium.ttf"),
+    },
+    FontAsset {
+        family: "Poppins",
+        weight: 400,
+        italic: false,
+        bytes: include_bytes!("../assets/poppins/Poppins-Regular.ttf"),
+    },
+    FontAsset {
+        family: "Poppins",
+        weight: 600,
+        italic: false,
+        bytes: include_bytes!("../assets/poppins/Poppins-SemiBold.ttf"),
+    },
+    FontAsset {
+        family: "PT Sans",
+        weight: 700,
+        italic: false,
+        bytes: include_bytes!("../assets/pt-sans/PTSans-Bold.ttf"),
+    },
+    FontAsset {
+        family: "PT Sans",
+        weight: 400,
+        italic: true,
+        bytes: include_bytes!("../assets/pt-sans/PTSans-Italic.ttf"),
+    },
+    FontAsset {
+        family: "PT Sans",
+        weight: 400,
+        italic: false,
+        bytes: include_bytes!("../assets/pt-sans/PTSans-Regular.ttf"),
+    },
+    FontAsset {
+        family: "Raleway",
+        weight: 700,
+        italic: false,
+        bytes: include_bytes!("../assets/raleway/Raleway-Bold.ttf"),
+    },
+    FontAsset {
+        family: "Raleway",
+        weight: 500,
+        italic: false,
+        bytes: include_bytes!("../assets/raleway/Raleway-Medium.ttf"),
+    },
+    FontAsset {
+        family: "Raleway",
+        weight: 400,
+        italic: false,
+        bytes: include_bytes!("../assets/raleway/Raleway-Regular.ttf"),
+    },
+    FontAsset {
+        family: "Roboto",
+        weight: 700,
+        italic: false,
+        bytes: include_bytes!("../assets/roboto/Roboto-Bold.ttf"),
+    },
+    FontAsset {
+        family: "Roboto",
+        weight: 400,
+        italic: true,
+        bytes: include_bytes!("../assets/roboto/Roboto-Italic.ttf"),
+    },
+    FontAsset {
+        family: "Roboto",
+        weight: 300,
+        italic: false,
+        bytes: include_bytes!("../assets/roboto/Roboto-Light.ttf"),
+    },
+    FontAsset {
+        family: "Roboto",
+        weight: 500,
+        italic: false,
+        bytes: include_bytes!("../assets/roboto/Roboto-Medium.ttf"),
+    },
+    FontAsset {
+        family: "Roboto",
+        weight: 400,
+        italic: false,
+        bytes: include_bytes!("../assets/roboto/Roboto-Regular.ttf"),
+    },
+    FontAsset {
+        family: "Rubik",
+        weight: 700,
+        italic: false,
+        bytes: include_bytes!("../assets/rubik/Rubik-Bold.ttf"),
+    },
+    FontAsset {
+        family: "Rubik",
+        weight: 500,
+        italic: false,
+        bytes: include_bytes!("../assets/rubik/Rubik-Medium.ttf"),
+    },
+    FontAsset {
+        family: "Rubik",
+        weight: 400,
+        italic: false,
+        bytes: include_bytes!("../assets/rubik/Rubik-Regular.ttf"),
+    },
+    FontAsset {
+        family: "Source Sans 3",
+        weight: 700,
+        italic: false,
+        bytes: include_bytes!("../assets/source-sans-3/SourceSans3-Bold.ttf"),
+    },
+    FontAsset {
+        family: "Source Sans 3",
+        weight: 400,
+        italic: false,
+        bytes: include_bytes!("../assets/source-sans-3/SourceSans3-Regular.ttf"),
+    },
+    FontAsset {
+        family: "Source Sans 3",
+        weight: 600,
+        italic: false,
+        bytes: include_bytes!("../assets/source-sans-3/SourceSans3-SemiBold.ttf"),
+    },
+    FontAsset {
+        family: "Work Sans",
+        weight: 700,
+        italic: false,
+        bytes: include_bytes!("../assets/work-sans/WorkSans-Bold.ttf"),
+    },
+    FontAsset {
+        family: "Work Sans",
+        weight: 500,
+        italic: false,
+        bytes: include_bytes!("../assets/work-sans/WorkSans-Medium.ttf"),
+    },
+    FontAsset {
+        family: "Work Sans",
+        weight: 400,
+        italic: false,
+        bytes: include_bytes!("../assets/work-sans/WorkSans-Regular.ttf"),
+    },
+];

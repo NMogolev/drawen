@@ -1,0 +1,14 @@
+[package]
+name = "drawen-fonts-sans"
+description = "Optional bundled sans-serif TrueType font pack for Drawen"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords = ["gui", "fonts", "typography", "drawen"]
+categories = ["gui", "rendering"]
+
+[lints]
+workspace = true

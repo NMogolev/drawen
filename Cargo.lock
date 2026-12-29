@@ -1192,6 +1192,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "drawen-fonts-display"
+version = "1.0.0"
+
+[[package]]
+name = "drawen-fonts-mono"
+version = "1.0.0"
+
+[[package]]
+name = "drawen-fonts-sans"
+version = "1.0.0"
+
+[[package]]
+name = "drawen-fonts-serif"
+version = "1.0.0"
+
+[[package]]
 name = "drawen-ipc"
 version = "1.0.0"
 dependencies = [
@@ -1254,6 +1270,10 @@ dependencies = [
  "ab_glyph",
  "cubex",
  "drawen-core",
+ "drawen-fonts-display",
+ "drawen-fonts-mono",
+ "drawen-fonts-sans",
+ "drawen-fonts-serif",
  "fontdb",
  "fontdue",
  "harfrust",

@@ -17,16 +17,21 @@ workspace = true
 # headless build without 3D content never links the scene engine.
 cubex = ["dep:cubex"]
 # Optional static TrueType font packs bundled alongside the default Ubuntu family.
-# Every asset carries its SIL OFL 1.1 / Ubuntu Font Licence text in `assets/fonts/`.
-fonts-sans = []
-fonts-serif = []
-fonts-mono = []
-fonts-display = []
+# Each pack lives in its own optional asset crate so default builds never
+# download extra font bytes and every crate stays well under the crates.io size limit.
+fonts-sans = ["dep:drawen-fonts-sans"]
+fonts-serif = ["dep:drawen-fonts-serif"]
+fonts-mono = ["dep:drawen-fonts-mono"]
+fonts-display = ["dep:drawen-fonts-display"]
 fonts-all = ["fonts-sans", "fonts-serif", "fonts-mono", "fonts-display"]
 
 [dependencies]
 ab_glyph = "0.2"
 cubex = { version = "1.0", path = "../cubex", optional = true }
+drawen-fonts-display = { version = "1.0", path = "../drawen-fonts-display", optional = true }
+drawen-fonts-mono = { version = "1.0", path = "../drawen-fonts-mono", optional = true }
+drawen-fonts-sans = { version = "1.0", path = "../drawen-fonts-sans", optional = true }
+drawen-fonts-serif = { version = "1.0", path = "../drawen-fonts-serif", optional = true }
 fontdue = "0.9.3"
 fontdb = { version = "0.24", default-features = false, features = ["std", "fs", "memmap"] }
 harfrust = "0.12"
