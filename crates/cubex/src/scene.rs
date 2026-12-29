@@ -14,7 +14,7 @@ pub const SHADOW_DEPTH_BIAS: f32 = 0.0025;
 use std::sync::Arc;
 
 use crate::camera::Camera;
-use crate::math::{Mat4, Transform, Vec3};
+use crate::math::{Mat4, Transform, Vec2, Vec3};
 use crate::mesh::Mesh;
 use crate::texture::{Cubemap, Texture, TextureArray};
 
@@ -234,6 +234,11 @@ pub struct Material {
     double_sided: bool,
     cast_shadows: bool,
     receive_shadows: bool,
+    uv_offset: Vec2,
+    uv_scale: Vec2,
+    uv_scroll: Vec2,
+    sway_amplitude: f32,
+    sway_frequency: f32,
 }
 
 impl Material {
@@ -260,6 +265,11 @@ impl Material {
             double_sided: false,
             cast_shadows: true,
             receive_shadows: true,
+            uv_offset: Vec2::ZERO,
+            uv_scale: Vec2::new(1.0, 1.0),
+            uv_scroll: Vec2::ZERO,
+            sway_amplitude: 0.0,
+            sway_frequency: 0.0,
         }
     }
 
@@ -418,6 +428,65 @@ impl Material {
         self
     }
 
+    /// Returns this material with a static UV offset added after scaling.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `offset` is not finite.
+    #[must_use]
+    pub fn with_uv_offset(mut self, offset: Vec2) -> Self {
+        assert!(offset.is_finite(), "uv offset must be finite");
+        self.uv_offset = offset;
+        self
+    }
+
+    /// Returns this material with a UV scale factor applied to vertex UVs.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `scale` is not finite.
+    #[must_use]
+    pub fn with_uv_scale(mut self, scale: Vec2) -> Self {
+        assert!(scale.is_finite(), "uv scale must be finite");
+        self.uv_scale = scale;
+        self
+    }
+
+    /// Returns this material with a UV scroll velocity in UV units per second,
+    /// driven by [`Scene::time`]. Useful for flowing water, lava, and portals.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `scroll` is not finite.
+    #[must_use]
+    pub fn with_uv_scroll(mut self, scroll: Vec2) -> Self {
+        assert!(scroll.is_finite(), "uv scroll must be finite");
+        self.uv_scroll = scroll;
+        self
+    }
+
+    /// Returns this material with wind-like vertex sway driven by
+    /// [`Scene::time`]. Useful for swaying foliage, grass, crops, and water
+    /// ripples without rebuilding meshes.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `amplitude` or `frequency` is not finite or negative.
+    #[must_use]
+    pub fn with_sway(mut self, amplitude: f32, frequency: f32) -> Self {
+        assert!(
+            amplitude.is_finite() && amplitude >= 0.0,
+            "sway amplitude must be finite and non-negative"
+        );
+        assert!(
+            frequency.is_finite() && frequency >= 0.0,
+            "sway frequency must be finite and non-negative"
+        );
+        self.sway_amplitude = amplitude;
+        self.sway_frequency = frequency;
+        self
+    }
+
     /// Returns the base color.
     #[must_use]
     pub const fn base_color(&self) -> Color {
@@ -499,6 +568,59 @@ impl Material {
     #[must_use]
     pub const fn receives_shadows(&self) -> bool {
         self.receive_shadows
+    }
+
+    /// Returns the static UV offset.
+    #[must_use]
+    pub const fn uv_offset(&self) -> Vec2 {
+        self.uv_offset
+    }
+
+    /// Returns the UV scale factor.
+    #[must_use]
+    pub const fn uv_scale(&self) -> Vec2 {
+        self.uv_scale
+    }
+
+    /// Returns the UV scroll velocity in UV units per second.
+    #[must_use]
+    pub const fn uv_scroll(&self) -> Vec2 {
+        self.uv_scroll
+    }
+
+    /// Returns the vertex sway amplitude in world units (`0.0` = disabled).
+    #[must_use]
+    pub const fn sway_amplitude(&self) -> f32 {
+        self.sway_amplitude
+    }
+
+    /// Returns the vertex sway angular frequency in radians per second.
+    #[must_use]
+    pub const fn sway_frequency(&self) -> f32 {
+        self.sway_frequency
+    }
+
+    /// Computes the animated UV coordinate for `uv` at `time` seconds.
+    #[must_use]
+    pub fn effective_uv(&self, uv: Vec2, time: f32) -> Vec2 {
+        Vec2::new(
+            uv.x * self.uv_scale.x + self.uv_offset.x + self.uv_scroll.x * time,
+            uv.y * self.uv_scale.y + self.uv_offset.y + self.uv_scroll.y * time,
+        )
+    }
+
+    /// Applies world-space wind sway to `world_pos` at `time` seconds.
+    #[must_use]
+    pub fn apply_sway(&self, world_pos: Vec3, time: f32) -> Vec3 {
+        if self.sway_amplitude <= 0.0 {
+            return world_pos;
+        }
+        let phase = world_pos.x * 0.7 + world_pos.z * 0.9 + time * self.sway_frequency;
+        Vec3::new(
+            world_pos.x + phase.sin() * self.sway_amplitude,
+            world_pos.y,
+            world_pos.z + (phase * 0.85).cos() * self.sway_amplitude * 0.7,
+        )
     }
 
     /// Returns the material's [`AlphaMode`].
@@ -1395,6 +1517,7 @@ pub struct Scene {
     shadows: bool,
     shadow_config: ShadowConfig,
     frustum_culling: bool,
+    time: f32,
     instances: Vec<Instance>,
     lines: Vec<LineSegment>,
 }
@@ -1416,6 +1539,7 @@ impl Scene {
             shadows: false,
             shadow_config: ShadowConfig::default(),
             frustum_culling: true,
+            time: 0.0,
             instances: Vec::new(),
             lines: Vec::new(),
         }
@@ -1509,6 +1633,19 @@ impl Scene {
     #[must_use]
     pub const fn with_frustum_culling(mut self, enabled: bool) -> Self {
         self.frustum_culling = enabled;
+        self
+    }
+
+    /// Returns this scene with its deterministic animation clock set to `time`
+    /// seconds (drives material UV scrolling and vertex sway).
+    ///
+    /// # Panics
+    ///
+    /// Panics when `time` is not finite.
+    #[must_use]
+    pub fn with_time(mut self, time: f32) -> Self {
+        assert!(time.is_finite(), "scene time must be finite");
+        self.time = time;
         self
     }
 
@@ -1661,6 +1798,23 @@ impl Scene {
     #[must_use]
     pub const fn frustum_culling(&self) -> bool {
         self.frustum_culling
+    }
+
+    /// Sets the deterministic animation time in seconds (drives UV scrolling
+    /// and vertex sway).
+    ///
+    /// # Panics
+    ///
+    /// Panics when `time` is not finite.
+    pub fn set_time(&mut self, time: f32) {
+        assert!(time.is_finite(), "scene time must be finite");
+        self.time = time;
+    }
+
+    /// Returns the scene's animation time in seconds.
+    #[must_use]
+    pub const fn time(&self) -> f32 {
+        self.time
     }
 
     /// Returns the orthographic light matrix used for the shadow map, or

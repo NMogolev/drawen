@@ -834,6 +834,8 @@ struct Instance {
     emissive: vec4<f32>,
     params: vec4<f32>,
     flags: vec4<f32>,
+    uv_transform: vec4<f32>,
+    anim_params: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> globals: Globals;
@@ -864,10 +866,27 @@ struct VertexOutput {
     @location(8) view_depth: f32,
 };
 
+fn apply_sway(world_pos: vec3<f32>, amp: f32, freq: f32, time: f32) -> vec3<f32> {
+    if (amp <= 0.0) {
+        return world_pos;
+    }
+    let phase = world_pos.x * 0.7 + world_pos.z * 0.9 + time * freq;
+    return vec3(
+        world_pos.x + sin(phase) * amp,
+        world_pos.y,
+        world_pos.z + cos(phase * 0.85) * amp * 0.7,
+    );
+}
+
 @vertex
 fn vertex(input: VertexInput, @builtin(instance_index) instance_index: u32) -> VertexOutput {
     let instance = instances[instance_index];
-    let world = instance.model * vec4(input.position, 1.0);
+    let time = globals.camera_position.w;
+    let world_raw = instance.model * vec4(input.position, 1.0);
+    let world = vec4(
+        apply_sway(world_raw.xyz, instance.anim_params.z, instance.anim_params.w, time),
+        1.0,
+    );
     let view_pos = globals.view * world;
     let normal_matrix = mat3x3<f32>(
         instance.normal_x.xyz,
@@ -879,7 +898,7 @@ fn vertex(input: VertexInput, @builtin(instance_index) instance_index: u32) -> V
     output.normal = normal_matrix * input.normal;
     output.color = instance.base_color * input.color;
     output.flags = instance.flags;
-    output.uv = input.uv;
+    output.uv = input.uv * instance.uv_transform.zw + instance.uv_transform.xy + instance.anim_params.xy * time;
     output.world_position = world.xyz;
     output.emissive = instance.emissive.xyz;
     output.params = instance.params;
@@ -923,7 +942,12 @@ struct CompactVertexInput {
 @vertex
 fn vertex_compact(input: CompactVertexInput, @builtin(instance_index) instance_index: u32) -> VertexOutput {
     let instance = instances[instance_index];
-    let world = instance.model * vec4(input.position, 1.0);
+    let time = globals.camera_position.w;
+    let world_raw = instance.model * vec4(input.position, 1.0);
+    let world = vec4(
+        apply_sway(world_raw.xyz, instance.anim_params.z, instance.anim_params.w, time),
+        1.0,
+    );
     let view_pos = globals.view * world;
     let normal_matrix = mat3x3<f32>(
         instance.normal_x.xyz,
@@ -942,7 +966,7 @@ fn vertex_compact(input: CompactVertexInput, @builtin(instance_index) instance_i
     output.normal = normal_matrix * decoded_normal;
     output.color = instance.base_color * linear_color;
     output.flags = instance.flags;
-    output.uv = input.uv;
+    output.uv = input.uv * instance.uv_transform.zw + instance.uv_transform.xy + instance.anim_params.xy * time;
     output.world_position = world.xyz;
     output.emissive = instance.emissive.xyz;
     output.params = instance.params;
@@ -1405,6 +1429,7 @@ fn fragment(input: VertexOutput) -> @location(0) vec4<f32> {
 const SCENE_SHADOW_SHADER: &str = r"
 struct ShadowGlobals {
     light_view_projection: mat4x4<f32>,
+    params: vec4<f32>,
 };
 
 struct Instance {
@@ -1416,6 +1441,8 @@ struct Instance {
     emissive: vec4<f32>,
     params: vec4<f32>,
     flags: vec4<f32>,
+    uv_transform: vec4<f32>,
+    anim_params: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> globals: ShadowGlobals;
@@ -1428,7 +1455,17 @@ struct VertexInput {
 @vertex
 fn vertex(input: VertexInput, @builtin(instance_index) instance_index: u32) -> @builtin(position) vec4<f32> {
     let instance = instances[instance_index];
-    return globals.light_view_projection * instance.model * vec4(input.position, 1.0);
+    var world = (instance.model * vec4(input.position, 1.0)).xyz;
+    let amp = instance.anim_params.z;
+    if (amp > 0.0) {
+        let phase = world.x * 0.7 + world.z * 0.9 + globals.params.x * instance.anim_params.w;
+        world = vec3(
+            world.x + sin(phase) * amp,
+            world.y,
+            world.z + cos(phase * 0.85) * amp * 0.7,
+        );
+    }
+    return globals.light_view_projection * vec4(world, 1.0);
 }
 ";
 
@@ -3157,6 +3194,7 @@ impl GpuRenderer {
             for cascade in cascades.iter().take(scene.shadow_cascade_count) {
                 let sg = SceneShadowGlobals {
                     light_view_projection: mat4_columns(cascade.view_projection),
+                    params: [scene.scene.time(), 0.0, 0.0, 0.0],
                 };
                 shadow_globals.extend_from_slice(bytemuck::bytes_of(&sg));
                 shadow_globals.resize(
@@ -3251,6 +3289,9 @@ impl GpuRenderer {
                 let material = instance.material();
                 let base = material.base_color();
                 let emissive = material.emissive();
+                let uv_offset = material.uv_offset();
+                let uv_scale = material.uv_scale();
+                let uv_scroll = material.uv_scroll();
                 SceneInstance {
                     model: mat4_columns(model),
                     normal_x: vec3_column(normal.col(0)),
@@ -3282,6 +3323,13 @@ impl GpuRenderer {
                         } else {
                             material.alpha_cutoff().unwrap_or(-1.0)
                         },
+                    ],
+                    uv_transform: [uv_offset.x, uv_offset.y, uv_scale.x, uv_scale.y],
+                    anim_params: [
+                        uv_scroll.x,
+                        uv_scroll.y,
+                        material.sway_amplitude(),
+                        material.sway_frequency(),
                     ],
                 }
             };
@@ -5292,6 +5340,7 @@ struct CompactSceneVertex {
 #[cfg(feature = "cubex")]
 struct SceneShadowGlobals {
     light_view_projection: [[f32; 4]; 4],
+    params: [f32; 4],
 }
 
 #[repr(C)]
@@ -5327,6 +5376,8 @@ struct SceneInstance {
     emissive: [f32; 4],
     params: [f32; 4],
     flags: [f32; 4],
+    uv_transform: [f32; 4],
+    anim_params: [f32; 4],
 }
 
 #[derive(Clone)]
@@ -10107,7 +10158,7 @@ fn scene_globals(
         inv_view_projection: mat4_columns(inv_view_projection),
         light_view_projection,
         cascade_splits,
-        camera_position: [position.x, position.y, position.z, 0.0],
+        camera_position: [position.x, position.y, position.z, scene.time()],
         ambient: [ambient.red, ambient.green, ambient.blue, ambient.alpha],
         fog_color,
         sky: [sky.red, sky.green, sky.blue, sky.alpha],
@@ -12044,6 +12095,8 @@ mod tests {
             emissive: [0.0; 4],
             params: [0.0, 1.0, 1.0, 0.0],
             flags: [0.0, 0.0, 0.0, 0.0],
+            uv_transform: [0.0, 0.0, 1.0, 1.0],
+            anim_params: [0.0; 4],
         };
         let instance_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("test scene instances"),
@@ -12314,6 +12367,9 @@ mod tests {
                 default_texture.clone()
             };
             let instance_index = instances.len() as u32;
+            let uv_offset = material.uv_offset();
+            let uv_scale = material.uv_scale();
+            let uv_scroll = material.uv_scroll();
             instances.push(super::SceneInstance {
                 model: super::mat4_columns(model),
                 normal_x: super::vec3_column(normal.col(0)),
@@ -12341,6 +12397,13 @@ mod tests {
                     if material.is_double_sided() { 1.0 } else { 0.0 },
                     0.0,
                     material.alpha_cutoff().unwrap_or(-1.0),
+                ],
+                uv_transform: [uv_offset.x, uv_offset.y, uv_scale.x, uv_scale.y],
+                anim_params: [
+                    uv_scroll.x,
+                    uv_scroll.y,
+                    material.sway_amplitude(),
+                    material.sway_frequency(),
                 ],
             });
             draws.push(Draw {
@@ -12415,6 +12478,7 @@ mod tests {
             for cascade in &cascades {
                 let sg = super::SceneShadowGlobals {
                     light_view_projection: super::mat4_columns(cascade.view_projection),
+                    params: [scene.time(), 0.0, 0.0, 0.0],
                 };
                 sg_bytes.extend_from_slice(bytemuck::bytes_of(&sg));
                 sg_bytes.resize(sg_bytes.len() + (stride - sg_size), 0);
@@ -13012,6 +13076,51 @@ mod tests {
             max_diff <= 1,
             "compact cube GPU render should match standard cube within 1 LSB, got max_diff={max_diff}"
         );
+    }
+
+    #[test]
+    #[cfg(feature = "cubex")]
+    fn headless_scene_uv_scroll_and_sway_animate_with_time() {
+        let tex = Arc::new(
+            cubex::Texture::from_rgba8(2, 1, vec![220, 30, 30, 255, 30, 30, 220, 255])
+                .expect("2x1 texture")
+                .with_sampler(cubex::Sampler::new().with_wrap(cubex::WrapMode::Repeat)),
+        );
+        let mat = Material::new(CubeColor::WHITE)
+            .with_base_color_texture(tex)
+            .with_unlit(true)
+            .with_uv_scroll(cubex::Vec2::new(0.5, 0.0))
+            .with_sway(0.05, 2.0);
+        let quad = cubex::Mesh::new(
+            vec![
+                cubex::Vertex::new(Vec3::new(-1.0, -1.0, 0.0), Vec3::Z)
+                    .with_uv(cubex::Vec2::new(0.25, 0.5)),
+                cubex::Vertex::new(Vec3::new(1.0, -1.0, 0.0), Vec3::Z)
+                    .with_uv(cubex::Vec2::new(0.25, 0.5)),
+                cubex::Vertex::new(Vec3::new(1.0, 1.0, 0.0), Vec3::Z)
+                    .with_uv(cubex::Vec2::new(0.25, 0.5)),
+                cubex::Vertex::new(Vec3::new(-1.0, 1.0, 0.0), Vec3::Z)
+                    .with_uv(cubex::Vec2::new(0.25, 0.5)),
+            ],
+            vec![0, 1, 2, 0, 2, 3],
+        )
+        .expect("quad");
+        let camera = Camera::new(Vec3::new(0.0, 0.0, 2.5), Vec3::ZERO);
+        let mut scene = Scene::new()
+            .with_background(CubeColor::from_srgb8(10, 20, 30, 255))
+            .with_time(0.0);
+        scene.add(quad, Transform::IDENTITY, mat);
+
+        let Some(p0) = headless_scene_pixels(&scene, camera, 64, 1) else {
+            return;
+        };
+        scene.set_time(1.0);
+        let Some(p1) = headless_scene_pixels(&scene, camera, 64, 1) else {
+            return;
+        };
+        let center = (32 * 64 + 32) * 4;
+        assert!(p0[center] > p0[center + 2], "t=0 GPU should sample red");
+        assert!(p1[center + 2] > p1[center], "t=1 GPU should scroll to blue");
     }
 
     #[test]

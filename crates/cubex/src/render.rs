@@ -452,6 +452,8 @@ impl Renderer {
             let model_view = view * model;
             let normal_matrix = model.normal_matrix();
             let material = instance.material();
+            let time = scene.time();
+            let has_sway = material.sway_amplitude() > 0.0;
             let receive_shadows = instance.effective_receives_shadows();
             let instance_shadow_maps = if receive_shadows { shadow_maps } else { None };
             let mut shadow_matrices = [Mat4::IDENTITY; MAX_SHADOW_CASCADES];
@@ -461,40 +463,47 @@ impl Renderer {
                 0
             };
             for (idx, cascade) in cascades.iter().take(cascade_count).enumerate() {
-                shadow_matrices[idx] = cascade.view_projection * model;
+                shadow_matrices[idx] = if has_sway {
+                    cascade.view_projection
+                } else {
+                    cascade.view_projection * model
+                };
             }
-            let shadow_of = |position: Vec3| -> [Vec3; MAX_SHADOW_CASCADES] {
+            let shadow_of = |pos: Vec3| -> [Vec3; MAX_SHADOW_CASCADES] {
                 let mut coords = [Vec3::ZERO; MAX_SHADOW_CASCADES];
                 for (coord, matrix) in coords.iter_mut().zip(&shadow_matrices).take(cascade_count) {
-                    *coord = matrix.transform_point(position).truncate();
+                    *coord = matrix.transform_point(pos).truncate();
                 }
                 coords
             };
 
             for triangle in instance.mesh().triangles() {
                 let layer = triangle[0].texture_layer;
+                let build_view_vertex = |v: crate::mesh::Vertex| -> ViewVertex {
+                    let (position, shadow) = if has_sway {
+                        let world = material.apply_sway(
+                            model.transform_point(v.position).truncate(),
+                            time,
+                        );
+                        (view.transform_point(world).truncate(), shadow_of(world))
+                    } else {
+                        (
+                            model_view.transform_point(v.position).truncate(),
+                            shadow_of(v.position),
+                        )
+                    };
+                    ViewVertex {
+                        position,
+                        normal: normal_matrix.transform_vector(v.normal),
+                        uv: material.effective_uv(v.uv, time),
+                        color: v.color,
+                        shadow,
+                    }
+                };
                 let view_vertices = [
-                    ViewVertex {
-                        position: model_view.transform_point(triangle[0].position).truncate(),
-                        normal: normal_matrix.transform_vector(triangle[0].normal),
-                        uv: triangle[0].uv,
-                        color: triangle[0].color,
-                        shadow: shadow_of(triangle[0].position),
-                    },
-                    ViewVertex {
-                        position: model_view.transform_point(triangle[1].position).truncate(),
-                        normal: normal_matrix.transform_vector(triangle[1].normal),
-                        uv: triangle[1].uv,
-                        color: triangle[1].color,
-                        shadow: shadow_of(triangle[1].position),
-                    },
-                    ViewVertex {
-                        position: model_view.transform_point(triangle[2].position).truncate(),
-                        normal: normal_matrix.transform_vector(triangle[2].normal),
-                        uv: triangle[2].uv,
-                        color: triangle[2].color,
-                        shadow: shadow_of(triangle[2].position),
-                    },
+                    build_view_vertex(triangle[0]),
+                    build_view_vertex(triangle[1]),
+                    build_view_vertex(triangle[2]),
                 ];
 
                 let polygon = clip_triangle(&view_vertices, camera.near(), camera.far());
@@ -589,6 +598,8 @@ impl Renderer {
                 let model_view = view * model;
                 let normal_matrix = model.normal_matrix();
                 let material = instance.material();
+                let time = scene.time();
+                let has_sway = material.sway_amplitude() > 0.0;
                 let receive_shadows = instance.effective_receives_shadows();
                 let instance_shadow_maps = if receive_shadows { shadow_maps } else { None };
                 let mut shadow_matrices = [Mat4::IDENTITY; MAX_SHADOW_CASCADES];
@@ -598,42 +609,49 @@ impl Renderer {
                     0
                 };
                 for (idx, cascade) in cascades.iter().take(cascade_count).enumerate() {
-                    shadow_matrices[idx] = cascade.view_projection * model;
+                    shadow_matrices[idx] = if has_sway {
+                        cascade.view_projection
+                    } else {
+                        cascade.view_projection * model
+                    };
                 }
-                let shadow_of = |position: Vec3| -> [Vec3; MAX_SHADOW_CASCADES] {
+                let shadow_of = |pos: Vec3| -> [Vec3; MAX_SHADOW_CASCADES] {
                     let mut coords = [Vec3::ZERO; MAX_SHADOW_CASCADES];
                     for (coord, matrix) in
                         coords.iter_mut().zip(&shadow_matrices).take(cascade_count)
                     {
-                        *coord = matrix.transform_point(position).truncate();
+                        *coord = matrix.transform_point(pos).truncate();
                     }
                     coords
                 };
 
                 for triangle in instance.mesh().triangles() {
                     let layer = triangle[0].texture_layer;
+                    let build_view_vertex = |v: crate::mesh::Vertex| -> ViewVertex {
+                        let (position, shadow) = if has_sway {
+                            let world = material.apply_sway(
+                                model.transform_point(v.position).truncate(),
+                                time,
+                            );
+                            (view.transform_point(world).truncate(), shadow_of(world))
+                        } else {
+                            (
+                                model_view.transform_point(v.position).truncate(),
+                                shadow_of(v.position),
+                            )
+                        };
+                        ViewVertex {
+                            position,
+                            normal: normal_matrix.transform_vector(v.normal),
+                            uv: material.effective_uv(v.uv, time),
+                            color: v.color,
+                            shadow,
+                        }
+                    };
                     let view_vertices = [
-                        ViewVertex {
-                            position: model_view.transform_point(triangle[0].position).truncate(),
-                            normal: normal_matrix.transform_vector(triangle[0].normal),
-                            uv: triangle[0].uv,
-                            color: triangle[0].color,
-                            shadow: shadow_of(triangle[0].position),
-                        },
-                        ViewVertex {
-                            position: model_view.transform_point(triangle[1].position).truncate(),
-                            normal: normal_matrix.transform_vector(triangle[1].normal),
-                            uv: triangle[1].uv,
-                            color: triangle[1].color,
-                            shadow: shadow_of(triangle[1].position),
-                        },
-                        ViewVertex {
-                            position: model_view.transform_point(triangle[2].position).truncate(),
-                            normal: normal_matrix.transform_vector(triangle[2].normal),
-                            uv: triangle[2].uv,
-                            color: triangle[2].color,
-                            shadow: shadow_of(triangle[2].position),
-                        },
+                        build_view_vertex(triangle[0]),
+                        build_view_vertex(triangle[1]),
+                        build_view_vertex(triangle[2]),
                     ];
 
                     let polygon = clip_triangle(&view_vertices, camera.near(), camera.far());
@@ -886,6 +904,7 @@ struct PreparedTriangle {
 
 fn render_shadow_cascade(scene: &Scene, light_vp: Mat4, slice: &mut [f32]) {
     let light_frustum = Frustum::from_view_projection(light_vp);
+    let time = scene.time();
     for instance in scene.instances() {
         if !instance.effective_casts_shadows() {
             continue;
@@ -895,20 +914,36 @@ fn render_shadow_cascade(scene: &Scene, light_vp: Mat4, slice: &mut [f32]) {
         {
             continue;
         }
-        let light_matrix = light_vp * instance.transform().matrix();
-        for triangle in instance.mesh().triangles() {
-            rasterize_shadow(
-                light_matrix
-                    .transform_point(triangle[0].position)
-                    .truncate(),
-                light_matrix
-                    .transform_point(triangle[1].position)
-                    .truncate(),
-                light_matrix
-                    .transform_point(triangle[2].position)
-                    .truncate(),
-                slice,
-            );
+        let material = instance.material();
+        let model = instance.transform().matrix();
+        if material.sway_amplitude() > 0.0 {
+            for triangle in instance.mesh().triangles() {
+                let p0 = material.apply_sway(model.transform_point(triangle[0].position).truncate(), time);
+                let p1 = material.apply_sway(model.transform_point(triangle[1].position).truncate(), time);
+                let p2 = material.apply_sway(model.transform_point(triangle[2].position).truncate(), time);
+                rasterize_shadow(
+                    light_vp.transform_point(p0).truncate(),
+                    light_vp.transform_point(p1).truncate(),
+                    light_vp.transform_point(p2).truncate(),
+                    slice,
+                );
+            }
+        } else {
+            let light_matrix = light_vp * model;
+            for triangle in instance.mesh().triangles() {
+                rasterize_shadow(
+                    light_matrix
+                        .transform_point(triangle[0].position)
+                        .truncate(),
+                    light_matrix
+                        .transform_point(triangle[1].position)
+                        .truncate(),
+                    light_matrix
+                        .transform_point(triangle[2].position)
+                        .truncate(),
+                    slice,
+                );
+            }
         }
     }
 }
@@ -3342,5 +3377,53 @@ mod tests {
             shadowed[0] < unshadowed[0] && shadowed[0] > 0,
             "baked shadow should darken toward ambient without going black: {shadowed:?}"
         );
+    }
+
+    #[test]
+    fn material_uv_scroll_and_sway_animate_with_scene_time() {
+        use crate::math::Vec2;
+        use crate::texture::{Sampler, Texture, WrapMode};
+        use std::sync::Arc;
+
+        // Left half red, right half blue (2x1 repeating texture).
+        let tex = Arc::new(
+            Texture::from_rgba8(2, 1, vec![220, 30, 30, 255, 30, 30, 220, 255])
+                .expect("2x1 texture")
+                .with_sampler(Sampler::new().with_wrap(WrapMode::Repeat)),
+        );
+        let mat = Material::new(Color::WHITE)
+            .with_base_color_texture(tex)
+            .with_unlit(true)
+            .with_uv_scroll(Vec2::new(0.5, 0.0));
+        let camera = Camera::new(Vec3::new(0.0, 0.0, 2.5), Vec3::ZERO);
+        let quad = crate::mesh::Mesh::new(
+            vec![
+                crate::mesh::Vertex::new(Vec3::new(-1.0, -1.0, 0.0), Vec3::Z)
+                    .with_uv(Vec2::new(0.25, 0.5)),
+                crate::mesh::Vertex::new(Vec3::new(1.0, -1.0, 0.0), Vec3::Z)
+                    .with_uv(Vec2::new(0.25, 0.5)),
+                crate::mesh::Vertex::new(Vec3::new(1.0, 1.0, 0.0), Vec3::Z)
+                    .with_uv(Vec2::new(0.25, 0.5)),
+                crate::mesh::Vertex::new(Vec3::new(-1.0, 1.0, 0.0), Vec3::Z)
+                    .with_uv(Vec2::new(0.25, 0.5)),
+            ],
+            vec![0, 1, 2, 0, 2, 3],
+        )
+        .expect("quad");
+
+        let mut scene = Scene::new().with_background(background()).with_time(0.0);
+        scene.add(quad.clone(), Transform::IDENTITY, mat);
+        let p0 = render(&scene, &camera, 32).frame().pixel(16, 16).unwrap();
+        scene.set_time(1.0); // uv.x shifts from 0.25 (red) to 0.75 (blue)
+        let p1 = render(&scene, &camera, 32).frame().pixel(16, 16).unwrap();
+        assert!(p0[0] > p0[2], "t=0 should sample red texel: {p0:?}");
+        assert!(p1[2] > p1[0], "t=1 should scroll to blue texel: {p1:?}");
+
+        // Sway shifts vertex world position smoothly with scene time.
+        let sway_mat = Material::new(Color::WHITE).with_sway(0.25, 2.0);
+        let pos0 = sway_mat.apply_sway(Vec3::new(1.0, 2.0, 3.0), 0.0);
+        let pos1 = sway_mat.apply_sway(Vec3::new(1.0, 2.0, 3.0), 1.0);
+        assert_ne!(pos0.x, pos1.x);
+        assert_eq!(pos0.y, 2.0);
     }
 }
