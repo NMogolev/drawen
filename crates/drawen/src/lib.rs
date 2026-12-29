@@ -6,9 +6,14 @@
 //! execute the same commands, so an application can develop and test headless
 //! and then present the same tree in a window.
 //!
-//! Applications normally depend on this crate alone. Lower-level rendering,
-//! platform, GPU, browser, and headless test support remain available under
-//! [`render`], [`software`], [`gpu`], [`platform`], and [`browser`].
+//! Applications normally depend on this crate together with a native window
+//! adapter such as `drawen-platform-winit`. Lower-level rendering, headless
+//! software rasterization, and platform contracts live under [`render`],
+//! [`software`], and [`platform`].
+//!
+//! GPU renderers (`drawen-wgpu`, `drawen-vulkan`) and Servo shared-texture
+//! interop (`drawen-browser`) live in separate adapter crates so major
+//! upgrades to `wgpu` or `ember` do not break `drawen`'s SemVer.
 //!
 //! # Quick start
 //!
@@ -33,11 +38,6 @@
 //!
 //! # Features
 //!
-//! - `gpu` enables the `wgpu` display-list renderer and [`gpu`].
-//! - `gpu-vulkan` enables the experimental Vulkan-only ember renderer and
-//!   [`vulkan`]. It does not imply `gpu`.
-//! - `browser` enables Servo shared-texture surfaces and [`browser`]. It implies
-//!   `gpu`.
 //! - `cubex` enables the software 3D engine and [`cubex`].
 //! - `media` enables `Video`, `AnimatedImage`, `PaleoSession`, and the media
 //!   contracts.
@@ -45,23 +45,23 @@
 //!   device. It implies `media`.
 //! - `director` enables `MediaDirector`, which maps window lifecycle events to
 //!   playback policy. It implies `media`.
-//! - `agent` enables the LLM agent bridge and [`agent`].
+//! - `agent` enables the LLM agent bridge and `drawen::agent`.
 //! - `agent-serve` enables the bridge's loopback TCP endpoint. It implies
 //!   `agent`.
 //! - `ipc` enables local inter-process communication, framing, RPC,
-//!   single-instance handoff, UI-thread bridging, and [`ipc`].
-//! - `ipc-json` adds JSON codecs and JSON RPC helpers to [`ipc`].
+//!   single-instance handoff, UI-thread bridging, and `drawen::ipc`.
+//! - `ipc-json` adds JSON codecs and JSON RPC helpers to `drawen::ipc`.
 //! - `os` enables base desktop OS services (`paths`, `process`, `env`) and
-//!   [`os`]. Opt-in sub-features `os-open`, `os-watch`, `os-trash`,
+//!   `drawen::os`. Opt-in sub-features `os-open`, `os-watch`, `os-trash`,
 //!   `os-secrets`, `os-autostart`, `os-power`, `os-system-info`, and `os-all`
 //!   enable individual platform integrations.
 //! - `fonts-sans`, `fonts-serif`, `fonts-mono`, `fonts-display`, and
 //!   `fonts-all` enable optional bundled static TrueType font packs (58 extra
 //!   families, 195 faces) alongside the default Ubuntu family.
 //!
-//! `gpu`, `browser`, and `media` are enabled by default; `audio` and
-//! `director` are opt-in. Use `--no-default-features` for a headless build that
-//! omits `wgpu`, Servo interop, and the Paleo media stack.
+//! `media` and `cubex` are enabled by default; `audio`, `director`, `agent`,
+//! `ipc`, and `os` are opt-in. Use `--no-default-features` for a minimal
+//! headless build that omits `cubex` and the Paleo media stack.
 
 pub use drawen_core::{
     Affine, AppMenu, AppMenuItem, Clipboard, ClipboardFormat, ClipboardImage, Color,
@@ -886,70 +886,15 @@ pub mod software {
     };
 }
 
-/// GPU display-list rendering powered by `wgpu`.
-#[cfg(feature = "gpu")]
-pub mod gpu {
-    /// The `wgpu` version Drawen is built against.
-    ///
-    /// Applications can use this re-export instead of adding a direct
-    /// dependency, which keeps texture and device types compatible.
-    pub use drawen_wgpu::wgpu;
-    pub use drawen_wgpu::{
-        GpuCacheBudgets, GpuCacheStats, GpuError, GpuRenderer, GpuRendererError, RenderStatus,
-    };
-}
-
-/// Experimental Vulkan-only display-list rendering powered by `ember`.
-///
-/// This is the lean alternative to [`gpu`]: same display lists, same styling,
-/// Vulkan only. It is young 0.x code — honest about what it does not execute
-/// yet (scenes return an unsupported-command error). Native windows select it
-/// through `drawen_platform_winit::run_with(app, GpuBackend::Ember)` when the
-/// adapter is built with its `gpu-vulkan` feature.
-#[cfg(feature = "gpu-vulkan")]
-pub mod vulkan {
-    /// The `ember` crate the renderer is built on, re-exported so applications
-    /// can create textures and samplers on the same device.
-    pub use drawen_vulkan::ember;
-    #[cfg(unix)]
-    pub use drawen_vulkan::{
-        DRM_FORMAT_ABGR8888, DRM_FORMAT_ABGR2101010, DRM_FORMAT_ABGR16161616F, DRM_FORMAT_ARGB8888,
-        DRM_FORMAT_ARGB2101010, DRM_FORMAT_MOD_INVALID, DRM_FORMAT_MOD_LINEAR, DRM_FORMAT_R8,
-        DRM_FORMAT_XBGR8888, DRM_FORMAT_XBGR2101010, DRM_FORMAT_XBGR16161616F, DRM_FORMAT_XRGB8888,
-        DRM_FORMAT_XRGB2101010, DmaBufDesc, DmaBufExportInfo, DmaBufExportLayout,
-        DmaBufExportPlane, DmaBufPlane, DrmModifierProperties, drm_fourcc,
-    };
-    pub use drawen_vulkan::{
-        Error, ExternalColorSpace, ExternalTextureDesc, ExternalUpscale, Filter, Format, PixelRect,
-        PresentMode, PresentStatus, QueuePriority, RenderTarget, RendererStats, SignalSemaphore,
-        SubmitSync, SwapchainColorSpace, SyncSemaphore, TimelineSemaphore, VulkanRenderer,
-        WaitSemaphore, WindowRenderer,
-    };
-}
-
 /// The `CubeX` software 3D engine and its Drawen view.
 ///
 /// The module re-exports the `cubex` crate: math, meshes, a perspective
 /// camera, a scene of lit instances, and a deterministic software rasterizer.
-/// [`CubeXView`](crate::cubex::CubeXView) presents a scene as an ordinary
-/// retained widget.
+/// [`CubeXView`] presents a scene as an ordinary retained widget.
 #[cfg(feature = "cubex")]
 pub mod cubex {
     pub use ::cubex::*;
     pub use drawen_widgets::{CameraMode, CubeXView, FirstPersonConfig, FixedTick};
-}
-
-/// Servo browser surfaces and their Drawen widget.
-#[cfg(all(
-    feature = "browser",
-    any(windows, target_os = "linux", target_os = "macos")
-))]
-pub mod browser {
-    /// The `wgpu` version used by browser surfaces.
-    pub use drawen_browser::wgpu;
-    pub use drawen_browser::{
-        BrowserError, BrowserSurface, BrowserView, Context, InteropError, SharedTexture,
-    };
 }
 
 #[cfg(test)]

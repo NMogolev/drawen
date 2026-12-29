@@ -17,6 +17,8 @@ default = ["gpu", "notifications", "file-dialog"]
 gpu = ["dep:drawen-wgpu"]
 # The experimental Vulkan-only ember executor, selectable through `run_with`.
 gpu-vulkan = ["dep:drawen-vulkan"]
+# Enables CubeX 3D scene rendering in the enabled GPU executors.
+cubex = ["drawen-wgpu?/cubex", "drawen-vulkan?/cubex"]
 # OS-level system notifications through `attach_notifier`, backed by
 # notify-rust (WinRT toasts, NSUserNotificationCenter, XDG D-Bus).
 notifications = ["dep:notify-rust"]

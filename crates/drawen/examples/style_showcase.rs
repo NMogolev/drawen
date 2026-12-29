@@ -6644,22 +6644,10 @@ fn append_servo_page(runtime: &mut UiRuntime, tabs: drawen::WidgetId) {
         TextTone::Muted,
     );
 
-    #[cfg(feature = "browser")]
     append_label(
         runtime,
         card,
-        &format!(
-            "This build exposes the platform-selected interop surface as {}. A real browser embedding must supply Servo's native producer context; the showcase intentionally does not fabricate one.",
-            std::any::type_name::<drawen::browser::BrowserSurface>(),
-        ),
-        0.88,
-        TextTone::Muted,
-    );
-    #[cfg(not(feature = "browser"))]
-    append_label(
-        runtime,
-        card,
-        "Browser interop is disabled in this build. Enable Drawen's `browser` feature to expose BrowserSurface, SharedTexture, and BrowserView.",
+        "Servo shared-texture interop lives in the standalone `drawen-browser` crate (exposing BrowserSurface, SharedTexture, and BrowserView) so wgpu upgrades stay decoupled from the core `drawen` facade. A real browser embedding supplies Servo's native producer context; the showcase intentionally does not fabricate one.",
         0.88,
         TextTone::Muted,
     );
