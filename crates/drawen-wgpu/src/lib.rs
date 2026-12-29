@@ -3252,17 +3252,7 @@ impl GpuRenderer {
                 let mesh_key = Arc::as_ptr(instance.shared_mesh()) as usize;
                 let casts_shadows = instance.effective_casts_shadows();
                 if visible {
-                    let tex_key = instance
-                        .material()
-                        .base_color_texture_array()
-                        .map(|a| Arc::as_ptr(a) as usize)
-                        .or_else(|| {
-                            instance
-                                .material()
-                                .base_color_texture()
-                                .map(|t| Arc::as_ptr(t) as usize)
-                        })
-                        .unwrap_or(0);
+                    let tex_key = material_texture_key(instance.material());
                     let batch_key = (mesh_key, tex_key);
                     let (batches, order) = if casts_shadows {
                         (&mut opaque_caster_batches, &mut opaque_caster_order)
@@ -3455,8 +3445,26 @@ impl GpuRenderer {
 
             scene.transparent_start = prepared.scene_draws.len();
             transparent_entries.sort_by(|a, b| a.1.total_cmp(&b.1));
+            // Run-length batch consecutive back-to-front sorted transparent
+            // instances sharing the same (mesh, texture) into single instanced
+            // draw calls while preserving exact alpha-blending order.
+            let mut last_transparent_key: Option<(usize, usize)> = None;
             for (index, _) in transparent_entries {
                 let instance = &scene.scene.instances()[index];
+                let material = instance.material();
+                let mesh_key = Arc::as_ptr(instance.shared_mesh()) as usize;
+                let tex_key = material_texture_key(material);
+                let run_key = (mesh_key, tex_key);
+                if last_transparent_key == Some(run_key)
+                    && let Some(last_draw) = prepared.scene_draws.last_mut()
+                {
+                    instances.push(build_instance(instance, true));
+                    last_draw.instance_count = last_draw
+                        .instance_count
+                        .checked_add(1)
+                        .ok_or(GpuRendererError::SceneTooLarge)?;
+                    continue;
+                }
                 let handle = self.scene_meshes.get_or_insert(
                     instance.shared_mesh(),
                     &self.device,
@@ -3464,7 +3472,6 @@ impl GpuRenderer {
                 );
                 let instance_start =
                     u32::try_from(instances.len()).map_err(|_| GpuRendererError::SceneTooLarge)?;
-                let material = instance.material();
                 let texture_bind_group = if let Some(array) = material.base_color_texture_array() {
                     self.scene_textures.get_or_insert_array(
                         array,
@@ -3492,6 +3499,7 @@ impl GpuRenderer {
                     texture_bind_group,
                     compact: handle.compact,
                 });
+                last_transparent_key = Some(run_key);
             }
             scene.transparent_count = prepared.scene_draws.len() - scene.transparent_start;
             scene.line_start =
@@ -5992,6 +6000,15 @@ impl SceneSkyboxCache {
         self.next_access = self.next_access.wrapping_add(1);
         self.next_access
     }
+}
+
+#[cfg(feature = "cubex")]
+fn material_texture_key(material: &cubex::Material) -> usize {
+    material
+        .base_color_texture_array()
+        .map(|a| Arc::as_ptr(a) as usize)
+        .or_else(|| material.base_color_texture().map(|t| Arc::as_ptr(t) as usize))
+        .unwrap_or(0)
 }
 
 #[cfg(feature = "cubex")]
