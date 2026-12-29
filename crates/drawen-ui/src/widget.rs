@@ -69,7 +69,7 @@ impl<'a> PropertyRegistration<'a> {
     }
 }
 
-/// A retained UI element whose placement and relationships are owned by the runtime.
+/// Low-level retained UI element trait consumed directly by [`crate::UiRuntime`].
 ///
 /// A widget defines its own behavior. Its direct children are retained by
 /// [`crate::UiRuntime`], and visible children can be measured through
@@ -77,27 +77,44 @@ impl<'a> PropertyRegistration<'a> {
 /// [`LayoutResult`] remain retained but are excluded from painting, hit testing,
 /// and focus traversal. This permits virtualized containers to measure only the
 /// currently visible range.
+///
+/// # 1.0 API stability & `CustomWidget`
+///
+/// For application-defined custom widgets, prefer implementing
+/// `drawen::custom_widget::CustomWidget` (mounted via `.into_widget()`): it
+/// provides a compact, ergonomic surface that enforces layout sanitization,
+/// balanced pointer-capture cleanup, property registration, and deferred
+/// animation signal flushing automatically.
+///
+/// `Widget` is the lower-level engine trait used by built-in widgets,
+/// wrappers, and `CustomWidgetHost`. Only [`Widget::layout`] is required; every
+/// other hook has a safe default implementation. Throughout `1.x`, Drawen will
+/// only add new capabilities to `Widget` as methods with default
+/// implementations so existing `impl Widget` types remain source-compatible.
 pub trait Widget: 'static {
     /// Lays out this widget and positions its direct runtime-owned children.
     fn layout(&mut self, context: &mut LayoutContext<'_>, constraints: Constraints)
     -> LayoutResult;
 
-    /// Returns this widget as [`Any`] for runtime downcasting.
+    /// Returns this widget as [`Any`] for wrapper-forwarding downcasts.
     ///
-    /// Ordinary widgets mounted in [`crate::UiRuntime`] do not need to
-    /// override this: the runtime automatically supports downcasting to the
-    /// concrete mounted type. Wrapper widgets such as [`crate::Styled`] and
-    /// [`Box`] override it to forward downcasts to their inner widget.
+    /// Ordinary widgets mounted in [`crate::UiRuntime`] do **not** need to
+    /// override this: [`crate::UiRuntime::widget_as`] automatically downcasts
+    /// the concrete mounted type directly. Wrapper widgets such as
+    /// [`crate::Styled`] and [`Box`] override it to forward downcasts to their
+    /// inner widget; the default returns an empty dummy value because `Widget`
+    /// is object-safe (`Self: ?Sized`).
     fn as_any(&self) -> &dyn Any {
         &()
     }
 
-    /// Returns this widget as mutable [`Any`] for runtime downcasting.
+    /// Returns this widget as mutable [`Any`] for wrapper-forwarding downcasts.
     ///
-    /// Ordinary widgets mounted in [`crate::UiRuntime`] do not need to
+    /// Ordinary widgets mounted in [`crate::UiRuntime`] do **not** need to
     /// override this; wrapper widgets override it to forward mutable downcasts
     /// to their inner widget. Prefer [`crate::UiRuntime::widget_mut_as`],
-    /// which also invalidates the retained layout.
+    /// which downcasts concrete mounted types directly and invalidates the
+    /// retained layout.
     fn as_any_mut(&mut self) -> &mut dyn Any {
         &mut [] as &mut [(); 0]
     }
@@ -591,6 +608,10 @@ where
 
     fn advances_while_hidden(&self) -> bool {
         (**self).advances_while_hidden()
+    }
+
+    fn deliver_deferred(&mut self) {
+        (**self).deliver_deferred();
     }
 
     fn ime_cursor_area(&self) -> Option<Rect> {
