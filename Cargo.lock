@@ -1117,7 +1117,6 @@ version = "0.7.0"
 dependencies = [
  "cubex",
  "drawen-agent",
- "drawen-browser",
  "drawen-core",
  "drawen-custom-widget",
  "drawen-director",
@@ -1129,8 +1128,6 @@ dependencies = [
  "drawen-software",
  "drawen-tasks",
  "drawen-ui",
- "drawen-vulkan",
- "drawen-wgpu",
  "drawen-widgets",
  "drawen-workspace",
  "rfd",
