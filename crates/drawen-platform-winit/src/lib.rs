@@ -32,7 +32,7 @@ use drawen_render::{DisplayList, FrameDamage};
 #[cfg(feature = "gpu-vulkan")]
 use drawen_vulkan::WindowRenderer;
 #[cfg(feature = "gpu")]
-use drawen_wgpu::{GpuError, GpuRenderer};
+use drawen_wgpu::GpuRenderer;
 use winit::{
     application::ApplicationHandler,
     dpi::{LogicalPosition, LogicalSize, PhysicalSize},
@@ -76,46 +76,95 @@ pub enum GpuBackend {
     Ember,
 }
 
-/// Why [`run`] could not start or continue a native event loop.
-#[derive(Debug)]
-pub enum RunError {
+/// High-level category of a [`RunError`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum RunErrorKind {
     /// Creating or running the native event loop failed.
-    EventLoop(winit::error::EventLoopError),
+    EventLoop,
     /// Creating the native window failed.
-    Window(winit::error::OsError),
-    /// Initializing or presenting the wgpu surface failed.
-    #[cfg(feature = "gpu")]
-    Gpu(GpuError),
-    /// The wgpu executor could not run the display list.
-    #[cfg(feature = "gpu")]
-    Render(drawen_wgpu::GpuRendererError),
-    /// Initializing or presenting the ember surface failed, or its executor
-    /// could not run the display list.
-    #[cfg(feature = "gpu-vulkan")]
-    Ember(drawen_vulkan::Error),
-    /// A requested logical size could not be represented as a Drawen [`Size`].
+    Window,
+    /// Initializing, resizing, or presenting the GPU surface failed.
+    Gpu,
+    /// Executing a display list on the GPU renderer failed.
+    Render,
+    /// A requested logical size or scale factor could not be represented.
     InvalidSize,
 }
 
-impl fmt::Display for RunError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::EventLoop(error) => write!(formatter, "native event loop failed: {error}"),
-            Self::Window(error) => write!(formatter, "could not create native window: {error}"),
-            #[cfg(feature = "gpu")]
-            Self::Gpu(error) => write!(formatter, "GPU renderer failed: {error}"),
-            #[cfg(feature = "gpu")]
-            Self::Render(error) => write!(formatter, "display list failed: {error}"),
-            #[cfg(feature = "gpu-vulkan")]
-            Self::Ember(error) => write!(formatter, "ember renderer failed: {error}"),
-            Self::InvalidSize => {
-                formatter.write_str("native window reported an invalid logical size")
-            }
+/// Why [`run`] could not start or continue a native event loop.
+///
+/// Underlying platform and renderer errors (`winit`, `wgpu`, `ember`) are
+/// hidden behind `dyn Error + Send + Sync` so upgrading those backends is not a
+/// breaking API change. Inspect [`Self::kind`] for coarse classification and
+/// [`Error::source`] for the underlying error chain.
+#[derive(Debug)]
+pub struct RunError {
+    kind: RunErrorKind,
+    source: Option<Box<dyn Error + Send + Sync + 'static>>,
+}
+
+impl RunError {
+    /// Returns the high-level category of this error.
+    #[must_use]
+    pub const fn kind(&self) -> RunErrorKind {
+        self.kind
+    }
+
+    fn event_loop(error: impl Error + Send + Sync + 'static) -> Self {
+        Self {
+            kind: RunErrorKind::EventLoop,
+            source: Some(Box::new(error)),
+        }
+    }
+
+    #[cfg(any(feature = "gpu", feature = "gpu-vulkan"))]
+    fn gpu(error: impl Error + Send + Sync + 'static) -> Self {
+        Self {
+            kind: RunErrorKind::Gpu,
+            source: Some(Box::new(error)),
+        }
+    }
+
+    #[cfg(any(feature = "gpu", feature = "gpu-vulkan"))]
+    fn render(error: impl Error + Send + Sync + 'static) -> Self {
+        Self {
+            kind: RunErrorKind::Render,
+            source: Some(Box::new(error)),
+        }
+    }
+
+    const fn invalid_size() -> Self {
+        Self {
+            kind: RunErrorKind::InvalidSize,
+            source: None,
         }
     }
 }
 
-impl Error for RunError {}
+impl fmt::Display for RunError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let prefix = match self.kind {
+            RunErrorKind::EventLoop => "native event loop failed",
+            RunErrorKind::Window => "could not create native window",
+            RunErrorKind::Gpu => "GPU renderer failed",
+            RunErrorKind::Render => "display list failed",
+            RunErrorKind::InvalidSize => "native window reported an invalid logical size",
+        };
+        match &self.source {
+            Some(source) => write!(formatter, "{prefix}: {source}"),
+            None => formatter.write_str(prefix),
+        }
+    }
+}
+
+impl Error for RunError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        self.source
+            .as_deref()
+            .map(|error| error as &(dyn Error + 'static))
+    }
+}
 
 /// A clipboard backed by the operating system clipboard.
 ///
@@ -235,7 +284,7 @@ pub fn run_multi_with(
 ) -> Result<(), RunError> {
     let event_loop = EventLoop::<UserEvent>::with_user_event()
         .build()
-        .map_err(RunError::EventLoop)?;
+        .map_err(RunError::event_loop)?;
     let proxy = event_loop.create_proxy();
     let window_manager = WindowManager::new({
         let proxy = proxy.clone();
@@ -264,7 +313,7 @@ pub fn run_multi_with(
     }
     event_loop
         .run_app(&mut adapter)
-        .map_err(RunError::EventLoop)
+        .map_err(RunError::event_loop)
 }
 
 /// A custom event delivered through the native event loop.
@@ -323,7 +372,7 @@ impl Renderer {
             #[cfg(feature = "gpu")]
             GpuBackend::Wgpu => Ok(Self::Wgpu(
                 GpuRenderer::new_with_transparency(Arc::clone(window), width, height, transparent)
-                    .map_err(RunError::Gpu)?,
+                    .map_err(RunError::gpu)?,
             )),
             #[cfg(feature = "gpu-vulkan")]
             GpuBackend::Ember => Ok(Self::Ember(
@@ -334,7 +383,7 @@ impl Renderer {
                     height,
                     transparent,
                 )
-                .map_err(RunError::Ember)?,
+                .map_err(RunError::gpu)?,
             )),
         }
     }
@@ -353,7 +402,7 @@ impl Renderer {
     fn resize(&mut self, width: u32, height: u32) -> Result<(), RunError> {
         match self {
             #[cfg(feature = "gpu")]
-            Self::Wgpu(renderer) => renderer.resize(width, height).map_err(RunError::Gpu),
+            Self::Wgpu(renderer) => renderer.resize(width, height).map_err(RunError::gpu),
             #[cfg(feature = "gpu-vulkan")]
             Self::Ember(renderer) => {
                 renderer.resize(width, height);
@@ -378,7 +427,7 @@ impl Renderer {
                     drawen_wgpu::RenderStatus::Suboptimal
                     | drawen_wgpu::RenderStatus::Reconfigure => RenderStatus::Reconfigure,
                 })
-                .map_err(RunError::Render),
+                .map_err(RunError::render),
             #[cfg(feature = "gpu-vulkan")]
             Self::Ember(renderer) => renderer
                 .render_with_damage(display_list, scale_factor, damage)
@@ -388,7 +437,7 @@ impl Renderer {
                     drawen_vulkan::PresentStatus::Suboptimal
                     | drawen_vulkan::PresentStatus::OutOfDate => RenderStatus::Reconfigure,
                 })
-                .map_err(RunError::Ember),
+                .map_err(RunError::render),
         }
     }
 }
@@ -1565,7 +1614,7 @@ fn logical_size(physical: PhysicalSize<u32>, scale_factor: f64) -> Result<Size, 
         to_logical_coordinate(logical.width),
         to_logical_coordinate(logical.height),
     )
-    .map_err(|_| RunError::InvalidSize)
+    .map_err(|_| RunError::invalid_size())
 }
 
 fn to_logical_point(position: winit::dpi::PhysicalPosition<f64>, scale_factor: f64) -> Point {
@@ -1587,7 +1636,7 @@ fn to_logical_coordinate(value: f64) -> f32 {
 
 fn to_scale_factor(value: f64) -> Result<f32, RunError> {
     if !value.is_finite() || value <= 0.0 || value > f64::from(f32::MAX) {
-        return Err(RunError::InvalidSize);
+        return Err(RunError::invalid_size());
     }
     #[allow(clippy::cast_possible_truncation)]
     {
@@ -1900,10 +1949,31 @@ mod tests {
     use drawen_platform::{BACKGROUND_FRAME_INTERVAL, INACTIVE_FRAME_INTERVAL, WindowPresentation};
 
     use super::{
-        pointer_button, pointer_input, text_input, throttle_frame_delay, update_pointer_buttons,
+        RunError, RunErrorKind, pointer_button, pointer_input, text_input, throttle_frame_delay,
+        update_pointer_buttons,
     };
     use drawen_core::{InputEvent, Modifiers, Point, PointerButton, PointerButtons};
     use winit::event::{ElementState, MouseButton};
+
+    #[test]
+    fn run_error_exposes_kind_display_source_and_is_send_sync() {
+        fn assert_send_sync<T: std::error::Error + Send + Sync + 'static>() {}
+        assert_send_sync::<RunError>();
+
+        let invalid = RunError::invalid_size();
+        assert_eq!(invalid.kind(), RunErrorKind::InvalidSize);
+        assert!(std::error::Error::source(&invalid).is_none());
+        assert_eq!(
+            invalid.to_string(),
+            "native window reported an invalid logical size"
+        );
+
+        let wrapped = RunError::event_loop(std::io::Error::other("display unavailable"));
+        assert_eq!(wrapped.kind(), RunErrorKind::EventLoop);
+        assert!(wrapped.to_string().contains("display unavailable"));
+        let source = std::error::Error::source(&wrapped).expect("wrapped error exposes source");
+        assert_eq!(source.to_string(), "display unavailable");
+    }
 
     #[test]
     fn key_text_is_forwarded_for_typing_in_any_layout() {
