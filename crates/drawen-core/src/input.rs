@@ -151,19 +151,6 @@ impl BitAndAssign for PointerButtons {
     }
 }
 
-impl Not for PointerButtons {
-    type Output = Self;
-
-    fn not(self) -> Self::Output {
-        Self {
-            standard: !self.standard & 0b111,
-            other: (u16::MIN..=u16::MAX)
-                .filter(|button| !self.other.contains(button))
-                .collect(),
-        }
-    }
-}
-
 /// Keyboard modifier state.
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
 pub struct Modifiers(u8);
