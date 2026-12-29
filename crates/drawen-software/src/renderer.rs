@@ -418,7 +418,7 @@ impl SoftwareRenderer {
                     if !transform.is_finite() {
                         return Err(RenderError::NonFiniteGeometry);
                     }
-                    state.transform = state.transform.then(*transform);
+                    state.transform = transform.then(state.transform);
                 }
                 DisplayCommand::PushClip { rect } => {
                     validate_rect(*rect)?;

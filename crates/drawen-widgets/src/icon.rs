@@ -540,7 +540,7 @@ mod tests {
                 DisplayCommand::Save => stack.push(transform),
                 DisplayCommand::Restore => transform = stack.pop().expect("balanced scopes"),
                 DisplayCommand::Transform { transform: next } => {
-                    transform = transform.then(*next);
+                    transform = next.then(transform);
                 }
                 DisplayCommand::FillRoundedRect { rect, corners, .. } => {
                     out.push((*rect, corners.radii.top_left, transform));
@@ -638,7 +638,7 @@ mod tests {
                         transform = stack.pop().expect("balanced scopes");
                     }
                     DisplayCommand::Transform { transform: next } => {
-                        transform = transform.then(*next);
+                        transform = next.then(transform);
                     }
                     DisplayCommand::FillRoundedRect { rect, .. } => {
                         check_rect(*rect, transform, area, 0.0, name);

@@ -640,7 +640,7 @@ impl PreparedFrame {
                     if !transform.is_finite() {
                         return Err(Error::NonFiniteGeometry);
                     }
-                    self.state.transform = self.state.transform.then(*transform);
+                    self.state.transform = transform.then(self.state.transform);
                 }
                 DisplayCommand::PushClip { rect } => {
                     validate_rect(*rect)?;
@@ -2805,5 +2805,41 @@ mod tests {
                 "path vertex out of bounds: {p:?}"
             );
         }
+    }
+
+    #[test]
+    fn nested_transforms_apply_inner_before_outer() {
+        let mut list = DisplayList::new();
+        {
+            let mut paint = PaintContext::new(&mut list);
+            paint.with_transform(Affine::translate(100.0, 100.0), |paint| {
+                paint.with_transform(Affine::rotate(std::f32::consts::FRAC_PI_2), |paint| {
+                    paint.fill_rect(Rect::new(Point::ZERO, Size::new(10.0, 4.0)), Color::WHITE);
+                });
+            });
+        }
+        let mut frame = PreparedFrame::new();
+        frame.reset(200, 200, 1.0);
+        frame.record(&list, &[]).expect("valid display list");
+        assert_eq!(frame.shape_instances.len(), 1);
+        let instance = &frame.shape_instances[0];
+        let quad_w = instance.size[0] + instance.blur * 2.0;
+        let quad_h = instance.size[1] + instance.blur * 2.0;
+        let points = [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)].map(|(cx, cy)| {
+            let lx = cx * quad_w - instance.blur;
+            let ly = cy * quad_h - instance.blur;
+            Point::new(
+                instance.origin[0] + instance.xform[0] * lx + instance.xform[1] * ly,
+                instance.origin[1] + instance.xform[2] * lx + instance.xform[3] * ly,
+            )
+        });
+        let min_x = points.iter().map(|p| p.x).fold(f32::INFINITY, f32::min);
+        let max_x = points.iter().map(|p| p.x).fold(f32::NEG_INFINITY, f32::max);
+        let min_y = points.iter().map(|p| p.y).fold(f32::INFINITY, f32::min);
+        let max_y = points.iter().map(|p| p.y).fold(f32::NEG_INFINITY, f32::max);
+        assert!((min_x - 96.0).abs() < 1.0e-3, "min_x={min_x}");
+        assert!((max_x - 100.0).abs() < 1.0e-3, "max_x={max_x}");
+        assert!((min_y - 100.0).abs() < 1.0e-3, "min_y={min_y}");
+        assert!((max_y - 110.0).abs() < 1.0e-3, "max_y={max_y}");
     }
 }

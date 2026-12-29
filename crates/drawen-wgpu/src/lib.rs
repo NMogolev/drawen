@@ -7521,7 +7521,7 @@ impl PreparedFrame {
                     if !transform.is_finite() {
                         return Err(GpuRendererError::NonFiniteGeometry);
                     }
-                    self.state.transform = self.state.transform.then(*transform);
+                    self.state.transform = transform.then(self.state.transform);
                 }
                 DisplayCommand::PushClip { rect } => {
                     validate_rect(*rect)?;
@@ -15024,5 +15024,50 @@ mod tests {
                 "path vertex out of bounds: {p:?}"
             );
         }
+    }
+
+    #[test]
+    fn nested_transforms_apply_inner_before_outer() {
+        let ndc_to_px = |position: [f32; 2], width: f32, height: f32| {
+            Point::new(
+                f32::midpoint(position[0], 1.0) * width,
+                f32::midpoint(-position[1], 1.0) * height,
+            )
+        };
+
+        let mut list = DisplayList::new();
+        {
+            let mut paint = PaintContext::new(&mut list);
+            paint.with_transform(Affine::translate(100.0, 100.0), |paint| {
+                paint.with_transform(Affine::rotate(std::f32::consts::FRAC_PI_2), |paint| {
+                    paint.fill_rect(Rect::new(Point::ZERO, Size::new(10.0, 4.0)), Color::WHITE);
+                });
+            });
+        }
+        let mut frame = PreparedFrame::new(200, 200, 1.0);
+        frame.record(&list, None).expect("valid display list");
+        assert_eq!(frame.shape_vertices.len(), 1);
+        let inst = frame.shape_vertices[0];
+        let points: Vec<Point> = [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)]
+            .into_iter()
+            .map(|(u, v)| {
+                ndc_to_px(
+                    [
+                        inst.ndc_origin[0] + u * inst.ndc_basis[0] + v * inst.ndc_basis[2],
+                        inst.ndc_origin[1] + u * inst.ndc_basis[1] + v * inst.ndc_basis[3],
+                    ],
+                    200.0,
+                    200.0,
+                )
+            })
+            .collect();
+        let min_x = points.iter().map(|p| p.x).fold(f32::INFINITY, f32::min);
+        let max_x = points.iter().map(|p| p.x).fold(f32::NEG_INFINITY, f32::max);
+        let min_y = points.iter().map(|p| p.y).fold(f32::INFINITY, f32::min);
+        let max_y = points.iter().map(|p| p.y).fold(f32::NEG_INFINITY, f32::max);
+        assert!((min_x - 96.0).abs() < 1.0e-3, "min_x={min_x}");
+        assert!((max_x - 100.0).abs() < 1.0e-3, "max_x={max_x}");
+        assert!((min_y - 100.0).abs() < 1.0e-3, "min_y={min_y}");
+        assert!((max_y - 110.0).abs() < 1.0e-3, "max_y={max_y}");
     }
 }

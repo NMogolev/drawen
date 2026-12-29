@@ -73,7 +73,7 @@ fn reference_render(list: &DisplayList, target: &mut PixelBuffer, scale_factor: 
                 view.opacity = opacities.pop().expect("a balanced opacity stack");
             }
             DisplayCommand::Transform { transform } => {
-                view.transform = view.transform.then(*transform);
+                view.transform = transform.then(view.transform);
             }
             DisplayCommand::PushClip { rect } => {
                 view.push_clip(*rect, scale_factor, width, height);
@@ -1668,8 +1668,8 @@ fn layer_under_translation_and_scale_lands_on_the_right_pixels() {
 fn layer_under_an_outer_scale_transform_keeps_its_pixel_grid() {
     let mut list = DisplayList::new();
     let mut paint = PaintContext::new(&mut list);
-    paint.transform(Affine::scale(2.0, 2.0));
     paint.translate(Point::new(2.0, 1.0));
+    paint.transform(Affine::scale(2.0, 2.0));
     paint.with_layer(rect(0.0, 0.0, 4.0, 4.0), 0.0, 0.5, |paint| {
         paint.fill_rect(rect(0.0, 0.0, 4.0, 4.0), Color::rgba8(255, 0, 0, 255));
     });
@@ -1685,6 +1685,24 @@ fn layer_under_an_outer_scale_transform_keeps_its_pixel_grid() {
     assert_eq!(pixels.get(1, 4), Some(Pixel::TRANSPARENT));
     assert_eq!(pixels.get(10, 4), Some(Pixel::TRANSPARENT));
     assert_eq!(pixels.get(5, 9), Some(Pixel::TRANSPARENT));
+}
+
+#[test]
+fn nested_transforms_apply_inner_before_outer() {
+    let mut list = DisplayList::new();
+    let mut paint = PaintContext::new(&mut list);
+    paint.with_transform(Affine::translate(100.0, 100.0), |paint| {
+        paint.with_transform(Affine::rotate(std::f32::consts::FRAC_PI_2), |paint| {
+            paint.fill_rect(rect(0.0, 0.0, 10.0, 4.0), Color::rgba8(255, 0, 0, 255));
+        });
+    });
+    let pixels = render(&list, 120, 120);
+
+    // Rotating [0..10] x [0..4] by +pi/2 maps it to [-4..0] x [0..10], then
+    // translating by (100, 100) lands on [96..100] x [100..110].
+    assert_eq!(pixels.get(98, 105), Some(Pixel::rgba(255, 0, 0, 255)));
+    assert_eq!(pixels.get(90, 105), Some(Pixel::TRANSPARENT));
+    assert_eq!(pixels.get(105, 105), Some(Pixel::TRANSPARENT));
 }
 
 #[test]

@@ -502,7 +502,7 @@ impl DisplayList {
                     }
                 }
                 DisplayCommand::Transform { transform: next } => {
-                    transform = transform.then(*next);
+                    transform = next.then(transform);
                 }
                 DisplayCommand::PushLayer {
                     corners, opacity, ..
@@ -554,7 +554,7 @@ impl DisplayList {
                     }
                 }
                 DisplayCommand::Transform { transform: next } => {
-                    transform = transform.then(*next);
+                    transform = next.then(transform);
                 }
                 DisplayCommand::PushLayer {
                     corners, opacity, ..
@@ -2081,6 +2081,34 @@ mod tests {
         assert!(union.right() >= 60.0, "the translated blur joins the union");
         // Without backdrops the scan is free.
         assert!(DisplayList::new().backdrop_damage_bounds().is_none());
+    }
+
+    #[test]
+    fn backdrop_damage_bounds_applies_nested_transforms_inner_before_outer() {
+        let area = Rect::new(Point::ZERO, Size::new(10.0, 4.0));
+        let mut list = DisplayList::new();
+        list.push(DisplayCommand::Save);
+        list.push(DisplayCommand::Transform {
+            transform: drawen_core::Affine::translate(100.0, 100.0),
+        });
+        list.push(DisplayCommand::Save);
+        list.push(DisplayCommand::Transform {
+            transform: drawen_core::Affine::rotate(std::f32::consts::FRAC_PI_2),
+        });
+        list.push(backdrop(area, 4.0));
+        list.push(DisplayCommand::Restore);
+        list.push(DisplayCommand::Restore);
+        let bounds = list
+            .backdrop_damage_bounds()
+            .expect("nested transformed backdrop");
+        assert!(
+            bounds.origin.x > 80.0 && bounds.right() < 120.0,
+            "backdrop bounds should stay near x=100, got {bounds:?}"
+        );
+        assert!(
+            bounds.origin.y > 80.0 && bounds.bottom() < 125.0,
+            "backdrop bounds should stay near y=100, got {bounds:?}"
+        );
     }
 
     #[test]

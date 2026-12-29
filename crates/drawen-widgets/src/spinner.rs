@@ -387,7 +387,7 @@ mod tests {
                     transform = saved.pop().expect("spinner balances save and restore");
                 }
                 DisplayCommand::Transform { transform: next } => {
-                    transform = transform.then(*next);
+                    transform = next.then(transform);
                 }
                 DisplayCommand::FillRoundedRect { rect, .. } => {
                     let segment_center = transform.transform_point(Point::new(
