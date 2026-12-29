@@ -2554,11 +2554,6 @@ impl VulkanRenderer {
                     .get_mut(&texture.texture)
                     .expect("external textures were validated before encoding");
                 let filter = match texture.filter {
-                    Some(
-                        drawen_render::ImageFilter::Linear
-                        | drawen_render::ImageFilter::Crisp
-                        | drawen_render::ImageFilter::Sharp,
-                    ) => Filter::Linear,
                     Some(drawen_render::ImageFilter::Nearest) => Filter::Nearest,
                     Some(_) => Filter::Linear,
                     None => match entry.desc.upscale {
@@ -3268,13 +3263,8 @@ impl VulkanRenderer {
                             .get(&texture.texture)
                             .and_then(|entry| {
                                 let filter = match texture.filter {
-                                    Some(
-                                        drawen_render::ImageFilter::Linear
-                                        | drawen_render::ImageFilter::Crisp
-                                        | drawen_render::ImageFilter::Sharp,
-                                    ) => Filter::Linear,
                                     Some(drawen_render::ImageFilter::Nearest) => Filter::Nearest,
-                    Some(_) => Filter::Linear,
+                                    Some(_) => Filter::Linear,
                                     None => match entry.desc.upscale {
                                         ExternalUpscale::Crisp | ExternalUpscale::Sharp => {
                                             Filter::Linear

@@ -2952,7 +2952,7 @@ fn append_components_page(
 // Demo sources
 // ---------------------------------------------------------------------------
 
-const MAIN_RS: &str = r#"//! Drawen Studio entry point.
+const MAIN_RS: &str = r"//! Drawen Studio entry point.
 use drawen::{
     Color,
     UiRuntime,
@@ -2976,9 +2976,9 @@ fn main() -> Result<(), drawen_platform_winit::RunError> {
 fn size() -> drawen::Size {
     drawen::Size::new(1440.0, 860.0)
 }
-"#;
+";
 
-const MAIN_RS_OLD: &str = r#"//! Drawen Studio entry point.
+const MAIN_RS_OLD: &str = r"//! Drawen Studio entry point.
 use drawen::{
     Color,
     UiRuntime,
@@ -2998,7 +2998,7 @@ fn main() -> Result<(), drawen_platform_winit::RunError> {
 fn size() -> drawen::Size {
     drawen::Size::new(1280.0, 720.0)
 }
-"#;
+";
 
 const THEME_RS: &str = r"//! Semantic theme values shared by every standard widget.
 pub trait Theme {

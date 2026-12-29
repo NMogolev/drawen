@@ -688,10 +688,10 @@ impl SoftwareRenderer {
                 DisplayCommand::PushLayer { .. } | DisplayCommand::PopLayer => {
                     unreachable!("layer commands are handled before the draw match")
                 }
-                // drawen-render may carry the scene variant while this build
-                // opted out of cubex; the wildcard keeps the executor
-                // exhaustive in every feature combination.
-                #[cfg(not(feature = "cubex"))]
+                // `DisplayCommand` is `#[non_exhaustive]` and `drawen-render`
+                // may carry variants this build does not handle (such as the
+                // scene variant when `cubex` is disabled); the wildcard keeps
+                // the executor exhaustive in every feature combination.
                 #[allow(unreachable_patterns, clippy::match_wildcard_for_single_variants)]
                 _ => return Err(RenderError::UnsupportedScene),
             }

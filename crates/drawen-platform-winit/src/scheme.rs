@@ -394,22 +394,21 @@ mod imp {
 
     /// The system colors in the vocabulary of the `Theme` trait.
     fn read_palette() -> SystemPalette {
-        SystemPalette {
-            background: system_color(&NSColor::windowBackgroundColor()),
-            surface: system_color(&NSColor::underPageBackgroundColor()),
-            foreground: system_color(&NSColor::labelColor()),
-            accent: system_color(&NSColor::controlAccentColor()),
-            accent_foreground: system_color(&NSColor::selectedControlTextColor()),
-            border: system_color(&NSColor::separatorColor()),
-            control_background: system_color(&NSColor::controlBackgroundColor()),
-            selection: system_color(&NSColor::selectedContentBackgroundColor()),
-            muted_foreground: system_color(&NSColor::secondaryLabelColor()),
-            disabled_foreground: system_color(&NSColor::tertiaryLabelColor()),
-            success: system_color(&NSColor::systemGreenColor()),
-            warning: system_color(&NSColor::systemYellowColor()),
-            danger: system_color(&NSColor::systemRedColor()),
-            ..SystemPalette::new()
-        }
+        let mut palette = SystemPalette::new();
+        palette.background = system_color(&NSColor::windowBackgroundColor());
+        palette.surface = system_color(&NSColor::underPageBackgroundColor());
+        palette.foreground = system_color(&NSColor::labelColor());
+        palette.accent = system_color(&NSColor::controlAccentColor());
+        palette.accent_foreground = system_color(&NSColor::selectedControlTextColor());
+        palette.border = system_color(&NSColor::separatorColor());
+        palette.control_background = system_color(&NSColor::controlBackgroundColor());
+        palette.selection = system_color(&NSColor::selectedContentBackgroundColor());
+        palette.muted_foreground = system_color(&NSColor::secondaryLabelColor());
+        palette.disabled_foreground = system_color(&NSColor::tertiaryLabelColor());
+        palette.success = system_color(&NSColor::systemGreenColor());
+        palette.warning = system_color(&NSColor::systemYellowColor());
+        palette.danger = system_color(&NSColor::systemRedColor());
+        palette
     }
 
     /// Resolves a dynamic system color into sRGBA components.

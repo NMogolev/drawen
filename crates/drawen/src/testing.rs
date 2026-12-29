@@ -387,6 +387,11 @@ impl TestHarness {
     /// # Errors
     ///
     /// Returns [`RenderError`] if the display list contains invalid commands.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the computed pixel buffer dimensions are invalid (unreachable
+    /// because both width and height are clamped to at least `1`).
     pub fn render(&mut self) -> Result<PixelBuffer, RenderError> {
         let display_list = if self.clear_color == Color::TRANSPARENT {
             self.paint()

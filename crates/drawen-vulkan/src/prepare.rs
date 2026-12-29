@@ -1897,7 +1897,6 @@ fn apply_buffer_transform(
     let neg = |a: [f32; 2]| [-a[0], -a[1]];
     let pack = |du: [f32; 2], dv: [f32; 2]| [du[0], dv[0], du[1], dv[1]];
     match transform {
-        BufferTransform::Normal => (origin, xform),
         BufferTransform::Rotate90 => (add(origin, vy), pack(neg(vy), ux)),
         BufferTransform::Rotate180 => (add(add(origin, ux), vy), pack(neg(ux), neg(vy))),
         BufferTransform::Rotate270 => (add(origin, ux), pack(vy, neg(ux))),

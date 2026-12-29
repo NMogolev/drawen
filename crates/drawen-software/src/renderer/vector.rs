@@ -212,7 +212,6 @@ impl SoftwareRenderer {
                 }
                 let dist = dist_sq.sqrt();
                 let coverage = match stroke.cap {
-                    LineCap::Round => (max_dist - dist).clamp(0.0, 1.0),
                     LineCap::Butt => {
                         if !(0.0..=1.0).contains(&t_unclamped) && len > 0.0 {
                             0.0
@@ -403,23 +402,20 @@ impl SoftwareRenderer {
                     continue;
                 }
                 hits.sort_by(|a, b| a.0.total_cmp(&b.0));
-                match rule {
-                    FillRule::EvenOdd => {
-                        for &[start, end] in hits.as_chunks::<2>().0 {
-                            accumulate_span(start.0, end.0);
-                        }
+                if rule == FillRule::EvenOdd {
+                    for &[start, end] in hits.as_chunks::<2>().0 {
+                        accumulate_span(start.0, end.0);
                     }
-                    FillRule::NonZero | _ => {
-                        let mut winding = 0_i32;
-                        let mut span_start = 0.0_f32;
-                        for &(x, dir) in &hits {
-                            let prev = winding;
-                            winding += dir;
-                            if prev == 0 && winding != 0 {
-                                span_start = x;
-                            } else if prev != 0 && winding == 0 {
-                                accumulate_span(span_start, x);
-                            }
+                } else {
+                    let mut winding = 0_i32;
+                    let mut span_start = 0.0_f32;
+                    for &(x, dir) in &hits {
+                        let prev = winding;
+                        winding += dir;
+                        if prev == 0 && winding != 0 {
+                            span_start = x;
+                        } else if prev != 0 && winding == 0 {
+                            accumulate_span(span_start, x);
                         }
                     }
                 }

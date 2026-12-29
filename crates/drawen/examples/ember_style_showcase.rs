@@ -1741,10 +1741,6 @@ impl WindowApplication for EmberStyleShowcase {
             WindowEvent::Visible(_) | WindowEvent::Minimized(_) | WindowEvent::Occluded(_) => {
                 WindowAction::None
             }
-            WindowEvent::Notification(_)
-            | WindowEvent::Tray(_)
-            | WindowEvent::ScaleFactorChanged(_)
-            | WindowEvent::Moved(_) => WindowAction::None,
             WindowEvent::HoveredFile(path) => {
                 if let Some(id) = self.drop_zone
                     && let Some(zone) = self.runtime.widget_mut_as::<DropZone>(id)

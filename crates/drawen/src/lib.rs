@@ -15,7 +15,7 @@
 //!
 //! Direct GPU renderer APIs (`drawen-wgpu`, `drawen-vulkan`) and Servo
 //! shared-texture interop (`drawen-browser`) live in separate adapter crates so
-//! major upgrades to `wgpu` or `ember` do not break `drawen`'s SemVer.
+//! major upgrades to `wgpu` or `ember` do not break `drawen`'s `SemVer`.
 //!
 //! # Quick start
 //!
@@ -64,7 +64,7 @@
 //!   `os-secrets`, `os-autostart`, `os-power`, `os-system-info`, and `os-all`
 //!   enable individual platform integrations.
 //! - `sql` enables driver-neutral SQL contracts in `drawen::sql`;
-//!   `sql-gluesql` adds the bundled in-memory GlueSQL driver under
+//!   `sql-gluesql` adds the bundled in-memory `GlueSQL` driver under
 //!   `drawen::sql::gluesql`.
 //! - `fonts-sans`, `fonts-serif`, `fonts-mono`, `fonts-display`, and
 //!   `fonts-all` enable optional bundled static TrueType font packs (58 extra
@@ -283,7 +283,7 @@ pub mod media {
     };
 }
 
-/// Driver-neutral SQL contracts and optional bundled in-memory GlueSQL driver
+/// Driver-neutral SQL contracts and optional bundled in-memory `GlueSQL` driver
 /// (`sql` and `sql-gluesql` features). See `docs/SQL.md`.
 #[cfg(feature = "sql")]
 pub mod sql {
@@ -388,6 +388,7 @@ pub mod platform {
 
         /// Shows `notification` through the attached [`Notifier`], returning
         /// `false` if no notifier is attached.
+        #[must_use]
         pub fn show_notification(&self, notification: SystemNotification) -> bool {
             self.with_notifier(|notifier| notifier.show(notification))
                 .is_some()
@@ -423,12 +424,14 @@ pub mod platform {
 
         /// Replaces the attached [`TrayIcon`]'s configuration, returning `false`
         /// if no tray icon is attached.
+        #[must_use]
         pub fn update_tray(&self, spec: &TrayIconSpec) -> bool {
             self.with_tray_icon(|tray| tray.update(spec)).is_some()
         }
 
         /// Updates the attached [`TrayIcon`]'s hover tooltip, returning `false`
         /// if no tray icon is attached.
+        #[must_use]
         pub fn set_tray_tooltip(&self, tooltip: Option<&str>) -> bool {
             self.with_tray_icon(|tray| tray.set_tooltip(tooltip))
                 .is_some()
@@ -436,30 +439,35 @@ pub mod platform {
 
         /// Updates the attached [`TrayIcon`]'s context menu, returning `false`
         /// if no tray icon is attached.
+        #[must_use]
         pub fn set_tray_menu(&self, menu: Option<&AppMenu>) -> bool {
             self.with_tray_icon(|tray| tray.set_menu(menu)).is_some()
         }
 
         /// Shows or hides the attached [`TrayIcon`], returning `false` if no
         /// tray icon is attached.
+        #[must_use]
         pub fn set_tray_visible(&self, visible: bool) -> bool {
             self.with_tray_icon(|tray| tray.set_visible(visible))
                 .is_some()
         }
 
         /// Runs `f` with mutable access to the attached [`Notifier`], if any.
+        #[allow(clippy::redundant_closure)]
         pub fn with_notifier<R>(&self, f: impl FnOnce(&mut dyn Notifier) -> R) -> Option<R> {
             let mut inner = self.inner.borrow_mut();
             inner.notifier.as_deref_mut().map(|notifier| f(notifier))
         }
 
         /// Runs `f` with mutable access to the attached [`FileDialog`], if any.
+        #[allow(clippy::redundant_closure)]
         pub fn with_file_dialog<R>(&self, f: impl FnOnce(&mut dyn FileDialog) -> R) -> Option<R> {
             let mut inner = self.inner.borrow_mut();
             inner.file_dialog.as_deref_mut().map(|dialog| f(dialog))
         }
 
         /// Runs `f` with mutable access to the attached [`TrayIcon`], if any.
+        #[allow(clippy::redundant_closure)]
         pub fn with_tray_icon<R>(&self, f: impl FnOnce(&mut dyn TrayIcon) -> R) -> Option<R> {
             let mut inner = self.inner.borrow_mut();
             inner.tray_icon.as_deref_mut().map(|tray| f(tray))

@@ -1817,10 +1817,6 @@ impl WindowApplication for StyleShowcase {
             WindowEvent::Visible(_) | WindowEvent::Minimized(_) | WindowEvent::Occluded(_) => {
                 WindowAction::None
             }
-            WindowEvent::Notification(_)
-            | WindowEvent::Tray(_)
-            | WindowEvent::ScaleFactorChanged(_)
-            | WindowEvent::Moved(_) => WindowAction::None,
             WindowEvent::HoveredFile(path) => {
                 if let Some(id) = self.drop_zone
                     && let Some(zone) = self.runtime.widget_mut_as::<DropZone>(id)
@@ -5453,19 +5449,15 @@ impl Block {
         matches!(self, Self::Lantern)
     }
 
-    /// TextureArray layer index for a face normal `(nx, ny, nz)`.
+    /// `TextureArray` layer index for a face normal `(nx, ny, nz)`.
     fn layer(self, ny: i32) -> u32 {
         match self {
             Self::Air => 0,
-            Self::Grass => {
-                if ny > 0 {
-                    0 // grass top
-                } else if ny < 0 {
-                    2 // dirt bottom
-                } else {
-                    1 // grass side
-                }
-            }
+            Self::Grass => match ny.cmp(&0) {
+                std::cmp::Ordering::Greater => 0, // grass top
+                std::cmp::Ordering::Less => 2,    // dirt bottom
+                std::cmp::Ordering::Equal => 1,   // grass side
+            },
             Self::Dirt => 2,
             Self::Stone => 3,
             Self::Cobble => 4,
@@ -5493,6 +5485,12 @@ struct VoxelGrid {
 }
 
 #[cfg(feature = "cubex")]
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    clippy::unused_self
+)]
 impl VoxelGrid {
     fn new() -> Self {
         Self {
@@ -5545,6 +5543,11 @@ impl VoxelGrid {
 }
 
 #[cfg(feature = "cubex")]
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss
+)]
 fn place_tree(grid: &mut VoxelGrid, tx: usize, ty: usize, tz: usize, height: usize) {
     for y in 0..height {
         grid.set(tx, ty + y, tz, Block::Log);
@@ -5573,6 +5576,15 @@ fn place_tree(grid: &mut VoxelGrid, tx: usize, ty: usize, tz: usize, height: usi
 }
 
 #[cfg(feature = "cubex")]
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss,
+    clippy::similar_names,
+    clippy::too_many_lines,
+    clippy::type_complexity
+)]
 fn build_voxel_diorama() -> (Mesh, Mesh, Mesh, Vec<Vec3>) {
     let mut grid = VoxelGrid::new();
     let water_level = 3usize;
@@ -5881,21 +5893,23 @@ fn build_voxel_diorama() -> (Mesh, Mesh, Mesh, Vec<Vec3>) {
 }
 
 #[cfg(feature = "cubex")]
+#[allow(clippy::cast_possible_wrap)]
 fn tex_hash(x: u32, y: u32, seed: u32) -> i32 {
     let mut h = x
         .wrapping_mul(374_761_393)
         .wrapping_add(y.wrapping_mul(668_265_263))
         .wrapping_add(seed.wrapping_mul(2_246_822_519));
     h = (h ^ (h >> 13)).wrapping_mul(1_274_126_177);
-    ((h ^ (h >> 16)) & 0xff) as i32
+    ((h ^ (h >> 16)) & 0xff).cast_signed()
 }
 
 #[cfg(feature = "cubex")]
+#[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
 fn shift_rgb(base: [u8; 3], delta: i32, alpha: u8) -> [u8; 4] {
     [
-        (base[0] as i32 + delta).clamp(0, 255) as u8,
-        (base[1] as i32 + delta).clamp(0, 255) as u8,
-        (base[2] as i32 + delta).clamp(0, 255) as u8,
+        (i32::from(base[0]) + delta).clamp(0, 255) as u8,
+        (i32::from(base[1]) + delta).clamp(0, 255) as u8,
+        (i32::from(base[2]) + delta).clamp(0, 255) as u8,
         alpha,
     ]
 }
@@ -5913,6 +5927,12 @@ fn make_tile(mut f: impl FnMut(u32, u32) -> [u8; 4]) -> Texture {
 
 /// Builds a crisp 16×16 pixel-art `TextureArray` for the voxel diorama.
 #[cfg(feature = "cubex")]
+#[allow(
+    clippy::too_many_lines,
+    clippy::cast_sign_loss,
+    clippy::cast_possible_wrap,
+    clippy::comparison_chain
+)]
 fn build_voxel_texture_array() -> TextureArray {
     let grass_top = make_tile(|x, y| {
         let n = (tex_hash(x, y, 1) % 28) - 14;

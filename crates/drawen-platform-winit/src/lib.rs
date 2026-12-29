@@ -653,7 +653,6 @@ impl ManagedWindow {
 
     fn apply_action(&mut self, action: WindowAction) {
         match action {
-            WindowAction::None => {}
             WindowAction::RequestRedraw => self.request_render(),
             WindowAction::Exit => self.close_requested = true,
             WindowAction::Minimize => {
@@ -1140,6 +1139,7 @@ impl ManagedWindow {
                 | drawen_platform::WindowBackdrop::Acrylic => Some(BackdropType::TransientWindow),
                 drawen_platform::WindowBackdrop::Mica => Some(BackdropType::MainWindow),
                 drawen_platform::WindowBackdrop::TabbedMica => Some(BackdropType::TabbedWindow),
+                _ => None,
             };
             if let Some(backdrop) = system_backdrop {
                 attributes = attributes.with_system_backdrop(backdrop);
@@ -1805,7 +1805,6 @@ fn resize_direction(direction: WindowResizeDirection) -> ResizeDirection {
 
 fn cursor_icon(cursor: CursorIcon) -> WinitCursorIcon {
     match cursor {
-        CursorIcon::Default => WinitCursorIcon::Default,
         CursorIcon::Pointer => WinitCursorIcon::Pointer,
         CursorIcon::Text => WinitCursorIcon::Text,
         CursorIcon::Crosshair => WinitCursorIcon::Crosshair,

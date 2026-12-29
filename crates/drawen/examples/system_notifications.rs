@@ -231,17 +231,6 @@ impl WindowApplication for MessengerApp {
                 self.runtime.invalidate_paint();
                 WindowAction::RequestRedraw
             }
-            WindowEvent::Notification(NotificationEvent::Closed { .. })
-            | WindowEvent::Tray(_)
-            | WindowEvent::ScaleFactorChanged(_)
-            | WindowEvent::Moved(_)
-            | WindowEvent::HoveredFile(_)
-            | WindowEvent::DroppedFile(_)
-            | WindowEvent::HoveredFileCancelled
-            | WindowEvent::RedrawRequested => WindowAction::None,
-            WindowEvent::Visible(_) | WindowEvent::Minimized(_) | WindowEvent::Occluded(_) => {
-                WindowAction::None
-            }
             WindowEvent::Maximized(_) | WindowEvent::Fullscreen(_) => WindowAction::RequestRedraw,
             _ => WindowAction::None,
         }
