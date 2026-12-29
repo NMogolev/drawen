@@ -322,7 +322,7 @@ mod tests {
         assert_liquid_glass_widget("RadioButton", || RadioButton::new(RadioGroup::new(), 0_u8));
         assert_liquid_glass_widget("Switch", Switch::new);
         assert_liquid_glass_widget("Slider", || Slider::new(0.0, 1.0));
-        assert_liquid_glass_widget("RangeSlider", || RangeSlider::new(0.0, 1.0));
+        assert_liquid_glass_widget("RangeSlider", RangeSlider::new);
         assert_liquid_glass_widget("Knob", || Knob::new(0.0, 1.0, 0.5));
         assert_liquid_glass_widget("Chip", || Chip::new("Glass"));
         assert_liquid_glass_widget("Badge", Badge::new);

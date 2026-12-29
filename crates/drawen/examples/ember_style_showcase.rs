@@ -3811,7 +3811,7 @@ fn append_entry_page(
         .append_child(number_width, number)
         .expect("max-width wrapper exists");
 
-    let range = RangeSlider::with_value(0.0, 100.0, 20.0, 80.0);
+    let range = RangeSlider::new().with_range(0.0, 100.0).with_value(20.0, 80.0);
     subscriptions.push(range.changed().subscribe(|(lower, upper)| {
         println!("RangeSlider: {lower:.0} – {upper:.0}");
     }));

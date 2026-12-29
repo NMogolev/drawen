@@ -88,7 +88,14 @@ impl fmt::Display for StratagemError {
     }
 }
 
-impl std::error::Error for StratagemError {}
+impl std::error::Error for StratagemError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Runtime(error) => Some(error),
+            Self::UnknownSlot(_) | Self::SlotType(_) | Self::ExpansionTooDeep => None,
+        }
+    }
+}
 
 impl From<UiRuntimeError> for StratagemError {
     fn from(error: UiRuntimeError) -> Self {

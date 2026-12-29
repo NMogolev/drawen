@@ -43,26 +43,23 @@ pub struct RangeSlider {
     size: Size,
 }
 
+impl Default for RangeSlider {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl RangeSlider {
-    /// Creates a range slider spanning the whole inclusive range.
+    /// Creates a range slider over `0.0..=1.0` spanning the whole interval.
     ///
-    /// # Panics
-    ///
-    /// Panics when either bound is non-finite or `minimum` exceeds `maximum`.
+    /// Configure bounds and initial endpoints with [`Self::with_range`] and
+    /// [`Self::with_value`].
     #[must_use]
-    pub fn new(minimum: f32, maximum: f32) -> Self {
-        Self::with_value(minimum, maximum, minimum, maximum)
+    pub fn new() -> Self {
+        Self::from_bounds(0.0, 1.0, 0.0, 1.0)
     }
 
-    /// Creates a range slider with the interval `[lower, upper]`, clamped to the
-    /// finite inclusive range.
-    ///
-    /// # Panics
-    ///
-    /// Panics when a bound or interval end is non-finite, or when `minimum`
-    /// exceeds `maximum`. A reversed interval is swapped.
-    #[must_use]
-    pub fn with_value(minimum: f32, maximum: f32, lower: f32, upper: f32) -> Self {
+    fn from_bounds(minimum: f32, maximum: f32, lower: f32, upper: f32) -> Self {
         assert_valid_range(minimum, maximum);
         assert!(
             lower.is_finite() && upper.is_finite(),
@@ -79,6 +76,48 @@ impl RangeSlider {
             dragging: None,
             size: Size::ZERO,
         }
+    }
+
+    /// Sets the inclusive `[minimum, maximum]` bounds, clamping the current
+    /// interval into the new range.
+    ///
+    /// # Panics
+    ///
+    /// Panics when either bound is non-finite or `minimum` exceeds `maximum`.
+    #[must_use]
+    pub fn with_range(mut self, minimum: f32, maximum: f32) -> Self {
+        assert_valid_range(minimum, maximum);
+        let (lower, upper) = if (self.minimum - 0.0).abs() <= f32::EPSILON
+            && (self.maximum - 1.0).abs() <= f32::EPSILON
+            && (self.lower() - 0.0).abs() <= f32::EPSILON
+            && (self.upper() - 1.0).abs() <= f32::EPSILON
+        {
+            (minimum, maximum)
+        } else {
+            self.value.get()
+        };
+        self.minimum = minimum;
+        self.maximum = maximum;
+        self.value = Property::normalized((lower, upper), move |(lower, upper)| {
+            normalize_pair(lower, upper, minimum, maximum)
+        });
+        self
+    }
+
+    /// Sets the initial interval `[lower, upper]`, clamped to the configured
+    /// finite inclusive range. A reversed interval is swapped.
+    ///
+    /// # Panics
+    ///
+    /// Panics when either interval end is non-finite.
+    #[must_use]
+    pub fn with_value(self, lower: f32, upper: f32) -> Self {
+        assert!(
+            lower.is_finite() && upper.is_finite(),
+            "range slider values must be finite"
+        );
+        self.value.set((lower, upper));
+        self
     }
 
     /// Returns the minimum selectable value.
@@ -518,7 +557,7 @@ mod tests {
 
     #[test]
     fn dragging_the_nearest_thumb_stops_at_the_other_thumb() {
-        let slider = RangeSlider::with_value(0.0, 100.0, 20.0, 80.0);
+        let slider = RangeSlider::new().with_range(0.0, 100.0).with_value(20.0, 80.0);
         let value = slider.value();
         let changes = Rc::new(RefCell::new(Vec::new()));
         let _subscription = slider.changed().subscribe({
@@ -541,7 +580,7 @@ mod tests {
 
     #[test]
     fn coincident_thumbs_pick_the_upper_one_when_pressed_on_the_right() {
-        let slider = RangeSlider::with_value(0.0, 100.0, 50.0, 50.0);
+        let slider = RangeSlider::new().with_range(0.0, 100.0).with_value(50.0, 50.0);
         let value = slider.value();
         let mut runtime = UiRuntime::new(slider);
         runtime
@@ -555,7 +594,7 @@ mod tests {
 
     #[test]
     fn keyboard_selects_and_steps_each_thumb_within_the_interval() {
-        let slider = RangeSlider::with_value(0.0, 100.0, 20.0, 80.0);
+        let slider = RangeSlider::new().with_range(0.0, 100.0).with_value(20.0, 80.0);
         let value = slider.value();
         let mut runtime = UiRuntime::new(slider);
         runtime
@@ -582,7 +621,7 @@ mod tests {
     #[test]
     fn bound_pair_is_clamped_and_ordered() {
         let span = Property::new((10.0_f32, 40.0_f32));
-        let slider = RangeSlider::new(0.0, 100.0);
+        let slider = RangeSlider::new().with_range(0.0, 100.0);
         let value = slider.value();
         let mut runtime = UiRuntime::new(slider);
         let _binding = runtime.bind(&value, &span);
@@ -599,7 +638,7 @@ mod tests {
 
     #[test]
     fn set_value_emits_property_changed_but_not_user_changed() {
-        let slider = RangeSlider::new(0.0, 100.0);
+        let slider = RangeSlider::new().with_range(0.0, 100.0);
         let value = slider.value();
         let property_changes = Rc::new(RefCell::new(0));
         let user_changes = Rc::new(RefCell::new(0));

@@ -178,7 +178,9 @@ fn build_app() -> RuntimeApp {
             );
 
             // An interval synced with state as one pair property.
-            root.add_with(RangeSlider::with_value(0.0, 100.0, 20.0, 80.0), |range| {
+            root.add_with(
+                RangeSlider::new().with_range(0.0, 100.0).with_value(20.0, 80.0),
+                |range| {
                 range.sync(&state.span);
             });
 

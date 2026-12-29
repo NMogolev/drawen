@@ -22,14 +22,16 @@ Non-negotiables:
 - Widgets do not spawn threads or timers and do not call platform APIs. Use
   typed signals, `EventContext` redraw/layout requests,
   `Widget::advance_animation`, and `UiRuntime::next_frame_in`.
-- `Button::new()` takes no label. Append a `Text` child — prefer semantic
-  theme-aware constructors (`Text::body`, `Text::label`, `Text::heading`,
-  `Text::caption`, `Text::muted`, or `Text::themed(text, TextRole::…)`) so text
-  resolves color, size, and weight from the active `Theme` and follows live
-  light/dark/`SystemTheme` switches without DSS overrides; use
-  `with_theme_color`/`with_color`/`with_font_size`/`with_weight`/`with_align`/
-  `with_overflow`/`with_max_lines` for targeted tweaks and `Text::styled` for
-  full manual `TextStyle` control.
+- `Button::labeled("Submit")` / `Button::new().with_label("Submit")` render a
+  plain text label directly; use `Button::new()` with a child widget when you
+  need rich or composed content (icon + text, custom `Text` role). For `Text`
+  widgets, prefer semantic theme-aware constructors (`Text::body`,
+  `Text::label`, `Text::heading`, `Text::caption`, `Text::muted`, or
+  `Text::themed(text, TextRole::…)`) so text resolves color, size, and weight
+  from the active `Theme` and follows live light/dark/`SystemTheme` switches
+  without DSS overrides; use `with_theme_color`/`with_color`/`with_font_size`/
+  `with_weight`/`with_align`/`with_overflow`/`with_max_lines` for targeted
+  tweaks and `Text::styled` for full manual `TextStyle` control.
 - Conditional visibility and keyed dynamic lists without a VDOM: wrap a
   conditional child in `Visibility` driven by `Property<bool>`,
   or switch between N mounted children with `Switcher` (`Property<usize>`) —
