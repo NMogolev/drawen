@@ -19,10 +19,10 @@
 //! show settled state instead of mid-transition frames.
 //!
 //! ```
-//! use drawen::{Button, Color, Constraints, Size, Text, UiRuntime, render::TextStyle};
+//! use drawen::prelude::*;
 //! use drawen_agent::{Agent, Command, Target};
 //!
-//! let mut runtime = UiRuntime::new(drawen::Container::new());
+//! let mut runtime = UiRuntime::new(Container::new());
 //! let button = runtime.append_child(runtime.root(), Button::new()).unwrap();
 //! runtime
 //!     .append_child(button, Text::styled("Save", TextStyle::new(14.0, Color::BLACK)))

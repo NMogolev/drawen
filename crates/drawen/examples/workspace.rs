@@ -14,9 +14,21 @@ use std::{
 };
 
 use drawen::{
-    Button, ChildLayout, Color, Constraints, Date, DatePicker, DockArea, DocumentId, FloatingHost,
-    LayoutContext, LayoutNode, LayoutResult, PanelId, PanelMeta, Point, Rect, Size, Subscription,
-    TreeNode, TreeView, UiEnvironment, UiRuntime, Widget, WorkspaceHistory, WorkspaceLayout,
+    Color,
+    Constraints,
+    LayoutContext,
+    LayoutResult,
+    Point,
+    Rect,
+    Size,
+    Subscription,
+    UiEnvironment,
+    UiRuntime,
+    Widget,
+    layout::ChildLayout,
+    overlays::FloatingHost,
+    widgets::{Button, Date, DatePicker, TreeNode, TreeView},
+    workspace::{DockArea, DocumentId, LayoutNode, PanelId, PanelMeta, WorkspaceHistory, WorkspaceLayout},
     platform::{
         WindowAction, WindowApplication, WindowEvent, WindowOptions, WindowPresentation, action_for,
     },
@@ -484,13 +496,13 @@ impl Widget for Panel {
 
 fn default_layout() -> WorkspaceLayout {
     WorkspaceLayout::new(LayoutNode::split(
-        drawen::DockAxis::Horizontal,
+        drawen::workspace::DockAxis::Horizontal,
         0.22,
         LayoutNode::Panel {
             id: PanelId::from("project"),
         },
         LayoutNode::split(
-            drawen::DockAxis::Horizontal,
+            drawen::workspace::DockAxis::Horizontal,
             0.72,
             LayoutNode::documents(vec![
                 DocumentId::from("welcome"),
@@ -572,8 +584,8 @@ fn append_project_panel(
         .expect("project panel exists");
 }
 
-fn label(text: &str, size: f32, color: Color) -> drawen::Text {
-    drawen::Text::new(FontdueTextShaper::bundled().layout(text, &TextStyle::new(size, color), None))
+fn label(text: &str, size: f32, color: Color) -> drawen::widgets::Text {
+    drawen::widgets::Text::new(FontdueTextShaper::bundled().layout(text, &TextStyle::new(size, color), None))
 }
 
 fn available_size(constraints: Constraints) -> Size {

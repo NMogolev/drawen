@@ -360,8 +360,10 @@ mod tests {
     use std::{cell::Cell, rc::Rc};
 
     use drawen::{
-        Button, Checkbox, Color, Column, Constraints, Container, Size, Subscription, Text,
-        TextField, UiRuntime, render::TextStyle,
+        Color, Constraints, Size, Subscription, UiRuntime,
+        layout::{Column, Container},
+        render::TextStyle,
+        widgets::{Button, Checkbox, Text, TextField},
     };
 
     use super::{Agent, Command, Target};

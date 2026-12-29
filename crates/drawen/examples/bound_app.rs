@@ -12,7 +12,11 @@
 
 use std::rc::Rc;
 
-use drawen::{NumberInput, RangeSlider, prelude::*, render::FontdueTextShaper};
+use drawen::{
+    widgets::{NumberInput, RangeSlider},
+    prelude::*,
+    render::FontdueTextShaper,
+};
 
 fn main() -> Result<(), drawen_platform_winit::RunError> {
     drawen_platform_winit::run(build_app())

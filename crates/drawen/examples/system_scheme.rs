@@ -19,9 +19,18 @@
 use std::{cell::RefCell, rc::Rc};
 
 use drawen::{
-    Button, ChildLayout, ColorSchemePreference, Constraints, LayoutContext, LayoutResult, Point,
-    ProgressBar, Rect, Size, Slider, Switch, SystemColorScheme, SystemTheme, Text, TextField,
-    UiEnvironment, UiRuntime, Widget,
+    Constraints,
+    LayoutContext,
+    LayoutResult,
+    Point,
+    Rect,
+    Size,
+    UiEnvironment,
+    UiRuntime,
+    Widget,
+    layout::ChildLayout,
+    theme::{ColorSchemePreference, SystemColorScheme, SystemTheme},
+    widgets::{Button, ProgressBar, Slider, Switch, Text, TextField},
     platform::{WindowAction, WindowApplication, WindowEvent, WindowOptions, WindowPresentation},
     render::{DisplayList, FrameDamage, PaintContext, TextStyle},
 };
@@ -293,7 +302,10 @@ fn available_size(constraints: Constraints) -> Size {
 
 #[cfg(test)]
 mod tests {
-    use drawen::{Color, DarkTheme, LightTheme, SystemPalette, Theme};
+    use drawen::{
+    Color,
+    theme::{DarkTheme, LightTheme, SystemPalette, Theme},
+};
 
     use super::*;
 

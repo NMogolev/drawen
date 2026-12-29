@@ -373,12 +373,17 @@ pub(crate) fn normalize(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use drawen::{Button, Color, Column, Constraints, Size, Text, UiRuntime, render::TextStyle};
+    use drawen::{
+        Color, Constraints, Size, UiRuntime,
+        layout::Column,
+        render::TextStyle,
+        widgets::{Button, Text},
+    };
 
     use super::Snapshot;
 
     fn button_app() -> UiRuntime {
-        let mut runtime = UiRuntime::new(drawen::Container::new());
+        let mut runtime = UiRuntime::new(drawen::layout::Container::new());
         let button = runtime
             .append_child(runtime.root(), Button::new())
             .expect("root exists");
@@ -410,7 +415,7 @@ mod tests {
 
     #[test]
     fn a_budget_truncates_and_reports_the_full_total() {
-        let mut runtime = UiRuntime::new(drawen::Container::new());
+        let mut runtime = UiRuntime::new(drawen::layout::Container::new());
         let column = runtime
             .append_child(runtime.root(), Column::new())
             .expect("root exists");

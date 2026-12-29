@@ -14,9 +14,20 @@
 //! Run it with `cargo run -p drawen --example focus_styles`.
 
 use drawen::{
-    Button, Checkbox, ChildLayout, Clipboard, Color, Column, Constraints, FocusStyle,
-    LayoutContext, LayoutResult, LightTheme, Point, Rect, Size, SizedBox, Text, TextField,
-    UiEnvironment, UiRuntime, VirtualDataSource, VirtualList, Widget,
+    Color,
+    Constraints,
+    LayoutContext,
+    LayoutResult,
+    Point,
+    Rect,
+    Size,
+    UiEnvironment,
+    UiRuntime,
+    Widget,
+    layout::{ChildLayout, Column, SizedBox},
+    platform::Clipboard,
+    theme::{FocusStyle, LightTheme},
+    widgets::{Button, Checkbox, Text, TextField, VirtualDataSource, VirtualList},
     platform::{WindowAction, WindowApplication, WindowEvent, WindowOptions, WindowPresentation},
     render::{DisplayList, FontdueTextShaper, FrameDamage, PaintContext, TextStyle},
 };

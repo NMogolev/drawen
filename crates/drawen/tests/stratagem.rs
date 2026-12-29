@@ -3,9 +3,24 @@
 use std::{cell::Cell, rc::Rc};
 
 use drawen::{
-    Binding, Button, Color, Column, Constraints, InputEvent, Modifiers, Point, PointerButton,
-    PointerButtons, PointerEvent, PointerId, Property, Row, Signal, Size, SlotKey, Slots,
-    Stratagem, Text, UiRuntime, render::TextStyle,
+    Binding,
+    Color,
+    Constraints,
+    InputEvent,
+    Modifiers,
+    Point,
+    PointerButton,
+    PointerButtons,
+    PointerEvent,
+    PointerId,
+    Property,
+    Signal,
+    Size,
+    UiRuntime,
+    layout::{Column, Row},
+    stratagem::{SlotKey, Slots, Stratagem},
+    widgets::{Button, Text},
+    render::TextStyle,
 };
 
 /// Per-instance handles: the button's intent signal, its label property, and

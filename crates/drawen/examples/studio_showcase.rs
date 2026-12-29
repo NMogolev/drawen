@@ -18,17 +18,30 @@ use std::{
 };
 
 use drawen::{
-    AlignItems, Avatar, AvatarStatus, Badge, BadgeTone, Binding, BreadcrumbItem, Breadcrumbs,
-    Button, CalendarHeatmap, Card, CardStyle, Checkbox, CodeLanguage, CodeView, Color, Column,
-    CommandPalette, Constraints, DiffMode, DiffView, Divider, Flexible, Font, FontWeight,
-    FormField, Grid, InputEvent, Insets, JustifyContent, Key, Legend, LegendItem, LogEntry,
-    LogLevel, LogView, LogViewHandle, MarkdownView, Modal, ModalHandle, Modifiers, NamedKey,
-    NavigationItem, Padding, PaletteCommand, PieChart, ProgressBar, Property, PseudoClass,
-    RadialProgress, Rating, Row, ScrollView, SegmentedControl, Sidebar, Size, SizedBox, Skeleton,
-    Slice, Slider, SlotKey, Slots, Spacer, Sparkline, Stratagem, Styled, Subscription,
-    SurfaceStyle, Switch, TabBar, TextEdit, TextField, Theme, Toast, ToastHandle, ToastHost,
-    ToastTone, TreeNode, TreeView, UiEnvironment, UiRuntime, Widget, WidgetId, WindowChromeState,
-    WindowControl, WindowFrame, Wizard,
+    Binding,
+    Color,
+    Constraints,
+    Font,
+    FontWeight,
+    InputEvent,
+    Insets,
+    Key,
+    Modifiers,
+    NamedKey,
+    Property,
+    Size,
+    Subscription,
+    UiEnvironment,
+    UiRuntime,
+    Widget,
+    WidgetId,
+    charts::{CalendarHeatmap, Legend, LegendItem, PieChart, RadialProgress, Slice, Sparkline},
+    dss::{PseudoClass, Styled},
+    layout::{AlignItems, Column, Divider, Flexible, Grid, JustifyContent, Padding, Row, ScrollView, SizedBox, Spacer},
+    overlays::{CommandPalette, Modal, ModalHandle, PaletteCommand, Toast, ToastHandle, ToastHost, ToastTone},
+    stratagem::{SlotKey, Slots, Stratagem},
+    theme::{SurfaceStyle, Theme},
+    widgets::{Avatar, AvatarStatus, Badge, BadgeTone, BreadcrumbItem, Breadcrumbs, Button, Card, CardStyle, Checkbox, CodeLanguage, CodeView, DiffMode, DiffView, FormField, LogEntry, LogLevel, LogView, LogViewHandle, MarkdownView, NavigationItem, ProgressBar, Rating, SegmentedControl, Sidebar, Skeleton, Slider, Switch, TabBar, TextEdit, TextField, TreeNode, TreeView, WindowChromeState, WindowControl, WindowFrame, Wizard},
     platform::{
         WindowAction, WindowApplication, WindowEvent, WindowOptions, WindowPresentation,
         WindowWaker, action_for,
@@ -482,7 +495,7 @@ impl Widget for Bubble {
             let (id, layout) = context
                 .layout_child(0, Constraints::loose(inner))
                 .expect("bubble owns one child");
-            children.push(drawen::ChildLayout::new(
+            children.push(drawen::layout::ChildLayout::new(
                 id,
                 drawen::Point::new(Self::PADDING.left, Self::PADDING.top),
             ));
@@ -557,7 +570,7 @@ impl Widget for CapWidth {
             let (id, layout) = context
                 .layout_child(0, Constraints::loose(valid_size(width, max.height())))
                 .expect("cap-width child exists");
-            children.push(drawen::ChildLayout::new(id, drawen::Point::ZERO));
+            children.push(drawen::layout::ChildLayout::new(id, drawen::Point::ZERO));
             layout.size()
         } else {
             Size::ZERO
@@ -605,7 +618,7 @@ impl Widget for FillWidth {
             let (id, layout) = context
                 .layout_child(0, child_constraints)
                 .expect("fill-width child exists");
-            children.push(drawen::ChildLayout::new(id, drawen::Point::ZERO));
+            children.push(drawen::layout::ChildLayout::new(id, drawen::Point::ZERO));
             layout.size()
         } else {
             Size::ZERO
@@ -1031,7 +1044,7 @@ impl StudioApp {
             .with_resize_border(7.0);
         let mut runtime = UiRuntime::with_environment(frame, environment);
         let root = runtime.root();
-        let title_bar = drawen::TitleBar::new("Drawen Studio")
+        let title_bar = drawen::widgets::TitleBar::new("Drawen Studio")
             .with_icon("◆")
             .with_subtitle("  team workspace · messages, code, insight")
             .with_controls([
@@ -1041,9 +1054,9 @@ impl StudioApp {
                 WindowControl::Close,
             ])
             .with_state(chrome.clone())
-            .with_style(drawen::TitleBarStyle {
+            .with_style(drawen::widgets::TitleBarStyle {
                 height: TITLE_BAR_HEIGHT,
-                ..drawen::TitleBarStyle::default()
+                ..drawen::widgets::TitleBarStyle::default()
             });
         runtime.append_child(root, title_bar).expect("frame exists");
 
@@ -1357,7 +1370,7 @@ impl StudioApp {
         let status = runtime
             .append_child(
                 main,
-                drawen::StatusBar::new().with_padding(Insets::new(5.0, 24.0, 5.0, 24.0)),
+                drawen::widgets::StatusBar::new().with_padding(Insets::new(5.0, 24.0, 5.0, 24.0)),
             )
             .expect("main column exists");
         let left = runtime
@@ -1483,7 +1496,7 @@ impl StudioApp {
 
     fn apply_theme(&mut self) {
         let palette = palette_for(self.appearance.dark.get(), self.appearance.hue.get());
-        let sheet = drawen::StyleSheet::parse(&studio_dss(palette)).expect("studio DSS is valid");
+        let sheet = drawen::dss::StyleSheet::parse(&studio_dss(palette)).expect("studio DSS is valid");
         self.runtime.environment_mut().set_stylesheet(Some(sheet));
         self.runtime.invalidate_layout();
     }
@@ -1896,7 +1909,7 @@ impl WindowApplication for StudioApp {
             .with_min_size(valid_size(1_024.0, 640.0))
     }
 
-    fn attach_clipboard(&mut self, clipboard: Box<dyn drawen::Clipboard>) {
+    fn attach_clipboard(&mut self, clipboard: Box<dyn drawen::platform::Clipboard>) {
         self.runtime.set_clipboard(clipboard);
     }
 
@@ -2566,7 +2579,7 @@ fn append_overview_page(runtime: &mut UiRuntime, wizard: WidgetId, panel: &Panel
             let roll = ((seed >> 40) as f64) / 16_777_216.0;
             let value = if roll < 0.22 { 0.0 } else { roll * 9.0 };
             values.push((
-                drawen::Date::new(2026, month, day).expect("valid date"),
+                drawen::widgets::Date::new(2026, month, day).expect("valid date"),
                 value,
             ));
         }
@@ -2575,8 +2588,8 @@ fn append_overview_page(runtime: &mut UiRuntime, wizard: WidgetId, panel: &Panel
         .append_child(
             body,
             CalendarHeatmap::with_values(
-                drawen::Date::new(2026, 9, 1).expect("valid date"),
-                drawen::Date::new(2026, 12, 11).expect("valid date"),
+                drawen::widgets::Date::new(2026, 9, 1).expect("valid date"),
+                drawen::widgets::Date::new(2026, 12, 11).expect("valid date"),
                 values,
             ),
         )
@@ -2870,8 +2883,8 @@ fn append_components_page(
     runtime
         .append_child(
             body,
-            drawen::Alert::new()
-                .with_tone(drawen::AlertTone::Danger)
+            drawen::widgets::Alert::new()
+                .with_tone(drawen::widgets::AlertTone::Danger)
                 .with_title("Check failed once")
                 .with_message("The console kept the warning — run cargo check on the Code page."),
         )
@@ -2936,7 +2949,11 @@ fn append_components_page(
 // ---------------------------------------------------------------------------
 
 const MAIN_RS: &str = r#"//! Drawen Studio entry point.
-use drawen::{Color, UiRuntime, WindowFrame};
+use drawen::{
+    Color,
+    UiRuntime,
+    widgets::WindowFrame,
+};
 
 fn main() -> Result<(), drawen_platform_winit::RunError> {
     let frame = WindowFrame::new()
@@ -2945,7 +2962,7 @@ fn main() -> Result<(), drawen_platform_winit::RunError> {
     let mut runtime = UiRuntime::new(frame);
     runtime.environment_mut().use_system_fallback_fonts();
     // The shell is ordinary widgets: Row, Column, Flexible.
-    let shell = runtime.append_child(runtime.root(), drawen::Row::new())?;
+    let shell = runtime.append_child(runtime.root(), drawen::layout::Row::new())?;
     let sidebar = runtime.append_child(shell, sidebar())?;
     let pages = runtime.append_child(shell, pages())?;
     runtime.layout(drawen::Constraints::tight(size())?)?;
@@ -2958,13 +2975,17 @@ fn size() -> drawen::Size {
 "#;
 
 const MAIN_RS_OLD: &str = r#"//! Drawen Studio entry point.
-use drawen::{Color, UiRuntime, WindowFrame};
+use drawen::{
+    Color,
+    UiRuntime,
+    widgets::WindowFrame,
+};
 
 fn main() -> Result<(), drawen_platform_winit::RunError> {
     let frame = WindowFrame::new();
     let mut runtime = UiRuntime::new(frame);
     // The shell is ordinary widgets: Row, Column, Flexible.
-    let shell = runtime.append_child(runtime.root(), drawen::Row::new())?;
+    let shell = runtime.append_child(runtime.root(), drawen::layout::Row::new())?;
     let sidebar = runtime.append_child(shell, sidebar())?;
     runtime.layout(drawen::Constraints::tight(size())?)?;
     drawen_platform_winit::run(Studio { runtime })

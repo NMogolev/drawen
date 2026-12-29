@@ -63,135 +63,233 @@
 //!   `drawen::os`. Opt-in sub-features `os-open`, `os-watch`, `os-trash`,
 //!   `os-secrets`, `os-autostart`, `os-power`, `os-system-info`, and `os-all`
 //!   enable individual platform integrations.
+//! - `sql` enables driver-neutral SQL contracts in `drawen::sql`;
+//!   `sql-gluesql` adds the bundled in-memory GlueSQL driver under
+//!   `drawen::sql::gluesql`.
 //! - `fonts-sans`, `fonts-serif`, `fonts-mono`, `fonts-display`, and
 //!   `fonts-all` enable optional bundled static TrueType font packs (58 extra
 //!   families, 195 faces) alongside the default Ubuntu family.
+//!
+//! # Namespace layout
+//!
+//! Everyday applications start with `use drawen::prelude::*;` and launch a
+//! native window with `drawen::run`. Core geometry, input, runtime, and
+//! reactivity primitives live at the crate root; specialized groups live in
+//! focused modules:
+//!
+//! - [`layout`] — containers, flex, grids, scroll views, splitters, visibility
+//! - [`widgets`] — controls, inputs, navigation, lists/tables, tooling views
+//! - [`charts`] — plots, sparklines, bar/pie/gauge/heatmap charts
+//! - [`overlays`] — tooltips, popovers, menus, modals, drawers, toasts
+//! - [`theme`] — themes, surface/glass styles, desktop color schemes
+//! - [`dss`] — Drawen Style Sheets (`StyleSheet`, selectors, keyframes)
+//! - [`stratagem`] — reusable widget recipes (`Stratagem`, `Gem`, `Slots`)
+//! - [`workspace`] — docking and persistent workspace layouts
+//! - [`accessibility`] — semantic tree and accessibility metadata
+//! - [`platform`] — window contracts, `RuntimeApp`, `Capabilities`, OS hooks
+//! - [`render`], [`software`], [`testing`], [`custom_widget`], [`tasks`]
 
 pub use drawen_core::{
-    Affine, AppMenu, AppMenuItem, Clipboard, ClipboardFormat, ClipboardImage, Color,
-    ColorSchemePreference, ConstraintError, Constraints, CornerRadii, CursorIcon, Diagnostic,
-    DiagnosticReporter, DiagnosticSeverity, FileDialog, FileDialogOptions, FileFilter,
-    FocusChanged, GesturePhase, InputEvent, Insets, Key, KeyCode, KeyEvent, MemoryClipboard,
-    MemoryFileDialog, MemoryNotifier, MemoryTrayIcon, Modifiers, NamedKey, NoopClipboard,
-    NoopFileDialog, NoopNotifier, NoopTrayIcon, NotificationEvent, Notifier, Oklab,
-    PanicOnDiagnostic, PinchEvent, Point, PointerButton, PointerButtons, PointerEvent, PointerId,
-    PointerType, Rect, RotationEvent, ShapeCorners, Size, SizeError, SystemColorScheme,
-    SystemNotification, SystemPalette, TextPreedit, TrayEvent, TrayIcon, TrayIconSpec, WheelDelta,
-    WheelEvent, WidgetId, linear_to_srgb, srgb_to_linear,
+    Affine, Color, ConstraintError, Constraints, CornerRadii, CursorIcon, Diagnostic,
+    DiagnosticReporter, DiagnosticSeverity, FocusChanged, GesturePhase, InputEvent, Insets, Key,
+    KeyCode, KeyEvent, Modifiers, NamedKey, Oklab, PanicOnDiagnostic, PinchEvent, Point,
+    PointerButton, PointerButtons, PointerEvent, PointerId, PointerType, Rect, RotationEvent,
+    ShapeCorners, Size, SizeError, TextPreedit, WheelDelta, WheelEvent, WidgetId,
+    linear_to_srgb, srgb_to_linear,
 };
 #[cfg(any(feature = "window", feature = "window-vulkan"))]
 pub use drawen_platform_winit::{
     GpuBackend, RunError, RunErrorKind, run, run_multi, run_multi_with, run_with,
 };
-#[cfg(feature = "director")]
-pub use drawen_director::{
-    AppLifecycle, DirectorAction, MediaDirector, PlaybackAction, VisibilityPolicy,
-};
-pub use drawen_render::{
-    BackdropFilter, BundledFontInfo, FontCategory, InsetShadow, bundled_font_catalog,
-};
 pub use drawen_ui::{
-    Accessibility, AccessibilityAction, AccessibilityActions, AccessibilityRole,
-    AccessibilityState, AccessibilityTextSelection, AlignItems, AnimationDirection,
-    AnimationFillMode, AnimationIterations, AnimationStyle, Binding, Border, BorderSides,
-    BoxShadow, ChildBuilder, ChildLayout, ChildPosition, Column, DEFAULT_DPI, DarkTheme,
-    DismissPolicy, DragEnd, DragEvent, DragPayload, DragPreview, DragSnapshot, DropEffect,
-    DssError, DssStyle, DssTheme, DssTokens, EmbeddedFrame, EmbeddedHost, EventContext, EventPhase,
-    EventStatus, FlexParams, FocusStyle, Font, FontDatabase, FontDescriptor, FontFamily,
-    FontMetrics, FontSize, FontStyle, FontWeight, FrameDiagnostics, Gem, GemContext, GlassSpec,
-    GlassTheme, JustifyContent, KeyChord, KeyboardCommand, Keyframe, Keyframes, LayoutContext,
-    LayoutResult, LightTheme, MAX_EXPANSION_DEPTH, MediaColorScheme, MediaCondition, MediaContext,
-    NodeScope, OverlayAlign, OverlayOptions, OverlayPlacement, OverlaySide, ParseKeyChordError,
-    PlacedGem, Property, PropertyDamage, PropertyRegistration, PseudoClass, ResizeEdge,
-    ResolvedOverlay, Row, RuntimeStats, Scrollbar, ScrollbarAxis, ScrollbarGeometry,
-    ScrollbarMetrics, ScrollbarPress, Selector, SemanticNode, SemanticTree, SharedUiContext,
-    Signal, SlotInfo, SlotKey, SlotRef, Slots, Stratagem, StratagemError, StyleRule, StyleSheet,
-    StyleTarget, Styled, Subscription, SubscriptionGroup, SurfaceStyle, SystemAppearance,
-    SystemTheme, Theme, ThemeColor, TransformStyle, TransitionStyle, UiEnvironment, UiRuntime,
-    UiRuntimeError, ValueControl, Widget, WindowCommand, batch, paint_border_sides,
-    paint_glass_surface, paint_glass_surface_with_tint, place_overlay, tint_surface,
-};
-#[cfg(feature = "audio")]
-pub use drawen_widgets::AudioPaleoSession;
-/// A [`VirtualTable`] column's display metadata.
-///
-/// Re-exported under a distinct name because [`Column`] is the vertical layout
-/// container.
-pub use drawen_widgets::Column as TableColumn;
-#[cfg(feature = "cubex")]
-pub use drawen_widgets::{CameraMode, CubeXView, FirstPersonConfig, FixedTick};
-pub use drawen_widgets::{
-    Accordion, Alert, AlertTone, Align, Alignment, AspectRatio, Autocomplete, AutocompletePopup,
-    Avatar, AvatarStatus, Background, BackgroundCacheStats, Badge, BadgeTone, Bar, BarChart,
-    BarChartHandle, BottomSheet, BreadcrumbItem, Breadcrumbs, Button, ButtonStyle, Calendar,
-    CalendarEvent, CalendarHeatmap, CalendarHeatmapHandle, Canvas, Card, CardStyle, Center,
-    Checkbox, Chip, CodeLanguage, CodeView, CodeViewHandle, ColorPicker, ColorPickerCacheStats,
-    ColorSwatch, CommandPalette, Container, ContextMenu, CopyButton, Date, DatePicker,
-    DateRangePicker, Dialog, DiffKind, DiffMode, DiffStats, DiffView, DiffViewHandle, Divider,
-    DividerAxis, DockArea, DockAreaError, DockChange, DockItem, DockTarget, Drawer, DrawerEdge,
-    DrawerHandle, DropZone, Dropdown, DropdownPopup, EmptyState, ErrorState, Expander, Flexible,
-    FloatingChange, FloatingHost, Form, FormField, Gauge, GaugeCacheStats, GradientEditor,
-    GradientStop, GraphEdge, GraphNode, GraphPort, Grid, Heatmap, HeatmapHandle, Histogram,
-    HistogramBin, HistogramHandle, Icon, IconName, Image, ImageFit, ImageViewer, JsonView, Kbd,
-    Keybind, KeybindInput, Knob, Legend, LegendHandle, LegendItem, ListView, LogEntry, LogLevel,
-    LogView, LogViewHandle, MarkdownCacheStats, MarkdownView, MarkdownViewHandle, Masonry, Menu,
-    MenuBar, MenuEntry, Meter, MeterStyle, MiniMap, MiniMapBand, Modal, ModalHandle, MonthView,
-    MultiSelect, NavigationItem, NavigationRail, NavigationSplitView, NodeGraph, NumberInput,
-    Padding, Pagination, PaletteCommand, PanelMeta, PasswordField, PasswordStrength, PatternKind,
-    PieChart, PieChartCacheStats, PieChartHandle, PinInput, Plot, PlotHandle, PlotSeries, PlotView,
-    Popover, PopoverTrigger, PortKind, ProgressBar, PropertyEntry, PropertyGrid,
-    PropertyGridHandle, PropertyValue, QrCode, QrFinderStyle, QrMatrix, QrModuleShape,
-    RadialProgress, RadialProgressCacheStats, RadioButton, RadioGroup, RangeSlider, Rating,
-    RatingCacheStats, ReorderableList, ScrollAxis, ScrollView, SearchField, SegmentedControl,
-    SelectionMode, SelectionModel, Sidebar, SizedBox, Skeleton, Slice, Slider, SortDirection,
-    Spacer, Sparkline, SparklineHandle, Spinner, SplitAxis, SplitButton, Splitter, Stack,
-    StatusBar, Stepper, StepperOrientation, StepperStep, StructuredValue, Switch, Switcher, TabBar,
-    TabTextCacheStats, TableSort, TagInput, Terminal, TerminalCell, TerminalHandle, Text, TextEdit,
-    TextField, TextLink, TextRole, Time, TimePicker, Timeline, TimelineItem, TimelineOrientation,
-    TimelineStatus, TitleBar, TitleBarStyle, Toast, ToastCorner, ToastHandle, ToastHost, ToastTone,
-    Toolbar, Tooltip, TreeNode, TreeTable, TreeTableHandle, TreeTableRow, TreeView,
-    VirtualDataSource, VirtualList, VirtualListHandle, VirtualTable, VirtualTableSource,
-    Visibility, Waveform, WaveformHandle, WindowChromeState, WindowControl, WindowFrame, Wizard,
-    WizardHandle, Wrap,
-};
-#[cfg(feature = "media")]
-pub use drawen_widgets::{
-    AnimatedImage, AnimationFrame, FfmpegConfig, GifDecodeError, MediaClock, MediaError,
-    MediaFrame, MediaFrameScheduler, MediaMetadata, MediaSession, MediaState, MediaUpdate, Video,
-    VideoError, VideoMetadata,
-};
-#[cfg(feature = "media")]
-pub use drawen_widgets::{
-    AudioControls, AudioPlayer, AudioPlayerLayout, PlayerBehavior, PlayerTheme, PlayerTimeDisplay,
-    RepeatMode, VideoControls,
-};
-pub use drawen_workspace::{
-    DockAxis, DocumentId, DocumentPresentation, FloatingDocument, FloatingPanel, LayoutNode,
-    MIN_VISIBLE_FLOATING_EXTENT, PanelId, SplitPlacement, WorkspaceBounds, WorkspaceError,
-    WorkspaceHistory, WorkspaceLayout, WorkspaceSerializationError,
+    Binding, ChildBuilder, DEFAULT_DPI, DragEnd, DragEvent, DragPayload, DragPreview, DragSnapshot,
+    DropEffect, EmbeddedFrame, EmbeddedHost, EventContext, EventPhase, EventStatus, Font,
+    FontDatabase, FontDescriptor, FontFamily, FontMetrics, FontSize, FontStyle, FontWeight,
+    FrameDiagnostics, KeyChord, KeyboardCommand, LayoutContext, LayoutResult, NodeScope,
+    ParseKeyChordError, Property, PropertyDamage, PropertyRegistration, ResizeEdge, RuntimeStats,
+    SharedUiContext, Signal, Subscription, SubscriptionGroup, UiEnvironment, UiRuntime,
+    UiRuntimeError, ValueControl, Widget, WindowCommand, batch,
 };
 
 /// Compact imports for typical Drawen applications.
 ///
 /// Re-exports the runtime, reactivity primitives, geometry and color types,
-/// core layout containers and controls, and the essential `render` and
-/// `platform` types so an application can start with `use drawen::prelude::*;`.
+/// core layout containers and controls, and the essential `render`, `theme`,
+/// `dss`, and `platform` types so an application can start with
+/// `use drawen::prelude::*;`.
 pub mod prelude {
     pub use crate::{
-        AlignItems, Binding, Button, Card, Center, Checkbox, ChildBuilder, ChildLayout, Clipboard,
-        Color, Column, Constraints, Container, CornerRadii, DarkTheme, Divider, Dropdown,
-        EmbeddedFrame, EmbeddedHost, EventContext, EventStatus, Flexible, Icon, IconName, Insets,
-        JustifyContent, LayoutContext, LayoutResult, LightTheme, NodeScope, Padding, Point,
-        ProgressBar, Property, RadioButton, Rect, Row, ScrollView, SharedUiContext, Signal,
-        Size, SizedBox, Slider, Spacer, Stack, StyleSheet, Styled, Subscription, SubscriptionGroup,
-        Switch, Switcher, Text, TextEdit, TextField, TextRole, Theme, ThemeColor, UiEnvironment,
-        UiRuntime, ValueControl, Visibility, Widget, WidgetId, batch,
+        Binding, ChildBuilder, Color, Constraints, CornerRadii, EmbeddedFrame, EmbeddedHost,
+        EventContext, EventStatus, Insets, LayoutContext, LayoutResult, NodeScope, Point, Property,
+        Rect, SharedUiContext, Signal, Size, Subscription, SubscriptionGroup, UiEnvironment,
+        UiRuntime, ValueControl, Widget, WidgetId, batch,
+        dss::{StyleSheet, Styled},
+        layout::{
+            AlignItems, Center, ChildLayout, Column, Container, Flexible, JustifyContent, Padding,
+            Row, ScrollView, SizedBox, Spacer, Stack, Switcher, Visibility,
+        },
         platform::{
-            AppHost, Capabilities, HostedApp, RuntimeApp, WindowAction, WindowApplication,
-            WindowEvent, WindowOptions, WindowPresentation,
+            AppHost, Capabilities, Clipboard, HostedApp, RuntimeApp, WindowAction,
+            WindowApplication, WindowEvent, WindowOptions, WindowPresentation,
         },
         render::{DisplayList, FrameDamage, PaintContext, TextStyle},
+        theme::{DarkTheme, LightTheme, Theme, ThemeColor},
+        widgets::{
+            Button, Card, Checkbox, Divider, Dropdown, Icon, IconName, ProgressBar, RadioButton,
+            Slider, Switch, Text, TextEdit, TextField, TextRole,
+        },
     };
+}
+
+/// Layout containers, flex primitives, scrolling, splitters, and conditional
+/// visibility.
+pub mod layout {
+    pub use drawen_ui::{
+        AlignItems, ChildLayout, ChildPosition, Column, FlexParams, JustifyContent, Row, Scrollbar,
+        ScrollbarAxis, ScrollbarGeometry, ScrollbarMetrics, ScrollbarPress,
+    };
+    pub use drawen_widgets::{
+        Align, Alignment, AspectRatio, Center, Container, Divider, DividerAxis, Flexible, Grid,
+        Masonry, Padding, ScrollAxis, ScrollView, SizedBox, Spacer, SplitAxis, Splitter, Stack,
+        Switcher, Visibility, Wrap,
+    };
+}
+
+/// Standard UI controls, inputs, navigation chrome, data views, and tooling
+/// surfaces.
+pub mod widgets {
+    /// A [`VirtualTable`] column's display metadata.
+    ///
+    /// Re-exported under a distinct name because [`crate::layout::Column`] is
+    /// the vertical layout container.
+    pub use drawen_widgets::Column as TableColumn;
+    pub use drawen_widgets::{
+        Accordion, Alert, AlertTone, Autocomplete, AutocompletePopup, Avatar, AvatarStatus,
+        Background, BackgroundCacheStats, Badge, BadgeTone, BreadcrumbItem, Breadcrumbs, Button,
+        ButtonStyle, Calendar, CalendarEvent, Canvas, Card, CardStyle, Checkbox, Chip,
+        CodeLanguage, CodeView, CodeViewHandle, ColorPicker, ColorPickerCacheStats, ColorSwatch,
+        CopyButton, Date, DatePicker, DateRangePicker, DiffKind, DiffMode, DiffStats, DiffView,
+        DiffViewHandle, Divider, DividerAxis, DropZone, Dropdown, DropdownPopup, EmptyState,
+        ErrorState, Expander, Form, FormField, GradientEditor, GradientStop, GraphEdge, GraphNode,
+        GraphPort, Icon, IconName, Image, ImageFit, ImageViewer, JsonView, Kbd, Keybind,
+        KeybindInput, Knob, ListView, LogEntry, LogLevel, LogView, LogViewHandle,
+        MarkdownCacheStats, MarkdownView, MarkdownViewHandle, MiniMap, MiniMapBand, MonthView,
+        MultiSelect, NavigationItem, NavigationRail, NavigationSplitView, NodeGraph, NumberInput,
+        Pagination, PasswordField, PasswordStrength, PatternKind, PinInput, PortKind, ProgressBar,
+        PropertyEntry, PropertyGrid, PropertyGridHandle, PropertyValue, QrCode, QrFinderStyle,
+        QrMatrix, QrModuleShape, RadioButton, RadioGroup, RangeSlider, Rating, RatingCacheStats,
+        ReorderableList, SearchField, SegmentedControl, SelectionMode, SelectionModel, Sidebar,
+        Skeleton, Slider, SortDirection, Spinner, SplitButton, StatusBar, Stepper,
+        StepperOrientation, StepperStep, StructuredValue, Switch, TabBar, TableSort, TagInput,
+        Terminal, TerminalCell, TerminalHandle, Text, TextEdit, TextField, TextLink, TextRole,
+        Time, TimePicker, Timeline, TimelineItem, TimelineOrientation, TimelineStatus, TitleBar,
+        TitleBarStyle, Toolbar, TreeNode, TreeTable, TreeTableHandle, TreeTableRow, TreeView,
+        VirtualDataSource, VirtualList, VirtualListHandle, VirtualTable, VirtualTableSource,
+        WindowChromeState, WindowControl, WindowFrame, Wizard, WizardHandle,
+    };
+}
+
+/// Analytics charts, gauges, heatmaps, level meters, and waveforms.
+pub mod charts {
+    pub use drawen_widgets::{
+        Bar, BarChart, BarChartHandle, CalendarHeatmap, CalendarHeatmapHandle, Gauge,
+        GaugeCacheStats, Heatmap, HeatmapHandle, Histogram, HistogramBin, HistogramHandle, Legend,
+        LegendHandle, LegendItem, Meter, MeterStyle, PieChart, PieChartCacheStats, PieChartHandle,
+        Plot, PlotHandle, PlotSeries, PlotView, RadialProgress, RadialProgressCacheStats, Slice,
+        Sparkline, SparklineHandle, Waveform, WaveformHandle,
+    };
+}
+
+/// Floating surfaces, menus, dialogs, drawers, toasts, and overlay placement.
+pub mod overlays {
+    pub use drawen_ui::{
+        DismissPolicy, OverlayAlign, OverlayOptions, OverlayPlacement, OverlaySide,
+        ResolvedOverlay, place_overlay,
+    };
+    pub use drawen_widgets::{
+        BottomSheet, CommandPalette, ContextMenu, Dialog, Drawer, DrawerEdge, DrawerHandle,
+        FloatingChange, FloatingHost, Menu, MenuBar, MenuEntry, Modal, ModalHandle, PaletteCommand,
+        Popover, PopoverTrigger, Toast, ToastCorner, ToastHandle, ToastHost, ToastTone, Tooltip,
+    };
+}
+
+/// Themes, visual tokens, surface/glass styling, and desktop color schemes.
+pub mod theme {
+    pub use drawen_core::{ColorSchemePreference, SystemColorScheme, SystemPalette};
+    pub use drawen_render::{
+        BackdropFilter, BundledFontInfo, FontCategory, InsetShadow, bundled_font_catalog,
+    };
+    pub use drawen_ui::{
+        Border, BorderSides, BoxShadow, DarkTheme, FocusStyle, GlassSpec, GlassTheme, LightTheme,
+        SurfaceStyle, SystemAppearance, SystemTheme, Theme, ThemeColor, paint_border_sides,
+        paint_glass_surface, paint_glass_surface_with_tint, tint_surface,
+    };
+}
+
+/// Drawen Style Sheets (DSS): stylesheets, selectors, custom properties,
+/// transitions, and keyframes.
+pub mod dss {
+    pub use drawen_ui::{
+        AnimationDirection, AnimationFillMode, AnimationIterations, AnimationStyle, DssError,
+        DssStyle, DssTheme, DssTokens, Keyframe, Keyframes, MediaColorScheme, MediaCondition,
+        MediaContext, PseudoClass, Selector, StyleRule, StyleSheet, StyleTarget, Styled,
+        TransformStyle, TransitionStyle,
+    };
+}
+
+/// Reusable widget recipes (`Stratagem`, `Gem`, typed `Slots`).
+pub mod stratagem {
+    pub use drawen_ui::{
+        Gem, GemContext, MAX_EXPANSION_DEPTH, PlacedGem, SlotInfo, SlotKey, SlotRef, Slots,
+        Stratagem, StratagemError,
+    };
+}
+
+/// Docking areas, panels, documents, and persistent workspace layouts.
+pub mod workspace {
+    pub use drawen_widgets::{
+        DockArea, DockAreaError, DockChange, DockItem, DockTarget, PanelMeta, TabTextCacheStats,
+    };
+    pub use drawen_workspace::{
+        DockAxis, DocumentId, DocumentPresentation, FloatingDocument, FloatingPanel, LayoutNode,
+        MIN_VISIBLE_FLOATING_EXTENT, PanelId, SplitPlacement, WorkspaceBounds, WorkspaceError,
+        WorkspaceHistory, WorkspaceLayout, WorkspaceSerializationError,
+    };
+}
+
+/// Semantic tree snapshots and accessibility metadata.
+pub mod accessibility {
+    pub use drawen_ui::{
+        Accessibility, AccessibilityAction, AccessibilityActions, AccessibilityRole,
+        AccessibilityState, AccessibilityTextSelection, SemanticNode, SemanticTree,
+    };
+}
+
+/// Video, audio, animated images, media sessions, and optional playback
+/// direction (`media`, `audio`, and `director` features).
+#[cfg(feature = "media")]
+pub mod media {
+    #[cfg(feature = "director")]
+    pub use drawen_director::{
+        AppLifecycle, DirectorAction, MediaDirector, PlaybackAction, VisibilityPolicy,
+    };
+    #[cfg(feature = "audio")]
+    pub use drawen_widgets::AudioPaleoSession;
+    pub use drawen_widgets::{
+        AnimatedImage, AnimationFrame, AudioControls, AudioPlayer, AudioPlayerLayout, FfmpegConfig,
+        GifDecodeError, MediaClock, MediaError, MediaFrame, MediaFrameScheduler, MediaMetadata,
+        MediaSession, MediaState, MediaUpdate, PaleoSession, PlayerBehavior, PlayerTheme,
+        PlayerTimeDisplay, RepeatMode, Video, VideoControls, VideoError, VideoMetadata,
+    };
+}
+
+/// Driver-neutral SQL contracts and optional bundled in-memory GlueSQL driver
+/// (`sql` and `sql-gluesql` features). See `docs/SQL.md`.
+#[cfg(feature = "sql")]
+pub mod sql {
+    pub use drawen_sql::*;
+    #[cfg(feature = "sql-gluesql")]
+    pub use drawen_sql_gluesql as gluesql;
 }
 
 /// Safe abstractions for authoring custom widgets and typed stratagem
@@ -200,8 +298,14 @@ pub mod custom_widget {
     pub use drawen_custom_widget::*;
 }
 
-/// Platform-independent native-window contracts.
+/// Platform-independent native-window contracts and OS capability hooks.
 pub mod platform {
+    pub use drawen_core::{
+        AppMenu, AppMenuItem, Clipboard, ClipboardFormat, ClipboardImage, FileDialog,
+        FileDialogOptions, FileFilter, MemoryClipboard, MemoryFileDialog, MemoryNotifier,
+        MemoryTrayIcon, NoopClipboard, NoopFileDialog, NoopNotifier, NoopTrayIcon,
+        NotificationEvent, Notifier, SystemNotification, TrayEvent, TrayIcon, TrayIconSpec,
+    };
     pub use drawen_platform::{
         BACKGROUND_FRAME_INTERVAL, INACTIVE_FRAME_INTERVAL, MultiWindowCommand, UserAttentionLevel,
         WindowAction, WindowApplication, WindowBackdrop, WindowEvent, WindowIcon, WindowId,
@@ -210,10 +314,7 @@ pub mod platform {
 
     use std::{cell::RefCell, path::PathBuf, rc::Rc, time::Duration};
 
-    use drawen_core::{
-        AppMenu, Clipboard, Color, FileDialog, FileDialogOptions, InputEvent, Notifier, Rect, Size,
-        SystemColorScheme, SystemNotification, TrayIcon, TrayIconSpec,
-    };
+    use drawen_core::{Color, InputEvent, Rect, Size, SystemColorScheme};
     use drawen_render::{DisplayList, FrameDamage};
     use drawen_tasks::UiDispatcher;
     use drawen_ui::{ResizeEdge, SystemTheme, UiRuntime, WindowCommand};
@@ -1090,7 +1191,11 @@ pub mod cubex {
 #[cfg(test)]
 mod tests {
     use super::{
-        Button, Color, Constraints, Container, LightTheme, Size, Text, Theme, UiRuntime, render,
+        Color, Constraints, Size, UiRuntime,
+        layout::Container,
+        render,
+        theme::{LightTheme, Theme},
+        widgets::{Button, Text},
     };
     use render::{DisplayList, FontdueTextShaper, PaintContext, TextStyle};
 
@@ -1267,7 +1372,8 @@ mod tests {
         };
 
         use crate::{
-            Container, Size, UiRuntime,
+            Size, UiRuntime,
+            layout::Container,
             platform::{RuntimeApp, WindowAction, WindowApplication, WindowEvent, WindowWaker},
             tasks::UiDispatcher,
         };
@@ -1314,10 +1420,13 @@ mod tests {
         use std::boxed::Box;
 
         use crate::{
-            Container, MemoryNotifier, Notifier, Size, SystemColorScheme, UiRuntime,
+            Size, UiRuntime,
+            layout::Container,
             platform::{
-                AppHost, HostedApp, RuntimeApp, WindowAction, WindowApplication, WindowEvent,
+                AppHost, HostedApp, MemoryNotifier, Notifier, RuntimeApp, WindowAction,
+                WindowApplication, WindowEvent,
             },
+            theme::SystemColorScheme,
         };
 
         struct CustomHost {
@@ -1523,8 +1632,12 @@ mod tests {
         use std::rc::Rc;
 
         use crate::{
-            Container, MemoryFileDialog, MemoryNotifier, MemoryTrayIcon, Size, UiRuntime,
-            platform::{HostedApp, RuntimeApp, WindowAction, WindowApplication, WindowEvent},
+            Size, UiRuntime,
+            layout::Container,
+            platform::{
+                HostedApp, MemoryFileDialog, MemoryNotifier, MemoryTrayIcon, RuntimeApp,
+                WindowAction, WindowApplication, WindowEvent,
+            },
         };
 
         let got_notifier = Rc::new(Cell::new(false));
@@ -1581,8 +1694,9 @@ mod tests {
         use std::{cell::RefCell, path::PathBuf, rc::Rc};
 
         use crate::{
-            DropZone, Size, UiRuntime,
+            Size, UiRuntime,
             platform::{RuntimeApp, WindowAction, WindowApplication, WindowEvent},
+            widgets::DropZone,
         };
 
         let dropped = Rc::new(RefCell::new(Vec::<PathBuf>::new()));
@@ -1638,9 +1752,13 @@ mod tests {
         use std::path::PathBuf;
 
         use crate::{
-            Container, FileDialogOptions, MemoryFileDialog, MemoryNotifier, MemoryTrayIcon, Size,
-            SystemNotification, TrayIconSpec, UiRuntime,
-            platform::{Capabilities, RuntimeApp, WindowApplication, WindowId, WindowManager, WindowWaker},
+            Size, UiRuntime,
+            layout::Container,
+            platform::{
+                Capabilities, FileDialogOptions, MemoryFileDialog, MemoryNotifier, MemoryTrayIcon,
+                RuntimeApp, SystemNotification, TrayIconSpec, WindowApplication, WindowId,
+                WindowManager, WindowWaker,
+            },
         };
 
         let caps = Capabilities::new();

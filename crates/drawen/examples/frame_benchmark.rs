@@ -12,8 +12,18 @@ use std::{
 };
 
 use drawen::{
-    Color, Constraints, InputEvent, Modifiers, Point, Rect, Size, UiRuntime, VirtualDataSource,
-    VirtualList, WheelDelta, WheelEvent, Widget,
+    Color,
+    Constraints,
+    InputEvent,
+    Modifiers,
+    Point,
+    Rect,
+    Size,
+    UiRuntime,
+    WheelDelta,
+    WheelEvent,
+    Widget,
+    widgets::{VirtualDataSource, VirtualList},
     render::{DisplayList, FrameDamage, PaintContext},
     software::{PixelBuffer, SoftwareRenderer},
 };
@@ -348,8 +358,8 @@ impl Widget for FillScene {
         drawen::LayoutResult::new(constraints.constrain(fixed_size(WINDOW_WIDTH, WINDOW_HEIGHT)))
     }
 
-    fn style_target(&self) -> drawen::StyleTarget {
-        drawen::StyleTarget::new("benchmark-fill")
+    fn style_target(&self) -> drawen::dss::StyleTarget {
+        drawen::dss::StyleTarget::new("benchmark-fill")
     }
 
     fn paint(&self, context: &mut PaintContext<'_>, _: &drawen::UiEnvironment, bounds: Rect) {
@@ -376,8 +386,8 @@ impl Widget for GridScene {
         drawen::LayoutResult::new(constraints.constrain(fixed_size(WINDOW_WIDTH, WINDOW_HEIGHT)))
     }
 
-    fn style_target(&self) -> drawen::StyleTarget {
-        drawen::StyleTarget::new("benchmark-grid")
+    fn style_target(&self) -> drawen::dss::StyleTarget {
+        drawen::dss::StyleTarget::new("benchmark-grid")
     }
 
     fn paint(&self, context: &mut PaintContext<'_>, _: &drawen::UiEnvironment, bounds: Rect) {
@@ -436,7 +446,7 @@ impl Widget for AnimationWall {
                 (index % columns) as f32 * cell,
                 (index / columns) as f32 * cell,
             );
-            children.push(drawen::ChildLayout::new(child, origin));
+            children.push(drawen::layout::ChildLayout::new(child, origin));
         }
         drawen::LayoutResult::with_children(own, children)
     }

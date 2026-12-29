@@ -25,36 +25,38 @@ use std::{
 };
 
 use drawen::{
-    Alert, AlertTone, Align, AlignItems, Alignment, AspectRatio, Autocomplete, Avatar,
-    AvatarStatus, Background, Badge, BadgeTone, Bar, BarChart, Binding, BottomSheet,
-    BreadcrumbItem, Breadcrumbs, Button, CalendarHeatmap, Canvas, Card, CardStyle, Center,
-    Checkbox, ChildLayout, Chip, Clipboard, CodeLanguage, CodeView, Color, ColorPicker,
-    ColorSchemePreference, ColorSwatch, CommandPalette, Constraints, Container, ContextMenu,
-    CornerRadii, Date, DatePicker, DateRangePicker, DiffMode, DiffView, Divider, DockArea,
-    DockAxis, Drawer, DrawerEdge, DropZone, Dropdown, EmptyState, ErrorState, Expander, FileDialog,
-    Flexible, Font, FontWeight, Form, FormField, Gauge, GlassSpec, GradientEditor, GradientStop,
-    GraphEdge, GraphNode, GraphPort, Grid, Heatmap, Histogram, Icon, IconName, Image, ImageViewer,
-    Insets, JsonView, JustifyContent, KeyChord, Keybind, KeybindInput, Knob,
-    LayoutContext, LayoutNode, LayoutResult, Legend, LegendItem, ListView, LogEntry, LogLevel,
-    LogView, MarkdownView, Menu, MenuBar, MenuEntry, MiniMap, MiniMapBand, Modal, MultiSelect,
-    NavigationItem, NavigationRail, NavigationSplitView, NodeGraph, NoopFileDialog, NumberInput,
-    Padding, Pagination, PaletteCommand, PanelId, PasswordField, PatternKind, PieChart, PinInput,
-    Plot, PlotSeries, PlotView, Point, Popover, PopoverTrigger, ProgressBar, Property,
-    PropertyEntry, PropertyGrid, PropertyValue, RadialProgress, RadioButton, RadioGroup, RangeSlider, Rating,
-    Rect, Row, ScrollView, SearchField, SegmentedControl, SelectionMode, ShapeCorners, Sidebar,
-    Size, SizedBox, Skeleton, Slice, Slider, Spacer, Sparkline, Spinner, SplitAxis, SplitButton,
-    Splitter, Stack, Stepper, StepperStep, Styled, Subscription, SurfaceStyle, Switch,
-    SystemColorScheme, SystemTheme, TabBar, TagInput, Terminal, Text, TextEdit, TextField, Theme,
-    Time, TimePicker, TitleBar, TitleBarStyle, Toast, ToastHandle, ToastHost, ToastTone, Toolbar,
-    Tooltip, TreeNode, TreeTable, TreeTableRow, TreeView, UiEnvironment, UiRuntime,
-    VirtualDataSource, VirtualList, VirtualTable, VirtualTableSource, Waveform, Widget,
-    WindowChromeState, WindowControl, WindowFrame, Wizard, WorkspaceLayout, Wrap,
+    Binding,
+    Color,
+    Constraints,
+    CornerRadii,
+    Font,
+    FontWeight,
+    Insets,
+    KeyChord,
+    LayoutContext,
+    LayoutResult,
+    Point,
+    Property,
+    Rect,
+    ShapeCorners,
+    Size,
+    Subscription,
+    UiEnvironment,
+    UiRuntime,
+    Widget,
+    charts::{Bar, BarChart, CalendarHeatmap, Gauge, Heatmap, Histogram, Legend, LegendItem, PieChart, Plot, PlotSeries, PlotView, RadialProgress, Slice, Sparkline, Waveform},
+    dss::Styled,
+    layout::{Align, AlignItems, Alignment, AspectRatio, Center, ChildLayout, Container, Divider, Flexible, Grid, JustifyContent, Padding, Row, ScrollView, SizedBox, Spacer, SplitAxis, Splitter, Stack, Wrap},
+    overlays::{BottomSheet, CommandPalette, ContextMenu, Drawer, DrawerEdge, Menu, MenuBar, MenuEntry, Modal, PaletteCommand, Popover, PopoverTrigger, Toast, ToastHandle, ToastHost, ToastTone, Tooltip},
+    platform::{Clipboard, FileDialog, NoopFileDialog},
+    theme::{ColorSchemePreference, GlassSpec, SurfaceStyle, SystemColorScheme, SystemTheme, Theme, paint_glass_surface, paint_glass_surface_with_tint, tint_surface},
+    widgets::{Alert, AlertTone, Autocomplete, Avatar, AvatarStatus, Background, Badge, BadgeTone, BreadcrumbItem, Breadcrumbs, Button, Canvas, Card, CardStyle, Checkbox, Chip, CodeLanguage, CodeView, ColorPicker, ColorSwatch, Date, DatePicker, DateRangePicker, DiffMode, DiffView, DropZone, Dropdown, EmptyState, ErrorState, Expander, Form, FormField, GradientEditor, GradientStop, GraphEdge, GraphNode, GraphPort, Icon, IconName, Image, ImageViewer, JsonView, Keybind, KeybindInput, Knob, ListView, LogEntry, LogLevel, LogView, MarkdownView, MiniMap, MiniMapBand, MultiSelect, NavigationItem, NavigationRail, NavigationSplitView, NodeGraph, NumberInput, Pagination, PasswordField, PatternKind, PinInput, ProgressBar, PropertyEntry, PropertyGrid, PropertyValue, RadioButton, RadioGroup, RangeSlider, Rating, SearchField, SegmentedControl, SelectionMode, Sidebar, Skeleton, Slider, Spinner, SplitButton, Stepper, StepperStep, Switch, TabBar, TagInput, Terminal, Text, TextEdit, TextField, Time, TimePicker, TitleBar, TitleBarStyle, Toolbar, TreeNode, TreeTable, TreeTableRow, TreeView, VirtualDataSource, VirtualList, VirtualTable, VirtualTableSource, WindowChromeState, WindowControl, WindowFrame, Wizard},
+    workspace::{DockArea, DockAxis, LayoutNode, PanelId, WorkspaceLayout},
     custom_widget::{
         BindingBag, ComponentBuilder, CustomWidget, EventCtx, EventStatus, InputEvent, LayoutCtx,
         PaintCtx, PressOutcome, PressTracker, PropertyRegistration, PseudoClass, StyleTarget,
         constrain_size,
     },
-    paint_glass_surface, paint_glass_surface_with_tint,
     platform::{
         WindowAction, WindowApplication, WindowEvent, WindowOptions, WindowPresentation,
         WindowWaker, action_for,
@@ -65,12 +67,11 @@ use drawen::{
         TextLayout, TextOverflow, TextSpan, TextStyle, Tracking,
     },
     tasks::{TaskHandle, TaskPool, UiDispatcher, UiSender},
-    tint_surface,
 };
 
 #[cfg(feature = "cubex")]
 use drawen::{
-    CubeXView,
+    cubex::CubeXView,
     cubex::{
         AlphaMode, Camera, Color as SceneColor, DirectionalLight, FilterMode, Fog, Material, Mesh,
         PointLight, Sampler, Scene, Texture, TextureArray, Transform, Vec2, Vec3, Vertex,
@@ -80,8 +81,7 @@ use drawen::{
 
 #[cfg(feature = "media")]
 use drawen::{
-    AnimatedImage, AnimationFrame, AudioPlayer, AudioPlayerLayout, PlayerBehavior, PlayerTheme,
-    Video, VideoControls,
+    media::{AnimatedImage, AnimationFrame, AudioPlayer, AudioPlayerLayout, PlayerBehavior, PlayerTheme, Video, VideoControls},
 };
 
 const WINDOW_WIDTH: f32 = 1_440.0;
@@ -143,7 +143,9 @@ const SHOWCASE_DSS: &str = r"
 
 #[cfg(test)]
 mod system_theme {
-    use drawen::{DarkTheme, LightTheme, SystemPalette};
+    use drawen::{
+    theme::{DarkTheme, LightTheme, SystemPalette},
+};
 
     use super::*;
 
@@ -1627,7 +1629,7 @@ impl StyleShowcase {
 
     #[cfg(feature = "audio")]
     fn import_media(&mut self, import: MediaImport) {
-        let options = drawen::FileDialogOptions::new()
+        let options = drawen::platform::FileDialogOptions::new()
             .with_title(match import {
                 MediaImport::Video => "Import video with audio into Drawen Style Lab",
                 MediaImport::Audio => "Import audio into Drawen Style Lab",
@@ -4214,10 +4216,10 @@ fn append_data_page(
     let table = VirtualTable::new(
         SceneTable,
         vec![
-            drawen::TableColumn::new("ID", 80.0),
-            drawen::TableColumn::new("Name", 240.0),
-            drawen::TableColumn::new("Kind", 180.0),
-            drawen::TableColumn::new("Score", 100.0),
+            drawen::widgets::TableColumn::new("ID", 80.0),
+            drawen::widgets::TableColumn::new("Name", 240.0),
+            drawen::widgets::TableColumn::new("Kind", 180.0),
+            drawen::widgets::TableColumn::new("Score", 100.0),
         ],
     );
     subscriptions.push(table.selection_changed().subscribe(|rows| {
@@ -4710,7 +4712,7 @@ fn append_layout_page(runtime: &mut UiRuntime, tabs: drawen::WidgetId) {
         .append_child(demos, VStack::new(8.0))
         .expect("demos row exists");
     let column = runtime
-        .append_child(column_demo, drawen::Column::new())
+        .append_child(column_demo, drawen::layout::Column::new())
         .expect("column demo exists");
     for color in [
         Color::rgba8(94, 234, 212, 255),
@@ -6291,7 +6293,7 @@ fn append_overlay_page(
         "Toast corners",
         "ToastHost::with_corner picks any window corner. This second host stacks to the top-left; its handle shows a longer-lived toast directly.",
     );
-    let corner_host = ToastHost::new().with_corner(drawen::ToastCorner::TopLeft);
+    let corner_host = ToastHost::new().with_corner(drawen::overlays::ToastCorner::TopLeft);
     let corner_handle = corner_host.handle();
     let corner_button = Button::new();
     subscriptions.push(corner_button.activated().subscribe({
@@ -6328,7 +6330,7 @@ fn append_overlay_page(
         .append_child(modal_card, dialog_modal)
         .expect("modal card exists");
     let dialog = runtime
-        .append_child(dialog_modal, drawen::Dialog::new())
+        .append_child(dialog_modal, drawen::overlays::Dialog::new())
         .expect("modal exists");
     let dialog_content = runtime
         .append_child(dialog, VStack::new(10.0))
@@ -6993,7 +6995,10 @@ fn append_charts_page(
 // Page content: developer tooling
 // ---------------------------------------------------------------------------
 
-const CODE_VIEW_SAMPLE: &str = r#"use drawen::{Button, Text, UiRuntime};
+const CODE_VIEW_SAMPLE: &str = r#"use drawen::{
+    UiRuntime,
+    widgets::{Button, Text},
+};
 
 fn append_button(runtime: &mut UiRuntime, label: &str) {
     let button = Button::new();
@@ -7099,9 +7104,9 @@ fn append_tooling_page(
     );
     let tree = TreeTable::new(
         vec![
-            drawen::TableColumn::new("Name", 260.0),
-            drawen::TableColumn::new("Size", 100.0),
-            drawen::TableColumn::new("Kind", 140.0),
+            drawen::widgets::TableColumn::new("Name", 260.0),
+            drawen::widgets::TableColumn::new("Size", 100.0),
+            drawen::widgets::TableColumn::new("Kind", 140.0),
         ],
         vec![
             TreeTableRow::new(

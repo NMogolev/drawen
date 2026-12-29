@@ -7,9 +7,16 @@
 //! cross-platform starting point rather than a pixel-perfect macOS title bar.
 
 use drawen::{
-    Badge, BadgeTone, Border, Card, Color, Column, Constraints, Container, Divider, Insets,
-    Padding, Row, Size, SizedBox, Subscription, Switch, Text, TitleBar, TitleBarStyle, UiRuntime,
-    WidgetId, WindowChromeState, WindowControl, WindowFrame,
+    Color,
+    Constraints,
+    Insets,
+    Size,
+    Subscription,
+    UiRuntime,
+    WidgetId,
+    layout::{Column, Container, Divider, Padding, Row, SizedBox},
+    theme::Border,
+    widgets::{Badge, BadgeTone, Card, Switch, Text, TitleBar, TitleBarStyle, WindowChromeState, WindowControl, WindowFrame},
     platform::{
         WindowAction, WindowApplication, WindowEvent, WindowOptions, WindowPresentation, action_for,
     },

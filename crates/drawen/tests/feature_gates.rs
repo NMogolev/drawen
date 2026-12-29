@@ -19,7 +19,10 @@ const GATED_EXACT: &[&str] = &[
     "cpal",
     "cubex",
     "drawen-browser",
+    "drawen-platform-winit",
+    "drawen-sql",
     "image",
+    "winit",
 ];
 
 /// Prefixes of crates that must not appear in the headless facade.
@@ -80,22 +83,22 @@ fn no_default_features_stay_headless() {
 }
 
 #[test]
-fn default_features_enable_the_renderers_and_media() {
+fn default_features_enable_window_without_heavy_subsystems() {
     let tree = cargo_tree(&["-e", "normal", "-p", "drawen"]);
-    for crate_name in [
-        "cubex",
-        "drawen-browser",
-        "drawen-wgpu",
-        "image",
-        "paleo",
-        "wgpu",
-    ] {
+    for crate_name in ["drawen-platform-winit", "drawen-wgpu", "wgpu"] {
         assert!(
             tree.contains(crate_name),
             "the default feature set no longer enables {crate_name}"
         );
     }
-    for crate_name in ["cpal", "drawen-director"] {
+    for crate_name in [
+        "cpal",
+        "cubex",
+        "drawen-browser",
+        "drawen-director",
+        "drawen-sql",
+        "paleo",
+    ] {
         assert!(
             !tree.contains(crate_name),
             "{crate_name} must stay opt-in, but the default feature set enables it"
@@ -104,21 +107,21 @@ fn default_features_enable_the_renderers_and_media() {
 }
 
 #[test]
-fn the_gpu_and_media_stacks_stay_independent() {
-    let gpu = cargo_tree(&[
+fn the_window_media_and_sql_stacks_stay_independent() {
+    let window = cargo_tree(&[
         "-e",
         "normal",
         "-p",
         "drawen",
         "--no-default-features",
         "--features",
-        "gpu",
+        "window",
     ]);
-    assert!(gpu.contains("wgpu") && gpu.contains("drawen-wgpu"));
-    for crate_name in ["image", "paleo", "symphonia-core"] {
+    assert!(window.contains("drawen-platform-winit") && window.contains("wgpu"));
+    for crate_name in ["cubex", "drawen-sql", "paleo", "symphonia-core"] {
         assert!(
-            !gpu.contains(crate_name),
-            "the gpu feature pulls {crate_name}"
+            !window.contains(crate_name),
+            "the window feature pulls {crate_name}"
         );
     }
 
@@ -132,10 +135,27 @@ fn the_gpu_and_media_stacks_stay_independent() {
         "media",
     ]);
     assert!(media.contains("paleo"));
-    for crate_name in ["drawen-browser", "drawen-wgpu", "wgpu"] {
+    for crate_name in ["drawen-browser", "drawen-platform-winit", "drawen-wgpu", "wgpu"] {
         assert!(
             !media.contains(crate_name),
             "the media feature pulls {crate_name}"
+        );
+    }
+
+    let sql = cargo_tree(&[
+        "-e",
+        "normal",
+        "-p",
+        "drawen",
+        "--no-default-features",
+        "--features",
+        "sql",
+    ]);
+    assert!(sql.contains("drawen-sql"));
+    for crate_name in ["drawen-platform-winit", "drawen-wgpu", "paleo", "wgpu"] {
+        assert!(
+            !sql.contains(crate_name),
+            "the sql feature pulls {crate_name}"
         );
     }
 }

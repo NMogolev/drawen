@@ -13,9 +13,11 @@ use std::time::Duration;
 use std::{cell::Cell, rc::Rc};
 
 use drawen::{
-    Button, Color, Constraints, Container, Size, Subscription, Text, UiRuntime,
+    Color, Constraints, Size, Subscription, UiRuntime,
     agent::{AgentServer, Reply},
+    layout::Container,
     render::TextStyle,
+    widgets::{Button, Text},
 };
 
 #[test]

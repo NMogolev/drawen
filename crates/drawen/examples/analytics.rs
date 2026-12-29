@@ -14,9 +14,23 @@ use std::{
 };
 
 use drawen::{
-    Bar, BarChart, Binding, ChildLayout, Color, Constraints, Histogram, LayoutContext,
-    LayoutResult, Legend, LegendItem, PieChart, Plot, PlotSeries, PlotView, Point, Property, Rect,
-    Size, Slice, Slider, Sparkline, Subscription, Text, UiEnvironment, UiRuntime, Widget, WidgetId,
+    Binding,
+    Color,
+    Constraints,
+    LayoutContext,
+    LayoutResult,
+    Point,
+    Property,
+    Rect,
+    Size,
+    Subscription,
+    UiEnvironment,
+    UiRuntime,
+    Widget,
+    WidgetId,
+    charts::{Bar, BarChart, Histogram, Legend, LegendItem, PieChart, Plot, PlotSeries, PlotView, Slice, Sparkline},
+    layout::ChildLayout,
+    widgets::{Slider, Text},
     platform::{WindowAction, WindowApplication, WindowEvent, WindowOptions, WindowPresentation},
     render::{DisplayList, FontdueTextShaper, FrameDamage, PaintContext, TextStyle},
 };

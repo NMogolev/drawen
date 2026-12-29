@@ -60,6 +60,10 @@ ipc = ["dep:drawen-ipc", "drawen-ipc/ui"]
 ipc-json = ["ipc", "drawen-ipc/json"]
 # Enables base desktop OS services (`paths`, `process`, `env`) and `drawen::os`.
 os = ["dep:drawen-os"]
+# Enables driver-neutral SQL contracts (`drawen::sql`).
+sql = ["dep:drawen-sql"]
+# Enables the bundled pure-Rust in-memory GlueSQL backend (`drawen::sql::gluesql`).
+sql-gluesql = ["sql", "dep:drawen-sql-gluesql"]
 # Enables opening URLs/files and revealing items in the file manager.
 os-open = ["os", "drawen-os/open"]
 # Enables native debounced filesystem watching (`drawen::os::fs_watch`).
@@ -93,6 +97,8 @@ drawen-ipc = { version = "0.7", path = "../drawen-ipc", optional = true }
 drawen-os = { version = "0.7", path = "../drawen-os", optional = true }
 drawen-render = { version = "0.7", path = "../drawen-render" }
 drawen-software = { version = "0.7", path = "../drawen-software" }
+drawen-sql = { version = "0.7", path = "../drawen-sql", optional = true }
+drawen-sql-gluesql = { version = "0.7", path = "../drawen-sql-gluesql", optional = true }
 drawen-platform = { version = "0.7", path = "../drawen-platform" }
 drawen-platform-winit = { version = "0.7", path = "../drawen-platform-winit", default-features = false, optional = true }
 drawen-tasks = { version = "0.7", path = "../drawen-tasks" }

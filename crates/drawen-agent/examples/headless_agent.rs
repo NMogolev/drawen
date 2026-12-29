@@ -19,8 +19,11 @@ use std::io;
 use std::time::Duration;
 
 use drawen::{
-    Button, Checkbox, Color, Column, Constraints, Container, Size, Subscription, Text, TextField,
-    UiRuntime, agent::AgentServer, render::TextStyle,
+    Color, Constraints, Size, Subscription, UiRuntime,
+    agent::AgentServer,
+    layout::{Column, Container},
+    render::TextStyle,
+    widgets::{Button, Checkbox, Text, TextField},
 };
 
 fn main() -> io::Result<()> {

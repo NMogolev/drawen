@@ -1126,6 +1126,8 @@ dependencies = [
  "drawen-platform-winit",
  "drawen-render",
  "drawen-software",
+ "drawen-sql",
+ "drawen-sql-gluesql",
  "drawen-tasks",
  "drawen-ui",
  "drawen-widgets",

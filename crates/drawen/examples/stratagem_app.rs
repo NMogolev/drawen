@@ -15,8 +15,15 @@
 use std::sync::Arc;
 
 use drawen::{
-    Button, Column, Constraints, Image, LightTheme, Property, Row, Size, SlotKey, Slots, Spacer,
-    Stratagem, Text, UiEnvironment, UiRuntime,
+    Constraints,
+    Property,
+    Size,
+    UiEnvironment,
+    UiRuntime,
+    layout::{Column, Row, Spacer},
+    stratagem::{SlotKey, Slots, Stratagem},
+    theme::LightTheme,
+    widgets::{Button, Image, Text},
     platform::{WindowAction, WindowApplication, WindowEvent, WindowOptions, WindowPresentation},
     render::{DisplayList, FrameDamage, PaintContext, RasterImage},
 };
@@ -101,7 +108,7 @@ impl StratagemApp {
 
         // Each entry is a gem value. Save keeps the defaults; the others fork
         // the label and icon for their instance only, through typed keys.
-        let entries: [(&str, drawen::Gem); 3] = [
+        let entries: [(&str, drawen::stratagem::Gem); 3] = [
             ("Save", recipe.stratagem.gem()),
             (
                 "Save as…",
