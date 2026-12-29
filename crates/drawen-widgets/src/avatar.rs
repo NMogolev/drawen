@@ -9,6 +9,7 @@ const DEFAULT_DIAMETER: f32 = 40.0;
 
 /// Presence indicator displayed on an [`Avatar`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum AvatarStatus {
     /// The user is available.
     Online,

@@ -40,6 +40,7 @@ const MAXIMUM_PITCH: f32 = core::f32::consts::FRAC_PI_2 - 0.01;
 
 /// Camera interaction mode for [`CubeXView`].
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum CameraMode {
     /// Orbit around the camera's target with primary drag and zoom with the
     /// mouse wheel (the default).

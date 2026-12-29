@@ -2,6 +2,7 @@ use drawen_core::{Point, Rect, Size};
 
 /// The side of its anchor on which a floating overlay prefers to appear.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum OverlaySide {
     /// Above the anchor.
     Top,
@@ -26,6 +27,7 @@ impl OverlaySide {
 
 /// Alignment of a floating overlay along the anchor's cross axis.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum OverlayAlign {
     /// Align the overlay's leading edge with the anchor's leading edge.
     Start,
@@ -101,6 +103,7 @@ impl Default for OverlayPlacement {
 
 /// How a floating overlay reacts to interaction outside its subtree.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum DismissPolicy {
     /// The owner decides when the overlay closes.
     #[default]
@@ -111,6 +114,7 @@ pub enum DismissPolicy {
 
 /// Layout and interaction options for a floating overlay child.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct OverlayOptions {
     /// Preferred placement relative to the anchor.
     pub placement: OverlayPlacement,

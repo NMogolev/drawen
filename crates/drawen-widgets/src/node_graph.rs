@@ -25,6 +25,7 @@ const GRID_STEP: f32 = 24.0;
 
 /// Direction of a [`GraphPort`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum PortKind {
     /// Incoming socket on the left edge of a node.
     Input,

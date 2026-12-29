@@ -9,6 +9,7 @@ const DOT_SIZE: f32 = 8.0;
 
 /// Semantic color family used by a [`Badge`].
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum BadgeTone {
     /// Neutral surface with the theme's normal foreground.
     #[default]

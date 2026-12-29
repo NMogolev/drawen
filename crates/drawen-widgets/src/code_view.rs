@@ -37,6 +37,7 @@ const TAB_SPACES: &str = "    ";
 /// numbers, comments (including block comments carried across lines), and
 /// capitalized type names. Multi-line strings are not tracked.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash)]
+#[non_exhaustive]
 pub enum CodeLanguage {
     /// No highlighting; every token is plain.
     #[default]

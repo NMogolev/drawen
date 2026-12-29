@@ -35,6 +35,7 @@ const MAX_EDIT_DISTANCE: usize = 1024;
 
 /// How a [`DiffView`] presents the two texts.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+#[non_exhaustive]
 pub enum DiffMode {
     /// One column: deletions, insertions, and context in script order.
     Unified,
@@ -45,6 +46,7 @@ pub enum DiffMode {
 
 /// The role of one unified diff row.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+#[non_exhaustive]
 pub enum DiffKind {
     /// Present in both texts.
     Equal,

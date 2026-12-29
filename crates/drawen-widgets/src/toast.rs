@@ -34,6 +34,7 @@ const SLIDE_DISTANCE: f32 = 14.0;
 
 /// Semantic color family used by a [`Toast`].
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum ToastTone {
     /// Informational message using the theme accent.
     #[default]
@@ -68,6 +69,7 @@ impl ToastTone {
 
 /// The window corner where a [`ToastHost`] stacks its notifications.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum ToastCorner {
     /// Top-left corner; the newest toast sits at the top.
     TopLeft,

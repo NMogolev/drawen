@@ -107,21 +107,20 @@ impl CustomTitleBar {
 }
 
 fn title_bar_style() -> TitleBarStyle {
-    TitleBarStyle {
-        height: TITLE_BAR_HEIGHT,
-        padding: Insets::new(0.0, 8.0, 0.0, 16.0),
-        button_width: 44.0,
-        icon_gap: 10.0,
-        background: Some(CHROME),
-        foreground: Some(FOREGROUND),
-        muted_foreground: Some(MUTED),
-        hover_background: Some(Color::rgba(0.176, 0.192, 0.235, 1.0)),
-        pressed_background: Some(Color::rgba(0.235, 0.255, 0.310, 1.0)),
-        close_hover_background: Some(CLOSE),
-        close_pressed_background: Some(Color::rgba(0.706, 0.157, 0.196, 1.0)),
-        border: Some(Border::new(1.0, PANEL_BORDER)),
-        ..TitleBarStyle::default()
-    }
+    let mut style = TitleBarStyle::default();
+    style.height = TITLE_BAR_HEIGHT;
+    style.padding = Insets::new(0.0, 8.0, 0.0, 16.0);
+    style.button_width = 44.0;
+    style.icon_gap = 10.0;
+    style.background = Some(CHROME);
+    style.foreground = Some(FOREGROUND);
+    style.muted_foreground = Some(MUTED);
+    style.hover_background = Some(Color::rgba(0.176, 0.192, 0.235, 1.0));
+    style.pressed_background = Some(Color::rgba(0.235, 0.255, 0.310, 1.0));
+    style.close_hover_background = Some(CLOSE);
+    style.close_pressed_background = Some(Color::rgba(0.706, 0.157, 0.196, 1.0));
+    style.border = Some(Border::new(1.0, PANEL_BORDER));
+    style
 }
 
 fn build_content(

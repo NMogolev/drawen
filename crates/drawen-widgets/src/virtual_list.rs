@@ -222,6 +222,7 @@ pub trait VirtualTableSource {
 
 /// How a list or table interprets selection input.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum SelectionMode {
     /// Exactly zero or one row is selected.
     #[default]
@@ -1658,6 +1659,7 @@ impl Column {
 
 /// The direction a [`VirtualTable`] column is sorted in.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum SortDirection {
     /// Smallest values first.
     Ascending,

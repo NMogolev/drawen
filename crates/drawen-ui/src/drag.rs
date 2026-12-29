@@ -62,6 +62,7 @@ impl fmt::Debug for DragPayload {
 
 /// The drop operation accepted by a target widget.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum DropEffect {
     /// The target rejects this payload.
     #[default]

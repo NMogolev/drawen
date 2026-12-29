@@ -750,13 +750,15 @@ fn panel_recipe() -> PanelRecipe {
             let root = context.append(FillWidth::new())?;
             let card = context.append_to(
                 root,
-                Card::new().with_style(CardStyle {
-                    surface: SurfaceStyle {
+                Card::new().with_style({
+                    let mut style = CardStyle::default();
+                    style.surface = SurfaceStyle {
                         padding: Some(Insets::all(18.0)),
                         ..SurfaceStyle::default()
-                    },
-                    elevation: 10.0,
-                    shadow_color: None,
+                    };
+                    style.elevation = 10.0;
+                    style.shadow_color = None;
+                    style
                 }),
             )?;
             let column = context.append_to(card, Column::new().with_gap(10.0))?;
@@ -1054,9 +1056,10 @@ impl StudioApp {
                 WindowControl::Close,
             ])
             .with_state(chrome.clone())
-            .with_style(drawen::widgets::TitleBarStyle {
-                height: TITLE_BAR_HEIGHT,
-                ..drawen::widgets::TitleBarStyle::default()
+            .with_style({
+                let mut style = drawen::widgets::TitleBarStyle::default();
+                style.height = TITLE_BAR_HEIGHT;
+                style
             });
         runtime.append_child(root, title_bar).expect("frame exists");
 

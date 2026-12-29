@@ -13,6 +13,7 @@ use crate::drag::{DragPayload, DragPreview, DragRequest};
 /// [`crate::UiRuntime::take_window_commands`] and translates them into its
 /// platform adapter's actions.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum WindowCommand {
     /// Begin moving the native window while the primary pointer is held.
     StartDrag,
@@ -35,6 +36,7 @@ pub enum WindowCommand {
 
 /// An edge or corner of a window that can initiate a resize operation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum ResizeEdge {
     /// Top edge.
     Top,

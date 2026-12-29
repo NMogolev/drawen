@@ -30,6 +30,7 @@ const DEFAULT_CAPACITY: usize = 10_000;
 
 /// Severity of a [`LogEntry`], ordered from least to most severe.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
+#[non_exhaustive]
 pub enum LogLevel {
     /// Fine-grained tracing.
     Trace,

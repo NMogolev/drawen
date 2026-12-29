@@ -53,6 +53,7 @@ pub const MAX_EXPANSION_DEPTH: u32 = 32;
 
 /// Why a stratagem placement could not be completed.
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum StratagemError {
     /// A fork or a slot read named a slot the stratagem does not declare.
     UnknownSlot(String),

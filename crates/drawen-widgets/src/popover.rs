@@ -13,6 +13,7 @@ use drawen_ui::{
 
 /// How a [`Popover`] reacts to pointer input on its anchor.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum PopoverTrigger {
     /// The application opens and closes the popover through its own controls.
     #[default]

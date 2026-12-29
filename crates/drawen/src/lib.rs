@@ -1094,10 +1094,11 @@ pub mod platform {
                 ResizeEdge::TopLeft => WindowResizeDirection::NorthWest,
                 ResizeEdge::TopRight => WindowResizeDirection::NorthEast,
                 ResizeEdge::BottomLeft => WindowResizeDirection::SouthWest,
-                ResizeEdge::BottomRight => WindowResizeDirection::SouthEast,
+                ResizeEdge::BottomRight | _ => WindowResizeDirection::SouthEast,
             }),
             WindowCommand::SetCursor(cursor) => WindowAction::SetCursor(cursor),
             WindowCommand::SetPointerLock(locked) => WindowAction::SetPointerLock(locked),
+            _ => WindowAction::None,
         }
     }
 }

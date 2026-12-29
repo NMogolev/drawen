@@ -1494,6 +1494,7 @@ fn union_non_empty(left: Rect, right: Rect) -> Rect {
 
 /// Why a [`UiRuntime`] operation could not be completed.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum UiRuntimeError {
     /// Application widget code panicked during the requested operation.
     WidgetPanicked,

@@ -14,6 +14,7 @@ const SEGMENT_GAP: f32 = 3.0;
 
 /// Visual style of a [`Meter`].
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum MeterStyle {
     /// Continuous bar painted with a semantic gradient up to the current level.
     #[default]

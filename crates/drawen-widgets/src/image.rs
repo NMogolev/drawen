@@ -11,6 +11,7 @@ use crate::Alignment;
 
 /// How an image is scaled into the space assigned by its parent.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum ImageFit {
     /// Stretch both axes so the image exactly fills its bounds.
     #[default]

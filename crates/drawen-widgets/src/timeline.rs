@@ -18,6 +18,7 @@ const DEFAULT_HORIZONTAL_ITEM_WIDTH: f32 = 156.0;
 
 /// Layout axis of a [`Timeline`].
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum TimelineOrientation {
     /// Stacked top to bottom with a leading marker rail.
     #[default]
@@ -28,6 +29,7 @@ pub enum TimelineOrientation {
 
 /// Semantic status of a [`TimelineItem`].
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum TimelineStatus {
     /// Upcoming or not yet started.
     #[default]

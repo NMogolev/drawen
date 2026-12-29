@@ -121,6 +121,7 @@ impl PanelMeta {
 
 /// Where a dragged item will land when the pointer is released.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum DockTarget {
     /// Join the tab group containing this item.
     Tabs(DockItem),
@@ -142,6 +143,7 @@ pub enum DockTarget {
 /// Programmatic transactions applied by the application never emit this
 /// signal; subscribe to it to persist the layout after every user edit.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum DockChange {
     /// The user activated a different tab.
     TabActivated(DockItem),
@@ -167,6 +169,7 @@ pub enum DockChange {
 
 /// Why adding an item binding to a [`DockArea`] failed.
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum DockAreaError {
     /// The item already has a direct-child binding.
     DuplicateItem(DockItem),

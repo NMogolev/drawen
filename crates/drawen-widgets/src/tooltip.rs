@@ -176,6 +176,7 @@ impl Tooltip {
                 (anchor.origin.y + anchor.size.height() / 2.0)
                     .clamp(bubble.origin.y + inset, bubble.bottom() - inset),
             ),
+            _ => Point::new(bubble.origin.x, bubble.origin.y),
         };
         let half = NIB_RADIUS / std::f32::consts::SQRT_2;
         let rotation = std::f32::consts::FRAC_PI_4.sin_cos();

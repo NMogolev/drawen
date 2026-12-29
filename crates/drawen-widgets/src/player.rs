@@ -22,6 +22,7 @@ use crate::media::{MediaClock, MediaFrame, MediaFrameScheduler, MediaMetadata, M
 
 /// How the elapsed and total time labels are formatted.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum PlayerTimeDisplay {
     /// Show both elapsed and total time, for example `1:02 / 4:10`.
     #[default]
@@ -627,6 +628,7 @@ impl AudioControls {
 
 /// Arrangement of an [`crate::AudioPlayer`].
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum AudioPlayerLayout {
     /// Cover on the left, metadata and a full control row on the right.
     #[default]
@@ -637,6 +639,7 @@ pub enum AudioPlayerLayout {
 
 /// How the repeat button behaves.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum RepeatMode {
     /// Stop at the end of the track.
     #[default]

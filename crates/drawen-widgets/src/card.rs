@@ -9,6 +9,7 @@ const DEFAULT_ELEVATION: f32 = 6.0;
 
 /// Locally overridable visual properties for a [`Card`].
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[non_exhaustive]
 pub struct CardStyle {
     /// Surface fill, border, corner radius, and padding.
     pub surface: SurfaceStyle,

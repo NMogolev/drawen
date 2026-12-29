@@ -12,6 +12,7 @@ use crate::{Border, BorderSides, BoxShadow, FocusStyle};
 
 /// Color scheme preference matched by `@media (prefers-color-scheme: ...)`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum MediaColorScheme {
     /// Light desktop appearance.
     Light,
@@ -490,6 +491,7 @@ impl DssTokens {
 /// Every field is optional so a rule can override exactly one property without
 /// resetting values supplied by a less specific rule or a semantic theme.
 #[derive(Clone, Debug, Default, PartialEq)]
+#[non_exhaustive]
 pub struct DssStyle {
     /// Solid surface fill from `background` or `background-color`.
     pub background: Option<Color>,

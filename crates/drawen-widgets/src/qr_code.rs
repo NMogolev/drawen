@@ -21,6 +21,7 @@ const DEFAULT_QUIET_ZONE: usize = 4;
 
 /// Geometric shape used for data modules in a [`QrCode`].
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[non_exhaustive]
 pub enum QrModuleShape {
     /// Classic crisp squares (adjacent dark modules merge into single fills).
     #[default]
@@ -37,6 +38,7 @@ pub enum QrModuleShape {
 
 /// Visual style of the three 7×7 finder eyes in a [`QrCode`].
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum QrFinderStyle {
     /// Classic square outer ring and inner square.
     #[default]

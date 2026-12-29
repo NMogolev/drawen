@@ -10,6 +10,7 @@ const DEFAULT_STRIPE_WIDTH: f32 = 3.0;
 
 /// Semantic color family used by an [`Alert`].
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum AlertTone {
     /// Informational message using the theme accent.
     #[default]

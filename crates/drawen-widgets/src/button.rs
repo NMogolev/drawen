@@ -19,6 +19,7 @@ use crate::Text;
 /// Missing values are resolved from the runtime theme. The surface's `padding`,
 /// `corner_radius`, and `border` apply in every interaction state.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[non_exhaustive]
 pub struct ButtonStyle {
     /// Shared surface appearance for every button state.
     pub surface: SurfaceStyle,

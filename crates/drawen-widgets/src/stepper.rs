@@ -33,6 +33,7 @@ const DEFAULT_WIZARD_HEIGHT: f32 = 360.0;
 
 /// The axis along which a [`Stepper`] lays out its steps.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum StepperOrientation {
     /// Steps left-to-right with labels beneath each circle.
     #[default]

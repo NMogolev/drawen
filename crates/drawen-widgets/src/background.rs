@@ -23,6 +23,7 @@ const BUDGET: usize = MAX_SIDE as usize * MAX_SIDE as usize * 4;
 
 /// The decorative patterns a [`Background`] can tile.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum PatternKind {
     /// A grid of small dots.
     Dots,
@@ -686,10 +687,8 @@ mod tests {
             .with_linear_gradient(0.0, GradientStop::even(&[Color::BLACK, Color::WHITE]));
         let bounds = Rect::new(Point::ZERO, size(40.0, 20.0));
         let environment = UiEnvironment::default();
-        let style = DssStyle {
-            corner_radius: Some(drawen_core::CornerRadii::all(6.0)),
-            ..DssStyle::default()
-        };
+        let mut style = DssStyle::default();
+        style.corner_radius = Some(drawen_core::CornerRadii::all(6.0));
         let mut list = DisplayList::new();
         background.paint_styled(
             &mut PaintContext::new(&mut list),

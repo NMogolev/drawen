@@ -16,6 +16,7 @@ use drawen_ui::{
 
 /// The window edge a [`Drawer`] panel hugs.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum DrawerEdge {
     /// Left edge, full height; the classic navigation drawer.
     #[default]

@@ -25,6 +25,7 @@ const GLYPH_STROKE: f32 = 1.4;
 
 /// A window control rendered by a [`TitleBar`].
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[non_exhaustive]
 pub enum WindowControl {
     /// Minimize the window.
     Minimize,
@@ -84,6 +85,7 @@ impl WindowChromeState {
 /// rather than a state machine.
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct TitleBarStyle {
     /// Preferred title-bar height in logical pixels.
     pub height: f32,

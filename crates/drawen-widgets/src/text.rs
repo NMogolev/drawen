@@ -66,6 +66,7 @@ impl TextLink {
 /// [`Text::with_theme_color`], [`Text::with_font_size`], [`Text::with_weight`])
 /// layer cleanly on top.
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+#[non_exhaustive]
 pub enum TextRole {
     /// Standard body copy: `theme.font_size_md()` and `theme.foreground()`.
     #[default]

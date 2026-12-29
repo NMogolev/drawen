@@ -6,6 +6,7 @@ const DEFAULT_LENGTH: f32 = 120.0;
 
 /// Orientation of a [`Divider`].
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum DividerAxis {
     /// A horizontal line that separates content stacked vertically.
     #[default]

@@ -15,6 +15,7 @@ use drawen_render::{Easing, Font, FontStyle, FontWeight, Gradient, GradientStop,
 /// override the choice per node through DSS `focus-style` or
 /// [`crate::UiRuntime::set_focus_style`].
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+#[non_exhaustive]
 pub enum FocusStyle {
     /// Animated rounded outline just outside the control bounds.
     #[default]
@@ -40,6 +41,7 @@ pub enum FocusStyle {
 /// switches (`environment_mut().set_theme(...)`) without rebuilding or manual
 /// updates.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[non_exhaustive]
 pub enum ThemeColor {
     /// [`Theme::background`].
     Background,
@@ -1340,6 +1342,7 @@ impl Theme for LightTheme {
 /// The application creates a [`SystemTheme`] from the reported scheme with
 /// [`SystemTheme::from_scheme`] and installs it again when the scheme changes.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum SystemAppearance {
     /// Use the light palette.
     Light,

@@ -11,6 +11,7 @@ use drawen_ui::{
 
 /// Direction in which a [`Splitter`] divides its two children.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum SplitAxis {
     /// Arrange children left-to-right with a vertical divider.
     #[default]

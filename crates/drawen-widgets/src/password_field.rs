@@ -24,6 +24,7 @@ const BLINK_INTERVAL: Duration = Duration::from_millis(530);
 
 /// Strength classification for a password entered in [`PasswordField`].
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Ord, PartialOrd)]
+#[non_exhaustive]
 pub enum PasswordStrength {
     /// No password entered.
     #[default]

@@ -7,6 +7,7 @@ use crate::Signal;
 
 /// Error returned when parsing a [`KeyChord`] from a string fails.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub struct ParseKeyChordError;
 
 impl fmt::Display for ParseKeyChordError {

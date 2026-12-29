@@ -1185,9 +1185,10 @@ impl StyleShowcase {
                 WindowControl::Close,
             ])
             .with_state(chrome.clone())
-            .with_style(TitleBarStyle {
-                height: TITLE_BAR_HEIGHT,
-                ..TitleBarStyle::default()
+            .with_style({
+                let mut style = TitleBarStyle::default();
+                style.height = TITLE_BAR_HEIGHT;
+                style
             });
         runtime
             .append_child(root, title_bar)
@@ -1757,6 +1758,7 @@ impl WindowApplication for StyleShowcase {
                             ToastTone::Success => "Queued · success",
                             ToastTone::Warning => "Queued · warning",
                             ToastTone::Danger => "Queued · danger",
+                            _ => "Queued",
                         };
                         if let Some(handle) = &self.toast_handle {
                             let _ = handle.show(Toast::new(message).with_tone(tone));
@@ -3760,13 +3762,15 @@ fn append_components_page(
     let raised = runtime
         .append_child(
             surfaces,
-            Card::new().with_style(CardStyle {
-                surface: SurfaceStyle {
+            Card::new().with_style({
+                let mut style = CardStyle::default();
+                style.surface = SurfaceStyle {
                     padding: Some(Insets::all(16.0)),
                     ..SurfaceStyle::default()
-                },
-                elevation: 16.0,
-                shadow_color: None,
+                };
+                style.elevation = 16.0;
+                style.shadow_color = None;
+                style
             }),
         )
         .expect("surfaces row exists");
@@ -9341,6 +9345,7 @@ const fn icon_label(name: IconName) -> &'static str {
         IconName::Warning => "Warning",
         IconName::Error => "Error",
         IconName::Dot => "Dot",
+        _ => "Icon",
     }
 }
 
@@ -11292,7 +11297,7 @@ fn append_badge(runtime: &mut UiRuntime, parent: drawen::WidgetId, tone: BadgeTo
         BadgeTone::Accent | BadgeTone::Success | BadgeTone::Warning | BadgeTone::Danger => {
             TextTone::OnAccent
         }
-        BadgeTone::Neutral => TextTone::Primary,
+        BadgeTone::Neutral | _ => TextTone::Primary,
     };
     append_label(runtime, badge, text, 0.78, label_tone);
 }

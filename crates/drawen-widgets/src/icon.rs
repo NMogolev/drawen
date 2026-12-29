@@ -17,6 +17,7 @@ const DEFAULT_SIZE: f32 = 16.0;
 /// All glyphs are procedural vector geometry sized to the icon box, so they
 /// render identically on every backend at any scale.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+#[non_exhaustive]
 pub enum IconName {
     /// A checkmark, identical to the checkbox tick.
     Check,
@@ -759,10 +760,8 @@ mod tests {
         assert_eq!(first_color(&painted(&plain)), theme_foreground);
 
         let mut list = DisplayList::new();
-        let style = DssStyle {
-            foreground: Some(Color::rgb(0.0, 0.0, 1.0)),
-            ..DssStyle::default()
-        };
+        let mut style = DssStyle::default();
+        style.foreground = Some(Color::rgb(0.0, 0.0, 1.0));
         plain.paint_styled(
             &mut PaintContext::new(&mut list),
             &UiEnvironment::default(),
