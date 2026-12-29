@@ -352,7 +352,7 @@ impl Widget for Drawer {
 ///
 /// The child rises from the bottom of the window over a themed scrim, with the
 /// same modal input blocking, focus trap, and light dismissal as a drawer.
-/// Give the child its own surface, such as a [`crate::Box`] or
+/// Give the child its own surface, such as a [`crate::Container`] or
 /// [`crate::Dialog`], and drive it with a [`DrawerHandle`].
 pub struct BottomSheet {
     drawer: Drawer,

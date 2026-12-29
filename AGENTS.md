@@ -31,7 +31,7 @@ Non-negotiables:
   `with_overflow`/`with_max_lines` for targeted tweaks and `Text::styled` for
   full manual `TextStyle` control.
 - Conditional visibility and keyed dynamic lists without a VDOM: wrap a
-  conditional child in `Visibility` (alias `Show`) driven by `Property<bool>`,
+  conditional child in `Visibility` driven by `Property<bool>`,
   or switch between N mounted children with `Switcher` (`Property<usize>`) —
   hidden children collapse to `Size::ZERO` and are skipped by paint, hit-test,
   and focus without recreating widgets. Reconcile small dynamic lists (5–30
@@ -229,16 +229,16 @@ Non-negotiables:
   contract distributes free space: grow shares the remainder proportionally,
   shrink (default 0, opt-in) absorbs overflow weighted by basis, justify places
   what no grow consumed; without opt-in the layout is byte-identical. Use
-  `Spacer::horizontal` / `Spacer::vertical` for fixed gaps. `Canvas` (alias
-  `CustomPaint`) runs a painter closure behind an optional child and stays
+  `Spacer::horizontal` / `Spacer::vertical` for fixed gaps. `Canvas` runs a
+  painter closure behind an optional child and stays
   hit-test transparent.
 - `Form`/`FormField` keep validation in application state: bind
   `FormField::error()` with `bind_layout`. `EmptyState`/`ErrorState` are
   decorative surfaces with one optional action child. `VirtualTable` reports
   sort, resize, edit, and row-action intent through signals — the application
   owns row order and writes committed edits back into its source.
-- Tooling surfaces (`TreeTable`, `PropertyGrid`/`Inspector`,
-  `LogView`/`ConsoleView`, `DiffView`, `MarkdownView`, `CodeView`) are retained
+- Tooling surfaces (`TreeTable`, `PropertyGrid`,
+  `LogView`, `DiffView`, `MarkdownView`, `CodeView`) are retained
   widgets over plain data with cloneable handles and bounded caches.
   `TreeTable` rows are flat values with stable ids and `with_parent`;
   `PropertyGrid` edits typed `PropertyValue`s and `changed()` fires on user

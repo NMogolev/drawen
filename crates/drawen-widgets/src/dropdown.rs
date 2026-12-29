@@ -94,6 +94,7 @@ impl PopupState {
 /// `runtime.bind(&dropdown.selected(), &state.option)`. A binding copy of an
 /// out-of-range index resolves to no selection. The open/closed popup state is
 /// transient interaction state, not a bindable property.
+#[doc(alias = "ComboBox")]
 pub struct Dropdown {
     options: Vec<String>,
     selected: Property<Option<usize>>,

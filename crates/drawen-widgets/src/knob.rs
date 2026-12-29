@@ -24,14 +24,12 @@ const DRAG_PIXELS: f32 = 140.0;
 const LABEL_HEIGHT: f32 = 18.0;
 const VALUE_HEIGHT: f32 = 16.0;
 
-/// A convenience alias for [`Knob`].
-pub type RotaryDial = Knob;
-
 /// A rotary knob control for audio, graphics, and parameter inspectors.
 ///
 /// Drag vertically or scroll to adjust the value; hold `Shift` for fine
 /// adjustments. Arrow keys step the value, `Home`/`End` jump to the bounds,
 /// and double-clicking resets to the default value when one is configured.
+#[doc(alias = "RotaryDial")]
 pub struct Knob {
     min: f32,
     max: f32,

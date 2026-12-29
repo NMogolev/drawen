@@ -21,9 +21,6 @@ const CLEAR_ICON_SIZE: f32 = 10.0;
 const DEFAULT_PLACEHOLDER: &str = "Click to record";
 const RECORDING_PROMPT: &str = "Press keys...";
 
-/// A convenience alias for [`KeybindInput`].
-pub type ShortcutRecorder = KeybindInput;
-
 /// One recorded keyboard shortcut: modifiers paired with a primary key.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Keybind {
@@ -73,6 +70,7 @@ impl fmt::Display for Keybind {
 /// captures the shortcut and emits [`Self::changed`]. `Escape` cancels
 /// recording without changing the stored shortcut. When a shortcut is set, a
 /// trailing clear button (`×`) resets it to `None`.
+#[doc(alias = "ShortcutRecorder")]
 pub struct KeybindInput {
     value: Property<Option<Keybind>>,
     changed: Signal<Option<Keybind>>,

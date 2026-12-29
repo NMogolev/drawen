@@ -22,10 +22,6 @@ const DEFAULT_HEIGHT: f32 = 300.0;
 const INDENT_STEP: f32 = 16.0;
 const CHEVRON_SIZE: f32 = 12.0;
 
-/// A convenience alias for [`JsonView`] when displaying TOML, YAML, or custom
-/// structured trees.
-pub type StructuredTree = JsonView;
-
 /// A format-agnostic structured data node rendered by [`JsonView`].
 #[derive(Clone, Debug, PartialEq)]
 pub enum StructuredValue {
@@ -94,6 +90,7 @@ enum RowKind {
 /// chevron (or pressing `ArrowLeft`/`ArrowRight`/`Enter`) toggles a container,
 /// and `Ctrl/Cmd+C` copies the selected node's path to the clipboard and emits
 /// [`Self::path_copied`].
+#[doc(alias = "StructuredTree")]
 pub struct JsonView {
     root: StructuredValue,
     expanded: HashSet<String>,

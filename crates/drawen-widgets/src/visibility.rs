@@ -10,14 +10,10 @@ use drawen_ui::{
 /// hit-testing, and keyboard focus for the hidden subtree without destroying
 /// or recreating any widgets. When `visible` returns to `true`, the child
 /// resumes at its natural size with all local state intact.
-///
-/// Also exported as [`Show`].
+#[doc(alias = "Show")]
 pub struct Visibility {
     visible: Property<bool>,
 }
-
-/// Ergonomic alias for [`Visibility`].
-pub type Show = Visibility;
 
 impl Visibility {
     /// Creates a visibility wrapper with an initial boolean state.
@@ -200,7 +196,7 @@ mod tests {
     use drawen_render::{DisplayList, PaintContext};
     use drawen_ui::{Property, UiRuntime};
 
-    use super::{Show, Switcher, Visibility};
+    use super::{Switcher, Visibility};
     use crate::{Button, SizedBox};
 
     fn size(width: f32, height: f32) -> Size {
@@ -220,7 +216,7 @@ mod tests {
     fn visibility_collapses_size_paint_hit_test_and_focus_when_hidden() {
         let open = Property::new(true);
         let mut button_id = None;
-        let mut runtime = UiRuntime::build(Show::from_property(open.clone()), |show| {
+        let mut runtime = UiRuntime::build(Visibility::from_property(open.clone()), |show| {
             button_id = Some(show.add_with(Button::new(), |btn| {
                 btn.add(SizedBox::new(Some(80.0), Some(30.0)));
             }));

@@ -25,6 +25,7 @@ type Painter = Box<dyn Fn(&mut PaintContext<'_>, Rect, &UiEnvironment)>;
 /// The canvas is decorative and hit-test transparent: it never absorbs pointer
 /// input, so interactive children and ancestors keep receiving events. Compose it
 /// with an input-handling widget when a custom surface must be interactive.
+#[doc(alias = "CustomPaint")]
 pub struct Canvas {
     painter: Painter,
     width: Option<f32>,

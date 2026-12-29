@@ -23,9 +23,6 @@ const PORT_ROW_HEIGHT: f32 = 22.0;
 const PORT_RADIUS: f32 = 5.0;
 const GRID_STEP: f32 = 24.0;
 
-/// A convenience alias for [`NodeGraph`].
-pub type FlowView = NodeGraph;
-
 /// Direction of a [`GraphPort`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PortKind {
@@ -218,6 +215,7 @@ enum DragAction {
 /// positions and emits [`Self::node_moved`], dragging from an output port to an
 /// input port emits [`Self::connected`], and clicking a node updates
 /// [`Self::selected_node`] and emits [`Self::selection_changed`].
+#[doc(alias = "FlowView")]
 pub struct NodeGraph {
     nodes: Vec<GraphNode>,
     edges: Vec<GraphEdge>,

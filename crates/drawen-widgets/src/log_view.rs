@@ -208,6 +208,7 @@ type RowVisual = (Arc<TextLayout>, Option<Arc<TextLayout>>, Arc<TextLayout>);
 /// the row under the pointer and reports [`Self::context_menu_requested`]; the
 /// press also bubbles, so wrapping the console in [`crate::ContextMenu`] opens
 /// a menu without extra wiring.
+#[doc(alias = "ConsoleView")]
 pub struct LogView {
     data: Rc<RefCell<LogData>>,
     min_level: Property<LogLevel>,
@@ -860,9 +861,6 @@ impl Widget for LogView {
         }
     }
 }
-
-/// Convenience alias: a console view is a log view.
-pub type ConsoleView = LogView;
 
 /// Hashes the painted identity of an entry. Scrolling never changes the key.
 fn row_key(entry: &LogEntry) -> u64 {

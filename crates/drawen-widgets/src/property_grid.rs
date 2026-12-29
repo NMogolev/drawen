@@ -242,6 +242,7 @@ struct EntryEdit {
 ///
 /// The grid is a plain content surface: dock it inside a `DockArea` item or
 /// place it in any layout like other widgets.
+#[doc(alias = "Inspector")]
 pub struct PropertyGrid {
     data: Rc<RefCell<EntryData>>,
     label_width: f32,
@@ -1282,9 +1283,6 @@ impl PropertyGrid {
         });
     }
 }
-
-/// Convenience alias: an inspector is a property grid.
-pub type Inspector = PropertyGrid;
 
 /// Hashes the painted identity of an entry: its id, label, read-only flag,
 /// and value. Scrolling never changes the key.

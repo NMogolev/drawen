@@ -8,11 +8,11 @@
 //! search field (`SearchField`), text and media views, navigation chrome
 //! (`Sidebar`, `NavigationRail`, `NavigationSplitView`, `Breadcrumbs`,
 //! `Pagination`), step progress (`Stepper`, `Wizard`), data-driven virtual
-//! lists and tables, tooling surfaces (`TreeTable`, `PropertyGrid`/`Inspector`,
-//! `LogView`/`ConsoleView`, `DiffView`, `MarkdownView`, `CodeView`), analytics
+//! lists and tables, tooling surfaces (`TreeTable`, `PropertyGrid`,
+//! `LogView`, `DiffView`, `MarkdownView`, `CodeView`), analytics
 //! charts (`Plot`, `Sparkline`, `BarChart`,
 //! `Histogram`, `PieChart`, `Legend`, `Gauge`, `RadialProgress`, `Heatmap`,
-//! `CalendarHeatmap`), custom paint (`Canvas`/`CustomPaint`), vector icons
+//! `CalendarHeatmap`), custom paint (`Canvas`), vector icons
 //! (`Icon`), decorative backgrounds
 //! (`Background`), forms (`Form`, `FormField`), floating menus
 //! (`ContextMenu`), edge-anchored overlays (`Drawer`, `BottomSheet`), docking,
@@ -215,7 +215,7 @@ pub use dock_area::{
     DockArea, DockAreaError, DockChange, DockItem, DockTarget, PanelMeta, TabTextCacheStats,
 };
 pub use drawer::{BottomSheet, Drawer, DrawerEdge, DrawerHandle};
-pub use drop_zone::{DropZone, FileDropArea};
+pub use drop_zone::DropZone;
 pub use dropdown::{Dropdown, DropdownPopup};
 pub use expander::Expander;
 pub use flexible::Flexible;
@@ -229,13 +229,13 @@ pub use histogram::{Histogram, HistogramBin, HistogramHandle};
 pub use icon::{Icon, IconName};
 pub use image::{Image, ImageFit};
 pub use image_viewer::ImageViewer;
-pub use json_view::{JsonView, StructuredTree, StructuredValue};
-pub use kbd::{Kbd, ShortcutBadge};
-pub use keybind_input::{Keybind, KeybindInput, ShortcutRecorder};
-pub use knob::{Knob, RotaryDial};
+pub use json_view::{JsonView, StructuredValue};
+pub use kbd::Kbd;
+pub use keybind_input::{Keybind, KeybindInput};
+pub use knob::Knob;
 pub use legend::{Legend, LegendHandle, LegendItem};
 pub use list_view::ListView;
-pub use log_view::{ConsoleView, LogEntry, LogLevel, LogView, LogViewHandle};
+pub use log_view::{LogEntry, LogLevel, LogView, LogViewHandle};
 pub use markdown_view::{MarkdownCacheStats, MarkdownView, MarkdownViewHandle};
 pub use masonry::Masonry;
 #[cfg(feature = "media")]
@@ -245,12 +245,12 @@ pub use media::{
 };
 pub use menu::{Menu, MenuEntry};
 pub use menu_bar::MenuBar;
-pub use meter::{LevelBar, Meter, MeterStyle};
+pub use meter::{Meter, MeterStyle};
 pub use minimap::{MiniMap, MiniMapBand};
 pub use modal::{Modal, ModalHandle};
 pub use multi_select::MultiSelect;
 pub use navigation::{NavigationItem, NavigationRail, NavigationSplitView, Sidebar};
-pub use node_graph::{FlowView, GraphEdge, GraphNode, GraphPort, NodeGraph, PortKind};
+pub use node_graph::{GraphEdge, GraphNode, GraphPort, NodeGraph, PortKind};
 pub use number_input::NumberInput;
 pub use padding::Padding;
 pub use pagination::Pagination;
@@ -258,7 +258,7 @@ pub use pagination::Pagination;
 pub use paleo_session::PaleoSession;
 pub use password_field::{PasswordField, PasswordStrength};
 pub use pie_chart::{PieChart, PieChartCacheStats, PieChartHandle, Slice};
-pub use pin_input::{OtpInput, PinInput};
+pub use pin_input::PinInput;
 #[cfg(feature = "media")]
 pub use player::{
     AudioControls, AudioPlayerLayout, PlayerBehavior, PlayerTheme, PlayerTimeDisplay, RepeatMode,
@@ -267,9 +267,7 @@ pub use player::{
 pub use plot::{Plot, PlotHandle, PlotSeries, PlotView};
 pub use popover::{Popover, PopoverTrigger};
 pub use progress_bar::ProgressBar;
-pub use property_grid::{
-    Inspector, PropertyEntry, PropertyGrid, PropertyGridHandle, PropertyValue,
-};
+pub use property_grid::{PropertyEntry, PropertyGrid, PropertyGridHandle, PropertyValue};
 pub use qr_code::{QrCode, QrFinderStyle, QrMatrix, QrModuleShape};
 pub use radial_progress::{RadialProgress, RadialProgressCacheStats};
 pub use radio_button::{RadioButton, RadioGroup};
@@ -294,7 +292,7 @@ pub use stepper::{Stepper, StepperOrientation, StepperStep, Wizard, WizardHandle
 pub use switch::Switch;
 pub use tab_bar::TabBar;
 pub use tag_input::TagInput;
-pub use terminal::{PtyView, Terminal, TerminalCell, TerminalHandle};
+pub use terminal::{Terminal, TerminalCell, TerminalHandle};
 pub use text::{Text, TextLink, TextRole};
 pub use text_edit::TextEdit;
 pub use text_field::TextField;
@@ -310,30 +308,11 @@ pub use tree_view::{TreeNode, TreeView};
 pub use video::Video;
 #[cfg(feature = "media")]
 pub use video_ffmpeg::{FfmpegConfig, VideoError};
-
-/// Compatibility name for the video player widget.
-///
-/// [`Video`] is both the presentation surface and the configurable video
-/// player. The alias makes that role explicit in application code.
-#[cfg(feature = "media")]
-pub type VideoPlayer = Video;
 pub use virtual_list::{
     Column, SelectionMode, SelectionModel, SortDirection, TableSort, VirtualDataSource,
     VirtualList, VirtualListHandle, VirtualTable, VirtualTableSource,
 };
-pub use visibility::{Show, Switcher, Visibility};
+pub use visibility::{Switcher, Visibility};
 pub use waveform::{Waveform, WaveformHandle};
 pub use window_frame::WindowFrame;
 pub use wrap::Wrap;
-
-/// Compatibility alias for [`TextField`].
-pub type TextInput = TextField;
-
-/// Compatibility alias for [`Dropdown`].
-pub type ComboBox = Dropdown;
-
-/// A [`Canvas`] used to paint behind a child, the classic `CustomPaint` pattern.
-///
-/// Both names describe the same widget: append a child to paint on top of the
-/// canvas graphics, or leave it bare for a sized drawing surface.
-pub type CustomPaint = Canvas;

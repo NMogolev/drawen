@@ -13,13 +13,11 @@ const MIN_CAP_WIDTH: f32 = 20.0;
 const PLUS_GAP: f32 = 3.0;
 const BOTTOM_LIP: f32 = 1.0;
 
-/// A convenience alias for [`Kbd`].
-pub type ShortcutBadge = Kbd;
-
 /// A compact, non-interactive badge that renders a keyboard shortcut such as
 /// `Ctrl + K` as themed keycaps.
 ///
 /// Useful inside menus, `CommandPalette` rows, tooltips, and documentation.
+#[doc(alias = "ShortcutBadge")]
 pub struct Kbd {
     keys: Vec<String>,
     separator: String,

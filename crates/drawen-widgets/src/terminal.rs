@@ -26,9 +26,6 @@ const DEFAULT_ROWS: usize = 24;
 const DEFAULT_SCROLLBACK: usize = 1000;
 const BLINK_INTERVAL: Duration = Duration::from_millis(530);
 
-/// A convenience alias for [`Terminal`].
-pub type PtyView = Terminal;
-
 /// One character cell inside a [`Terminal`] buffer.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TerminalCell {
@@ -293,6 +290,7 @@ impl TerminalHandle {
 /// [`TerminalHandle`] on the UI thread, subscribe to [`Self::input`] for user
 /// keystrokes/paste (formatted as standard terminal sequences), and subscribe
 /// to [`Self::resized`] for `(cols, rows)` grid dimension changes.
+#[doc(alias = "PtyView")]
 pub struct Terminal {
     state: Rc<RefCell<TerminalState>>,
     offset: Property<f32>,

@@ -76,6 +76,7 @@ enum HoverTarget {
 /// paints, forwards transport intent, and emits typed signals. Applications tick
 /// playback through [`Widget::advance_animation`] (normally via
 /// `UiRuntime::next_frame_in`).
+#[doc(alias = "VideoPlayer")]
 pub struct Video {
     core: PlayerCore,
     theme: PlayerTheme,

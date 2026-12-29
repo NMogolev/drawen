@@ -19,9 +19,6 @@ const ICON_SIZE: f32 = 20.0;
 const DASH_LEN: f32 = 8.0;
 const DASH_GAP: f32 = 6.0;
 
-/// A convenience alias for [`DropZone`].
-pub type FileDropArea = DropZone;
-
 /// A drop target area for files without coupling to any platform file dialog.
 ///
 /// Clicking the zone (or pressing `Enter`/`Space` while focused) emits
@@ -29,6 +26,7 @@ pub type FileDropArea = DropZone;
 /// When the platform reports dragged or dropped files, drive
 /// [`Self::dragging`] / [`Self::set_dragging`] and call [`Self::drop_files`] to
 /// validate against [`Self::with_accept`] and emit [`Self::files_dropped`].
+#[doc(alias = "FileDropArea")]
 pub struct DropZone {
     title: String,
     subtitle: String,

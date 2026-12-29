@@ -12,9 +12,6 @@ const DEFAULT_HEIGHT: f32 = 10.0;
 const DEFAULT_SEGMENTS: usize = 12;
 const SEGMENT_GAP: f32 = 3.0;
 
-/// A convenience alias for [`Meter`].
-pub type LevelBar = Meter;
-
 /// Visual style of a [`Meter`].
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum MeterStyle {
@@ -27,6 +24,7 @@ pub enum MeterStyle {
 
 /// A read-only level indicator for volume, CPU, memory, or disk usage with
 /// configurable `warning` and `danger` thresholds (normalized to `0.0..=1.0`).
+#[doc(alias = "LevelBar")]
 pub struct Meter {
     value: Property<f32>,
     style: MeterStyle,

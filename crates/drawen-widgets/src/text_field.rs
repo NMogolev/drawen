@@ -45,6 +45,7 @@ const BLINK_INTERVAL: Duration = Duration::from_millis(530);
 /// stops all interaction. A secondary press places the caret and reports
 /// [`Self::context_menu_requested`]; the press also bubbles, so wrapping the
 /// field in [`crate::ContextMenu`] opens a menu without extra wiring.
+#[doc(alias = "TextInput")]
 pub struct TextField {
     editor: TextEditor,
     text: Property<String>,

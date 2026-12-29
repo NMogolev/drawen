@@ -28,13 +28,13 @@ use drawen::{
     DockAxis, Drawer, DrawerEdge, DropZone, Dropdown, EmptyState, ErrorState, Expander, FileDialog,
     Flexible, Font, FontWeight, Form, FormField, Gauge, GlassSpec, GradientEditor, GradientStop,
     GraphEdge, GraphNode, GraphPort, Grid, Heatmap, Histogram, Icon, IconName, Image, ImageViewer,
-    Insets, Inspector, JsonView, JustifyContent, KeyChord, Keybind, KeybindInput, Knob,
+    Insets, JsonView, JustifyContent, KeyChord, Keybind, KeybindInput, Knob,
     LayoutContext, LayoutNode, LayoutResult, Legend, LegendItem, ListView, LogEntry, LogLevel,
     LogView, MarkdownView, Menu, MenuBar, MenuEntry, MiniMap, MiniMapBand, Modal, MultiSelect,
     NavigationItem, NavigationRail, NavigationSplitView, NodeGraph, NoopFileDialog, NumberInput,
     Padding, Pagination, PaletteCommand, PanelId, PasswordField, PatternKind, PieChart, PinInput,
     Plot, PlotSeries, PlotView, Point, Popover, PopoverTrigger, ProgressBar, Property,
-    PropertyEntry, PropertyValue, RadialProgress, RadioButton, RadioGroup, RangeSlider, Rating,
+    PropertyEntry, PropertyGrid, PropertyValue, RadialProgress, RadioButton, RadioGroup, RangeSlider, Rating,
     Rect, Row, ScrollView, SearchField, SegmentedControl, SelectionMode, ShapeCorners, Sidebar,
     Size, SizedBox, Skeleton, Slice, Slider, Spacer, Sparkline, Spinner, SplitAxis, SplitButton,
     Splitter, Stack, Stepper, StepperStep, Styled, Subscription, SurfaceStyle, Switch,
@@ -6250,7 +6250,7 @@ fn append_tooling_page(
         "Inspector (PropertyGrid)",
         "Typed property values pick their own editors: text and number edit inline, booleans toggle, choices cycle. changed() fires on user edits only and the application owns the model.",
     );
-    let grid = Inspector::new(vec![
+    let grid = PropertyGrid::new(vec![
         PropertyEntry::new("name", "Name", PropertyValue::Text("drawen".into())),
         PropertyEntry::new("width", "Width", PropertyValue::Number(240.0)),
         PropertyEntry::new("visible", "Visible", PropertyValue::Bool(true)),

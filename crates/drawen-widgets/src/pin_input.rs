@@ -21,14 +21,12 @@ const MASK_DOT_RADIUS: f32 = 4.5;
 const CARET_WIDTH: f32 = 1.5;
 const BLINK_INTERVAL: Duration = Duration::from_millis(530);
 
-/// A convenience alias for one-time password entry.
-pub type OtpInput = PinInput;
-
 /// A segmented numeric input for PIN codes and OTP verification.
 ///
 /// Digits fill individual cells from left to right with automatic advance,
 /// Backspace retreat, arrow navigation, and full-code paste (`Ctrl/Cmd+V`).
 /// Enable [`Self::with_masked`] to hide entered digits behind dots.
+#[doc(alias = "OtpInput")]
 pub struct PinInput {
     length: usize,
     value: Property<String>,
