@@ -5,16 +5,16 @@ version lives once in the root `Cargo.toml`:
 
 ```toml
 [workspace.package]
-version = "0.7.0"
+version = "1.0.0"
 ```
 
 Every crate inherits it with `version.workspace = true`, and internal path
-dependencies use a caret requirement (`version = "0.7", path = "../drawen-core"`)
+dependencies use a caret requirement (`version = "1.0", path = "../drawen-core"`)
 so a patch release does not require editing twenty manifests. The one exception
 is `drawen-ember` (library import name `ember`; the `ember` package name is
-taken on crates.io by an unrelated project): it starts its own experimental
-0.x line (`version = "0.1.0"`) and does not follow the Drawen family version.
-`drawen-vulkan` depends on it with `version = "0.1"`.
+taken on crates.io by an unrelated project): it follows its own 0.x line
+(`version = "0.2.0"`) independently of the Drawen 1.x family version.
+`drawen-vulkan` depends on it with `version = "0.2"`.
 
 ## Why not calendar versioning
 
@@ -37,9 +37,9 @@ The date is therefore recorded where it does not fight the resolver: in the
 
 | Change | Version |
 | --- | --- |
-| One feature or fix batch | patch: `0.7.0 -> 0.7.1 -> 0.7.2` |
-| Breaking public API change | minor: `0.7.1 -> 0.8.0` |
-| Stable public API | `1.0.0` (not yet planned) |
+| Bug fix or internal improvement | patch: `1.0.0 -> 1.0.1 -> 1.0.2` |
+| Backwards-compatible feature or API addition | minor: `1.0.0 -> 1.1.0` |
+| Breaking public API change | major: `1.x.y -> 2.0.0` |
 
 Every merged feature is released as its own patch version; versions are not
 batched until a large milestone. A breaking change is never shipped in a patch
@@ -219,3 +219,4 @@ unexpected, fix the API or bump the minor version; do not silence the check.
 | 0.5.0 | 2026-12-01 | Ember Vulkan layer and drawen-vulkan executor (first published, ember on its own 0.1 line), GPU CubeX scenes, pixel-area glyph resampling, frugal-by-default caches and UI/render allocation cuts |
 | 0.6.0 | 2026-12-10 | Stratagems and self-watching properties, typography and rich text (spans, links, icons, locales), subpixel glyph rasterization, native gradients, flex layout, drag-to-dock with floating windows and history, forty new widgets, SQL layer with the GlueSQL backend, system notifications |
 | 0.7.0 | 2026-12-19 | Visual system (token scales, elevation shadows, per-corner radii and squircles, offscreen layers, motion contract, focus styles, the Ubuntu family), keyboard navigation and accessibility semantics, desktop color scheme with environment palettes, opt-in hardware video decode (paleo-hw), text-input editing and validation, interactive toasts, shared overlay scrollbar, discrete-animation frame sleeping |
+| 1.0.0 | 2026-12-29 | Stable 1.0 API: single-crate `drawen::run` default window feature, thematic facade modules, `drawen::testing::TestHarness`, `#[non_exhaustive]` SemVer hardening, opaque `RunError`, `drawen-custom-widget`, `drawen-ipc`, `drawen-os`, `drawen::sql`, liquid glass and extended DSS, bundled font packs, CubeX PBR/shadows/particles/voxel upgrades, multi-window and OS capabilities, 20+ new widgets, `drawen-ember` 0.2.0 |

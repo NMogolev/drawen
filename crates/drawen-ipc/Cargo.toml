@@ -23,7 +23,7 @@ json = ["dep:serde", "dep:serde_json"]
 ui = ["dep:drawen-tasks"]
 
 [dependencies]
-drawen-tasks = { version = "0.7", path = "../drawen-tasks", optional = true }
+drawen-tasks = { version = "1.0", path = "../drawen-tasks", optional = true }
 interprocess = { version = "2.4", optional = true }
 serde = { version = "1.0.229", features = ["derive"], optional = true }
 serde_json = { version = "1.0.149", optional = true }

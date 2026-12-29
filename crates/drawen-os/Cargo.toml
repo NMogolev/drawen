@@ -33,7 +33,7 @@ system-info = ["dep:sysinfo"]
 all = ["open", "fs-watch", "trash", "secrets", "autostart", "power", "system-info"]
 
 [dependencies]
-drawen-tasks = { version = "0.7", path = "../drawen-tasks" }
+drawen-tasks = { version = "1.0", path = "../drawen-tasks" }
 keepawake = { version = "0.6", optional = true }
 keyring = { version = "3.6", optional = true }
 notify = { version = "8.2", optional = true }

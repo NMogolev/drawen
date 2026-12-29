@@ -1,4 +1,4 @@
-//! Interactive component laboratory for Drawen on the experimental ember
+//! Interactive component laboratory for Drawen on the Vulkan-only ember
 //! (Vulkan-only) executor.
 //!
 //! Run ember-only (no wgpu in the dependency graph):

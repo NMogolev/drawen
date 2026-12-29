@@ -4,7 +4,162 @@ Drawen follows [Semantic Versioning](https://semver.org/). Calendar dates appear
 in the headings because the version itself must stay valid semver; see
 [`docs/RELEASING.md`](docs/RELEASING.md) for the full policy.
 
-## Unreleased
+## 1.0.0 - 2026-12-29
+
+### 1.0 API stabilization, facade layout, window runner, and headless TestHarness
+
+- **Single-crate native window entry point (`drawen::run`)**:
+  - `drawen`'s default feature set is now lean: `default = ["window"]`, enabling
+    `drawen::run`, `drawen::run_multi`, `drawen::run_with`, `drawen::run_multi_with`,
+    `RunError`, `RunErrorKind`, and `GpuBackend` backed by `drawen-platform-winit`
+    without leaking `winit`, `wgpu`, or `ember` types into `drawen`'s public API.
+  - Heavy optional subsystems (`media`, `audio`, `hardware`, `director`, `cubex`,
+    `sql`, `sql-gluesql`, `ipc`, `os`, `agent`, bundled font packs) are opt-in
+    features; `--no-default-features` yields a pure headless core.
+  - Direct GPU renderer APIs (`drawen-wgpu`, `drawen-vulkan`) and Servo interop
+    (`drawen-browser`) remain standalone adapter crates so major upgrades to
+    `wgpu` or `ember` never break `drawen` 1.x SemVer.
+- **Thematic facade modules**:
+  - Organized `drawen` into focused modules (`layout`, `widgets`, `charts`,
+    `overlays`, `theme`, `dss`, `stratagem`, `workspace`, `accessibility`,
+    `media`, `sql`, `custom_widget`, `platform`, `render`, `software`,
+    `testing`, `tasks`, `ipc`, `os`, `agent`, `cubex`) alongside a compact
+    `drawen::prelude::*`.
+  - Added opt-in `sql` and `sql-gluesql` features exposing `drawen::sql`.
+- **Headless testing (`drawen::testing`)**:
+  - Added `TestHarness`, `SnapshotDiff`, and `diff_buffers` for driving widget
+    trees headlessly (click by coordinate, `WidgetId`, or visible label; type
+    text; press keys; advance animations; render and diff RGBA frames).
+- **SemVer hardening & ergonomics**:
+  - Marked extensible public enums, errors, event structs, and style/options
+    structs `#[non_exhaustive]` across `drawen-core`, `drawen-render`,
+    `drawen-platform`, `drawen-platform-winit`, `drawen-ui`, and `drawen-widgets`.
+  - Made `RunError` opaque with `RunErrorKind` and `Error::source()`; added
+    `StratagemError::source()`.
+  - Added shared `Capabilities` handle on `RuntimeApp` for OS services and
+    forwarded OS file drop events (`HoveredFile`, `DroppedFile`,
+    `HoveredFileCancelled`) from `RuntimeApp` to `UiRuntime`.
+  - Unified `Size` constructors to infallible `Size::new` (clamping) and
+    fallible `Size::try_new`; unified `RangeSlider` builders; added
+    `Button::labeled` / `Button::with_label`; made `Text::text()` return
+    `Property<String>` directly and `set_text` infallible; expanded
+    `ValueControl` coverage across ~40 controls.
+  - Documented the `Widget` 1.0 stability contract vs `CustomWidget` and
+    forwarded `deliver_deferred` in `Box<W>`.
+
+### Safe custom widgets, local IPC, and desktop OS services
+
+- **`drawen-custom-widget`** (re-exported as `drawen::custom_widget`):
+  - Added `CustomWidget` + `CustomWidgetHost` (`into_widget`), `PressTracker`,
+    `PaintTokens`, liquid-glass helpers, and typed `ComponentBuilder` /
+    `Component` / `PlacedComponent` / `BindingBag` over `Stratagem`.
+- **`drawen-ipc`** (opt-in `ipc` / `ipc-json` features, `drawen::ipc`):
+  - Added cross-platform local IPC (`IpcEndpoint` over Unix domain sockets /
+    Windows named pipes / `InMemoryBus`), bounded length-prefixed framing,
+    `IpcServer`/`IpcClient`, `RpcClient`/`RpcRouter`, `PubSubBroker`,
+    `SingleInstance` handoff, and `IpcBridge` over `UiDispatcher`.
+- **`drawen-os`** (opt-in `os` + per-service features `os-open`, `os-watch`,
+  `os-trash`, `os-secrets`, `os-autostart`, `os-power`, `os-system-info`,
+  `os-all`, `drawen::os`):
+  - Added `AppPaths`, streaming `ProcessRunner`, `SystemEnv`, opener/reveal,
+    debounced `FsWatcher`, trash, system secrets, login autostart, RAII sleep
+    inhibition / power status, and system info snapshots, each with `Memory*`
+    test doubles.
+
+### Liquid glass, extended DSS, and bundled font packs
+
+- **Liquid glass & translucent windows**:
+  - Added `GlassSpec`, `GlassTheme`, `paint_glass_surface`, backdrop refraction,
+    chromatic dispersion, Fresnel highlights, and backdrop `saturate()` /
+    `brightness()` filters across software, `wgpu`, and Vulkan renderers.
+  - Added `WindowOptions::transparent` and opt-in OS-level `WindowBackdrop`
+    (`Blur`, `Mica`, `TabbedMica`, `Acrylic`).
+- **Extended DSS**:
+  - Added scoped inheritable `--*` custom properties with `var()` / `calc()`,
+    `@media` queries (`prefers-color-scheme`, `prefers-reduced-motion`,
+    `min-width`, `max-width`), gradients, per-side borders, squircle corners,
+    analytic inset and multi-layer `box-shadow`, `backdrop-filter` chains,
+    `margin`, typography properties, `transform` / `transform-origin`,
+    `@keyframes` / `animation`, and property transitions for `opacity`,
+    `elevation`, `backdrop-blur`, and `transform`.
+- **Bundled font packs**:
+  - Added opt-in static TrueType font packs (`fonts-sans`, `fonts-serif`,
+    `fonts-mono`, `fonts-display`, `fonts-all`) and `bundled_font_catalog()`.
+
+### Platform capabilities, input, drag-and-drop, and vector primitives
+
+- Added multi-window support (`WindowManager`, `run_multi`/`run_multi_with`),
+  native `FileDialog`, `TrayIcon` / `AppMenu`, extended `Clipboard` (images,
+  files, MIME queries), OS file drag-and-drop, internal widget drag-and-drop
+  (`DragPayload`, `DragPreview`), `Pinch` / `Rotation` gestures, `PointerType` /
+  `pressure` / `click_count`, `ModifiersChanged`, `KeyChord` parser/formatter,
+  extended `NamedKey` (`F1`–`F24`, media/lock keys), and `EmbeddedHost` /
+  `SharedUiContext` for winit-free embedding.
+- Added vector drawing primitives (`Path`, `StrokeStyle`, `FillRule`,
+  `ImageFilter`, lines, circles, ellipses, arcs, rounded/path clips, image
+  crop/filter) and reactivity helpers (`batch`, `Signal::subscribe_once`,
+  `Property::{update, map, combine, unwatch}`, `UiRuntime::ensure_visible`).
+
+### New widgets
+
+- Added `Knob`, `DropZone`, `GradientEditor`, `PinInput`, `PasswordField`,
+  `KeybindInput`, `ReorderableList`, `Accordion`, `Masonry`, `Kbd`,
+  `CopyButton`, `Meter`, `Timeline`, `Calendar`, `QrCode`, `Waveform`,
+  `JsonView`, `MiniMap`, `NodeGraph`, `Terminal`, `Visibility`, and `Switcher`,
+  plus inline editing and auto-indent in `CodeView`.
+
+### CubeX 3D engine upgrades
+
+- Added PBR metallic/roughness/emissive materials, RGBA8 textures with mipmaps
+  and texture arrays, point/spot lights, directional CSM shadows, fog, cubemap
+  skyboxes, orthographic projection, hierarchical `Node` scene graph, raycasting
+  and mesh picking, 3D line/wireframe rendering, sorted transparency, billboards,
+  deterministic `ParticleSystem`, 24-byte `CompactVertex`, `ShadingMode::Baked`,
+  UV animation and vertex sway, FPS camera with pointer lock, multi-threaded
+  CPU scanline rasterization, GPU instancing, frustum culling, and direct
+  full-window GPU scene rendering.
+
+### Performance, rendering, and `drawen-ember` 0.2.0
+
+- Added incremental `DisplayList` patching, per-node layout caching, multi-region
+  `FrameDamage`, dirty-tracked DSS resolution, instanced quad/text/gradient
+  rendering with R8Unorm glyph atlas and cached path tessellation, and
+  allocation cuts across `drawen-signals`, `drawen-ui`, `drawen-render`,
+  `drawen-software`, and `drawen-wgpu`.
+- Bumped `drawen-ember` to `0.2.0` (2-slot frame ring, batched inline
+  `StagingRing`, persistent descriptors, direct-to-swapchain rendering, GPU
+  timestamps, `RenderTarget`, Linux DMA-BUF import/export and DRM modifier
+  negotiation, explicit sync semaphores, `VK_EXT_global_priority`,
+  `VK_KHR_present_wait`, and 10-bit/FP16 HDR swapchain support).
+
+### Breaking changes
+
+- Removed the deprecated `Box` alias for `Container` and duplicate widget
+  synonym aliases (`Show`, `CustomPaint`, `TextInput`, `ComboBox`, `Inspector`,
+  `ConsoleView`, `FileDropArea`, `RotaryDial`, `OtpInput`, `ShortcutBadge`,
+  `ShortcutRecorder`, `StructuredTree`, `LevelBar`, `FlowView`, `PtyView`,
+  `VideoPlayer`) in favor of canonical names with `#[doc(alias)]`.
+- Reorganized `drawen` root re-exports into thematic modules (`layout`,
+  `widgets`, `charts`, `overlays`, `theme`, `dss`, `stratagem`, `workspace`,
+  `accessibility`, `media`, `sql`); `drawen::prelude::*` remains the ergonomic
+  entry point.
+- Removed `drawen::gpu`, `drawen::vulkan`, and `drawen::browser` re-exports from
+  the `drawen` facade (use `drawen-wgpu`, `drawen-vulkan`, and `drawen-browser`
+  directly when lower-level GPU/browser handles are needed).
+- Changed `drawen`'s default features from `["gpu", "browser", "media", "cubex"]`
+  to `["window"]`.
+- Made `Size::new(width, height)` infallible (clamping negative/`NaN` to `0.0`);
+  the fallible constructor is now `Size::try_new(width, height) -> Result<Size, SizeError>`
+  (removing `Size::new_clamped` and `Size::wh`).
+- Removed `impl Not for PointerButtons`.
+- Made `RunError` an opaque struct with `RunErrorKind` instead of an enum
+  exposing `winit`/`wgpu`/`ember` error variants directly.
+- Marked extensible public enums, errors, event structs, and style/options
+  structs `#[non_exhaustive]`.
+- `UiRuntime::bind_two_way` and `bind_two_way_layout` now return a single merged
+  `Binding` instead of `(Binding, Binding)`.
+- `Text::text()` now returns `Property<String>` directly instead of
+  `Option<Property<String>>`, and `Text::set_text` is infallible.
 
 ### Semantic Text, compositional NodeScope, derived properties, extensible RuntimeApp, and dynamic subtrees
 

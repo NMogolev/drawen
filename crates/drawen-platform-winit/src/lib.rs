@@ -3,7 +3,7 @@
 //! `winit` uses Win32 on Windows and X11 or Wayland on Linux. The adapter keeps
 //! Drawen's coordinate system logical and renders display lists directly to
 //! the native surface with the `wgpu` executor by default, or with the
-//! experimental Vulkan-only `ember` executor when [`run_with`] selects
+//! Vulkan-only `ember` executor when [`run_with`] selects
 //! [`GpuBackend::Ember`].
 
 use std::{
@@ -70,7 +70,7 @@ pub enum GpuBackend {
     #[cfg(feature = "gpu")]
     #[cfg_attr(feature = "gpu", default)]
     Wgpu,
-    /// The experimental Vulkan-only `ember` executor (`gpu-vulkan` feature).
+    /// The Vulkan-only `ember` executor (`gpu-vulkan` feature).
     /// The default in ember-only builds without `gpu`.
     #[cfg(feature = "gpu-vulkan")]
     #[cfg_attr(not(feature = "gpu"), default)]

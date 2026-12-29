@@ -6,10 +6,12 @@ C++ AUI philosophy — abstractions should cost almost nothing and memory should
 be predictable — and by the wider trend of keeping graphics expressive without
 keeping them hungry.
 
-Ember is **experimental (0.x)**. It does not try to match wgpu's maturity or
-browser-grade validation; it trades those guarantees for a much smaller
-footprint. Styling is unaffected: in Drawen, DSS, widgets, and the display list
-stay exactly as they are — ember only replaces the execution layer.
+Ember is on its **0.2.x** line — no longer an experimental prototype, now a
+proven Vulkan-only execution layer evolving toward its own 1.0. It does not try
+to match wgpu's cross-backend breadth or browser-grade validation; it trades
+those guarantees for a much smaller footprint. Styling is unaffected: in Drawen,
+DSS, widgets, and the display list stay exactly as they are — ember only
+replaces the execution layer.
 
 The crate publishes as `drawen-ember` — the `ember` package name is taken on
 crates.io by an unrelated project — and keeps the `ember` library import name,
