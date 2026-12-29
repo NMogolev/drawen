@@ -6,14 +6,16 @@
 //! execute the same commands, so an application can develop and test headless
 //! and then present the same tree in a window.
 //!
-//! Applications normally depend on this crate together with a native window
-//! adapter such as `drawen-platform-winit`. Lower-level rendering, headless
-//! software rasterization, and platform contracts live under [`render`],
-//! [`software`], and [`platform`].
+//! Applications normally depend on `drawen` alone and launch a native window
+//! with `drawen::run` (enabled by the default `window` feature). Headless
+//! builds and tests can disable default features (`default-features = false`)
+//! to drop windowing and GPU dependencies completely. Lower-level rendering,
+//! headless software rasterization, and platform contracts live under
+//! [`render`], [`software`], and [`platform`].
 //!
-//! GPU renderers (`drawen-wgpu`, `drawen-vulkan`) and Servo shared-texture
-//! interop (`drawen-browser`) live in separate adapter crates so major
-//! upgrades to `wgpu` or `ember` do not break `drawen`'s SemVer.
+//! Direct GPU renderer APIs (`drawen-wgpu`, `drawen-vulkan`) and Servo
+//! shared-texture interop (`drawen-browser`) live in separate adapter crates so
+//! major upgrades to `wgpu` or `ember` do not break `drawen`'s SemVer.
 //!
 //! # Quick start
 //!
@@ -24,9 +26,7 @@
 //! root.set_background(Some(Color::WHITE));
 //!
 //! let mut runtime = UiRuntime::build(root, |root| {
-//!     root.add_with(Button::new(), |button| {
-//!         button.add(Text::label("Hello, Drawen"));
-//!     });
+//!     root.add(Button::labeled("Hello, Drawen"));
 //! });
 //! runtime
 //!     .layout(Constraints::tight(Size::new(320.0, 180.0)).expect("valid constraints"))
@@ -38,9 +38,14 @@
 //!
 //! # Features
 //!
-//! All optional subsystems are opt-in (`default = []`), keeping default builds
-//! lean and fast:
+//! Only `window` is enabled by default; all specialized subsystems are opt-in:
 //!
+//! - `window` (default) enables `drawen::run`, `drawen::run_multi`,
+//!   `drawen::run_with`, `drawen::run_multi_with`, `RunError`, and `GpuBackend`
+//!   backed by `drawen-platform-winit` without exposing `winit` or `wgpu` types.
+//! - `window-system-scheme` enables desktop light/dark & palette detection in
+//!   `drawen::run`.
+//! - `window-vulkan` enables `GpuBackend::Ember` in `drawen::run_with`.
 //! - `cubex` enables the software 3D engine and `drawen::cubex`.
 //! - `media` enables `Video`, `AnimatedImage`, `PaleoSession`, and the media
 //!   contracts.
@@ -73,6 +78,10 @@ pub use drawen_core::{
     PointerType, Rect, RotationEvent, ShapeCorners, Size, SizeError, SystemColorScheme,
     SystemNotification, SystemPalette, TextPreedit, TrayEvent, TrayIcon, TrayIconSpec, WheelDelta,
     WheelEvent, WidgetId, linear_to_srgb, srgb_to_linear,
+};
+#[cfg(any(feature = "window", feature = "window-vulkan"))]
+pub use drawen_platform_winit::{
+    GpuBackend, RunError, RunErrorKind, run, run_multi, run_multi_with, run_with,
 };
 #[cfg(feature = "director")]
 pub use drawen_director::{

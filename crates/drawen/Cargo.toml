@@ -14,22 +14,32 @@ categories = ["gui", "rendering", "multimedia"]
 workspace = true
 
 [features]
-# By default, `drawen` pulls only the lean headless core, widgets, layout,
-# styling, tasks, and software renderer. Heavy or specialized subsystems
-# (`media`, `cubex`, `audio`, `director`, `agent`, `ipc`, `os`, extra font
-# packs) are opt-in features.
+# By default, `drawen` enables the native window runner (`drawen::run` /
+# `drawen::run_multi`) backed by `drawen-platform-winit` without exposing any
+# `winit` or `wgpu` types in the public API. Headless builds and tests can use
+# `--no-default-features` to drop windowing and GPU dependencies completely.
 #
-# GPU renderers (`drawen-wgpu`, `drawen-vulkan`), Servo shared-texture interop
-# (`drawen-browser`), and the native window loop (`drawen-platform-winit`) live
-# in separate adapter crates so upgrades to `wgpu`, `ember`, or `winit` never
-# break `drawen`'s SemVer.
-default = []
-# Enables CubeXView and the `drawen::cubex` module, plus software 3D scene
-# rendering.
+# Specialized subsystems (`media`, `cubex`, `sql`, `audio`, `director`,
+# `agent`, `ipc`, `os`, extra font packs) are opt-in features.
+default = ["window"]
+# Enables the native desktop window runner (`drawen::run`, `drawen::run_multi`)
+# with the default GPU renderer, OS notifications, and native file dialogs.
+window = [
+    "dep:drawen-platform-winit",
+    "drawen-platform-winit/gpu",
+    "drawen-platform-winit/notifications",
+    "drawen-platform-winit/file-dialog",
+]
+# Enables desktop color-scheme & palette detection in `drawen::run`.
+window-system-scheme = ["window", "drawen-platform-winit/system-scheme"]
+# Enables the experimental Vulkan-only ember GPU backend in `drawen::run_with`.
+window-vulkan = ["dep:drawen-platform-winit", "drawen-platform-winit/gpu-vulkan"]
+# Enables CubeXView and the `drawen::cubex` module, plus 3D scene rendering.
 cubex = [
     "dep:cubex",
     "drawen-widgets/cubex",
     "drawen-software/cubex",
+    "drawen-platform-winit?/cubex",
 ]
 # Enables Video, AnimatedImage, PaleoSession, and the shared media contracts.
 media = ["drawen-widgets/media"]
@@ -84,6 +94,7 @@ drawen-os = { version = "0.7", path = "../drawen-os", optional = true }
 drawen-render = { version = "0.7", path = "../drawen-render" }
 drawen-software = { version = "0.7", path = "../drawen-software" }
 drawen-platform = { version = "0.7", path = "../drawen-platform" }
+drawen-platform-winit = { version = "0.7", path = "../drawen-platform-winit", default-features = false, optional = true }
 drawen-tasks = { version = "0.7", path = "../drawen-tasks" }
 drawen-ui = { version = "0.7", path = "../drawen-ui" }
 drawen-widgets = { version = "0.7", path = "../drawen-widgets", default-features = false }
@@ -92,6 +103,10 @@ drawen-workspace = { version = "0.7", path = "../drawen-workspace" }
 [dev-dependencies]
 drawen-platform-winit = { version = "0.7", path = "../drawen-platform-winit", default-features = false, features = ["gpu", "gpu-vulkan", "cubex", "notifications", "system-scheme"] }
 rfd = "0.15"
+
+[[example]]
+name = "minimal_window"
+required-features = ["window"]
 
 [[example]]
 name = "cubex_showcase"
