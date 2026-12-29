@@ -202,7 +202,8 @@ pub mod platform {
     use std::time::Duration;
 
     use drawen_core::{
-        Clipboard, Color, FileDialog, Notifier, Rect, Size, SystemColorScheme, TrayIcon,
+        Clipboard, Color, FileDialog, InputEvent, Notifier, Rect, Size, SystemColorScheme,
+        TrayIcon,
     };
     use drawen_render::{DisplayList, FrameDamage};
     use drawen_tasks::UiDispatcher;
@@ -435,6 +436,32 @@ pub mod platform {
         pub const fn size(&self) -> Size {
             self.options.size
         }
+
+        fn dispatch_input(&mut self, input: &InputEvent, drained: bool) -> WindowAction {
+            let _ = self.runtime.dispatch_event(input);
+            let mut actions = self
+                .runtime
+                .take_window_commands()
+                .into_iter()
+                .map(action_for);
+            let needs_redraw = drained || self.runtime.take_redraw_request();
+            if let Some(first) = actions.next() {
+                self.pending_actions.extend(actions);
+                if needs_redraw
+                    && !matches!(first, WindowAction::RequestRedraw | WindowAction::Exit)
+                    && !self.pending_actions.contains(&WindowAction::RequestRedraw)
+                    && !self.pending_actions.contains(&WindowAction::Exit)
+                {
+                    self.pending_actions.push(WindowAction::RequestRedraw);
+                }
+                return first;
+            }
+            if needs_redraw {
+                WindowAction::RequestRedraw
+            } else {
+                WindowAction::None
+            }
+        }
     }
 
     impl WindowApplication for RuntimeApp {
@@ -510,30 +537,15 @@ pub mod platform {
                         WindowAction::None
                     }
                 }
-                WindowEvent::Input(input) => {
-                    let _ = self.runtime.dispatch_event(&input);
-                    let mut actions = self
-                        .runtime
-                        .take_window_commands()
-                        .into_iter()
-                        .map(action_for);
-                    let needs_redraw = drained || self.runtime.take_redraw_request();
-                    if let Some(first) = actions.next() {
-                        self.pending_actions.extend(actions);
-                        if needs_redraw
-                            && !matches!(first, WindowAction::RequestRedraw | WindowAction::Exit)
-                            && !self.pending_actions.contains(&WindowAction::RequestRedraw)
-                            && !self.pending_actions.contains(&WindowAction::Exit)
-                        {
-                            self.pending_actions.push(WindowAction::RequestRedraw);
-                        }
-                        return first;
-                    }
-                    if needs_redraw {
-                        WindowAction::RequestRedraw
-                    } else {
-                        WindowAction::None
-                    }
+                WindowEvent::Input(input) => return self.dispatch_input(&input, drained),
+                WindowEvent::HoveredFile(path) => {
+                    return self.dispatch_input(&InputEvent::HoveredFile(path), drained);
+                }
+                WindowEvent::DroppedFile(path) => {
+                    return self.dispatch_input(&InputEvent::DroppedFile(path), drained);
+                }
+                WindowEvent::HoveredFileCancelled => {
+                    return self.dispatch_input(&InputEvent::HoveredFileCancelled, drained);
                 }
                 WindowEvent::Maximized(_) | WindowEvent::Fullscreen(_) => {
                     WindowAction::RequestRedraw
@@ -1384,5 +1396,62 @@ mod tests {
         assert!(got_notifier.get());
         assert!(got_dialog.get());
         assert!(got_tray.get());
+    }
+
+    #[test]
+    fn runtime_app_forwards_os_file_drops_to_drop_zone() {
+        use std::{cell::RefCell, path::PathBuf, rc::Rc};
+
+        use crate::{
+            DropZone, Size, UiRuntime,
+            platform::{RuntimeApp, WindowAction, WindowApplication, WindowEvent},
+        };
+
+        let dropped = Rc::new(RefCell::new(Vec::<PathBuf>::new()));
+        let drop_zone = DropZone::new();
+        let dragging = drop_zone.dragging();
+        let dropped_ref = Rc::clone(&dropped);
+        let runtime = UiRuntime::build(drop_zone, |root| {
+            root.on(DropZone::files_dropped, move |paths| {
+                dropped_ref.borrow_mut().extend(paths.iter().cloned());
+            });
+        });
+
+        let mut app = RuntimeApp::new("Drop", Size::new_clamped(320.0, 200.0), runtime);
+        let _ = app.window_event(WindowEvent::Input(crate::InputEvent::PointerDown(
+            crate::PointerEvent {
+                pointer_id: crate::PointerId(1),
+                position: crate::Point::new(80.0, 60.0),
+                button: Some(crate::PointerButton::Primary),
+                buttons: crate::PointerButtons::PRIMARY,
+                modifiers: crate::Modifiers::NONE,
+                ..Default::default()
+            },
+        )));
+
+        assert_eq!(
+            app.window_event(WindowEvent::HoveredFile(PathBuf::from("photo.png"))),
+            WindowAction::RequestRedraw
+        );
+        assert!(dragging.get());
+
+        assert_eq!(
+            app.window_event(WindowEvent::HoveredFileCancelled),
+            WindowAction::RequestRedraw
+        );
+        assert!(!dragging.get());
+
+        assert_eq!(
+            app.window_event(WindowEvent::HoveredFile(PathBuf::from("report.pdf"))),
+            WindowAction::RequestRedraw
+        );
+        assert!(dragging.get());
+
+        assert_eq!(
+            app.window_event(WindowEvent::DroppedFile(PathBuf::from("report.pdf"))),
+            WindowAction::RequestRedraw
+        );
+        assert!(!dragging.get());
+        assert_eq!(*dropped.borrow(), vec![PathBuf::from("report.pdf")]);
     }
 }
