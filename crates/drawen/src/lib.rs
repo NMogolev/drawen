@@ -38,7 +38,10 @@
 //!
 //! # Features
 //!
-//! - `cubex` enables the software 3D engine and [`cubex`].
+//! All optional subsystems are opt-in (`default = []`), keeping default builds
+//! lean and fast:
+//!
+//! - `cubex` enables the software 3D engine and `drawen::cubex`.
 //! - `media` enables `Video`, `AnimatedImage`, `PaleoSession`, and the media
 //!   contracts.
 //! - `audio` enables audio-mastered Paleo playback through the platform output
@@ -58,10 +61,6 @@
 //! - `fonts-sans`, `fonts-serif`, `fonts-mono`, `fonts-display`, and
 //!   `fonts-all` enable optional bundled static TrueType font packs (58 extra
 //!   families, 195 faces) alongside the default Ubuntu family.
-//!
-//! `media` and `cubex` are enabled by default; `audio`, `director`, `agent`,
-//! `ipc`, and `os` are opt-in. Use `--no-default-features` for a minimal
-//! headless build that omits `cubex` and the Paleo media stack.
 
 pub use drawen_core::{
     Affine, AppMenu, AppMenuItem, Clipboard, ClipboardFormat, ClipboardImage, Color,

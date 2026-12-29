@@ -14,15 +14,16 @@ categories = ["gui", "rendering", "multimedia"]
 workspace = true
 
 [features]
-# The default set keeps media and 3D widgets available. Applications that only
-# need the headless core can use `--no-default-features` to drop `cubex` and
-# the Paleo media stack from the dependency graph.
+# By default, `drawen` pulls only the lean headless core, widgets, layout,
+# styling, tasks, and software renderer. Heavy or specialized subsystems
+# (`media`, `cubex`, `audio`, `director`, `agent`, `ipc`, `os`, extra font
+# packs) are opt-in features.
 #
 # GPU renderers (`drawen-wgpu`, `drawen-vulkan`), Servo shared-texture interop
 # (`drawen-browser`), and the native window loop (`drawen-platform-winit`) live
 # in separate adapter crates so upgrades to `wgpu`, `ember`, or `winit` never
 # break `drawen`'s SemVer.
-default = ["media", "cubex"]
+default = []
 # Enables CubeXView and the `drawen::cubex` module, plus software 3D scene
 # rendering.
 cubex = [
