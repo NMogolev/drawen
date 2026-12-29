@@ -75,7 +75,7 @@ const SCENE_MAX_POINT_LIGHTS: usize = 128;
 const SCENE_MAX_SPOT_LIGHTS: usize = 32;
 #[cfg(feature = "cubex")]
 const SCENE_MAX_SHADOW_CASCADES: usize = cubex::MAX_SHADOW_CASCADES;
-#[cfg(feature = "cubex")]
+#[cfg(all(test, feature = "cubex"))]
 const SCENE_TARGET_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 #[cfg(feature = "cubex")]
 const SCENE_DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -1765,6 +1765,10 @@ pub struct GpuRenderer {
     #[cfg(feature = "cubex")]
     scene_shadow_target: Option<SceneShadowTarget>,
     #[cfg(feature = "cubex")]
+    scene_format: wgpu::TextureFormat,
+    #[cfg(feature = "cubex")]
+    direct_scene_present: bool,
+    #[cfg(feature = "cubex")]
     scene_sample_count: u32,
     #[cfg(feature = "cubex")]
     scene_globals_buffer: Option<VertexUpload>,
@@ -1880,15 +1884,27 @@ impl GpuRenderer {
         }))
         .map_err(GpuError::Device)?;
         let max_texture_dimension_2d = device.limits().max_texture_dimension_2d;
-        // CubeX scene targets resolve 4x MSAA when both the color and depth
-        // formats support it; otherwise they stay single-sample.
+        let mut config = surface
+            .get_default_config(&adapter, width, height)
+            .ok_or(GpuError::UnsupportedSurface)?;
+        let capabilities = surface.get_capabilities(&adapter);
+        if capabilities.usages.contains(wgpu::TextureUsages::COPY_DST) {
+            config.usage |= wgpu::TextureUsages::COPY_DST;
+        }
+        config.alpha_mode = select_alpha_mode(&capabilities.alpha_modes, transparent);
+        surface.configure(&device, &config);
+        // CubeX scene targets match the surface format so full-window scenes
+        // can render directly into the retained or swapchain view, and resolve
+        // 4x MSAA when both the color and depth formats support it.
+        #[cfg(feature = "cubex")]
+        let scene_format = config.format;
         #[cfg(feature = "cubex")]
         let scene_sample_count = if adapter
-            .get_texture_format_features(SCENE_TARGET_FORMAT)
+            .get_texture_format_features(scene_format)
             .flags
             .sample_count_supported(SCENE_MSAA_SAMPLES)
             && adapter
-                .get_texture_format_features(SCENE_TARGET_FORMAT)
+                .get_texture_format_features(scene_format)
                 .flags
                 .contains(wgpu::TextureFormatFeatureFlags::MULTISAMPLE_RESOLVE)
             && adapter
@@ -1900,15 +1916,6 @@ impl GpuRenderer {
         } else {
             1
         };
-        let mut config = surface
-            .get_default_config(&adapter, width, height)
-            .ok_or(GpuError::UnsupportedSurface)?;
-        let capabilities = surface.get_capabilities(&adapter);
-        if capabilities.usages.contains(wgpu::TextureUsages::COPY_DST) {
-            config.usage |= wgpu::TextureUsages::COPY_DST;
-        }
-        config.alpha_mode = select_alpha_mode(&capabilities.alpha_modes, transparent);
-        surface.configure(&device, &config);
 
         let shape_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Drawen shape shader"),
@@ -2038,7 +2045,7 @@ impl GpuRenderer {
             &scene_bind_group_layout,
             &scene_texture_bind_group_layout,
             &scene_shadow_bind_group_layout,
-            SCENE_TARGET_FORMAT,
+            scene_format,
             scene_sample_count,
             false,
             false,
@@ -2050,7 +2057,7 @@ impl GpuRenderer {
             &scene_bind_group_layout,
             &scene_texture_bind_group_layout,
             &scene_shadow_bind_group_layout,
-            SCENE_TARGET_FORMAT,
+            scene_format,
             scene_sample_count,
             false,
             true,
@@ -2062,7 +2069,7 @@ impl GpuRenderer {
             &scene_bind_group_layout,
             &scene_texture_bind_group_layout,
             &scene_shadow_bind_group_layout,
-            SCENE_TARGET_FORMAT,
+            scene_format,
             scene_sample_count,
             true,
             false,
@@ -2074,7 +2081,7 @@ impl GpuRenderer {
             &scene_bind_group_layout,
             &scene_texture_bind_group_layout,
             &scene_shadow_bind_group_layout,
-            SCENE_TARGET_FORMAT,
+            scene_format,
             scene_sample_count,
             true,
             true,
@@ -2098,6 +2105,7 @@ impl GpuRenderer {
             &scene_skybox_shader,
             &scene_bind_group_layout,
             &scene_skybox_bind_group_layout,
+            scene_format,
             scene_sample_count,
         );
         #[cfg(feature = "cubex")]
@@ -2110,7 +2118,7 @@ impl GpuRenderer {
             &device,
             &scene_line_shader,
             &scene_bind_group_layout,
-            SCENE_TARGET_FORMAT,
+            scene_format,
             scene_sample_count,
         );
         #[cfg(feature = "cubex")]
@@ -2118,6 +2126,7 @@ impl GpuRenderer {
             &device,
             &scene_background_shader,
             &scene_bind_group_layout,
+            scene_format,
             scene_sample_count,
         );
         #[cfg(feature = "cubex")]
@@ -2252,6 +2261,10 @@ impl GpuRenderer {
             scene_default_shadow_bind_group,
             #[cfg(feature = "cubex")]
             scene_shadow_target: None,
+            #[cfg(feature = "cubex")]
+            scene_format,
+            #[cfg(feature = "cubex")]
+            direct_scene_present: true,
             #[cfg(feature = "cubex")]
             scene_sample_count,
             #[cfg(feature = "cubex")]
@@ -2422,6 +2435,21 @@ impl GpuRenderer {
     /// Byte counts describe retained CPU-side pixels and pooled GPU textures;
     /// they let an application watch cache pressure the same way
     /// `UiRuntime::stats` exposes layout and paint work.
+    /// Enables or disables direct-to-surface / direct-to-retained 3D scene
+    /// rendering for full-window opaque `CubeX` views (enabled by default).
+    #[cfg(feature = "cubex")]
+    pub const fn set_direct_scene_present(&mut self, enabled: bool) {
+        self.direct_scene_present = enabled;
+    }
+
+    /// Returns whether direct 3D scene rendering is enabled.
+    #[cfg(feature = "cubex")]
+    #[must_use]
+    pub const fn direct_scene_present(&self) -> bool {
+        self.direct_scene_present
+    }
+
+    /// Returns a snapshot of the renderer's GPU cache occupancy.
     #[must_use]
     pub fn cache_stats(&self) -> GpuCacheStats {
         GpuCacheStats {
@@ -2739,13 +2767,44 @@ impl GpuRenderer {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("Drawen GPU frame"),
             });
-        // Scenes are rasterized into their own targets first; the paint pass
-        // below only composites the finished targets, so the 3D pipeline never
-        // interrupts the ordered 2D operation stream.
+        let has_partial_damage = !self.damage_regions.is_empty();
         #[cfg(feature = "cubex")]
-        if let Err(error) = self.encode_scenes(&mut prepared, &mut encoder) {
+        let direct_scene_mode = if self.direct_scene_present
+            && !has_partial_damage
+            && prepared.scenes.len() == 1
+            && prepared.scenes[0].fullscreen_direct_eligible
+            && matches!(prepared.operations.first(), Some(PreparedOperation::Scene(0)))
+        {
+            if prepared.operations.len() == 1 {
+                DirectSceneMode::Swapchain
+            } else {
+                DirectSceneMode::Retained
+            }
+        } else {
+            DirectSceneMode::Off
+        };
+        #[cfg(feature = "cubex")]
+        let direct_swapchain_view = (direct_scene_mode == DirectSceneMode::Swapchain)
+            .then(|| frame.texture.create_view(&wgpu::TextureViewDescriptor::default()));
+        #[cfg(feature = "cubex")]
+        let direct_color_view = match direct_scene_mode {
+            DirectSceneMode::Swapchain => direct_swapchain_view.as_ref(),
+            DirectSceneMode::Retained => Some(&retained_view),
+            DirectSceneMode::Off => None,
+        };
+        // Scenes are rasterized into their own targets (or directly into the
+        // swapchain / retained target when full-window direct present applies).
+        #[cfg(feature = "cubex")]
+        if let Err(error) = self.encode_scenes(&mut prepared, &mut encoder, direct_color_view) {
             self.prepared = prepared;
             return Err(error);
+        }
+        #[cfg(feature = "cubex")]
+        if direct_scene_mode == DirectSceneMode::Swapchain {
+            self.queue.submit([encoder.finish()]);
+            self.queue.present(frame);
+            self.prepared = prepared;
+            return Ok(());
         }
         let shape_buffer = self
             .shape_vertex_buffer
@@ -2784,8 +2843,11 @@ impl GpuRenderer {
             .scene_vertex_buffer
             .as_ref()
             .map(|upload| &upload.buffer);
-        let has_partial_damage = !self.damage_regions.is_empty();
         let multi_damage = self.damage_regions.len() > 1;
+        #[cfg(feature = "cubex")]
+        let load_retained = has_partial_damage || direct_scene_mode == DirectSceneMode::Retained;
+        #[cfg(not(feature = "cubex"))]
+        let load_retained = has_partial_damage;
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Drawen GPU paint pass"),
@@ -2794,7 +2856,7 @@ impl GpuRenderer {
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: if has_partial_damage {
+                        load: if load_retained {
                             wgpu::LoadOp::Load
                         } else {
                             wgpu::LoadOp::Clear(wgpu_clear_color(self.clear_color))
@@ -3120,6 +3182,9 @@ impl GpuRenderer {
                     #[cfg(feature = "cubex")]
                     PreparedOperation::Scene(index) => {
                         let scene = &prepared.scenes[*index];
+                        if scene.rendered_directly {
+                            continue;
+                        }
                         let target = &self.scene_targets.targets[scene.target];
                         let buffer =
                             scene_buffer.expect("scene operation has a scene vertex buffer");
@@ -3165,6 +3230,7 @@ impl GpuRenderer {
         &mut self,
         prepared: &mut PreparedFrame,
         encoder: &mut wgpu::CommandEncoder,
+        direct_color_view: Option<&wgpu::TextureView>,
     ) -> Result<(), GpuRendererError> {
         if prepared.scenes.is_empty() {
             return Ok(());
@@ -3188,6 +3254,7 @@ impl GpuRenderer {
                 &self.texture_bind_group_layout,
                 width,
                 height,
+                self.scene_format,
                 self.scene_sample_count,
             );
             let aspect = u32_to_f32(width) / u32_to_f32(height);
@@ -3716,7 +3783,13 @@ impl GpuRenderer {
             self.scene_shadow_globals_bind_group.clone()
         };
 
-        for scene in &prepared.scenes {
+        for (scene_idx, scene) in prepared.scenes.iter_mut().enumerate() {
+            let direct_view = if scene_idx == 0 {
+                direct_color_view
+            } else {
+                None
+            };
+            scene.rendered_directly = direct_view.is_some();
             // The shadow pass renders each cascade into the shared shadow array
             // right before this scene's main pass samples it.
             let shadow_bind_group = if scene.shadow_cascade_count > 0 {
@@ -3787,9 +3860,10 @@ impl GpuRenderer {
             };
             let target = &self.scene_targets.targets[scene.target];
             let background = scene.scene.background();
+            let output_view = direct_view.unwrap_or(&target.view);
             let (color_view, resolve_target) = match &target.msaa_color {
-                Some((_, msaa_view)) => (msaa_view, Some(&target.view)),
-                None => (&target.view, None),
+                Some((_, msaa_view)) => (msaa_view, Some(output_view)),
+                None => (output_view, None),
             };
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Drawen CubeX scene pass"),
@@ -5413,6 +5487,14 @@ struct GradientBatch {
 /// One `CubeX` scene recorded for the frame, with the state the scene pre-pass
 /// fills in before the main paint pass composites it.
 #[cfg(feature = "cubex")]
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum DirectSceneMode {
+    Off,
+    Retained,
+    Swapchain,
+}
+
+#[cfg(feature = "cubex")]
 struct PreparedScene {
     scene: Arc<cubex::Scene>,
     camera: cubex::Camera,
@@ -5432,6 +5514,8 @@ struct PreparedScene {
     skybox_bind_group: Option<wgpu::BindGroup>,
     line_start: u32,
     line_count: u32,
+    fullscreen_direct_eligible: bool,
+    rendered_directly: bool,
 }
 
 #[repr(C)]
@@ -6346,6 +6430,7 @@ impl SceneTargetPool {
         self.trim();
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn acquire(
         &mut self,
         device: &wgpu::Device,
@@ -6353,6 +6438,7 @@ impl SceneTargetPool {
         layout: &wgpu::BindGroupLayout,
         width: u32,
         height: u32,
+        format: wgpu::TextureFormat,
         sample_count: u32,
     ) -> usize {
         let access = self.record_access();
@@ -6366,8 +6452,16 @@ impl SceneTargetPool {
             target.last_used = access;
             return index;
         }
-        let target =
-            create_scene_target(device, sampler, layout, width, height, sample_count, access);
+        let target = create_scene_target(
+            device,
+            sampler,
+            layout,
+            width,
+            height,
+            format,
+            sample_count,
+            access,
+        );
         self.bytes = self.bytes.saturating_add(target.byte_count);
         self.targets.push(target);
         self.targets.len() - 1
@@ -6402,12 +6496,14 @@ impl SceneTargetPool {
 }
 
 #[cfg(feature = "cubex")]
+#[allow(clippy::too_many_arguments)]
 fn create_scene_target(
     device: &wgpu::Device,
     sampler: &wgpu::Sampler,
     layout: &wgpu::BindGroupLayout,
     width: u32,
     height: u32,
+    format: wgpu::TextureFormat,
     sample_count: u32,
     last_used: u64,
 ) -> SceneTarget {
@@ -6425,7 +6521,7 @@ fn create_scene_target(
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
-        format: SCENE_TARGET_FORMAT,
+        format,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT
             | wgpu::TextureUsages::TEXTURE_BINDING
             | wgpu::TextureUsages::COPY_SRC,
@@ -6439,7 +6535,7 @@ fn create_scene_target(
             mip_level_count: 1,
             sample_count,
             dimension: wgpu::TextureDimension::D2,
-            format: SCENE_TARGET_FORMAT,
+            format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
         });
@@ -8731,12 +8827,26 @@ impl PreparedFrame {
         let end = start
             .checked_add(6)
             .ok_or(GpuRendererError::SceneTooLarge)?;
+        let scissor = self.scissor();
+        let fullscreen_direct_eligible = self.state.opacity >= 1.0
+            && self.state.transform == Affine::IDENTITY
+            && destination.origin.x == 0.0
+            && destination.origin.y == 0.0
+            && width == self.target_width
+            && height == self.target_height
+            && scissor
+                == Scissor {
+                    x: 0,
+                    y: 0,
+                    width: self.target_width,
+                    height: self.target_height,
+                };
         let index = self.scenes.len();
         self.scenes.push(PreparedScene {
             scene,
             camera,
             vertices: start..end,
-            scissor: self.scissor(),
+            scissor,
             target_size: (width, height),
             target: 0,
             globals_offset: 0,
@@ -8751,6 +8861,8 @@ impl PreparedFrame {
             skybox_bind_group: None,
             line_start: 0,
             line_count: 0,
+            fullscreen_direct_eligible,
+            rendered_directly: false,
         });
         self.operations.push(PreparedOperation::Scene(index));
         Ok(())
@@ -9390,6 +9502,7 @@ fn create_scene_skybox_pipeline(
     shader: &wgpu::ShaderModule,
     bind_group_layout: &wgpu::BindGroupLayout,
     skybox_bind_group_layout: &wgpu::BindGroupLayout,
+    format: wgpu::TextureFormat,
     sample_count: u32,
 ) -> wgpu::RenderPipeline {
     let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -9426,7 +9539,7 @@ fn create_scene_skybox_pipeline(
             entry_point: Some("fragment"),
             compilation_options: wgpu::PipelineCompilationOptions::default(),
             targets: &[Some(wgpu::ColorTargetState {
-                format: SCENE_TARGET_FORMAT,
+                format,
                 blend: None,
                 write_mask: wgpu::ColorWrites::ALL,
             })],
@@ -9633,6 +9746,7 @@ fn create_scene_background_pipeline(
     device: &wgpu::Device,
     shader: &wgpu::ShaderModule,
     bind_group_layout: &wgpu::BindGroupLayout,
+    format: wgpu::TextureFormat,
     sample_count: u32,
 ) -> wgpu::RenderPipeline {
     let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -9669,7 +9783,7 @@ fn create_scene_background_pipeline(
             entry_point: Some("fragment"),
             compilation_options: wgpu::PipelineCompilationOptions::default(),
             targets: &[Some(wgpu::ColorTargetState {
-                format: SCENE_TARGET_FORMAT,
+                format,
                 blend: None,
                 write_mask: wgpu::ColorWrites::ALL,
             })],
@@ -12236,7 +12350,16 @@ mod tests {
             super::create_default_scene_texture(&device, &queue, &scene_texture_layout);
         let default_shadow = super::create_default_scene_shadow(&device, &queue, &shadow_layout);
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor::default());
-        let target = super::create_scene_target(&device, &sampler, &texture_layout, 64, 64, 1, 0);
+        let target = super::create_scene_target(
+            &device,
+            &sampler,
+            &texture_layout,
+            64,
+            64,
+            super::SCENE_TARGET_FORMAT,
+            1,
+            0,
+        );
 
         let mut scene = Scene::new().with_background(CubeColor::from_srgb8(10, 20, 30, 255));
         scene.clear_lights();
@@ -12542,6 +12665,7 @@ mod tests {
             &texture_layout,
             size,
             size,
+            super::SCENE_TARGET_FORMAT,
             sample_count,
             0,
         );
@@ -12807,6 +12931,7 @@ mod tests {
                     &skybox_shader,
                     &layout,
                     &skybox_layout,
+                    super::SCENE_TARGET_FORMAT,
                     sample_count,
                 );
                 let mut skybox_cache = super::SceneSkyboxCache::new(16 * 1024 * 1024);
@@ -12825,6 +12950,7 @@ mod tests {
                     &device,
                     &background_shader,
                     &layout,
+                    super::SCENE_TARGET_FORMAT,
                     sample_count,
                 );
                 pass.set_pipeline(&background_pipeline);
@@ -14221,11 +14347,35 @@ mod tests {
 
         // Budget fits one 32x32 single-sample scene target (8 bytes/px).
         let mut pool = super::SceneTargetPool::new(32 * 32 * 8);
-        pool.acquire(&device, &sampler, &texture_layout, 32, 32, 1);
+        pool.acquire(
+            &device,
+            &sampler,
+            &texture_layout,
+            32,
+            32,
+            super::SCENE_TARGET_FORMAT,
+            1,
+        );
         pool.begin_frame();
-        pool.acquire(&device, &sampler, &texture_layout, 32, 32, 1);
+        pool.acquire(
+            &device,
+            &sampler,
+            &texture_layout,
+            32,
+            32,
+            super::SCENE_TARGET_FORMAT,
+            1,
+        );
         pool.begin_frame();
-        pool.acquire(&device, &sampler, &texture_layout, 64, 64, 1);
+        pool.acquire(
+            &device,
+            &sampler,
+            &texture_layout,
+            64,
+            64,
+            super::SCENE_TARGET_FORMAT,
+            1,
+        );
         assert_eq!(pool.targets.len(), 2);
         assert!(pool.targets[1].last_used > pool.targets[0].last_used);
 
