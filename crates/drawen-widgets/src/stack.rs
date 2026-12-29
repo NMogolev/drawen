@@ -52,5 +52,5 @@ impl Widget for Stack {
 }
 
 fn valid_size(width: f32, height: f32) -> Size {
-    Size::new(width, height).expect("stack layout sizes are non-negative and not NaN")
+    Size::new(width, height)
 }

@@ -359,7 +359,7 @@ fn offset_rect(rect: Rect, offset: Point) -> Rect {
 }
 
 fn size(width: f32, height: f32) -> Size {
-    Size::new(width, height).expect("menu bar sizes are non-negative and not NaN")
+    Size::new(width, height)
 }
 
 #[cfg(test)]

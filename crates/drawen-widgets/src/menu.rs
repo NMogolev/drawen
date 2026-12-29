@@ -691,7 +691,7 @@ impl Widget for Menu {
 }
 
 fn size(width: f32, height: f32) -> Size {
-    Size::new(width, height).expect("menu sizes are non-negative and not NaN")
+    Size::new(width, height)
 }
 
 #[cfg(test)]
@@ -707,7 +707,7 @@ mod tests {
     use super::{Menu, MenuEntry};
 
     fn size(width: f32, height: f32) -> Size {
-        Size::new(width, height).expect("valid test size")
+        Size::new(width, height)
     }
 
     fn pointer(position: drawen_core::Point, up: bool) -> InputEvent {

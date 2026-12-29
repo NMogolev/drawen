@@ -133,16 +133,14 @@ impl Widget for TaskView {
 
         let track = Rect::new(
             Point::new(bounds.origin.x + 24.0, bounds.origin.y + 100.0),
-            Size::new(bounds.size.width() - 48.0, 10.0)
-                .expect("the view is wider than its margins"),
+            Size::new(bounds.size.width() - 48.0, 10.0),
         );
         context.fill_rect(track, Color::rgba8(228, 232, 238, 255));
         let progress = self.state.progress.get().clamp(0.0, 1.0);
         if progress > 0.0 {
             let filled = Rect::new(
                 track.origin,
-                Size::new(track.size.width() * progress, track.size.height())
-                    .expect("progress is finite and non-negative"),
+                Size::new(track.size.width() * progress, track.size.height()),
             );
             context.fill_rect(filled, Color::rgba8(52, 120, 210, 255));
         }
@@ -184,7 +182,7 @@ fn build_app() -> RuntimeApp {
 
     RuntimeApp::new(
         "Drawen background tasks",
-        Size::new_clamped(480.0, 240.0),
+        Size::new(480.0, 240.0),
         runtime,
     )
     .with_dispatcher(dispatcher, move |runtime, message| {

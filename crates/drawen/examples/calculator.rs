@@ -1127,7 +1127,6 @@ fn tight(width: f32, height: f32) -> Constraints {
 
 fn valid_size(width: f32, height: f32) -> Size {
     Size::new(width.max(0.0), height.max(0.0))
-        .expect("calculator dimensions are finite and non-negative")
 }
 
 fn row_to_f32(value: usize) -> f32 {

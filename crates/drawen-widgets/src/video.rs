@@ -876,7 +876,7 @@ impl Widget for Video {
             DEFAULT_HEIGHT
         };
         self.viewport =
-            constraints.constrain(Size::new(width, height).expect("video sizes are non-negative"));
+            constraints.constrain(Size::new(width, height));
         LayoutResult::new(self.viewport)
     }
 
@@ -949,8 +949,7 @@ impl Widget for Video {
                 context,
                 Rect::new(
                     Point::new(bounds.origin.x, scrim_top),
-                    Size::new(bounds.size.width(), (bounds.bottom() - scrim_top).max(0.0))
-                        .expect("video bottom scrim is finite"),
+                    Size::new(bounds.size.width(), (bounds.bottom() - scrim_top).max(0.0)),
                 ),
                 Color::TRANSPARENT,
                 overlay,
@@ -965,8 +964,7 @@ impl Widget for Video {
                     Size::new(
                         bounds.size.width(),
                         TOP_SCRIM.min(bounds.size.height() * 0.35),
-                    )
-                    .expect("video top scrim is finite"),
+                    ),
                 );
                 self.top_scrim
                     .paint(context, top, overlay, Color::TRANSPARENT);
@@ -1005,7 +1003,7 @@ impl Widget for Video {
             context.fill_rounded_rect(
                 Rect::new(
                     Point::new(center.x - radius, center.y - radius),
-                    Size::new(radius * 2.0, radius * 2.0).expect("buffering badge is finite"),
+                    Size::new(radius * 2.0, radius * 2.0),
                 ),
                 radius,
                 overlay,
@@ -1257,7 +1255,7 @@ impl Video {
         let badge = CENTER_BADGE.min(bounds.size.height() / 3.0).max(20.0);
         let rect = Rect::new(
             Point::new(center.x - badge / 2.0, center.y - badge / 2.0),
-            Size::new(badge, badge).expect("placeholder badge is finite"),
+            Size::new(badge, badge),
         );
         context.fill_rounded_rect(rect, badge / 2.0, muted.with_alpha(0.18));
         paint_play_pause(context, rect, false, muted);
@@ -1336,7 +1334,7 @@ impl Video {
                 track.origin.x,
                 track.origin.y + (track.size.height() - height) / 2.0,
             ),
-            Size::new(track.size.width(), height).expect("painted seek track is finite"),
+            Size::new(track.size.width(), height),
         );
         context.fill_rounded_rect(paint_track, height / 2.0, self.theme.track(foreground));
         let ratio = if self.duration() > Duration::ZERO {
@@ -1349,7 +1347,7 @@ impl Video {
             context.fill_rounded_rect(
                 Rect::new(
                     paint_track.origin,
-                    Size::new(filled_width, height).expect("filled progress width is finite"),
+                    Size::new(filled_width, height),
                 ),
                 height / 2.0,
                 accent,
@@ -1363,7 +1361,7 @@ impl Video {
                         track.origin.x + filled_width - thumb_size / 2.0,
                         paint_track.origin.y + (height - thumb_size) / 2.0,
                     ),
-                    Size::new(thumb_size, thumb_size).expect("progress thumb is finite"),
+                    Size::new(thumb_size, thumb_size),
                 ),
                 thumb_size / 2.0,
                 self.theme.badge(accent),
@@ -1392,7 +1390,7 @@ impl Video {
             context.fill_rounded_rect(
                 Rect::new(
                     Point::new(x, top),
-                    Size::new(width, height).expect("preview label is finite"),
+                    Size::new(width, height),
                 ),
                 height / 2.0,
                 self.theme.overlay(),
@@ -1514,7 +1512,7 @@ impl Video {
             context.fill_rounded_rect(
                 Rect::new(
                     slider.origin,
-                    Size::new(width, slider.size.height()).expect("volume fill is finite"),
+                    Size::new(width, slider.size.height()),
                 ),
                 slider.size.height() / 2.0,
                 foreground,
@@ -1535,7 +1533,7 @@ impl Video {
                         slider.origin.x + width - thumb_size / 2.0,
                         slider.origin.y + (slider.size.height() - thumb_size) / 2.0,
                     ),
-                    Size::new(thumb_size, thumb_size).expect("volume thumb is finite"),
+                    Size::new(thumb_size, thumb_size),
                 ),
                 thumb_size / 2.0,
                 foreground,
@@ -1616,23 +1614,21 @@ fn video_geometry(bounds: Rect, theme: &PlayerTheme, video: &Video) -> VideoGeom
             bounds.origin.x,
             bounds.origin.y + bounds.size.height() - control_height,
         ),
-        Size::new(bounds.size.width(), control_height).expect("video control bar is finite"),
+        Size::new(bounds.size.width(), control_height),
     );
     let track = Rect::new(
         Point::new(bar.origin.x + padding, bar.origin.y + padding * 0.5),
         Size::new(
             (bar.size.width() - padding * 2.0).max(0.0),
             theme.track_height,
-        )
-        .expect("video seek track is finite"),
+        ),
     );
     let track_hit = Rect::new(
         Point::new(track.origin.x, track.origin.y - TRACK_HIT_PAD),
         Size::new(
             track.size.width(),
             track.size.height() + TRACK_HIT_PAD * 2.0,
-        )
-        .expect("video seek hit area is finite"),
+        ),
     );
     let row_top = track.bottom() + 2.0;
     let row_height = (bar.bottom() - row_top - 4.0).max(button);
@@ -1643,7 +1639,7 @@ fn video_geometry(bounds: Rect, theme: &PlayerTheme, video: &Video) -> VideoGeom
     let play = if controls.play_pause {
         let rect = Rect::new(
             Point::new(x, button_y),
-            Size::new(button, button).expect("play button is finite"),
+            Size::new(button, button),
         );
         x += button + spacing;
         rect
@@ -1653,7 +1649,7 @@ fn video_geometry(bounds: Rect, theme: &PlayerTheme, video: &Video) -> VideoGeom
     let back = if controls.seek_seconds {
         let rect = Rect::new(
             Point::new(x, button_y),
-            Size::new(button, button).expect("back button is finite"),
+            Size::new(button, button),
         );
         x += button + spacing;
         rect
@@ -1663,7 +1659,7 @@ fn video_geometry(bounds: Rect, theme: &PlayerTheme, video: &Video) -> VideoGeom
     let forward = if controls.seek_seconds {
         let rect = Rect::new(
             Point::new(x, button_y),
-            Size::new(button, button).expect("forward button is finite"),
+            Size::new(button, button),
         );
         x += button + spacing;
         rect
@@ -1677,7 +1673,7 @@ fn video_geometry(bounds: Rect, theme: &PlayerTheme, video: &Video) -> VideoGeom
         right -= button;
         let rect = Rect::new(
             Point::new(right, button_y),
-            Size::new(button, button).expect("fullscreen button is finite"),
+            Size::new(button, button),
         );
         right -= spacing;
         rect
@@ -1688,7 +1684,7 @@ fn video_geometry(bounds: Rect, theme: &PlayerTheme, video: &Video) -> VideoGeom
         right -= button;
         let rect = Rect::new(
             Point::new(right, button_y),
-            Size::new(button, button).expect("loop button is finite"),
+            Size::new(button, button),
         );
         right -= spacing;
         rect
@@ -1699,7 +1695,7 @@ fn video_geometry(bounds: Rect, theme: &PlayerTheme, video: &Video) -> VideoGeom
         right -= button;
         let rect = Rect::new(
             Point::new(right, button_y),
-            Size::new(button, button).expect("rate button is finite"),
+            Size::new(button, button),
         );
         right -= spacing;
         rect
@@ -1710,7 +1706,7 @@ fn video_geometry(bounds: Rect, theme: &PlayerTheme, video: &Video) -> VideoGeom
         right -= button;
         let rect = Rect::new(
             Point::new(right, button_y),
-            Size::new(button, button).expect("mute button is finite"),
+            Size::new(button, button),
         );
         right -= spacing;
         rect
@@ -1736,7 +1732,7 @@ fn video_geometry(bounds: Rect, theme: &PlayerTheme, video: &Video) -> VideoGeom
             right -= width + spacing;
             Rect::new(
                 Point::new(right, button_y + (button - theme.track_height) / 2.0),
-                Size::new(width, theme.track_height).expect("volume slider is finite"),
+                Size::new(width, theme.track_height),
             )
         } else {
             empty
@@ -1752,8 +1748,7 @@ fn video_geometry(bounds: Rect, theme: &PlayerTheme, video: &Video) -> VideoGeom
         Size::new(
             volume_slider.size.width(),
             volume_slider.size.height() + TRACK_HIT_PAD * 2.0,
-        )
-        .expect("video volume hit area is finite"),
+        ),
     );
     let _ = right;
 
@@ -1765,7 +1760,7 @@ fn video_geometry(bounds: Rect, theme: &PlayerTheme, video: &Video) -> VideoGeom
             bounds.origin.x + (bounds.size.width() - badge) / 2.0,
             bounds.origin.y + (bounds.size.height() - badge) / 2.0,
         ),
-        Size::new(badge, badge).expect("center badge is finite"),
+        Size::new(badge, badge),
     );
 
     VideoGeometry {
@@ -1906,7 +1901,7 @@ mod tests {
     }
 
     fn viewport() -> Constraints {
-        Constraints::tight(Size::new(320.0, 180.0).expect("valid viewport"))
+        Constraints::tight(Size::new(320.0, 180.0))
             .expect("valid constraints")
     }
 
@@ -1940,7 +1935,7 @@ mod tests {
         let mut runtime = UiRuntime::new(video);
         runtime.layout(viewport()).expect("video layout succeeds");
 
-        let bounds = Rect::new(Point::ZERO, Size::new(320.0, 180.0).expect("valid size"));
+        let bounds = Rect::new(Point::ZERO, Size::new(320.0, 180.0));
         let geometry = video_geometry(bounds, &PlayerTheme::default(), &Video::new());
         let down = InputEvent::PointerDown(pointer(
             Point::new(
@@ -1965,7 +1960,7 @@ mod tests {
         let mut runtime = UiRuntime::new(video);
         runtime.layout(viewport()).expect("video layout succeeds");
 
-        let bounds = Rect::new(Point::ZERO, Size::new(320.0, 180.0).expect("valid size"));
+        let bounds = Rect::new(Point::ZERO, Size::new(320.0, 180.0));
         let geometry = video_geometry(bounds, &PlayerTheme::default(), &Video::new());
         let down = InputEvent::PointerDown(pointer(
             Point::new(
@@ -1995,7 +1990,7 @@ mod tests {
         let mut runtime = UiRuntime::new(video);
         runtime.layout(viewport()).expect("video layout succeeds");
 
-        let bounds = Rect::new(Point::ZERO, Size::new(320.0, 180.0).expect("valid size"));
+        let bounds = Rect::new(Point::ZERO, Size::new(320.0, 180.0));
         let geometry = video_geometry(bounds, &PlayerTheme::default(), &Video::new());
         // The top of the play button overlaps the expanded seek hit band.
         let point = Point::new(geometry.play.origin.x + 5.0, geometry.play.origin.y + 1.0);
@@ -2009,7 +2004,7 @@ mod tests {
 
     #[test]
     fn volume_slider_aligns_with_the_button_row() {
-        let bounds = Rect::new(Point::ZERO, Size::new(480.0, 270.0).expect("valid size"));
+        let bounds = Rect::new(Point::ZERO, Size::new(480.0, 270.0));
         let geometry = video_geometry(bounds, &PlayerTheme::default(), &Video::new());
         assert!(!geometry.volume_slider.is_empty());
         let slider_center =
@@ -2020,7 +2015,7 @@ mod tests {
 
     #[test]
     fn narrow_surfaces_collapse_the_volume_slider_instead_of_overlapping() {
-        let bounds = Rect::new(Point::ZERO, Size::new(320.0, 180.0).expect("valid size"));
+        let bounds = Rect::new(Point::ZERO, Size::new(320.0, 180.0));
         let geometry = video_geometry(bounds, &PlayerTheme::default(), &Video::new());
         assert!(geometry.volume_slider.is_empty());
         assert!(geometry.forward.right() <= geometry.mute.origin.x);
@@ -2215,7 +2210,7 @@ mod tests {
         let mut runtime = UiRuntime::new(video);
         runtime.layout(viewport()).expect("video layout succeeds");
 
-        let bounds = Rect::new(Point::ZERO, Size::new(320.0, 180.0).expect("valid size"));
+        let bounds = Rect::new(Point::ZERO, Size::new(320.0, 180.0));
         let geometry = video_geometry(bounds, &PlayerTheme::default(), &Video::new());
         let down = InputEvent::PointerDown(pointer(
             Point::new(geometry.mute.origin.x + 2.0, geometry.mute.origin.y + 2.0),

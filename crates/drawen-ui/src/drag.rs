@@ -194,7 +194,7 @@ impl DragPreview {
                 let text_size = layout.size();
                 let width = text_size.width() + PREVIEW_PAD_X * 2.0;
                 let height = text_size.height() + PREVIEW_PAD_Y * 2.0;
-                let Ok(box_size) = Size::new(width.max(0.0), height.max(0.0)) else {
+                let Ok(box_size) = Size::try_new(width.max(0.0), height.max(0.0)) else {
                     return;
                 };
                 let bounds = Rect::new(anchor, box_size);
@@ -284,7 +284,7 @@ mod tests {
     };
 
     fn size(width: f32, height: f32) -> Size {
-        Size::new(width, height).expect("valid test size")
+        Size::new(width, height)
     }
 
     fn pointer_event(position: Point, button: Option<PointerButton>) -> PointerEvent {

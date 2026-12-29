@@ -1130,7 +1130,7 @@ pub(crate) fn paint_play_pause(
             context.fill_rounded_rect(
                 Rect::new(
                     Point::new(x, y),
-                    Size::new(bar, height).expect("pause bar is finite"),
+                    Size::new(bar, height),
                 ),
                 bar / 2.0,
                 color,
@@ -1146,7 +1146,7 @@ pub(crate) fn paint_play_pause(
                     center.x - width / 2.0 + width * 0.08,
                     center.y - height / 2.0,
                 ),
-                Size::new(width, height).expect("play triangle is finite"),
+                Size::new(width, height),
             ),
             1.0,
             color,
@@ -1186,7 +1186,7 @@ fn paint_triangle(context: &mut PaintContext<'_>, bounds: Rect, direction: f32, 
         context.fill_rect(
             Rect::new(
                 Point::new(x, y),
-                Size::new(row_width, height).expect("triangle row is finite"),
+                Size::new(row_width, height),
             ),
             color,
         );
@@ -1209,7 +1209,7 @@ pub(crate) fn paint_skip(
     let direction = if forward { 1.0 } else { -1.0 };
     let triangle = Rect::new(
         Point::new(center.x - width / 2.0, center.y - height / 2.0),
-        Size::new(width, height).expect("skip triangle is finite"),
+        Size::new(width, height),
     );
     paint_triangle(context, triangle, direction, color);
     let bar = (height * 0.14).max(1.8);
@@ -1217,7 +1217,7 @@ pub(crate) fn paint_skip(
     context.fill_rounded_rect(
         Rect::new(
             Point::new(x - bar / 2.0, center.y - height / 2.0),
-            Size::new(bar, height).expect("skip bar is finite"),
+            Size::new(bar, height),
         ),
         bar / 2.0,
         color,
@@ -1257,7 +1257,7 @@ pub(crate) fn paint_volume(
     context.fill_rounded_rect(
         Rect::new(
             Point::new(left, center.y - half * 0.45),
-            Size::new(body_width, half * 0.9).expect("speaker body is finite"),
+            Size::new(body_width, half * 0.9),
         ),
         1.0,
         color,
@@ -1267,7 +1267,7 @@ pub(crate) fn paint_volume(
         context,
         Rect::new(
             Point::new(cone_left, center.y - half),
-            Size::new(cone_width, height).expect("speaker cone is finite"),
+            Size::new(cone_width, height),
         ),
         -1.0,
         color,
@@ -1283,7 +1283,7 @@ pub(crate) fn paint_volume(
                 context.fill_rounded_rect(
                     Rect::new(
                         Point::new(-arm, -thickness / 2.0),
-                        Size::new(arm * 2.0, thickness).expect("mute cross is finite"),
+                        Size::new(arm * 2.0, thickness),
                     ),
                     thickness / 2.0,
                     color,
@@ -1306,12 +1306,11 @@ fn paint_volume_wave(context: &mut PaintContext<'_>, center: Point, radius: f32,
     let thickness = 1.6;
     let ring = Rect::new(
         Point::new(center.x - radius, center.y - radius),
-        Size::new(radius * 2.0, radius * 2.0).expect("volume wave is finite"),
+        Size::new(radius * 2.0, radius * 2.0),
     );
     let clip = Rect::new(
         Point::new(center.x + radius * 0.30, center.y - radius - thickness),
-        Size::new(radius + thickness, radius * 2.0 + thickness * 2.0)
-            .expect("volume wave clip is finite"),
+        Size::new(radius + thickness, radius * 2.0 + thickness * 2.0),
     );
     context.with_clip(clip, |context| {
         context.stroke_rounded_rect(ring, radius, thickness, color);
@@ -1335,7 +1334,7 @@ pub(crate) fn paint_fullscreen(context: &mut PaintContext<'_>, button: Rect, col
                     if sx < 0.0 { corner.x } else { corner.x - arm },
                     corner.y - thickness / 2.0,
                 ),
-                Size::new(arm, thickness).expect("fullscreen arm is finite"),
+                Size::new(arm, thickness),
             ),
             thickness / 2.0,
             color,
@@ -1346,7 +1345,7 @@ pub(crate) fn paint_fullscreen(context: &mut PaintContext<'_>, button: Rect, col
                     corner.x - thickness / 2.0,
                     if sy < 0.0 { corner.y } else { corner.y - arm },
                 ),
-                Size::new(thickness, arm).expect("fullscreen arm is finite"),
+                Size::new(thickness, arm),
             ),
             thickness / 2.0,
             color,
@@ -1371,7 +1370,7 @@ pub(crate) fn paint_repeat(
     context.stroke_rounded_rect(
         Rect::new(
             Point::new(center.x - radius, center.y - radius),
-            Size::new(radius * 2.0, radius * 2.0).expect("repeat ring is finite"),
+            Size::new(radius * 2.0, radius * 2.0),
         ),
         radius,
         if active { 2.0 } else { 1.6 },
@@ -1391,7 +1390,7 @@ pub(crate) fn paint_repeat(
             context,
             Rect::new(
                 Point::new(-arrow * 0.65, -arrow * 0.8),
-                Size::new(arrow * 1.3, arrow * 1.6).expect("repeat arrow is finite"),
+                Size::new(arrow * 1.3, arrow * 1.6),
             ),
             1.0,
             color,
@@ -1419,7 +1418,7 @@ pub(crate) fn paint_shuffle(
         context.fill_rect(
             Rect::new(
                 Point::new(center.x - width, y - 0.75),
-                Size::new(width * 1.6, 1.5).expect("shuffle line is finite"),
+                Size::new(width * 1.6, 1.5),
             ),
             color,
         );
@@ -1428,7 +1427,7 @@ pub(crate) fn paint_shuffle(
             context,
             Rect::new(
                 Point::new(center.x + width * 0.6, y - arrow * 0.8),
-                Size::new(arrow, arrow * 1.6).expect("shuffle arrow is finite"),
+                Size::new(arrow, arrow * 1.6),
             ),
             1.0,
             color,
@@ -1452,7 +1451,7 @@ pub(crate) fn paint_buffering(
             center.x + angle.cos() * radius,
             center.y + angle.sin() * radius,
         );
-        let size = Size::new(radius * 0.32, radius * 0.32).expect("spinner dot is finite");
+        let size = Size::new(radius * 0.32, radius * 0.32);
         context.fill_rounded_rect(
             Rect::new(
                 Point::new(point.x - size.width() / 2.0, point.y - size.height() / 2.0),
@@ -1524,7 +1523,7 @@ mod tests {
     fn fade_rect() -> Rect {
         Rect::new(
             Point::ZERO,
-            Size::new(80.0, 40.0).expect("finite fade rect"),
+            Size::new(80.0, 40.0),
         )
     }
 
@@ -1600,7 +1599,7 @@ mod tests {
     fn vertical_fade_paints_nothing_for_empty_rects() {
         let fade = VerticalFade::new();
         let mut list = drawen_render::DisplayList::new();
-        let empty = Rect::new(Point::ZERO, Size::new(80.0, 0.0).expect("finite"));
+        let empty = Rect::new(Point::ZERO, Size::new(80.0, 0.0));
         fade.paint(
             &mut PaintContext::new(&mut list),
             empty,

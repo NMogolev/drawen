@@ -74,5 +74,5 @@ impl Widget for Padding {
 }
 
 fn size(width: f32, height: f32) -> Size {
-    Size::new(width, height).expect("padding layout sizes are non-negative and not NaN")
+    Size::new(width, height)
 }

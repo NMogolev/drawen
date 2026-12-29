@@ -609,7 +609,7 @@ fn star_raster(color: Color, outline: bool) -> RasterImage {
 }
 
 fn size(width: f32, height: f32) -> Size {
-    Size::new(width, height).expect("rating sizes are non-negative and not NaN")
+    Size::new(width, height)
 }
 
 #[cfg(test)]

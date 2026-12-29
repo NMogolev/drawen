@@ -38,7 +38,7 @@ struct App {
 }
 
 fn rect(x: f32, y: f32, width: f32, height: f32) -> Rect {
-    Rect::new(Point::new(x, y), Size::new(width, height).unwrap())
+    Rect::new(Point::new(x, y), Size::new(width, height))
 }
 
 /// A small opaque scene sized to the window's logical dimensions.

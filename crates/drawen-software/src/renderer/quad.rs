@@ -75,7 +75,7 @@ impl SoftwareRenderer {
         // The quad spans exactly the bitmap's pixels, as the GPU's does.
         let quad = Rect::new(
             Point::new(left / scale_factor, top / scale_factor),
-            Size::new(
+            Size::try_new(
                 as_logical_coordinate(width) / scale_factor,
                 as_logical_coordinate(height) / scale_factor,
             )

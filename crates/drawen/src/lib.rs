@@ -29,7 +29,7 @@
 //!     });
 //! });
 //! runtime
-//!     .layout(Constraints::tight(Size::new_clamped(320.0, 180.0)).expect("valid constraints"))
+//!     .layout(Constraints::tight(Size::new(320.0, 180.0)).expect("valid constraints"))
 //!     .expect("layout succeeds");
 //!
 //! let display_list = runtime.paint_display_list();
@@ -943,7 +943,6 @@ mod tests {
                 label.size().width() + padding.left + padding.right,
                 label.size().height() + padding.top + padding.bottom,
             )
-            .expect("button adds finite padding")
         );
         runtime
             .paint(&mut PaintContext::new(&mut display_list))
@@ -973,7 +972,7 @@ mod tests {
         runtime.retain(binding);
 
         runtime
-            .layout(Constraints::tight(Size::new(200.0, 80.0).expect("valid size")).expect("tight"))
+            .layout(Constraints::tight(Size::new(200.0, 80.0)).expect("tight"))
             .expect("layout succeeds");
         let mut list = DisplayList::new();
         runtime
@@ -989,17 +988,17 @@ mod tests {
         let mut root = Container::new();
         root.set_background(Some(Color::WHITE));
         let runtime = UiRuntime::new(root);
-        let mut app = RuntimeApp::new("Demo", Size::new_clamped(320.0, 200.0), runtime);
+        let mut app = RuntimeApp::new("Demo", Size::new(320.0, 200.0), runtime);
 
         assert_eq!(app.window_options().title, "Demo");
-        assert_eq!(app.size(), Size::new_clamped(320.0, 200.0));
+        assert_eq!(app.size(), Size::new(320.0, 200.0));
         assert!(!app.redraw().is_empty());
 
         assert_eq!(
-            app.window_event(WindowEvent::Resized(Size::new_clamped(640.0, 480.0))),
+            app.window_event(WindowEvent::Resized(Size::new(640.0, 480.0))),
             WindowAction::RequestRedraw
         );
-        assert_eq!(app.size(), Size::new_clamped(640.0, 480.0));
+        assert_eq!(app.size(), Size::new(640.0, 480.0));
 
         assert_eq!(
             app.motion_preference_changed(true),
@@ -1033,7 +1032,7 @@ mod tests {
             });
         });
 
-        let mut host = EmbeddedHost::new(runtime, Size::new_clamped(1280.0, 720.0), 1.0);
+        let mut host = EmbeddedHost::new(runtime, Size::new(1280.0, 720.0), 1.0);
         let initial = host.paint_if_needed().expect("first frame paints");
         assert_eq!(initial.damage, FrameDamage::Full);
         assert!(!initial.display_list.is_empty());
@@ -1098,7 +1097,7 @@ mod tests {
         let received = Rc::new(RefCell::new(Vec::new()));
         let mut app = RuntimeApp::new(
             "Test",
-            Size::new_clamped(320.0, 200.0),
+            Size::new(320.0, 200.0),
             UiRuntime::new(Container::new()),
         )
         .with_dispatcher(dispatcher, {
@@ -1182,7 +1181,7 @@ mod tests {
         let mut hosted = HostedApp::new(CustomHost {
             app: RuntimeApp::new(
                 "Hosted",
-                Size::new_clamped(320.0, 200.0),
+                Size::new(320.0, 200.0),
                 UiRuntime::new(Container::new()),
             )
             .with_system_theme(true),
@@ -1230,7 +1229,7 @@ mod tests {
             _context: &mut crate::LayoutContext<'_>,
             constraints: crate::Constraints,
         ) -> crate::LayoutResult {
-            crate::LayoutResult::new(constraints.constrain(crate::Size::new_clamped(200.0, 200.0)))
+            crate::LayoutResult::new(constraints.constrain(crate::Size::new(200.0, 200.0)))
         }
 
         fn paint(
@@ -1298,7 +1297,7 @@ mod tests {
         // 1. SetCursor + Minimize + redraw request from one InputEvent.
         let mut app = RuntimeApp::new(
             "Commands",
-            Size::new_clamped(200.0, 200.0),
+            Size::new(200.0, 200.0),
             UiRuntime::new(MultiCommandWidget {
                 emit_second_command: true,
                 request_redraw: true,
@@ -1319,7 +1318,7 @@ mod tests {
         // 2. HostedApp forwards take_pending_actions() from its inner RuntimeApp.
         let mut hosted = HostedApp::new(SimpleHost(RuntimeApp::new(
             "HostedCommands",
-            Size::new_clamped(200.0, 200.0),
+            Size::new(200.0, 200.0),
             UiRuntime::new(MultiCommandWidget {
                 emit_second_command: false,
                 request_redraw: true,
@@ -1360,7 +1359,7 @@ mod tests {
         let mut hosted = HostedApp::new(SimpleHost(
             RuntimeApp::new(
                 "ScaleAndHooks",
-                Size::new_clamped(320.0, 200.0),
+                Size::new(320.0, 200.0),
                 UiRuntime::new(Container::new()),
             )
             .with_notifier_handler(move |_| n.set(true))
@@ -1417,7 +1416,7 @@ mod tests {
             });
         });
 
-        let mut app = RuntimeApp::new("Drop", Size::new_clamped(320.0, 200.0), runtime);
+        let mut app = RuntimeApp::new("Drop", Size::new(320.0, 200.0), runtime);
         let _ = app.window_event(WindowEvent::Input(crate::InputEvent::PointerDown(
             crate::PointerEvent {
                 pointer_id: crate::PointerId(1),

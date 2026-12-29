@@ -444,7 +444,7 @@ impl Widget for Expander {
 }
 
 fn size(width: f32, height: f32) -> Size {
-    Size::new(width, height).expect("expander sizes are non-negative and not NaN")
+    Size::new(width, height)
 }
 
 #[cfg(test)]
@@ -471,7 +471,7 @@ mod tests {
         runtime
             .append_child(runtime.root(), SizedBox::new(Some(60.0), Some(20.0)))
             .expect("expander root exists");
-        let constraints = Constraints::loose(Size::new(120.0, 200.0).expect("valid constraints"));
+        let constraints = Constraints::loose(Size::new(120.0, 200.0));
         let collapsed = runtime
             .layout(constraints)
             .expect("collapsed expander layout succeeds")
@@ -500,7 +500,7 @@ mod tests {
             .append_child(runtime.root(), SizedBox::new(Some(60.0), Some(20.0)))
             .expect("expander root exists");
         let _binding = runtime.bind_layout(&expanded, &open);
-        let constraints = Constraints::loose(Size::new(120.0, 200.0).expect("valid constraints"));
+        let constraints = Constraints::loose(Size::new(120.0, 200.0));
         runtime
             .layout(constraints)
             .expect("collapsed expander layout succeeds");
@@ -545,7 +545,7 @@ mod tests {
         let mut runtime = UiRuntime::new(section);
         runtime
             .layout(Constraints::loose(
-                Size::new(120.0, 200.0).expect("valid constraints"),
+                Size::new(120.0, 200.0),
             ))
             .expect("expander layout succeeds");
 
@@ -563,7 +563,7 @@ mod tests {
         runtime
             .append_child(root, SizedBox::new(Some(60.0), Some(20.0)))
             .expect("expander root exists");
-        let constraints = Constraints::loose(Size::new(120.0, 200.0).expect("valid constraints"));
+        let constraints = Constraints::loose(Size::new(120.0, 200.0));
         let collapsed = runtime
             .layout(constraints)
             .expect("collapsed expander layout succeeds")
@@ -611,7 +611,7 @@ mod tests {
         runtime
             .append_child(root, SizedBox::new(Some(60.0), Some(20.0)))
             .expect("expander root exists");
-        let constraints = Constraints::loose(Size::new(120.0, 200.0).expect("valid constraints"));
+        let constraints = Constraints::loose(Size::new(120.0, 200.0));
         let expanded = runtime
             .layout(constraints)
             .expect("expanded expander layout succeeds")
@@ -652,7 +652,7 @@ mod tests {
         runtime
             .append_child(runtime.root(), SizedBox::new(Some(60.0), Some(20.0)))
             .expect("expander root exists");
-        let constraints = Constraints::loose(Size::new(120.0, 200.0).expect("valid constraints"));
+        let constraints = Constraints::loose(Size::new(120.0, 200.0));
         let collapsed = runtime
             .layout(constraints)
             .expect("collapsed expander layout succeeds")

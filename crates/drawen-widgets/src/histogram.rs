@@ -718,7 +718,7 @@ fn compute_bins(values: &[f64], count: usize) -> Vec<HistogramBin> {
 }
 
 fn size(width: f32, height: f32) -> Size {
-    Size::new(width.max(0.0), height.max(0.0)).expect("chart sizes are non-negative and finite")
+    Size::new(width.max(0.0), height.max(0.0))
 }
 
 #[cfg(test)]

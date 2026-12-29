@@ -118,7 +118,7 @@ fn forks_reach_widgets_and_signals_stay_per_instance() {
         )
         .expect("root exists");
     runtime
-        .layout(Constraints::tight(Size::new(400.0, 100.0).expect("valid size")).expect("valid"))
+        .layout(Constraints::tight(Size::new(400.0, 100.0)).expect("valid"))
         .expect("layout succeeds");
 
     let first_hits = Rc::new(Cell::new(0_u32));

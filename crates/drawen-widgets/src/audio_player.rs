@@ -864,8 +864,7 @@ impl AudioPlayer {
             context.fill_rounded_rect(
                 Rect::new(
                     geometry.track.origin,
-                    Size::new(width, geometry.track.size.height())
-                        .expect("audio progress fill is finite"),
+                    Size::new(width, geometry.track.size.height()),
                 ),
                 geometry.track.size.height() / 2.0,
                 accent,
@@ -878,7 +877,7 @@ impl AudioPlayer {
                     geometry.track.origin.x + width - thumb / 2.0,
                     geometry.track.origin.y + (geometry.track.size.height() - thumb) / 2.0,
                 ),
-                Size::new(thumb, thumb).expect("audio progress thumb is finite"),
+                Size::new(thumb, thumb),
             ),
             thumb / 2.0,
             self.theme.badge(accent),
@@ -960,8 +959,7 @@ impl AudioPlayer {
                 context.fill_rounded_rect(
                     Rect::new(
                         geometry.volume_slider.origin,
-                        Size::new(width, geometry.volume_slider.size.height())
-                            .expect("audio volume fill is finite"),
+                        Size::new(width, geometry.volume_slider.size.height()),
                     ),
                     geometry.volume_slider.size.height() / 2.0,
                     accent,
@@ -1058,7 +1056,7 @@ impl Widget for AudioPlayer {
             }
         };
         self.viewport =
-            constraints.constrain(Size::new(width, height).expect("audio player sizes are finite"));
+            constraints.constrain(Size::new(width, height));
         LayoutResult::new(self.viewport)
     }
 
@@ -1291,8 +1289,7 @@ fn audio_geometry(bounds: Rect, theme: &PlayerTheme, player: &AudioPlayer) -> Au
         Size::new(
             (bounds.size.width() - padding * 2.0).max(0.0),
             (bounds.size.height() - padding * 2.0).max(0.0),
-        )
-        .expect("audio player inner rect is finite"),
+        ),
     );
 
     let cover_size = player
@@ -1307,7 +1304,7 @@ fn audio_geometry(bounds: Rect, theme: &PlayerTheme, player: &AudioPlayer) -> Au
     let cover = if controls.cover && player.cover.is_some() && cover_size > 0.0 {
         Rect::new(
             inner.origin,
-            Size::new(cover_size, cover_size).expect("cover rect is finite"),
+            Size::new(cover_size, cover_size),
         )
     } else {
         empty
@@ -1324,13 +1321,13 @@ fn audio_geometry(bounds: Rect, theme: &PlayerTheme, player: &AudioPlayer) -> Au
         let row_y = inner.origin.y + (inner.size.height() - button) / 2.0;
         let play = Rect::new(
             Point::new(content_x, row_y),
-            Size::new(button, button).expect("compact play is finite"),
+            Size::new(button, button),
         );
         let mute = {
             let x = content_right - button;
             Rect::new(
                 Point::new(x, row_y),
-                Size::new(button, button).expect("compact mute is finite"),
+                Size::new(button, button),
             )
         };
         let title = Rect::new(
@@ -1338,12 +1335,11 @@ fn audio_geometry(bounds: Rect, theme: &PlayerTheme, player: &AudioPlayer) -> Au
             Size::new(
                 (content_right - play.right() - spacing - button - spacing).max(0.0),
                 (inner.size.height() * 0.55).max(0.0),
-            )
-            .expect("compact title is finite"),
+            ),
         );
         let track = Rect::new(
             Point::new(title.origin.x, inner.bottom() - theme.track_height - 4.0),
-            Size::new(title.size.width(), theme.track_height).expect("compact track is finite"),
+            Size::new(title.size.width(), theme.track_height),
         );
         return AudioGeometry {
             cover,
@@ -1365,12 +1361,12 @@ fn audio_geometry(bounds: Rect, theme: &PlayerTheme, player: &AudioPlayer) -> Au
     let row_y = inner.bottom() - button;
     let track = Rect::new(
         Point::new(content_x, row_y - spacing - theme.track_height),
-        Size::new(content_width, theme.track_height).expect("audio track is finite"),
+        Size::new(content_width, theme.track_height),
     );
     let metadata_height = (track.origin.y - inner.origin.y - 4.0).max(0.0);
     let title = Rect::new(
         inner.origin,
-        Size::new(content_width, (metadata_height * 0.55).max(0.0)).expect("audio title is finite"),
+        Size::new(content_width, (metadata_height * 0.55).max(0.0)),
     );
     let title = Rect::new(Point::new(content_x, inner.origin.y), title.size);
     let subtitle = Rect::new(
@@ -1378,15 +1374,14 @@ fn audio_geometry(bounds: Rect, theme: &PlayerTheme, player: &AudioPlayer) -> Au
         Size::new(
             content_width,
             (metadata_height - title.size.height() - 2.0).max(0.0),
-        )
-        .expect("audio subtitle is finite"),
+        ),
     );
 
     let mut x = content_x;
     let play = if controls.play_pause {
         let rect = Rect::new(
             Point::new(x, row_y),
-            Size::new(button, button).expect("audio play is finite"),
+            Size::new(button, button),
         );
         x += button + spacing;
         rect
@@ -1396,7 +1391,7 @@ fn audio_geometry(bounds: Rect, theme: &PlayerTheme, player: &AudioPlayer) -> Au
     let previous = if controls.previous {
         let rect = Rect::new(
             Point::new(x, row_y),
-            Size::new(button, button).expect("audio previous is finite"),
+            Size::new(button, button),
         );
         x += button + spacing;
         rect
@@ -1406,7 +1401,7 @@ fn audio_geometry(bounds: Rect, theme: &PlayerTheme, player: &AudioPlayer) -> Au
     let next = if controls.next {
         let rect = Rect::new(
             Point::new(x, row_y),
-            Size::new(button, button).expect("audio next is finite"),
+            Size::new(button, button),
         );
         x += button + spacing;
         rect
@@ -1415,8 +1410,7 @@ fn audio_geometry(bounds: Rect, theme: &PlayerTheme, player: &AudioPlayer) -> Au
     };
     let time = Rect::new(
         Point::new(x, row_y),
-        Size::new((content_right - x - spacing).clamp(0.0, 112.0), button)
-            .expect("audio time is finite"),
+        Size::new((content_right - x - spacing).clamp(0.0, 112.0), button),
     );
 
     let mut right = content_right;
@@ -1424,7 +1418,7 @@ fn audio_geometry(bounds: Rect, theme: &PlayerTheme, player: &AudioPlayer) -> Au
         right -= button;
         let rect = Rect::new(
             Point::new(right, row_y),
-            Size::new(button, button).expect("audio shuffle is finite"),
+            Size::new(button, button),
         );
         right -= spacing;
         rect
@@ -1435,7 +1429,7 @@ fn audio_geometry(bounds: Rect, theme: &PlayerTheme, player: &AudioPlayer) -> Au
         right -= button;
         let rect = Rect::new(
             Point::new(right, row_y),
-            Size::new(button, button).expect("audio repeat is finite"),
+            Size::new(button, button),
         );
         right -= spacing;
         rect
@@ -1446,7 +1440,7 @@ fn audio_geometry(bounds: Rect, theme: &PlayerTheme, player: &AudioPlayer) -> Au
         right -= button;
         let rect = Rect::new(
             Point::new(right, row_y),
-            Size::new(button, button).expect("audio rate is finite"),
+            Size::new(button, button),
         );
         right -= spacing;
         rect
@@ -1458,7 +1452,7 @@ fn audio_geometry(bounds: Rect, theme: &PlayerTheme, player: &AudioPlayer) -> Au
         right -= width + spacing;
         Rect::new(
             Point::new(right, row_y + (button - theme.track_height) / 2.0),
-            Size::new(width, theme.track_height).expect("audio volume slider is finite"),
+            Size::new(width, theme.track_height),
         )
     } else {
         empty
@@ -1467,7 +1461,7 @@ fn audio_geometry(bounds: Rect, theme: &PlayerTheme, player: &AudioPlayer) -> Au
         right -= button;
         Rect::new(
             Point::new(right, row_y),
-            Size::new(button, button).expect("audio mute is finite"),
+            Size::new(button, button),
         )
     } else {
         empty
@@ -1579,7 +1573,7 @@ mod tests {
     }
 
     fn constraints() -> Constraints {
-        Constraints::tight(Size::new(360.0, 112.0).expect("valid size")).expect("valid constraints")
+        Constraints::tight(Size::new(360.0, 112.0)).expect("valid constraints")
     }
 
     #[test]
@@ -1595,7 +1589,7 @@ mod tests {
             .layout(constraints())
             .expect("audio layout succeeds");
         let geometry = audio_geometry(
-            Rect::new(Point::ZERO, Size::new(360.0, 112.0).expect("valid size")),
+            Rect::new(Point::ZERO, Size::new(360.0, 112.0)),
             &PlayerTheme::default(),
             &AudioPlayer::new(),
         );
@@ -1620,7 +1614,7 @@ mod tests {
             .layout(constraints())
             .expect("audio layout succeeds");
         let geometry = audio_geometry(
-            Rect::new(Point::ZERO, Size::new(360.0, 112.0).expect("valid size")),
+            Rect::new(Point::ZERO, Size::new(360.0, 112.0)),
             &PlayerTheme::default(),
             &AudioPlayer::new(),
         );
@@ -1649,7 +1643,7 @@ mod tests {
             .layout(constraints())
             .expect("audio layout succeeds");
         let geometry = audio_geometry(
-            Rect::new(Point::ZERO, Size::new(360.0, 112.0).expect("valid size")),
+            Rect::new(Point::ZERO, Size::new(360.0, 112.0)),
             &PlayerTheme::default(),
             &AudioPlayer::new(),
         );
@@ -1699,7 +1693,7 @@ mod tests {
         let mut list = DisplayList::new();
         runtime
             .layout(
-                Constraints::tight(Size::new(320.0, 64.0).expect("valid size"))
+                Constraints::tight(Size::new(320.0, 64.0))
                     .expect("valid constraints"),
             )
             .expect("audio layout succeeds");

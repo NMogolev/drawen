@@ -415,7 +415,7 @@ mod tests {
     use crate::Button;
 
     fn size(width: f32, height: f32) -> Size {
-        Size::new(width, height).expect("valid test size")
+        Size::new(width, height)
     }
 
     fn has_fade(runtime: &mut UiRuntime) -> bool {

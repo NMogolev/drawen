@@ -1052,7 +1052,7 @@ fn default_padding() -> Insets {
 }
 
 fn size(width: f32, height: f32) -> Size {
-    Size::new(width, height).expect("autocomplete sizes are non-negative and not NaN")
+    Size::new(width, height)
 }
 
 fn empty_layout() -> TextLayout {
@@ -1101,7 +1101,7 @@ mod tests {
     }
 
     fn viewport() -> Constraints {
-        Constraints::loose(Size::new(300.0, 200.0).expect("valid viewport"))
+        Constraints::loose(Size::new(300.0, 200.0))
     }
 
     fn pointer_down(x: f32, y: f32) -> InputEvent {

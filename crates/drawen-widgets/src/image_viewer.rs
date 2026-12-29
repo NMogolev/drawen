@@ -246,7 +246,7 @@ impl ImageViewer {
     fn displayed_size(&self) -> Size {
         let content = image_size(&self.image);
         let scale = self.base_scale_for(self.viewport) * self.zoom.get();
-        Size::new(content.width() * scale, content.height() * scale).unwrap_or(Size::ZERO)
+        Size::new(content.width() * scale, content.height() * scale)
     }
 
     fn clamp_pan(&mut self) {
@@ -267,7 +267,7 @@ impl ImageViewer {
                 bounds.origin.x + (bounds.size.width() - width) / 2.0 + self.pan.x,
                 bounds.origin.y + (bounds.size.height() - height) / 2.0 + self.pan.y,
             ),
-            Size::new(width, height).unwrap_or(Size::ZERO),
+            Size::new(width, height),
         )
     }
 
@@ -337,7 +337,7 @@ impl ImageViewer {
                 context.fill_rect(
                     Rect::new(
                         Point::new(x, y),
-                        Size::new(width, height).expect("clipped checker cell is finite"),
+                        Size::new(width, height),
                     ),
                     color,
                 );
@@ -385,7 +385,7 @@ impl Widget for ImageViewer {
             DEFAULT_HEIGHT
         };
         self.viewport = constraints
-            .constrain(Size::new(width, height).expect("image viewer sizes are non-negative"));
+            .constrain(Size::new(width, height));
         self.clamp_pan();
         LayoutResult::new(self.viewport)
     }
@@ -589,7 +589,7 @@ mod tests {
     #[test]
     fn fills_the_available_viewport() {
         let mut runtime = UiRuntime::new(ImageViewer::new(image(4, 2)));
-        let expected = Size::new(100.0, 80.0).expect("valid size");
+        let expected = Size::new(100.0, 80.0);
         let result = runtime
             .layout(viewport(expected))
             .expect("viewer layout succeeds");
@@ -606,7 +606,7 @@ mod tests {
         });
         let mut runtime = UiRuntime::new(viewer);
         runtime
-            .layout(viewport(Size::new(100.0, 100.0).expect("valid size")))
+            .layout(viewport(Size::new(100.0, 100.0)))
             .expect("viewer layout succeeds");
         let wheel = InputEvent::Wheel(WheelEvent {
             position: Point::new(50.0, 50.0),
@@ -621,7 +621,7 @@ mod tests {
     fn dragging_pans_only_when_the_image_overflows() {
         let mut runtime = UiRuntime::new(ImageViewer::new(image(10, 10)).with_zoom(5.0));
         runtime
-            .layout(viewport(Size::new(100.0, 100.0).expect("valid size")))
+            .layout(viewport(Size::new(100.0, 100.0)))
             .expect("viewer layout succeeds");
         let mut before = DisplayList::new();
         runtime
@@ -665,7 +665,7 @@ mod tests {
         let mut runtime = UiRuntime::new(viewer);
         let _binding = runtime.bind_layout(&zoom, &zoom_state);
         runtime
-            .layout(viewport(Size::new(100.0, 100.0).expect("valid size")))
+            .layout(viewport(Size::new(100.0, 100.0)))
             .expect("viewer layout succeeds");
         assert!((zoom.get() - 2.0).abs() <= f32::EPSILON);
 
@@ -697,7 +697,7 @@ mod tests {
         });
         let mut runtime = UiRuntime::new(viewer);
         runtime
-            .layout(viewport(Size::new(100.0, 100.0).expect("valid size")))
+            .layout(viewport(Size::new(100.0, 100.0)))
             .expect("viewer layout succeeds");
 
         // A programmatic write emits the property signal, never the user one.
@@ -721,7 +721,7 @@ mod tests {
         let mut runtime = UiRuntime::new(ImageViewer::new(image(2, 2)));
         let mut list = DisplayList::new();
         runtime
-            .layout(viewport(Size::new(100.0, 100.0).expect("valid size")))
+            .layout(viewport(Size::new(100.0, 100.0)))
             .expect("viewer layout succeeds");
         runtime
             .paint(&mut PaintContext::new(&mut list))

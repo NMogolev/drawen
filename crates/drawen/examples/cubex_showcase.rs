@@ -125,7 +125,7 @@ impl CubeXShowcase {
         .with_auto_rotate(0.35)
         .with_label("Rotating 3D scene");
 
-        let size = Size::new(960.0, 540.0).expect("initial window size is valid");
+        let size = Size::new(960.0, 540.0);
         let mut runtime = UiRuntime::new(Container::new());
         runtime
             .append_child(runtime.root(), view)

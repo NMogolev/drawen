@@ -1534,7 +1534,7 @@ fn paint_nav_panel_surface(
 }
 
 fn size(width: f32, height: f32) -> Size {
-    Size::new(width, height).expect("navigation sizes are non-negative and not NaN")
+    Size::new(width, height)
 }
 
 #[cfg(test)]

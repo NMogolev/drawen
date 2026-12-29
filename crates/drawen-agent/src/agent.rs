@@ -412,7 +412,7 @@ mod tests {
             .expect("button exists");
         runtime
             .layout(
-                Constraints::tight(Size::new(320.0, 240.0).expect("valid size")).expect("valid"),
+                Constraints::tight(Size::new(320.0, 240.0)).expect("valid"),
             )
             .expect("layout succeeds");
         Demo {
@@ -625,7 +625,7 @@ mod tests {
             .expect("button exists");
         runtime
             .layout(
-                Constraints::tight(Size::new(320.0, 200.0).expect("valid size")).expect("valid"),
+                Constraints::tight(Size::new(320.0, 200.0)).expect("valid"),
             )
             .expect("layout succeeds");
 
@@ -700,7 +700,7 @@ mod tests {
             constraints: Constraints,
         ) -> drawen::LayoutResult {
             drawen::LayoutResult::new(
-                constraints.constrain(Size::new(10.0, 10.0).expect("valid size")),
+                constraints.constrain(Size::new(10.0, 10.0)),
             )
         }
 
@@ -717,7 +717,7 @@ mod tests {
             .expect("root exists");
         runtime
             .layout(
-                Constraints::tight(Size::new(320.0, 200.0).expect("valid size")).expect("valid"),
+                Constraints::tight(Size::new(320.0, 200.0)).expect("valid"),
             )
             .expect("layout succeeds");
         let reply = Agent::new().execute(
@@ -750,7 +750,7 @@ mod tests {
             .expect("button exists");
         runtime
             .layout(
-                Constraints::tight(Size::new(320.0, 200.0).expect("valid size")).expect("valid"),
+                Constraints::tight(Size::new(320.0, 200.0)).expect("valid"),
             )
             .expect("layout succeeds");
 

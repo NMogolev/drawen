@@ -44,7 +44,7 @@ struct CustomTitleBar {
 
 impl CustomTitleBar {
     fn new() -> Self {
-        let size = Size::new(WINDOW_WIDTH, WINDOW_HEIGHT).expect("initial window size is valid");
+        let size = Size::new(WINDOW_WIDTH, WINDOW_HEIGHT);
         let chrome = WindowChromeState::new();
 
         let title_bar = TitleBar::new("Drawen Studio")
@@ -276,7 +276,7 @@ impl WindowApplication for CustomTitleBar {
         WindowOptions::new("Drawen — Custom Title Bar", self.size)
             .with_decorations(false)
             .with_resizable(true)
-            .with_min_size(Size::new(MIN_WIDTH, MIN_HEIGHT).expect("minimum window size is valid"))
+            .with_min_size(Size::new(MIN_WIDTH, MIN_HEIGHT))
     }
 
     fn window_event(&mut self, event: WindowEvent) -> WindowAction {

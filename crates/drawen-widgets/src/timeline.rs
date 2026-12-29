@@ -543,7 +543,7 @@ impl Widget for Timeline {
 }
 
 fn size(width: f32, height: f32) -> Size {
-    Size::new(width.max(0.0), height.max(0.0)).expect("timeline sizes are non-negative and finite")
+    Size::new(width.max(0.0), height.max(0.0))
 }
 
 #[cfg(test)]

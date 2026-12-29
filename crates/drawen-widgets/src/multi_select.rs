@@ -546,7 +546,7 @@ fn default_padding() -> Insets {
 }
 
 fn size(width: f32, height: f32) -> Size {
-    Size::new(width, height).expect("multi-select sizes are non-negative and not NaN")
+    Size::new(width, height)
 }
 
 #[allow(clippy::cast_precision_loss)]

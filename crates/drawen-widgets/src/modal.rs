@@ -226,7 +226,6 @@ impl Widget for Modal {
                     (viewport.size.width() - self.margin * 2.0).max(0.0),
                     (viewport.size.height() - self.margin * 2.0).max(0.0),
                 )
-                .unwrap_or(Size::ZERO)
             },
         );
         let (panel, _, origin) = context
@@ -312,7 +311,7 @@ mod tests {
     use crate::{Button, Dialog};
 
     fn size(width: f32, height: f32) -> Size {
-        Size::new(width, height).expect("valid test size")
+        Size::new(width, height)
     }
 
     #[test]

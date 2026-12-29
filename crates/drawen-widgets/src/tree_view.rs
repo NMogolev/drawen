@@ -1115,7 +1115,7 @@ pub(crate) fn paint_twisty(
 }
 
 fn size(width: f32, height: f32) -> Size {
-    Size::new(width, height).expect("tree view sizes are non-negative and not NaN")
+    Size::new(width, height)
 }
 
 #[cfg(test)]
@@ -1138,7 +1138,7 @@ mod tests {
     }
 
     fn viewport(height: f32) -> Constraints {
-        Constraints::loose(Size::new(200.0, height).expect("valid size"))
+        Constraints::loose(Size::new(200.0, height))
     }
 
     fn key(key: NamedKey) -> InputEvent {

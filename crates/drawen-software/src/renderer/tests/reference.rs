@@ -341,8 +341,7 @@ fn outset(rect: Rect, amount: f32) -> Rect {
         Size::new(
             rect.size.width() + amount * 2.0,
             rect.size.height() + amount * 2.0,
-        )
-        .expect("a finite rectangle stays finite when outset"),
+        ),
     )
 }
 

@@ -59,7 +59,7 @@ fn main() -> io::Result<()> {
         )
         .expect("button exists");
 
-    let size = Size::new(360.0, 240.0).expect("demo size is valid");
+    let size = Size::new(360.0, 240.0);
     runtime
         .layout(Constraints::tight(size).expect("demo constraints are valid"))
         .expect("layout succeeds");

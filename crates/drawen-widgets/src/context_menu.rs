@@ -155,7 +155,7 @@ mod tests {
     use crate::{Menu, MenuEntry, SizedBox};
 
     fn size(width: f32, height: f32) -> Size {
-        Size::new(width, height).expect("valid test size")
+        Size::new(width, height)
     }
 
     fn pointer(position: Point, button: PointerButton) -> InputEvent {

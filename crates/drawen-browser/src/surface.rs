@@ -131,7 +131,6 @@ impl BrowserSurface {
     #[must_use]
     pub fn size(&self) -> Size {
         Size::new(u32_to_f32(self.width), u32_to_f32(self.height))
-            .expect("browser surface dimensions are nonzero and finite")
     }
 
     /// Replaces the shared texture with one of a new physical size.

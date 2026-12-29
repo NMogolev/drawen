@@ -219,7 +219,7 @@ pub(crate) fn format_hex(color: Color) -> String {
 }
 
 fn size(width: f32, height: f32) -> Size {
-    Size::new(width, height).expect("color swatch sizes are non-negative and not NaN")
+    Size::new(width, height)
 }
 
 #[cfg(test)]

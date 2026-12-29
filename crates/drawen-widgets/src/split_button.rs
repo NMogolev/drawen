@@ -454,7 +454,7 @@ impl Widget for SplitButton {
 }
 
 fn size(width: f32, height: f32) -> Size {
-    Size::new(width, height).expect("split button sizes are non-negative and not NaN")
+    Size::new(width, height)
 }
 
 #[cfg(test)]
@@ -471,7 +471,7 @@ mod tests {
     use crate::{Menu, MenuEntry};
 
     fn size(width: f32, height: f32) -> Size {
-        Size::new(width, height).expect("valid test size")
+        Size::new(width, height)
     }
 
     fn pointer(position: Point, up: bool) -> InputEvent {

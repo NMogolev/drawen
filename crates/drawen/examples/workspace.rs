@@ -42,7 +42,7 @@ struct WorkspaceDemo {
 impl WorkspaceDemo {
     #[allow(clippy::too_many_lines)]
     fn new() -> Self {
-        let size = Size::new(1_120.0, 720.0).expect("initial window size is valid");
+        let size = Size::new(1_120.0, 720.0);
         let layout_path = PathBuf::from("workspace-layout.json");
         let layout = Rc::new(RefCell::new(
             load_layout(&layout_path).unwrap_or_else(default_layout),
@@ -422,8 +422,7 @@ impl Widget for WorkspaceShell {
                 Size::new(
                     bounds.size.width(),
                     TOOLBAR_HEIGHT.min(bounds.size.height()),
-                )
-                .expect("valid toolbar size"),
+                ),
             ),
             Color::rgba8(37, 42, 50, 255),
         );
@@ -456,8 +455,7 @@ impl Widget for Panel {
             let child_size = Size::new(
                 (size.width() - 36.0).max(0.0),
                 (size.height() - 76.0).max(0.0),
-            )
-            .expect("panel child size is valid");
+            );
             let (id, _) = context
                 .layout_child(index, Constraints::loose(child_size))
                 .expect("panel owns its children");
@@ -591,10 +589,10 @@ fn available_size(constraints: Constraints) -> Size {
     } else {
         min.height()
     };
-    constraints.constrain(Size::new(width, height).expect("constraint extents are valid"))
+    constraints.constrain(Size::new(width, height))
 }
 
 fn tight(width: f32, height: f32) -> Constraints {
-    Constraints::tight(Size::new(width, height).expect("shell child bounds are valid"))
+    Constraints::tight(Size::new(width, height))
         .expect("shell constraints are valid")
 }

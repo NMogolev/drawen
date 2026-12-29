@@ -390,7 +390,7 @@ mod tests {
             .expect("button exists");
         runtime
             .layout(
-                Constraints::tight(Size::new(320.0, 200.0).expect("valid size")).expect("valid"),
+                Constraints::tight(Size::new(320.0, 200.0)).expect("valid"),
             )
             .expect("layout succeeds");
         runtime
@@ -424,7 +424,7 @@ mod tests {
         }
         runtime
             .layout(
-                Constraints::tight(Size::new(320.0, 900.0).expect("valid size")).expect("valid"),
+                Constraints::tight(Size::new(320.0, 900.0)).expect("valid"),
             )
             .expect("layout succeeds");
 

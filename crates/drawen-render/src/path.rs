@@ -304,7 +304,7 @@ impl Path {
 
     /// Appends a closed circle subpath centered at `center` with `radius`.
     pub fn circle(&mut self, center: Point, radius: f32) -> &mut Self {
-        let Some(size) = Size::new((radius * 2.0).max(0.0), (radius * 2.0).max(0.0)).ok() else {
+        let Some(size) = Size::try_new((radius * 2.0).max(0.0), (radius * 2.0).max(0.0)).ok() else {
             return self;
         };
         let rect = Rect::new(Point::new(center.x - radius, center.y - radius), size);
@@ -440,7 +440,7 @@ impl Path {
         if !min_x.is_finite() {
             return None;
         }
-        let size = Size::new((max_x - min_x).max(0.0), (max_y - min_y).max(0.0)).ok()?;
+        let size = Size::try_new((max_x - min_x).max(0.0), (max_y - min_y).max(0.0)).ok()?;
         Some(Rect::new(Point::new(min_x, min_y), size))
     }
 
@@ -560,7 +560,7 @@ mod tests {
         let mut path = Path::new();
         path.rect(Rect::new(
             Point::new(10.0, 20.0),
-            Size::new(30.0, 40.0).expect("size"),
+            Size::new(30.0, 40.0),
         ));
         let bounds = path.bounds().expect("bounds");
         assert_eq!(bounds.origin, Point::new(10.0, 20.0));

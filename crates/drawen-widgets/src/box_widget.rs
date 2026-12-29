@@ -246,7 +246,7 @@ impl Widget for Container {
 }
 
 fn size(width: f32, height: f32) -> Size {
-    Size::new(width, height).expect("box layout sizes are non-negative and not NaN")
+    Size::new(width, height)
 }
 
 #[cfg(test)]
@@ -303,7 +303,7 @@ mod tests {
             Container::new().with_theme_background(ThemeColor::Background),
             UiEnvironment::new(LightTheme),
         );
-        let size = Constraints::tight(drawen_core::Size::new(24.0, 24.0).expect("valid size"))
+        let size = Constraints::tight(drawen_core::Size::new(24.0, 24.0))
             .expect("valid constraints");
         runtime.layout(size).expect("box layout succeeds");
 
@@ -348,7 +348,7 @@ mod tests {
     #[test]
     fn backdrop_blur_records_before_fill_and_skips_when_zero() {
         let background = Color::rgba8(255, 255, 255, 128);
-        let size = Constraints::tight(drawen_core::Size::new(32.0, 24.0).expect("valid size"))
+        let size = Constraints::tight(drawen_core::Size::new(32.0, 24.0))
             .expect("valid constraints");
 
         let mut runtime = UiRuntime::new(

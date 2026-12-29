@@ -193,7 +193,7 @@ pub fn place_overlay(
     let unbounded = ResolvedOverlay {
         origin: overlay_origin(anchor, size, placement, placement.side),
         side: placement.side,
-        available: Size::new(f32::INFINITY, f32::INFINITY).expect("infinite size is valid"),
+        available: Size::new(f32::INFINITY, f32::INFINITY),
     };
     let Some(viewport) = viewport else {
         return unbounded;
@@ -282,7 +282,7 @@ fn available_space(
             cross_height,
         ),
     };
-    Size::new(width, height).expect("available space is non-negative and not NaN")
+    Size::new(width, height)
 }
 
 fn overlay_origin(
@@ -362,7 +362,7 @@ mod tests {
     };
 
     fn size(width: f32, height: f32) -> Size {
-        Size::new(width, height).expect("valid test size")
+        Size::new(width, height)
     }
 
     fn viewport(width: f32, height: f32) -> Rect {

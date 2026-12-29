@@ -448,8 +448,7 @@ impl DistanceField {
                     Size::new(
                         rect.size.width() - 2.0 * reach,
                         rect.size.height() - 2.0 * reach,
-                    )
-                    .expect("a rectangle larger than twice the edge stays valid"),
+                    ),
                 );
                 Some((shrunk, (radius - reach).max(0.0)))
             } else {
@@ -942,7 +941,7 @@ mod tests {
     fn rect(width: f32, height: f32) -> Rect {
         Rect::new(
             Point::ZERO,
-            Size::new(width, height).expect("a positive size is valid"),
+            Size::new(width, height),
         )
     }
 

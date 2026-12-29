@@ -3419,7 +3419,7 @@ fn paint_sort_indicator(
 }
 
 fn size(width: f32, height: f32) -> Size {
-    Size::new(width, height).expect("virtual view sizes are non-negative and not NaN")
+    Size::new(width, height)
 }
 
 #[cfg(test)]
@@ -3480,7 +3480,7 @@ mod tests {
     }
 
     fn viewport(width: f32, height: f32) -> Constraints {
-        Constraints::tight(Size::new(width, height).expect("valid viewport"))
+        Constraints::tight(Size::new(width, height))
             .expect("valid tight constraints")
     }
 

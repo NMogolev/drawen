@@ -73,7 +73,7 @@ impl Widget for Center {
 }
 
 fn size(width: f32, height: f32) -> Size {
-    Size::new(width, height).expect("center layout sizes are non-negative and not NaN")
+    Size::new(width, height)
 }
 
 #[cfg(test)]
@@ -85,7 +85,7 @@ mod tests {
     use crate::SizedBox;
 
     fn size(width: f32, height: f32) -> Size {
-        Size::new(width, height).expect("valid test size")
+        Size::new(width, height)
     }
 
     #[test]

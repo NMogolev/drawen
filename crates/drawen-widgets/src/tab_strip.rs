@@ -34,8 +34,7 @@ pub(crate) fn underline_rect(tab_bounds: Rect) -> Rect {
             tab_bounds.origin.x + 2.0,
             tab_bounds.origin.y + tab_bounds.size.height() - 3.0,
         ),
-        Size::new((tab_bounds.size.width() - 4.0).max(0.0), 3.0)
-            .expect("tab underline extents are non-negative"),
+        Size::new((tab_bounds.size.width() - 4.0).max(0.0), 3.0),
     )
 }
 

@@ -404,7 +404,7 @@ impl Widget for ListView {
 }
 
 fn size(width: f32, height: f32) -> Size {
-    Size::new(width, height).expect("list layout sizes are non-negative and not NaN")
+    Size::new(width, height)
 }
 
 #[allow(clippy::cast_precision_loss)]

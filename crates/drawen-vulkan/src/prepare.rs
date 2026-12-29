@@ -721,7 +721,7 @@ impl PreparedFrame {
                     color,
                 } => {
                     let r = radius.max(0.0);
-                    if let Ok(size) = drawen_core::Size::new(r * 2.0, r * 2.0) {
+                    if let Ok(size) = drawen_core::Size::try_new(r * 2.0, r * 2.0) {
                         let rect = Rect::new(Point::new(center.x - r, center.y - r), size);
                         self.add_shape(rect, ShapeCorners::uniform(r), 0.0, 0.0, *color)?;
                     }
@@ -733,7 +733,7 @@ impl PreparedFrame {
                     color,
                 } => {
                     let r = radius.max(0.0);
-                    if let Ok(size) = drawen_core::Size::new(r * 2.0, r * 2.0) {
+                    if let Ok(size) = drawen_core::Size::try_new(r * 2.0, r * 2.0) {
                         let rect = Rect::new(Point::new(center.x - r, center.y - r), size);
                         self.add_shape(rect, ShapeCorners::uniform(r), stroke.width, 0.0, *color)?;
                     }
@@ -762,7 +762,7 @@ impl PreparedFrame {
                     let w = stroke.width.max(0.0);
                     if len > 0.0
                         && w > 0.0
-                        && let Ok(size) = drawen_core::Size::new(len, w)
+                        && let Ok(size) = drawen_core::Size::try_new(len, w)
                     {
                         let angle = dy.atan2(dx);
                         let saved = self.state.transform;
@@ -804,7 +804,7 @@ impl PreparedFrame {
                             let len = dx.hypot(dy);
                             if len > 0.0
                                 && w > 0.0
-                                && let Ok(size) = drawen_core::Size::new(len, w)
+                                && let Ok(size) = drawen_core::Size::try_new(len, w)
                             {
                                 let angle = dy.atan2(dx);
                                 let saved = self.state.transform;
@@ -1309,8 +1309,7 @@ impl PreparedFrame {
                     drawen_core::Size::new(
                         rect.size.width() + stroke_width,
                         rect.size.height() + stroke_width,
-                    )
-                    .expect("validated finite stroke expansion"),
+                    ),
                 ),
                 corners.radii.expanded(half).clamped(limit),
             )
@@ -2013,7 +2012,7 @@ mod tests {
     use crate::error::Error;
 
     fn test_rect(width: f32, height: f32) -> Rect {
-        Rect::new(Point::ZERO, Size::new(width, height).expect("valid size"))
+        Rect::new(Point::ZERO, Size::new(width, height))
     }
 
     fn test_gradient(angle: f32) -> std::sync::Arc<Gradient> {
@@ -2253,7 +2252,7 @@ mod tests {
     fn square_opaque_layer_records_a_plain_clip() {
         let bounds = Rect::new(
             Point::new(10.0, 10.0),
-            Size::new(20.0, 20.0).expect("valid size"),
+            Size::new(20.0, 20.0),
         );
         let full = test_rect(100.0, 100.0);
         let mut list = DisplayList::new();
@@ -2294,7 +2293,7 @@ mod tests {
     fn rounded_layer_retargets_recording_and_composites_once() {
         let bounds = Rect::new(
             Point::new(10.0, 10.0),
-            Size::new(20.0, 20.0).expect("valid size"),
+            Size::new(20.0, 20.0),
         );
         let full = test_rect(100.0, 100.0);
         let mut list = DisplayList::new();
@@ -2348,7 +2347,7 @@ mod tests {
         let outer = test_rect(40.0, 40.0);
         let inner = Rect::new(
             Point::new(10.0, 10.0),
-            Size::new(20.0, 20.0).expect("valid size"),
+            Size::new(20.0, 20.0),
         );
         let full = test_rect(100.0, 100.0);
         let mut list = DisplayList::new();
@@ -2408,7 +2407,7 @@ mod tests {
             paint.push_layer(
                 Rect::new(
                     Point::new(200.0, 200.0),
-                    Size::new(10.0, 10.0).expect("valid size"),
+                    Size::new(10.0, 10.0),
                 ),
                 4.0,
                 0.5,
@@ -2518,7 +2517,7 @@ mod tests {
     fn damage_clips_the_composite_not_the_layer_content() {
         let bounds = Rect::new(
             Point::new(10.0, 10.0),
-            Size::new(20.0, 20.0).expect("valid size"),
+            Size::new(20.0, 20.0),
         );
         let full = test_rect(100.0, 100.0);
         let mut list = DisplayList::new();
@@ -2530,7 +2529,7 @@ mod tests {
         // and only its composite is clipped to the damage region.
         let damage = Rect::new(
             Point::new(20.0, 20.0),
-            Size::new(10.0, 10.0).expect("valid size"),
+            Size::new(10.0, 10.0),
         );
 
         frame.record(&list, &[damage]).expect("valid display list");
@@ -2553,7 +2552,7 @@ mod tests {
         // all of its children entirely.
         let disjoint = Rect::new(
             Point::new(60.0, 60.0),
-            Size::new(10.0, 10.0).expect("valid size"),
+            Size::new(10.0, 10.0),
         );
         frame.reset(100, 100, 1.0);
         frame
@@ -2569,7 +2568,7 @@ mod tests {
     fn transformed_layer_bakes_origin_uv_and_translated_clips() {
         let bounds = Rect::new(
             Point::new(10.0, 10.0),
-            Size::new(20.0, 20.0).expect("valid size"),
+            Size::new(20.0, 20.0),
         );
         let mut list = DisplayList::new();
         {
@@ -2622,14 +2621,14 @@ mod tests {
             paint.fill_rect(
                 Rect::new(
                     Point::new(8.0, 0.0),
-                    Size::new(8.0, 16.0).expect("valid size"),
+                    Size::new(8.0, 16.0),
                 ),
                 Color::WHITE,
             );
             paint.backdrop_blur(
                 Rect::new(
                     Point::new(4.0, 0.0),
-                    Size::new(8.0, 16.0).expect("valid size"),
+                    Size::new(8.0, 16.0),
                 ),
                 0.0,
                 4.0,

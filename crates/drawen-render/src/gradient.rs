@@ -401,7 +401,7 @@ mod tests {
     fn rect(x: f32, y: f32, width: f32, height: f32) -> Rect {
         Rect::new(
             Point::new(x, y),
-            Size::new(width, height).expect("valid size"),
+            Size::new(width, height),
         )
     }
 

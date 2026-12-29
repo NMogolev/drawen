@@ -180,7 +180,7 @@ fn offset(available: f32, content: f32, alignment: Alignment) -> f32 {
 }
 
 fn size(width: f32, height: f32) -> Size {
-    Size::new(width, height).expect("wrap layout sizes are non-negative and not NaN")
+    Size::new(width, height)
 }
 
 #[cfg(test)]
@@ -192,7 +192,7 @@ mod tests {
     use crate::{Alignment, SizedBox};
 
     fn size(width: f32, height: f32) -> Size {
-        Size::new(width, height).expect("valid test size")
+        Size::new(width, height)
     }
 
     fn runtime_with(items: &[(f32, f32)], wrap: Wrap) -> (UiRuntime, Vec<drawen_core::WidgetId>) {

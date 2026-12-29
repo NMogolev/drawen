@@ -355,7 +355,7 @@ fn non_negative(value: f32) -> f32 {
 }
 
 fn size(width: f32, height: f32) -> Size {
-    Size::new(width, height).expect("flex layout sizes are non-negative and not NaN")
+    Size::new(width, height)
 }
 
 /// Tolerance for deciding a flexed child must be re-measured.
@@ -378,7 +378,7 @@ mod tests {
     impl FlexChild {
         fn new(width: f32, height: f32) -> Self {
             Self {
-                natural: Size::new(width, height).expect("valid size"),
+                natural: Size::new(width, height),
                 params: FlexParams::NONE,
             }
         }
@@ -405,7 +405,7 @@ mod tests {
     }
 
     fn size(width: f32, height: f32) -> Size {
-        Size::new(width, height).expect("valid test size")
+        Size::new(width, height)
     }
 
     fn row_with(children: Vec<FlexChild>, row: Row) -> UiRuntime {

@@ -960,7 +960,7 @@ impl Widget for CommandPalette {
 }
 
 fn size(width: f32, height: f32) -> Size {
-    Size::new(width, height).expect("palette sizes are non-negative and not NaN")
+    Size::new(width, height)
 }
 
 fn empty_layout() -> TextLayout {
@@ -988,7 +988,7 @@ mod tests {
     use crate::Modal;
 
     fn size(width: f32, height: f32) -> Size {
-        Size::new(width, height).expect("valid test size")
+        Size::new(width, height)
     }
 
     fn key(key: NamedKey) -> InputEvent {

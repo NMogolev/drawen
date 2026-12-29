@@ -969,7 +969,7 @@ impl Widget for Text {
             let underline_color = layout.color();
             for link in &self.links {
                 for rect in layout.selection_rects(link.range.clone()) {
-                    let Ok(size) = Size::new(rect.size.width(), 1.0) else {
+                    let Ok(size) = Size::try_new(rect.size.width(), 1.0) else {
                         continue;
                     };
                     let y = rect.origin.y + rect.size.height() - 1.0;
@@ -1195,7 +1195,7 @@ mod tests {
 
         let result = runtime
             .layout(Constraints::loose(
-                drawen_core::Size::new(30.0, 200.0).expect("valid text constraints"),
+                drawen_core::Size::new(30.0, 200.0),
             ))
             .expect("wrapping text layout succeeds");
 
@@ -1214,7 +1214,7 @@ mod tests {
         ));
         let result = runtime
             .layout(Constraints::loose(
-                Size::new(60.0, 200.0).expect("valid text constraints"),
+                Size::new(60.0, 200.0),
             ))
             .expect("styled layout succeeds");
         assert!(
@@ -1270,7 +1270,7 @@ mod tests {
         ));
         runtime
             .layout(Constraints::loose(
-                Size::new(200.0, 200.0).expect("valid text constraints"),
+                Size::new(200.0, 200.0),
             ))
             .expect("styled layout succeeds");
         let label = runtime
@@ -1298,7 +1298,7 @@ mod tests {
         ));
         runtime
             .layout(Constraints::loose(
-                Size::new(50.0, 200.0).expect("valid text constraints"),
+                Size::new(50.0, 200.0),
             ))
             .expect("styled layout succeeds");
         let label = runtime
@@ -1339,7 +1339,7 @@ mod tests {
 
         runtime
             .layout(Constraints::loose(
-                Size::new(40.0, 40.0).expect("valid constraints"),
+                Size::new(40.0, 40.0),
             ))
             .expect("resized layout succeeds");
         assert_eq!(calls.get(), 2);
@@ -1574,7 +1574,7 @@ mod selection_tests {
         runtime.set_clipboard(clipboard.clone());
         runtime
             .layout(Constraints::loose(
-                Size::new(400.0, 100.0).expect("valid constraints"),
+                Size::new(400.0, 100.0),
             ))
             .expect("layout succeeds");
         (layout, runtime, clipboard)
@@ -1702,7 +1702,7 @@ mod selection_tests {
         let mut runtime = UiRuntime::new(Text::new(layout).selectable());
         runtime
             .layout(Constraints::loose(
-                Size::new(400.0, 100.0).expect("valid constraints"),
+                Size::new(400.0, 100.0),
             ))
             .expect("layout succeeds");
         runtime
@@ -1733,7 +1733,7 @@ mod selection_tests {
         runtime.watch_layout(&text);
         runtime
             .layout(Constraints::loose(
-                Size::new(400.0, 100.0).expect("valid constraints"),
+                Size::new(400.0, 100.0),
             ))
             .expect("layout succeeds");
         runtime
@@ -1777,7 +1777,7 @@ mod selection_tests {
         runtime.set_clipboard(clipboard.clone());
         runtime
             .layout(Constraints::loose(
-                Size::new(400.0, 100.0).expect("valid constraints"),
+                Size::new(400.0, 100.0),
             ))
             .expect("layout succeeds");
         assert!(runtime.focus_widget(runtime.root()).is_ok());
@@ -1824,7 +1824,7 @@ mod selection_tests {
         let mut runtime = UiRuntime::new(Text::new(layout).selectable());
         runtime
             .layout(Constraints::loose(
-                Size::new(400.0, 100.0).expect("valid constraints"),
+                Size::new(400.0, 100.0),
             ))
             .expect("layout succeeds");
         let label = runtime
@@ -1899,7 +1899,7 @@ mod selection_tests {
         let mut runtime = UiRuntime::new(Text::new(layout));
         runtime
             .layout(Constraints::loose(
-                Size::new(400.0, 100.0).expect("valid constraints"),
+                Size::new(400.0, 100.0),
             ))
             .expect("layout succeeds");
         let label = runtime
@@ -1951,7 +1951,7 @@ mod rich_text_tests {
         let mut runtime = UiRuntime::new(widget);
         runtime
             .layout(Constraints::loose(
-                Size::new(400.0, 100.0).expect("valid constraints"),
+                Size::new(400.0, 100.0),
             ))
             .expect("layout succeeds");
         runtime
@@ -1960,7 +1960,7 @@ mod rich_text_tests {
     fn relayout(runtime: &mut UiRuntime) {
         runtime
             .layout(Constraints::loose(
-                Size::new(400.0, 100.0).expect("valid constraints"),
+                Size::new(400.0, 100.0),
             ))
             .expect("layout succeeds");
     }
@@ -2123,7 +2123,7 @@ mod rich_text_tests {
 
     #[test]
     fn icon_blits_an_image_into_the_reserved_slot() {
-        let icon = TextIcon::new(1, icon_image(), Size::new(20.0, 16.0).expect("valid size"));
+        let icon = TextIcon::new(1, icon_image(), Size::new(20.0, 16.0));
         let mut runtime = mount(
             Text::styled("a\u{FFFC}b", TextStyle::new(16.0, Color::BLACK)).with_icons(vec![icon]),
         );
@@ -2154,7 +2154,7 @@ mod rich_text_tests {
             .text_layout()
             .size()
             .width();
-        let icon = TextIcon::new(1, icon_image(), Size::new(20.0, 16.0).expect("valid size"));
+        let icon = TextIcon::new(1, icon_image(), Size::new(20.0, 16.0));
         let with_icon = mount(
             Text::styled("a\u{FFFC}b", TextStyle::new(16.0, Color::BLACK)).with_icons(vec![icon]),
         );
@@ -2189,7 +2189,7 @@ mod rich_text_tests {
             .set_icons(vec![TextIcon::new(
                 1,
                 icon_image(),
-                Size::new(40.0, 16.0).expect("valid size"),
+                Size::new(40.0, 16.0),
             )]);
         relayout(&mut runtime);
         let after = runtime
@@ -2423,7 +2423,7 @@ mod themed_text_tests {
         label.paint_styled(
             &mut PaintContext::new(&mut list),
             &dark_env,
-            Rect::new(Point::ZERO, Size::new(100.0, 20.0).expect("valid size")),
+            Rect::new(Point::ZERO, Size::new(100.0, 20.0)),
             &DssStyle::default(),
         );
         match &list.commands()[0] {

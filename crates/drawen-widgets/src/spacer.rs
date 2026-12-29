@@ -137,7 +137,7 @@ fn finite_extent(extent: f32) -> f32 {
 }
 
 fn size(width: f32, height: f32) -> Size {
-    Size::new(width, height).expect("spacer sizes are non-negative and not NaN")
+    Size::new(width, height)
 }
 
 #[cfg(test)]
@@ -148,7 +148,7 @@ mod tests {
     use super::Spacer;
 
     fn size(width: f32, height: f32) -> Size {
-        Size::new(width, height).expect("valid test size")
+        Size::new(width, height)
     }
 
     #[test]

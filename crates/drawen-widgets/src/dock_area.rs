@@ -2402,7 +2402,7 @@ fn available_size(constraints: Constraints) -> Size {
     } else {
         min.height()
     };
-    constraints.constrain(Size::new(width, height).expect("constraint extents are valid"))
+    constraints.constrain(Size::new(width, height))
 }
 
 fn first_panel(node: &LayoutNode) -> Option<PanelId> {
@@ -2481,7 +2481,7 @@ fn offset_rect(rect: Rect, offset: Point) -> Rect {
 fn rect(x: f32, y: f32, width: f32, height: f32) -> Rect {
     Rect::new(
         Point::new(x, y),
-        Size::new(width, height).expect("projected dock rectangle extents are non-negative"),
+        Size::new(width, height),
     )
 }
 
@@ -2560,7 +2560,7 @@ mod tests {
     }
 
     fn size(width: f32, height: f32) -> Size {
-        Size::new(width, height).expect("valid test size")
+        Size::new(width, height)
     }
 
     fn pointer(kind: fn(PointerEvent) -> InputEvent, x: f32, y: f32) -> InputEvent {

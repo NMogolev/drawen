@@ -1079,7 +1079,7 @@ mod tests {
         let parent = WidgetId::new(0, 0);
         let bounds = Rect::new(
             Point::new(10.0, 20.0),
-            Size::new(100.0, 40.0).expect("size"),
+            Size::new(100.0, 40.0),
         );
         let mut builder = SemanticsBuilder::new(None);
         builder.push(
@@ -1100,7 +1100,7 @@ mod tests {
                 .with_actions(AccessibilityActions::CLICK)
                 .with_bounds(Rect::new(
                     Point::ZERO,
-                    Size::new(100.0, 20.0).expect("size"),
+                    Size::new(100.0, 20.0),
                 )),
         );
         builder.push_synthetic(
@@ -1113,7 +1113,7 @@ mod tests {
                 .with_actions(AccessibilityActions::CLICK)
                 .with_bounds(Rect::new(
                     Point::new(0.0, 20.0),
-                    Size::new(100.0, 20.0).expect("size"),
+                    Size::new(100.0, 20.0),
                 )),
         );
         let tree = builder.finish(Some(parent));

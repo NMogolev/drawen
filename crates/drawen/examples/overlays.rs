@@ -60,7 +60,7 @@ impl Widget for StatusView {
 
     fn layout(&mut self, _: &mut LayoutContext<'_>, constraints: Constraints) -> LayoutResult {
         LayoutResult::new(
-            constraints.constrain(Size::new(420.0, 20.0).expect("status size is valid")),
+            constraints.constrain(Size::new(420.0, 20.0)),
         )
     }
 
@@ -179,7 +179,7 @@ impl OverlayDemo {
             )
             .expect("status row accepts one child");
 
-        let size = Size::new(720.0, 540.0).expect("window size is valid");
+        let size = Size::new(720.0, 540.0);
         runtime
             .layout(Constraints::tight(size).expect("window constraints are valid"))
             .expect("layout succeeds");

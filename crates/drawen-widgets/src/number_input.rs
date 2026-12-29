@@ -961,7 +961,7 @@ fn default_padding() -> Insets {
 }
 
 fn size(width: f32, height: f32) -> Size {
-    Size::new(width, height).expect("number input sizes are non-negative and not NaN")
+    Size::new(width, height)
 }
 
 fn empty_layout() -> TextLayout {
@@ -987,7 +987,7 @@ mod tests {
     use super::NumberInput;
 
     fn viewport() -> Constraints {
-        Constraints::tight(Size::new(200.0, 40.0).expect("valid size")).expect("valid constraints")
+        Constraints::tight(Size::new(200.0, 40.0)).expect("valid constraints")
     }
 
     fn key(key: NamedKey) -> InputEvent {

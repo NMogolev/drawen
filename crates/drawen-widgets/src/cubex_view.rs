@@ -823,7 +823,7 @@ impl Widget for CubeXView {
             DEFAULT_LOGICAL_HEIGHT
         };
         let size = constraints
-            .constrain(Size::new(width, height).expect("CubeX view sizes are non-negative"));
+            .constrain(Size::new(width, height));
         self.size = size;
         LayoutResult::new(size)
     }
@@ -1228,7 +1228,7 @@ mod tests {
     fn layout_fills_the_available_viewport() {
         let view = CubeXView::new(scene(), camera());
         let mut runtime = UiRuntime::new(view);
-        let expected = Size::new(100.0, 80.0).expect("valid size");
+        let expected = Size::new(100.0, 80.0);
         let result = runtime
             .layout(Constraints::tight(expected).expect("valid constraints"))
             .expect("CubeX view layout succeeds");
@@ -1242,7 +1242,7 @@ mod tests {
         let mut list = DisplayList::new();
         runtime
             .layout(
-                Constraints::tight(Size::new(320.0, 180.0).expect("valid size"))
+                Constraints::tight(Size::new(320.0, 180.0))
                     .expect("valid constraints"),
             )
             .expect("CubeX view layout succeeds");
@@ -1264,7 +1264,7 @@ mod tests {
         let mut list = DisplayList::new();
         runtime
             .layout(
-                Constraints::tight(Size::new(320.0, 180.0).expect("valid size"))
+                Constraints::tight(Size::new(320.0, 180.0))
                     .expect("valid constraints"),
             )
             .expect("CubeX view layout succeeds");
@@ -1372,7 +1372,7 @@ mod tests {
         let mut runtime = UiRuntime::new(view);
         runtime
             .layout(
-                Constraints::tight(Size::new(320.0, 180.0).expect("valid size"))
+                Constraints::tight(Size::new(320.0, 180.0))
                     .expect("valid constraints"),
             )
             .expect("layout succeeds");
@@ -1426,7 +1426,7 @@ mod tests {
         let mut runtime = UiRuntime::new(view);
         runtime
             .layout(
-                Constraints::tight(Size::new(320.0, 180.0).expect("valid size"))
+                Constraints::tight(Size::new(320.0, 180.0))
                     .expect("valid constraints"),
             )
             .expect("layout succeeds");
@@ -1503,7 +1503,7 @@ mod tests {
         let mut runtime = UiRuntime::new(view);
         runtime
             .layout(
-                Constraints::tight(Size::new(320.0, 180.0).expect("valid size"))
+                Constraints::tight(Size::new(320.0, 180.0))
                     .expect("valid constraints"),
             )
             .expect("layout succeeds");

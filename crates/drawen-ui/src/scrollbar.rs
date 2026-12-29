@@ -361,7 +361,7 @@ fn offset_rect(rect: Rect, origin: Point) -> Rect {
 fn rect(x: f32, y: f32, width: f32, height: f32) -> Rect {
     Rect::new(
         Point::new(x, y),
-        Size::new(width.max(0.0), height.max(0.0)).expect("scrollbar sizes are finite"),
+        Size::new(width.max(0.0), height.max(0.0)),
     )
 }
 
@@ -405,7 +405,7 @@ mod tests {
     fn viewport() -> Rect {
         Rect::new(
             Point::ZERO,
-            Size::new(100.0, 200.0).expect("valid viewport"),
+            Size::new(100.0, 200.0),
         )
     }
 
@@ -447,17 +447,17 @@ mod tests {
         let bar = geometry(100.0);
         assert_eq!(
             bar.strip,
-            Rect::new(Point::new(92.0, 0.0), Size::new(8.0, 200.0).unwrap())
+            Rect::new(Point::new(92.0, 0.0), Size::new(8.0, 200.0))
         );
         assert_eq!(
             bar.track,
-            Rect::new(Point::new(92.0, 2.0), Size::new(6.0, 196.0).unwrap())
+            Rect::new(Point::new(92.0, 2.0), Size::new(6.0, 196.0))
         );
         // Half the content is visible, so the thumb is half the track and
         // sits at the middle of its travel.
         assert_eq!(
             bar.thumb,
-            Rect::new(Point::new(92.0, 51.0), Size::new(6.0, 98.0).unwrap())
+            Rect::new(Point::new(92.0, 51.0), Size::new(6.0, 98.0))
         );
     }
 
@@ -496,7 +496,7 @@ mod tests {
 
     #[test]
     fn horizontal_geometry_mirrors_the_vertical_one() {
-        let viewport = Rect::new(Point::ZERO, Size::new(200.0, 100.0).unwrap());
+        let viewport = Rect::new(Point::ZERO, Size::new(200.0, 100.0));
         let bar = ScrollbarGeometry::new(
             viewport,
             ScrollbarAxis::Horizontal,
@@ -509,15 +509,15 @@ mod tests {
         .expect("overflowing content has a bar");
         assert_eq!(
             bar.strip,
-            Rect::new(Point::new(0.0, 92.0), Size::new(200.0, 8.0).unwrap())
+            Rect::new(Point::new(0.0, 92.0), Size::new(200.0, 8.0))
         );
         assert_eq!(
             bar.track,
-            Rect::new(Point::new(2.0, 92.0), Size::new(196.0, 6.0).unwrap())
+            Rect::new(Point::new(2.0, 92.0), Size::new(196.0, 6.0))
         );
         assert_eq!(
             bar.thumb,
-            Rect::new(Point::new(51.0, 92.0), Size::new(98.0, 6.0).unwrap())
+            Rect::new(Point::new(51.0, 92.0), Size::new(98.0, 6.0))
         );
     }
 
@@ -541,11 +541,11 @@ mod tests {
         .expect("overflowing content has a bar");
         assert_eq!(
             bar.track,
-            Rect::new(Point::new(90.0, 0.0), Size::new(10.0, 200.0).unwrap())
+            Rect::new(Point::new(90.0, 0.0), Size::new(10.0, 200.0))
         );
         assert_eq!(
             bar.thumb,
-            Rect::new(Point::new(91.0, 0.0), Size::new(8.0, 100.0).unwrap())
+            Rect::new(Point::new(91.0, 0.0), Size::new(8.0, 100.0))
         );
         assert_eq!(bar.strip, bar.track);
     }

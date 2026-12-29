@@ -284,7 +284,7 @@ fn rect_contains(outer: Rect, inner: Rect) -> bool {
 }
 
 fn size(width: f32, height: f32) -> Size {
-    Size::new(width, height).expect("image sizes are non-negative and not NaN")
+    Size::new(width, height)
 }
 
 fn u32_to_f32(value: u32) -> f32 {

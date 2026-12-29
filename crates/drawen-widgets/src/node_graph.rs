@@ -810,7 +810,6 @@ fn normalize_zoom(value: f32) -> f32 {
 
 fn size(width: f32, height: f32) -> Size {
     Size::new(width.max(0.0), height.max(0.0))
-        .expect("node graph sizes are non-negative and finite")
 }
 
 #[cfg(test)]

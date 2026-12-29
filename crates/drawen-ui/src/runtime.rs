@@ -402,11 +402,9 @@ impl LayoutContext<'_> {
                     .height()
                     .min(resolved.available.height())
                     .max(0.0),
-            )
-            .unwrap_or(Size::ZERO);
+            );
             let min = constraints.min();
-            let min = Size::new(min.width().min(max.width()), min.height().min(max.height()))
-                .unwrap_or(Size::ZERO);
+            let min = Size::new(min.width().min(max.width()), min.height().min(max.height()));
             if let Ok(capped) = Constraints::new(min, max) {
                 result = self.runtime.layout_node(id, capped, Point::ZERO)?;
                 resolved = overlay::place_overlay(
@@ -1403,7 +1401,7 @@ fn shrink_constraints_by_insets(constraints: Constraints, insets: Insets) -> Con
     } else {
         f32::INFINITY
     };
-    let (Ok(min), Ok(max)) = (Size::new(min_w, min_h), Size::new(max_w, max_h)) else {
+    let (Ok(min), Ok(max)) = (Size::try_new(min_w, min_h), Size::try_new(max_w, max_h)) else {
         return constraints;
     };
     Constraints::new(min, max).unwrap_or(constraints)
@@ -1480,8 +1478,7 @@ fn inflate_rect(rect: Rect, margin: f32) -> Rect {
         Size::new(
             rect.size.width() + margin * 2.0,
             rect.size.height() + margin * 2.0,
-        )
-        .expect("damage inflation stays finite"),
+        ),
     )
 }
 
@@ -4162,7 +4159,7 @@ impl UiRuntime {
     ///
     /// Returns the same errors as [`Self::layout`].
     pub fn resize(&mut self, size: Size) -> Result<&LayoutResult, UiRuntimeError> {
-        let finite = Size::new_clamped(
+        let finite = Size::new(
             if size.width().is_finite() {
                 size.width()
             } else {
@@ -4396,11 +4393,9 @@ impl UiRuntime {
         let max = Size::new(
             (viewport.size.width() - margin * 2.0).max(0.0),
             (viewport.size.height() - margin * 2.0).max(0.0),
-        )
-        .unwrap_or(Size::ZERO);
+        );
         let min = constraints.min();
-        let min = Size::new(min.width().min(max.width()), min.height().min(max.height()))
-            .unwrap_or(Size::ZERO);
+        let min = Size::new(min.width().min(max.width()), min.height().min(max.height()));
         Constraints::new(min, max).unwrap_or(constraints)
     }
 
@@ -5950,8 +5945,8 @@ impl UiRuntime {
             style.max_height,
         );
         let (Ok(min), Ok(max)) = (
-            Size::new(min_width, min_height),
-            Size::new(max_width, max_height),
+            Size::try_new(min_width, min_height),
+            Size::try_new(max_width, max_height),
         ) else {
             return constraints;
         };
@@ -6019,7 +6014,7 @@ impl UiRuntime {
 
         self.apply_layout(id, inner_origin, &result)?;
         let outer_result = if has_margin {
-            let outer_size = Size::new(
+            let outer_size = Size::try_new(
                 result.size().width() + margin.horizontal(),
                 result.size().height() + margin.vertical(),
             )
@@ -7022,8 +7017,7 @@ impl UiRuntime {
                     Size::new(
                         bounds.size.width() + gap * 2.0,
                         bounds.size.height() + gap * 2.0,
-                    )
-                    .expect("focus ring inflation stays finite"),
+                    ),
                 );
                 Self::paint_focus_halo(context, ring, corners.expanded(gap), halo, progress);
                 let width = FOCUS_RING_WIDTH * (0.5 + progress * 0.5);
@@ -7045,8 +7039,7 @@ impl UiRuntime {
                     Size::new(
                         (bounds.size.width() - width).max(0.0),
                         (bounds.size.height() - width).max(0.0),
-                    )
-                    .expect("focus border stays finite"),
+                    ),
                 );
                 context.stroke_rounded_rect(
                     border,
@@ -7061,8 +7054,7 @@ impl UiRuntime {
                 let thickness = 3.0 * (0.5 + progress * 0.5);
                 let bar = Rect::new(
                     Point::new(bounds.origin.x + 2.0, bounds.origin.y + inset),
-                    Size::new(thickness, (height - inset * 2.0).max(1.0))
-                        .expect("focus bar stays finite"),
+                    Size::new(thickness, (height - inset * 2.0).max(1.0)),
                 );
                 context.fill_rounded_rect(bar, thickness / 2.0, color.with_alpha(alpha));
             }
@@ -7076,7 +7068,7 @@ impl UiRuntime {
                         bounds.origin.x + (bounds.size.width() - span) / 2.0,
                         bounds.origin.y + bounds.size.height() - 3.0,
                     ),
-                    Size::new(span, 2.0).expect("focus underline stays finite"),
+                    Size::new(span, 2.0),
                 );
                 context.fill_rounded_rect(underline, 1.0, color.with_alpha(alpha));
             }
@@ -7110,7 +7102,7 @@ impl UiRuntime {
         let band = |x: f32, y: f32, width: f32, height: f32| {
             Rect::new(
                 Point::new(x, y),
-                Size::new(width, height).expect("focus halo band stays finite"),
+                Size::new(width, height),
             )
         };
         let bands = [
@@ -9369,7 +9361,7 @@ mod tests {
         fn layout(&mut self, _: &mut LayoutContext<'_>, constraints: Constraints) -> LayoutResult {
             let width = f32::from(u16::try_from(self.width.get()).expect("test width fits"));
             LayoutResult::new(
-                constraints.constrain(Size::new(width, 10.0).expect("test size is valid")),
+                constraints.constrain(Size::new(width, 10.0)),
             )
         }
     }
@@ -9394,7 +9386,7 @@ mod tests {
             self.layouts.set(self.layouts.get() + 1);
             let width = f32::from(u16::try_from(self.width.get()).expect("test width fits"));
             LayoutResult::new(
-                constraints.constrain(Size::new(width, 10.0).expect("test size is valid")),
+                constraints.constrain(Size::new(width, 10.0)),
             )
         }
 
@@ -9591,7 +9583,7 @@ mod tests {
     }
 
     fn size(width: f32, height: f32) -> Size {
-        Size::new(width, height).expect("valid test size")
+        Size::new(width, height)
     }
     fn pointer(position: Point, down: bool) -> InputEvent {
         let event = PointerEvent {
@@ -17349,7 +17341,7 @@ mod layout_audit_tests {
     };
 
     fn size(width: f32, height: f32) -> Size {
-        Size::new(width, height).expect("valid test size")
+        Size::new(width, height)
     }
 
     fn painted(runtime: &mut UiRuntime) -> DisplayList {

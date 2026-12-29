@@ -165,7 +165,7 @@ impl MessengerApp {
             )
             .expect("button exists");
 
-        let size = Size::new(520.0, 300.0).expect("window size is valid");
+        let size = Size::new(520.0, 300.0);
         runtime
             .layout(Constraints::tight(size).expect("window constraints are valid"))
             .expect("layout succeeds");
@@ -280,7 +280,6 @@ fn available_size(constraints: Constraints) -> Size {
             } else {
                 minimum.height()
             },
-        )
-        .expect("layout dimensions are finite and non-negative"),
+        ),
     )
 }

@@ -72,5 +72,5 @@ impl Widget for SizedBox {
 }
 
 fn size(width: f32, height: f32) -> Size {
-    Size::new(width, height).expect("sized box dimensions are valid")
+    Size::new(width, height)
 }

@@ -178,7 +178,7 @@ impl FocusApp {
             .append_child(list_box, list)
             .expect("sized box exists");
 
-        let size = Size::new(520.0, 560.0).expect("window size is valid");
+        let size = Size::new(520.0, 560.0);
         runtime
             .layout(Constraints::tight(size).expect("window constraints are valid"))
             .expect("layout succeeds");
@@ -274,7 +274,6 @@ fn available_size(constraints: Constraints) -> Size {
             } else {
                 minimum.height()
             },
-        )
-        .expect("layout dimensions are finite and non-negative"),
+        ),
     )
 }

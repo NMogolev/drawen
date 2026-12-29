@@ -519,7 +519,7 @@ fn edge_origin(edge: DrawerEdge, area: Rect, panel: Size, margin: f32) -> Point 
 }
 
 fn size(width: f32, height: f32) -> Size {
-    Size::new(width, height).expect("drawer sizes are non-negative and not NaN")
+    Size::new(width, height)
 }
 
 #[cfg(test)]

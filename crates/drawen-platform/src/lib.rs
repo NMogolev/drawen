@@ -996,7 +996,7 @@ mod tests {
     #[test]
     fn new_options_enable_native_decorations() {
         let options =
-            WindowOptions::new("Drawen", Size::new(640.0, 480.0).expect("valid test size"));
+            WindowOptions::new("Drawen", Size::new(640.0, 480.0));
 
         assert!(options.decorations);
         assert!(options.resizable);
@@ -1027,9 +1027,9 @@ mod tests {
 
     #[test]
     fn builders_configure_custom_chrome() {
-        let minimum = Size::new(320.0, 240.0).expect("valid test size");
+        let minimum = Size::new(320.0, 240.0);
         let defaults =
-            WindowOptions::new("Drawen", Size::new(640.0, 480.0).expect("valid test size"));
+            WindowOptions::new("Drawen", Size::new(640.0, 480.0));
         assert!(!defaults.transparent);
         assert_eq!(defaults.backdrop, WindowBackdrop::None);
 
@@ -1065,7 +1065,7 @@ mod tests {
         struct DummyWindow;
         impl WindowApplication for DummyWindow {
             fn window_options(&self) -> WindowOptions {
-                WindowOptions::new("Dummy", Size::new(100.0, 100.0).expect("valid"))
+                WindowOptions::new("Dummy", Size::new(100.0, 100.0))
             }
             fn window_event(&mut self, _event: WindowEvent) -> WindowAction {
                 WindowAction::None
@@ -1119,7 +1119,7 @@ mod tests {
 
         let manager = WindowManager::noop();
         let id = manager.next_id();
-        let min_size = Size::new(320.0, 240.0).expect("valid size");
+        let min_size = Size::new(320.0, 240.0);
         let icon = WindowIcon::from_rgba(vec![255; 4], 1, 1).expect("valid icon");
 
         manager.set_title(id, "Renamed");

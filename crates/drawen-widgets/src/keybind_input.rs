@@ -496,7 +496,6 @@ fn format_key(key: &Key) -> String {
 
 fn size(width: f32, height: f32) -> Size {
     Size::new(width.max(0.0), height.max(0.0))
-        .expect("keybind input sizes are non-negative and finite")
 }
 
 #[cfg(test)]

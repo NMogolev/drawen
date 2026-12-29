@@ -71,7 +71,7 @@ impl Widget for FormView {
                     .layout_child(
                         index,
                         Constraints::loose(
-                            Size::new(size.width(), size.height()).expect("valid child size"),
+                            Size::new(size.width(), size.height()),
                         ),
                     )
                     .expect("form view owns its children");
@@ -88,7 +88,7 @@ impl Widget for FormView {
             let (id, layout) = context
                 .layout_child(
                     index,
-                    Constraints::loose(Size::new(width, size.height()).expect("valid child size")),
+                    Constraints::loose(Size::new(width, size.height())),
                 )
                 .expect("form view owns its children");
             children.push(ChildLayout::new(id, Point::new(24.0, y)));
@@ -206,5 +206,5 @@ fn build_app() -> RuntimeApp {
         },
     );
 
-    RuntimeApp::new("Drawen bindings", Size::wh(480.0, 400.0), runtime)
+    RuntimeApp::new("Drawen bindings", Size::new(480.0, 400.0), runtime)
 }

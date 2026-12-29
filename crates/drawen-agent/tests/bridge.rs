@@ -37,7 +37,7 @@ fn agent_process_observes_and_clicks_over_tcp() {
         )
         .expect("button exists");
     runtime
-        .layout(Constraints::tight(Size::new(320.0, 200.0).expect("valid size")).expect("valid"))
+        .layout(Constraints::tight(Size::new(320.0, 200.0)).expect("valid"))
         .expect("layout succeeds");
 
     let mut server = AgentServer::bind(0).expect("loopback binds");

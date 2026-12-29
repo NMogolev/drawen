@@ -61,7 +61,7 @@ fn main() -> Result<(), std::boxed::Box<dyn std::error::Error>> {
 }
 
 fn size(width: f32, height: f32) -> Result<Size, drawen::SizeError> {
-    Size::new(width, height)
+    Size::try_new(width, height)
 }
 
 fn pointer_down(position: Point) -> InputEvent {

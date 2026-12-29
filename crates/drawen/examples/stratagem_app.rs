@@ -146,7 +146,7 @@ impl StratagemApp {
             });
         });
 
-        let size = Size::new(480.0, 160.0).expect("window size is valid");
+        let size = Size::new(480.0, 160.0);
         runtime
             .layout(Constraints::tight(size).expect("window constraints are valid"))
             .expect("layout succeeds");

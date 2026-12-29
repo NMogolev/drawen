@@ -881,7 +881,7 @@ fn count_as_f32(count: usize) -> f32 {
 }
 
 fn size(width: f32, height: f32) -> Size {
-    Size::new(width, height).expect("title bar sizes are non-negative and not NaN")
+    Size::new(width, height)
 }
 
 #[cfg(test)]

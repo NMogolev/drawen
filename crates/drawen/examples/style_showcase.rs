@@ -355,7 +355,7 @@ mod text_memo {
         runtime.invalidate_layout();
         runtime
             .layout(Constraints::loose(
-                Size::new(40.0, 40.0).expect("valid constraints"),
+                Size::new(40.0, 40.0),
             ))
             .expect("resized layout succeeds");
         assert_eq!(calls.get(), 2);
@@ -8432,7 +8432,7 @@ fn append_surfaces_page(
     let icon = TextIcon::new(
         icon_byte,
         Arc::new(drawen_logo()),
-        Size::new(18.0, 18.0).expect("icon size is valid"),
+        Size::new(18.0, 18.0),
     );
     runtime
         .append_child(
@@ -11596,7 +11596,7 @@ fn tight(width: f32, height: f32) -> Constraints {
 }
 
 fn valid_size(width: f32, height: f32) -> Size {
-    Size::new(width.max(0.0), height.max(0.0)).expect("showcase dimensions are valid")
+    Size::new(width.max(0.0), height.max(0.0))
 }
 
 fn usize_to_f32(value: usize) -> f32 {

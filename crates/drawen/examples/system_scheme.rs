@@ -68,7 +68,7 @@ impl SchemeApp {
             .append_child(root, TextField::new())
             .expect("root exists");
 
-        let size = Size::new(480.0, 440.0).expect("window size is valid");
+        let size = Size::new(480.0, 440.0);
         let mut app = Self {
             runtime,
             size,
@@ -198,7 +198,7 @@ impl Widget for SchemeView {
             let (id, layout) = context
                 .layout_child(
                     index,
-                    Constraints::loose(Size::new(width, size.height()).expect("valid child size")),
+                    Constraints::loose(Size::new(width, size.height())),
                 )
                 .expect("scheme view owns its children");
             children.push(ChildLayout::new(id, Point::new(padding, y)));
@@ -287,8 +287,7 @@ fn available_size(constraints: Constraints) -> Size {
             } else {
                 minimum.height()
             },
-        )
-        .expect("layout dimensions are finite and non-negative"),
+        ),
     )
 }
 

@@ -202,7 +202,7 @@ impl Widget for StatusBar {
 }
 
 fn size(width: f32, height: f32) -> Size {
-    Size::new(width, height).expect("status bar sizes are non-negative and not NaN")
+    Size::new(width, height)
 }
 
 #[cfg(test)]

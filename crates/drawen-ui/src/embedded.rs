@@ -373,7 +373,7 @@ mod tests {
     #[test]
     fn embedded_host_hit_tests_shell_vs_passthrough_and_paints_on_demand() {
         let clicks = Rc::new(Cell::new(0));
-        let bar_rect = Rect::new(Point::ZERO, Size::new(800.0, 32.0).unwrap());
+        let bar_rect = Rect::new(Point::ZERO, Size::new(800.0, 32.0));
         let mut runtime = UiRuntime::new(TransparentShellRoot {
             child_rect: bar_rect,
         });
@@ -386,7 +386,7 @@ mod tests {
             )
             .unwrap();
 
-        let mut host = EmbeddedHost::new(runtime, Size::new(800.0, 600.0).unwrap(), 2.0);
+        let mut host = EmbeddedHost::new(runtime, Size::new(800.0, 600.0), 2.0);
 
         // First frame must paint in full.
         let frame = host.paint_if_needed().expect("initial frame");
@@ -420,8 +420,8 @@ mod tests {
         assert!(host.paint_if_needed().is_some());
 
         // Resize invalidates and paints at the new size.
-        host.resize(Size::new(1280.0, 720.0).unwrap(), 1.5);
-        assert_eq!(host.size(), Size::new(1280.0, 720.0).unwrap());
+        host.resize(Size::new(1280.0, 720.0), 1.5);
+        assert_eq!(host.size(), Size::new(1280.0, 720.0));
         assert_eq!(host.scale_factor(), 1.5);
         let resized = host.paint_if_needed().expect("resized frame");
         assert_eq!(resized.damage, FrameDamage::Full);
@@ -437,7 +437,7 @@ mod tests {
         let shared = SharedUiContext::new(LightTheme);
 
         // Two independent shell runtimes (e.g. monitor bar + OSD) sharing one context.
-        let bar_rect = Rect::new(Point::ZERO, Size::new(800.0, 32.0).unwrap());
+        let bar_rect = Rect::new(Point::ZERO, Size::new(800.0, 32.0));
         let mut rt_bar = UiRuntime::with_shared(
             TransparentShellRoot {
                 child_rect: bar_rect,
@@ -453,7 +453,7 @@ mod tests {
             )
             .unwrap();
 
-        let osd_rect = Rect::new(Point::new(300.0, 500.0), Size::new(200.0, 48.0).unwrap());
+        let osd_rect = Rect::new(Point::new(300.0, 500.0), Size::new(200.0, 48.0));
         let mut rt_osd = UiRuntime::with_shared(
             TransparentShellRoot {
                 child_rect: osd_rect,
@@ -469,8 +469,8 @@ mod tests {
             )
             .unwrap();
 
-        let mut bar_host = EmbeddedHost::new(rt_bar, Size::new(800.0, 600.0).unwrap(), 1.0);
-        let mut osd_host = EmbeddedHost::new(rt_osd, Size::new(800.0, 600.0).unwrap(), 1.0);
+        let mut bar_host = EmbeddedHost::new(rt_bar, Size::new(800.0, 600.0), 1.0);
+        let mut osd_host = EmbeddedHost::new(rt_osd, Size::new(800.0, 600.0), 1.0);
 
         // Both hosts share the exact same Arc<dyn Theme> instance.
         assert!(Arc::ptr_eq(

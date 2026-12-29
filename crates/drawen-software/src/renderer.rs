@@ -562,7 +562,7 @@ impl SoftwareRenderer {
                     color,
                 } => {
                     let r = radius.max(0.0);
-                    if let Ok(size) = drawen_core::Size::new(r * 2.0, r * 2.0) {
+                    if let Ok(size) = drawen_core::Size::try_new(r * 2.0, r * 2.0) {
                         let rect = Rect::new(Point::new(center.x - r, center.y - r), size);
                         Self::fill_shape(
                             target,
@@ -581,7 +581,7 @@ impl SoftwareRenderer {
                     color,
                 } => {
                     let r = radius.max(0.0);
-                    if let Ok(size) = drawen_core::Size::new(r * 2.0, r * 2.0) {
+                    if let Ok(size) = drawen_core::Size::try_new(r * 2.0, r * 2.0) {
                         let rect = Rect::new(Point::new(center.x - r, center.y - r), size);
                         Self::fill_shape(
                             target,
@@ -1081,8 +1081,7 @@ fn expand(rect: Rect, amount: f32) -> Rect {
         Size::new(
             rect.size.width() + amount * 2.0,
             rect.size.height() + amount * 2.0,
-        )
-        .expect("expanding a finite non-negative rectangle stays valid"),
+        ),
     )
 }
 

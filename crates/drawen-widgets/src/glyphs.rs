@@ -92,7 +92,7 @@ pub(crate) fn segment(
 ) {
     let rect = Rect::new(
         Point::new(-length / 2.0, -thickness / 2.0),
-        Size::new(length, thickness).expect("glyph segments stay finite"),
+        Size::new(length, thickness),
     );
     let transform = Affine::rotate(angle).then(Affine::translate(center.x, center.y));
     context.with_transform(transform, |context| {
@@ -115,7 +115,7 @@ mod tests {
 
     #[test]
     fn tick_paints_two_rotated_capsules_inside_bounds() {
-        let bounds = Rect::new(Point::new(10.0, 20.0), Size::new(18.0, 18.0).unwrap());
+        let bounds = Rect::new(Point::new(10.0, 20.0), Size::new(18.0, 18.0));
         let list = commands(|context| {
             paint_tick(context, bounds, 2.0, drawen_core::Color::WHITE);
         });

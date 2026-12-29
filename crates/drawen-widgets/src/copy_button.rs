@@ -361,7 +361,6 @@ fn paint_copy_glyph(context: &mut PaintContext<'_>, bounds: Rect, color: Color) 
 
 fn size(width: f32, height: f32) -> Size {
     Size::new(width.max(0.0), height.max(0.0))
-        .expect("copy button sizes are non-negative and finite")
 }
 
 #[cfg(test)]

@@ -25,7 +25,7 @@ pub(crate) fn paint_focus_bar(context: &mut PaintContext<'_>, row: Rect, accent:
     let inset = (height * 0.2).clamp(2.0, 6.0);
     let bar = Rect::new(
         Point::new(row.origin.x + 2.0, row.origin.y + inset),
-        Size::new(3.0, (height - inset * 2.0).max(1.0)).expect("row focus bar stays finite"),
+        Size::new(3.0, (height - inset * 2.0).max(1.0)),
     );
     context.fill_rounded_rect(bar, 1.5, accent);
 }

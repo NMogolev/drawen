@@ -362,7 +362,7 @@ impl AnalyticsApp {
             .append_child(runtime.root(), legend)
             .expect("root exists");
 
-        let size = Size::new(980.0, 640.0).expect("window size is valid");
+        let size = Size::new(980.0, 640.0);
         runtime
             .layout(Constraints::tight(size).expect("window constraints are valid"))
             .expect("layout succeeds");
@@ -462,7 +462,7 @@ impl WindowApplication for AnalyticsApp {
 }
 
 fn extent(width: f32, height: f32) -> Size {
-    Size::new(width.max(0.0), height.max(0.0)).expect("dashboard extents are non-negative")
+    Size::new(width.max(0.0), height.max(0.0))
 }
 
 fn tight(width: f32, height: f32) -> Constraints {
@@ -484,7 +484,6 @@ fn available_size(constraints: Constraints) -> Size {
             } else {
                 minimum.height()
             },
-        )
-        .expect("layout dimensions are finite and non-negative"),
+        ),
     )
 }

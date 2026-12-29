@@ -37,7 +37,7 @@ impl AgentWindow {
     fn new() -> Self {
         let mut root = Container::new();
         root.set_background(Some(Color::WHITE));
-        let size = Size::new(480.0, 280.0).expect("window size is valid");
+        let size = Size::new(480.0, 280.0);
         let mut runtime = UiRuntime::new(root);
 
         let button = Button::new();

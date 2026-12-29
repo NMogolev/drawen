@@ -248,7 +248,7 @@ fn microseconds(duration: Duration) -> f64 {
 }
 
 fn fixed_size(width: f32, height: f32) -> Size {
-    Size::new(width, height).expect("benchmark dimensions are finite")
+    Size::new(width, height)
 }
 
 fn u32_to_f32(value: u32) -> f32 {

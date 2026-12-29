@@ -705,7 +705,7 @@ impl MemoText {
 }
 
 fn valid_size(width: f32, height: f32) -> Size {
-    Size::new(width.max(0.0), height.max(0.0)).expect("studio sizes are finite")
+    Size::new(width.max(0.0), height.max(0.0))
 }
 
 // ---------------------------------------------------------------------------
@@ -2953,7 +2953,7 @@ fn main() -> Result<(), drawen_platform_winit::RunError> {
 }
 
 fn size() -> drawen::Size {
-    drawen::Size::new(1440.0, 860.0).expect("valid window size")
+    drawen::Size::new(1440.0, 860.0)
 }
 "#;
 
@@ -2971,7 +2971,7 @@ fn main() -> Result<(), drawen_platform_winit::RunError> {
 }
 
 fn size() -> drawen::Size {
-    drawen::Size::new(1280.0, 720.0).expect("valid window size")
+    drawen::Size::new(1280.0, 720.0)
 }
 "#;
 

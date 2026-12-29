@@ -131,7 +131,7 @@ mod tests {
     use crate::SizedBox;
 
     fn size(width: f32, height: f32) -> Size {
-        Size::new(width, height).expect("valid test size")
+        Size::new(width, height)
     }
 
     #[test]

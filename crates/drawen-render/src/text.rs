@@ -2386,7 +2386,7 @@ impl FontdueTextShaper {
             }
             _ => ink_width,
         };
-        let size = Size::new(size_width, y).unwrap_or(Size::ZERO);
+        let size = Size::new(size_width, y);
 
         TextLayout {
             identity: next_layout_identity(),
@@ -3054,7 +3054,7 @@ fn line_text_clusters(
 }
 
 fn size(width: f32, height: f32) -> Size {
-    Size::new(width, height).expect("text layout sizes are finite and non-negative")
+    Size::new(width, height)
 }
 
 #[cfg(test)]
@@ -3435,7 +3435,7 @@ mod tests {
     fn icon_reserves_advance_and_paints_no_glyph() {
         let shaper = FontdueTextShaper::ubuntu_light();
         let style = TextStyle::new(16.0, Color::BLACK);
-        let icon = TextIcon::new(1, icon_image(), Size::new(20.0, 16.0).expect("valid size"));
+        let icon = TextIcon::new(1, icon_image(), Size::new(20.0, 16.0));
         let layout = shaper.layout_rich_with_icons("a\u{FFFC}b", &style, None, &[], &[icon]);
         // The placeholder reserves 20px of advance on top of the two letters.
         let plain = shaper.layout("ab", &style, None);
@@ -3487,7 +3487,7 @@ mod tests {
     fn icon_advance_participates_in_wrapping() {
         let shaper = FontdueTextShaper::ubuntu_light();
         let style = TextStyle::new(16.0, Color::BLACK);
-        let icon = TextIcon::new(1, icon_image(), Size::new(200.0, 16.0).expect("valid size"));
+        let icon = TextIcon::new(1, icon_image(), Size::new(200.0, 16.0));
         // A 200px icon cannot share a 60px line with the letters, so it wraps.
         let layout = shaper.layout_rich_with_icons("a\u{FFFC}b", &style, Some(60.0), &[], &[icon]);
         assert!(layout.lines().len() >= 2, "the wide icon forces a wrap");

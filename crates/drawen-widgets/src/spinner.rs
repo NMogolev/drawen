@@ -326,7 +326,7 @@ impl Widget for Spinner {
 }
 
 fn size(width: f32, height: f32) -> Size {
-    Size::new(width, height).expect("spinner sizes are non-negative and not NaN")
+    Size::new(width, height)
 }
 
 fn usize_to_f32(value: usize) -> f32 {

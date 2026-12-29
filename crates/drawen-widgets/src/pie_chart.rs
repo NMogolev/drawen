@@ -812,7 +812,7 @@ fn hash_color(hash: &mut u64, color: Color) {
 }
 
 fn size(width: f32, height: f32) -> Size {
-    Size::new(width.max(0.0), height.max(0.0)).expect("pie sizes are non-negative and finite")
+    Size::new(width.max(0.0), height.max(0.0))
 }
 
 #[cfg(test)]

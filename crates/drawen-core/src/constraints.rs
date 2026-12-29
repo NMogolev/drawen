@@ -80,8 +80,8 @@ impl Constraints {
         let max_w = max.width().max(min_w);
         let max_h = max.height().max(min_h);
         Self {
-            min: Size::new_clamped(min_w, min_h),
-            max: Size::new_clamped(max_w, max_h),
+            min: Size::new(min_w, min_h),
+            max: Size::new(max_w, max_h),
         }
     }
 
@@ -94,10 +94,10 @@ impl Constraints {
         Self::new_clamped(size, size)
     }
 
-    /// Shorthand for `Constraints::tight_clamped(Size::wh(width, height))`.
+    /// Shorthand for `Constraints::tight_clamped(Size::new(width, height))`.
     #[must_use]
     pub fn tight_wh(width: f32, height: f32) -> Self {
-        Self::tight_clamped(Size::wh(width, height))
+        Self::tight_clamped(Size::new(width, height))
     }
 
     /// Returns the minimum permitted size.
@@ -134,7 +134,7 @@ impl Constraints {
         } else {
             self.min.height()
         };
-        self.constrain(Size::new_clamped(width, height))
+        self.constrain(Size::new(width, height))
     }
 
     /// Returns whether `size` lies within this range.
@@ -173,7 +173,7 @@ mod tests {
     use crate::Size;
 
     fn size(width: f32, height: f32) -> Size {
-        Size::new(width, height).expect("valid test size")
+        Size::new(width, height)
     }
 
     #[test]
@@ -189,8 +189,8 @@ mod tests {
 
     #[test]
     fn size_new_clamped_floors_negative_and_nan_extents() {
-        assert_eq!(Size::new_clamped(-5.0, f32::NAN), Size::ZERO);
-        assert_eq!(Size::new_clamped(40.0, 20.0), size(40.0, 20.0));
+        assert_eq!(Size::new(-5.0, f32::NAN), Size::ZERO);
+        assert_eq!(Size::new(40.0, 20.0), size(40.0, 20.0));
         assert_eq!(Constraints::UNBOUNDED.available_size(), Size::ZERO);
     }
 
@@ -208,18 +208,18 @@ mod tests {
 
     #[test]
     fn infallible_size_wh_and_clamped_constraints_never_fail() {
-        assert_eq!(Size::wh(320.0, 200.0), size(320.0, 200.0));
-        assert_eq!(Size::wh(-10.0, f32::NAN), Size::ZERO);
+        assert_eq!(Size::new(320.0, 200.0), size(320.0, 200.0));
+        assert_eq!(Size::new(-10.0, f32::NAN), Size::ZERO);
 
         let tight = Constraints::tight_wh(100.0, 50.0);
         assert_eq!(tight.min(), size(100.0, 50.0));
         assert_eq!(tight.max(), size(100.0, 50.0));
 
-        let unbounded_tight = Constraints::tight_clamped(Size::wh(f32::INFINITY, 40.0));
+        let unbounded_tight = Constraints::tight_clamped(Size::new(f32::INFINITY, 40.0));
         assert_eq!(unbounded_tight.min(), size(0.0, 40.0));
         assert_eq!(unbounded_tight.max(), size(f32::INFINITY, 40.0));
 
-        let clamped = Constraints::new_clamped(Size::wh(50.0, 20.0), Size::wh(10.0, 80.0));
+        let clamped = Constraints::new_clamped(Size::new(50.0, 20.0), Size::new(10.0, 80.0));
         assert_eq!(clamped.min(), size(50.0, 20.0));
         assert_eq!(clamped.max(), size(50.0, 80.0));
     }

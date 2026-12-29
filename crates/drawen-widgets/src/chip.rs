@@ -349,7 +349,7 @@ impl Widget for Chip {
 }
 
 fn size(width: f32, height: f32) -> Size {
-    Size::new(width, height).expect("chip sizes are non-negative and not NaN")
+    Size::new(width, height)
 }
 
 #[cfg(test)]

@@ -359,7 +359,7 @@ impl Splitter {
 }
 
 fn valid_size(width: f32, height: f32) -> Size {
-    Size::new(width, height).expect("splitter layout sizes are non-negative and not NaN")
+    Size::new(width, height)
 }
 
 fn rect(x: f32, y: f32, width: f32, height: f32) -> Rect {

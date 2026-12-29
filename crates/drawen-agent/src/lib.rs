@@ -28,7 +28,7 @@
 //!     .append_child(button, Text::styled("Save", TextStyle::new(14.0, Color::BLACK)))
 //!     .unwrap();
 //! runtime
-//!     .layout(Constraints::tight(Size::new(320.0, 200.0).unwrap()).unwrap())
+//!     .layout(Constraints::tight(Size::new(320.0, 200.0)).unwrap())
 //!     .unwrap();
 //!
 //! let agent = Agent::new();

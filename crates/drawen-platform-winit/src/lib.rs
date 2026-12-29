@@ -1610,7 +1610,7 @@ fn should_refresh_accessibility(event: &WindowEvent) -> bool {
 
 fn logical_size(physical: PhysicalSize<u32>, scale_factor: f64) -> Result<Size, RunError> {
     let logical: LogicalSize<f64> = physical.to_logical(scale_factor);
-    Size::new(
+    Size::try_new(
         to_logical_coordinate(logical.width),
         to_logical_coordinate(logical.height),
     )

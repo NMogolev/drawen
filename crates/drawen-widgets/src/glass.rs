@@ -272,7 +272,7 @@ mod tests {
         theme: impl drawen_ui::Theme + 'static,
     ) -> DisplayList {
         let mut runtime = UiRuntime::with_environment(widget, UiEnvironment::new(theme));
-        let bounds = Constraints::tight(Size::new(260.0, 140.0).expect("valid size"))
+        let bounds = Constraints::tight(Size::new(260.0, 140.0))
             .expect("valid constraints");
         runtime.layout(bounds).expect("layout");
         let mut list = DisplayList::new();

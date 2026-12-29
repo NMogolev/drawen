@@ -96,7 +96,7 @@ impl Widget for AspectRatio {
 }
 
 fn size(width: f32, height: f32) -> Size {
-    Size::new(width, height).expect("aspect ratio sizes are non-negative and not NaN")
+    Size::new(width, height)
 }
 
 #[cfg(test)]
@@ -108,7 +108,7 @@ mod tests {
     use crate::SizedBox;
 
     fn size(width: f32, height: f32) -> Size {
-        Size::new(width, height).expect("valid test size")
+        Size::new(width, height)
     }
 
     #[test]

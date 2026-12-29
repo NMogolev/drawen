@@ -7575,7 +7575,7 @@ impl PreparedFrame {
                     color,
                 } => {
                     let r = radius.max(0.0);
-                    if let Ok(size) = drawen_core::Size::new(r * 2.0, r * 2.0) {
+                    if let Ok(size) = drawen_core::Size::try_new(r * 2.0, r * 2.0) {
                         let rect = Rect::new(Point::new(center.x - r, center.y - r), size);
                         self.add_shape(rect, ShapeCorners::uniform(r), 0.0, 0.0, *color)?;
                     }
@@ -7587,7 +7587,7 @@ impl PreparedFrame {
                     color,
                 } => {
                     let r = radius.max(0.0);
-                    if let Ok(size) = drawen_core::Size::new(r * 2.0, r * 2.0) {
+                    if let Ok(size) = drawen_core::Size::try_new(r * 2.0, r * 2.0) {
                         let rect = Rect::new(Point::new(center.x - r, center.y - r), size);
                         self.add_shape(rect, ShapeCorners::uniform(r), stroke.width, 0.0, *color)?;
                     }
@@ -7616,7 +7616,7 @@ impl PreparedFrame {
                     let w = stroke.width.max(0.0);
                     if len > 0.0
                         && w > 0.0
-                        && let Ok(size) = drawen_core::Size::new(len, w)
+                        && let Ok(size) = drawen_core::Size::try_new(len, w)
                     {
                         let angle = dy.atan2(dx);
                         let saved = self.state.transform;
@@ -7648,7 +7648,7 @@ impl PreparedFrame {
                             .get_or_build(*radius, *start_angle, *sweep_angle);
                         let saved = self.state.transform;
                         for &(from_rel, angle, len) in segments.iter() {
-                            if let Ok(size) = drawen_core::Size::new(len, w) {
+                            if let Ok(size) = drawen_core::Size::try_new(len, w) {
                                 self.state.transform = Affine::rotate(angle)
                                     .then(Affine::translate(
                                         center.x + from_rel.x,
@@ -8383,8 +8383,7 @@ impl PreparedFrame {
                     drawen_core::Size::new(
                         rect.size.width() + stroke_width,
                         rect.size.height() + stroke_width,
-                    )
-                    .expect("validated finite stroke expansion"),
+                    ),
                 ),
                 corners.radii.expanded(half).clamped(limit),
             )
@@ -11192,7 +11191,7 @@ mod tests {
             TextureId::new(1),
             Rect::new(
                 Point::new(2.0, 3.0),
-                Size::new(10.0, 20.0).expect("valid test size"),
+                Size::new(10.0, 20.0),
             ),
         );
         let mut frame = PreparedFrame::new(100, 100, 1.0);
@@ -11205,7 +11204,7 @@ mod tests {
 
     #[test]
     fn records_layer_opacity_into_every_draw_kind() {
-        let rect = Rect::new(Point::ZERO, Size::new(10.0, 10.0).expect("valid size"));
+        let rect = Rect::new(Point::ZERO, Size::new(10.0, 10.0));
         let layout = FontdueTextShaper::ubuntu_light().layout(
             "T",
             &TextStyle::new(16.0, Color::WHITE),
@@ -11241,7 +11240,7 @@ mod tests {
 
     #[test]
     fn layer_opacity_nests_multiplicatively_and_save_restore_isolates_it() {
-        let rect = Rect::new(Point::ZERO, Size::new(10.0, 10.0).expect("valid size"));
+        let rect = Rect::new(Point::ZERO, Size::new(10.0, 10.0));
         let mut list = DisplayList::new();
         {
             let mut paint = PaintContext::new(&mut list);
@@ -11292,9 +11291,9 @@ mod tests {
     fn square_opaque_layer_records_a_plain_clip() {
         let bounds = Rect::new(
             Point::new(10.0, 10.0),
-            Size::new(20.0, 20.0).expect("valid size"),
+            Size::new(20.0, 20.0),
         );
-        let full = Rect::new(Point::ZERO, Size::new(100.0, 100.0).expect("valid size"));
+        let full = Rect::new(Point::ZERO, Size::new(100.0, 100.0));
         let mut list = DisplayList::new();
         {
             let mut paint = PaintContext::new(&mut list);
@@ -11333,9 +11332,9 @@ mod tests {
     fn rounded_layer_retargets_recording_and_composites_once() {
         let bounds = Rect::new(
             Point::new(10.0, 10.0),
-            Size::new(20.0, 20.0).expect("valid size"),
+            Size::new(20.0, 20.0),
         );
-        let full = Rect::new(Point::ZERO, Size::new(100.0, 100.0).expect("valid size"));
+        let full = Rect::new(Point::ZERO, Size::new(100.0, 100.0));
         let mut list = DisplayList::new();
         PaintContext::new(&mut list).with_layer(bounds, 4.0, 0.5, |paint| {
             paint.fill_rect(full, Color::WHITE);
@@ -11391,12 +11390,12 @@ mod tests {
 
     #[test]
     fn nested_layers_fade_once_per_level() {
-        let outer = Rect::new(Point::ZERO, Size::new(40.0, 40.0).expect("valid size"));
+        let outer = Rect::new(Point::ZERO, Size::new(40.0, 40.0));
         let inner = Rect::new(
             Point::new(10.0, 10.0),
-            Size::new(20.0, 20.0).expect("valid size"),
+            Size::new(20.0, 20.0),
         );
-        let full = Rect::new(Point::ZERO, Size::new(100.0, 100.0).expect("valid size"));
+        let full = Rect::new(Point::ZERO, Size::new(100.0, 100.0));
         let mut list = DisplayList::new();
         {
             let mut paint = PaintContext::new(&mut list);
@@ -11441,8 +11440,8 @@ mod tests {
 
     #[test]
     fn culled_layers_run_state_commands_but_no_draws() {
-        let bounds = Rect::new(Point::ZERO, Size::new(8.0, 8.0).expect("valid size"));
-        let full = Rect::new(Point::ZERO, Size::new(100.0, 100.0).expect("valid size"));
+        let bounds = Rect::new(Point::ZERO, Size::new(8.0, 8.0));
+        let full = Rect::new(Point::ZERO, Size::new(100.0, 100.0));
         let mut list = DisplayList::new();
         {
             let mut paint = PaintContext::new(&mut list);
@@ -11454,7 +11453,7 @@ mod tests {
             paint.push_layer(
                 Rect::new(
                     Point::new(200.0, 200.0),
-                    Size::new(10.0, 10.0).expect("valid size"),
+                    Size::new(10.0, 10.0),
                 ),
                 4.0,
                 0.5,
@@ -11492,7 +11491,7 @@ mod tests {
 
     #[test]
     fn reports_unmatched_and_invalid_layers() {
-        let bounds = Rect::new(Point::ZERO, Size::new(8.0, 8.0).expect("valid size"));
+        let bounds = Rect::new(Point::ZERO, Size::new(8.0, 8.0));
         let mut frame = PreparedFrame::new(100, 100, 1.0);
 
         let mut list = DisplayList::new();
@@ -11527,8 +11526,8 @@ mod tests {
 
     #[test]
     fn layer_state_is_isolated_from_the_parent() {
-        let bounds = Rect::new(Point::ZERO, Size::new(8.0, 8.0).expect("valid size"));
-        let full = Rect::new(Point::ZERO, Size::new(100.0, 100.0).expect("valid size"));
+        let bounds = Rect::new(Point::ZERO, Size::new(8.0, 8.0));
+        let full = Rect::new(Point::ZERO, Size::new(100.0, 100.0));
         let mut list = DisplayList::new();
         {
             let mut paint = PaintContext::new(&mut list);
@@ -11564,9 +11563,9 @@ mod tests {
     fn damage_clips_the_composite_not_the_layer_content() {
         let bounds = Rect::new(
             Point::new(10.0, 10.0),
-            Size::new(20.0, 20.0).expect("valid size"),
+            Size::new(20.0, 20.0),
         );
-        let full = Rect::new(Point::ZERO, Size::new(100.0, 100.0).expect("valid size"));
+        let full = Rect::new(Point::ZERO, Size::new(100.0, 100.0));
         let mut list = DisplayList::new();
         PaintContext::new(&mut list).with_layer(bounds, 4.0, 0.5, |paint| {
             paint.fill_rect(full, Color::WHITE);
@@ -11576,7 +11575,7 @@ mod tests {
         // and only its composite is clipped to the damage region.
         let damage = Rect::new(
             Point::new(20.0, 20.0),
-            Size::new(10.0, 10.0).expect("valid size"),
+            Size::new(10.0, 10.0),
         );
 
         frame
@@ -11606,7 +11605,7 @@ mod tests {
         // all of its children entirely.
         let disjoint = Rect::new(
             Point::new(60.0, 60.0),
-            Size::new(10.0, 10.0).expect("valid size"),
+            Size::new(10.0, 10.0),
         );
         frame.reset(100, 100, 1.0);
         frame
@@ -11622,7 +11621,7 @@ mod tests {
     fn transformed_layer_bakes_origin_uv_and_translated_clips() {
         let bounds = Rect::new(
             Point::new(10.0, 10.0),
-            Size::new(20.0, 20.0).expect("valid size"),
+            Size::new(20.0, 20.0),
         );
         let mut list = DisplayList::new();
         {
@@ -11630,7 +11629,7 @@ mod tests {
             paint.transform(Affine::scale(2.0, 2.0));
             paint.push_clip(Rect::new(
                 Point::ZERO,
-                Size::new(15.0, 15.0).expect("valid size"),
+                Size::new(15.0, 15.0),
             ));
             paint.with_layer(bounds, 4.0, 0.5, |paint| {
                 paint.fill_rect(bounds, Color::WHITE);
@@ -11677,7 +11676,7 @@ mod tests {
 
     #[test]
     fn reset_restores_full_opacity_and_clears_the_opacity_stack() {
-        let rect = Rect::new(Point::ZERO, Size::new(10.0, 10.0).expect("valid size"));
+        let rect = Rect::new(Point::ZERO, Size::new(10.0, 10.0));
         let mut list = DisplayList::new();
         {
             let mut paint = PaintContext::new(&mut list);
@@ -11698,7 +11697,7 @@ mod tests {
     fn prepared_frame_reset_keeps_capacity_and_clears_content() {
         let mut list = DisplayList::new();
         PaintContext::new(&mut list).fill_rect(
-            Rect::new(Point::ZERO, Size::new(10.0, 10.0).expect("valid size")),
+            Rect::new(Point::ZERO, Size::new(10.0, 10.0)),
             Color::BLACK,
         );
         let mut frame = PreparedFrame::new(100, 100, 1.0);
@@ -11741,13 +11740,13 @@ mod tests {
         let mut list = DisplayList::new();
         let mut paint = PaintContext::new(&mut list);
         paint.fill_rect(
-            Rect::new(Point::ZERO, Size::new(10.0, 10.0).expect("valid size")),
+            Rect::new(Point::ZERO, Size::new(10.0, 10.0)),
             Color::BLACK,
         );
         paint.fill_rect(
             Rect::new(
                 Point::new(12.0, 0.0),
-                Size::new(10.0, 10.0).expect("valid size"),
+                Size::new(10.0, 10.0),
             ),
             Color::WHITE,
         );
@@ -11768,13 +11767,13 @@ mod tests {
         let mut list = DisplayList::new();
         let mut paint = PaintContext::new(&mut list);
         paint.fill_rect(
-            Rect::new(Point::ZERO, Size::new(10.0, 10.0).expect("valid size")),
+            Rect::new(Point::ZERO, Size::new(10.0, 10.0)),
             Color::BLACK,
         );
         paint.fill_rect(
             Rect::new(
                 Point::new(50.0, 50.0),
-                Size::new(10.0, 10.0).expect("valid size"),
+                Size::new(10.0, 10.0),
             ),
             Color::WHITE,
         );
@@ -11784,7 +11783,7 @@ mod tests {
             &list,
             Some(Rect::new(
                 Point::new(40.0, 40.0),
-                Size::new(30.0, 30.0).expect("valid size"),
+                Size::new(30.0, 30.0),
             )),
         )
         .expect("valid display list");
@@ -11796,7 +11795,7 @@ mod tests {
             &list,
             Some(Rect::new(
                 Point::ZERO,
-                Size::new(15.0, 15.0).expect("valid size"),
+                Size::new(15.0, 15.0),
             )),
         )
         .expect("valid display list");
@@ -11813,10 +11812,10 @@ mod tests {
         let mut paint = PaintContext::new(&mut list);
         paint.save();
         paint.with_clip(
-            Rect::new(Point::ZERO, Size::new(10.0, 10.0).expect("valid size")),
+            Rect::new(Point::ZERO, Size::new(10.0, 10.0)),
             |paint| {
                 paint.fill_rect(
-                    Rect::new(Point::ZERO, Size::new(10.0, 10.0).expect("valid size")),
+                    Rect::new(Point::ZERO, Size::new(10.0, 10.0)),
                     Color::BLACK,
                 );
             },
@@ -11828,7 +11827,7 @@ mod tests {
                 &list,
                 Some(Rect::new(
                     Point::new(50.0, 50.0),
-                    Size::new(10.0, 10.0).expect("valid size"),
+                    Size::new(10.0, 10.0),
                 )),
             )
             .expect("state commands stay balanced when draws are culled");
@@ -11841,13 +11840,13 @@ mod tests {
         // snapshot must bring back even clips popped and replaced after the
         // save, not merely truncate the current stack.
         let left = Clip {
-            rect: Rect::new(Point::ZERO, Size::new(20.0, 10.0).expect("valid size")),
+            rect: Rect::new(Point::ZERO, Size::new(20.0, 10.0)),
             transform: Affine::IDENTITY,
         };
         let right = Clip {
             rect: Rect::new(
                 Point::new(20.0, 0.0),
-                Size::new(20.0, 10.0).expect("valid size"),
+                Size::new(20.0, 10.0),
             ),
             transform: Affine::IDENTITY,
         };
@@ -11865,12 +11864,12 @@ mod tests {
 
     #[test]
     fn restore_returns_to_the_saved_clip_snapshot() {
-        let left = Rect::new(Point::ZERO, Size::new(20.0, 10.0).expect("valid size"));
+        let left = Rect::new(Point::ZERO, Size::new(20.0, 10.0));
         let overlap = Rect::new(
             Point::new(10.0, 0.0),
-            Size::new(20.0, 10.0).expect("valid size"),
+            Size::new(20.0, 10.0),
         );
-        let whole = Rect::new(Point::ZERO, Size::new(40.0, 10.0).expect("valid size"));
+        let whole = Rect::new(Point::ZERO, Size::new(40.0, 10.0));
         let mut list = DisplayList::new();
         let mut paint = PaintContext::new(&mut list);
         paint.clip_rect(left);
@@ -11914,7 +11913,7 @@ mod tests {
     fn restricts_every_draw_scissor_to_the_damage_region() {
         let mut list = DisplayList::new();
         PaintContext::new(&mut list).fill_rect(
-            Rect::new(Point::ZERO, Size::new(100.0, 100.0).expect("valid size")),
+            Rect::new(Point::ZERO, Size::new(100.0, 100.0)),
             Color::BLACK,
         );
         let mut frame = PreparedFrame::new(100, 100, 1.0);
@@ -11946,7 +11945,7 @@ mod tests {
 
     #[test]
     fn records_gradients_with_geometry_and_a_ramp() {
-        let rect = Rect::new(Point::ZERO, Size::new(100.0, 100.0).expect("valid size"));
+        let rect = Rect::new(Point::ZERO, Size::new(100.0, 100.0));
         let mut list = DisplayList::new();
         PaintContext::new(&mut list).fill_rounded_gradient(rect, 8.0, test_gradient(90.0));
         let mut frame = PreparedFrame::new(100, 100, 1.0);
@@ -11972,7 +11971,7 @@ mod tests {
 
     #[test]
     fn radial_gradient_vertices_carry_center_and_radius() {
-        let rect = Rect::new(Point::ZERO, Size::new(40.0, 20.0).expect("valid size"));
+        let rect = Rect::new(Point::ZERO, Size::new(40.0, 20.0));
         let gradient = Arc::new(
             Gradient::radial(GradientStop::even(&[Color::WHITE, Color::BLACK]))
                 .with_center(0.25, 0.5)
@@ -12029,7 +12028,7 @@ mod tests {
 
     #[test]
     fn restricts_gradient_scissors_to_the_damage_region() {
-        let rect = Rect::new(Point::ZERO, Size::new(100.0, 100.0).expect("valid size"));
+        let rect = Rect::new(Point::ZERO, Size::new(100.0, 100.0));
         let mut list = DisplayList::new();
         PaintContext::new(&mut list).fill_gradient(rect, test_gradient(0.0));
         let mut frame = PreparedFrame::new(100, 100, 1.0);
@@ -12058,7 +12057,7 @@ mod tests {
 
     #[test]
     fn preserves_order_across_shape_and_texture_operations() {
-        let rect = Rect::new(Point::ZERO, Size::new(10.0, 10.0).expect("valid size"));
+        let rect = Rect::new(Point::ZERO, Size::new(10.0, 10.0));
         let mut list = DisplayList::new();
         let mut paint = PaintContext::new(&mut list);
         paint.fill_rect(rect, Color::BLACK);
@@ -12076,7 +12075,7 @@ mod tests {
 
     #[test]
     fn preserves_order_across_shape_and_raster_image_operations() {
-        let rect = Rect::new(Point::ZERO, Size::new(10.0, 10.0).expect("valid size"));
+        let rect = Rect::new(Point::ZERO, Size::new(10.0, 10.0));
         let image = Arc::new(RasterImage::new(1, 1, vec![255; 4]).expect("valid image"));
         let mut list = DisplayList::new();
         let mut paint = PaintContext::new(&mut list);
@@ -12106,7 +12105,7 @@ mod tests {
         );
         let destination = Rect::new(
             Point::new(10.0, 20.0),
-            Size::new(30.0, 40.0).expect("valid size"),
+            Size::new(30.0, 40.0),
         );
         let mut list = DisplayList::new();
         PaintContext::new(&mut list).draw_scene(
@@ -12133,7 +12132,7 @@ mod tests {
     #[test]
     #[cfg(feature = "cubex")]
     fn restricts_scene_scissors_to_the_damage_region() {
-        let destination = Rect::new(Point::ZERO, Size::new(40.0, 40.0).expect("valid size"));
+        let destination = Rect::new(Point::ZERO, Size::new(40.0, 40.0));
         let mut list = DisplayList::new();
         PaintContext::new(&mut list).draw_scene(
             Arc::new(Scene::new()),
@@ -12169,7 +12168,7 @@ mod tests {
         paint.draw_text(layout.clone(), Point::ZERO);
         paint.draw_text(layout.clone(), Point::ZERO);
         paint.fill_rect(
-            Rect::new(Point::ZERO, Size::new(8.0, 8.0).expect("valid size")),
+            Rect::new(Point::ZERO, Size::new(8.0, 8.0)),
             Color::BLACK,
         );
         paint.draw_text(layout, Point::ZERO);
@@ -12245,7 +12244,7 @@ mod tests {
             for i in 0u16..8 {
                 let x = f32::from(i) * 80.0;
                 paint.fill_rect(
-                    Rect::new(Point::new(x, 10.0), Size::wh(60.0, 28.0)),
+                    Rect::new(Point::new(x, 10.0), Size::new(60.0, 28.0)),
                     Color::rgb(0.2, 0.3, 0.4),
                 );
                 paint.draw_text(Arc::clone(&layout), Point::new(x + 8.0, 16.0));
@@ -12278,15 +12277,15 @@ mod tests {
         {
             let mut paint = PaintContext::new(&mut list);
             for i in 0u16..3 {
-                let rect = Rect::new(Point::new(f32::from(i) * 20.0, 0.0), Size::wh(16.0, 16.0));
+                let rect = Rect::new(Point::new(f32::from(i) * 20.0, 0.0), Size::new(16.0, 16.0));
                 paint.draw_image(Arc::clone(&img), rect);
             }
             for i in 0u16..3 {
-                let rect = Rect::new(Point::new(f32::from(i) * 20.0, 20.0), Size::wh(16.0, 16.0));
+                let rect = Rect::new(Point::new(f32::from(i) * 20.0, 20.0), Size::new(16.0, 16.0));
                 paint.fill_gradient(rect, Arc::clone(&grad));
             }
             for i in 0u16..3 {
-                let rect = Rect::new(Point::new(f32::from(i) * 20.0, 40.0), Size::wh(16.0, 16.0));
+                let rect = Rect::new(Point::new(f32::from(i) * 20.0, 40.0), Size::new(16.0, 16.0));
                 paint.draw_texture(TextureId::new(7), rect);
             }
         }
@@ -12314,23 +12313,23 @@ mod tests {
             let mut paint = PaintContext::new(&mut list);
             // Top-left corner (inside damage 0)
             paint.fill_rect(
-                Rect::new(Point::new(4.0, 4.0), Size::wh(12.0, 12.0)),
+                Rect::new(Point::new(4.0, 4.0), Size::new(12.0, 12.0)),
                 Color::WHITE,
             );
             // Center of screen (between the two damage rects — must be culled!)
             paint.fill_rect(
-                Rect::new(Point::new(400.0, 300.0), Size::wh(80.0, 40.0)),
+                Rect::new(Point::new(400.0, 300.0), Size::new(80.0, 40.0)),
                 Color::WHITE,
             );
             // Bottom-right corner (inside damage 1)
             paint.fill_rect(
-                Rect::new(Point::new(770.0, 570.0), Size::wh(20.0, 20.0)),
+                Rect::new(Point::new(770.0, 570.0), Size::new(20.0, 20.0)),
                 Color::WHITE,
             );
         }
         let damage = [
-            Rect::new(Point::new(0.0, 0.0), Size::wh(24.0, 24.0)),
-            Rect::new(Point::new(760.0, 560.0), Size::wh(40.0, 40.0)),
+            Rect::new(Point::new(0.0, 0.0), Size::new(24.0, 24.0)),
+            Rect::new(Point::new(760.0, 560.0), Size::new(40.0, 40.0)),
         ];
         let mut frame = PreparedFrame::new(800, 600, 1.0);
         frame
@@ -13732,10 +13731,10 @@ mod tests {
 
         // A black backdrop, then two coincident white fills inside a rounded
         // half-opacity layer: the group must fade once, not per draw.
-        let full = Rect::new(Point::ZERO, Size::new(64.0, 64.0).expect("valid size"));
+        let full = Rect::new(Point::ZERO, Size::new(64.0, 64.0));
         let bounds = Rect::new(
             Point::new(16.0, 16.0),
-            Size::new(32.0, 32.0).expect("valid size"),
+            Size::new(32.0, 32.0),
         );
         let mut list = DisplayList::new();
         {
@@ -13985,20 +13984,20 @@ mod tests {
         {
             let mut paint = PaintContext::new(&mut list);
             paint.fill_rect(
-                Rect::new(Point::ZERO, Size::new(8.0, 16.0).expect("valid size")),
+                Rect::new(Point::ZERO, Size::new(8.0, 16.0)),
                 Color::BLACK,
             );
             paint.fill_rect(
                 Rect::new(
                     Point::new(8.0, 0.0),
-                    Size::new(8.0, 16.0).expect("valid size"),
+                    Size::new(8.0, 16.0),
                 ),
                 Color::WHITE,
             );
             paint.backdrop_blur(
                 Rect::new(
                     Point::new(4.0, 0.0),
-                    Size::new(8.0, 16.0).expect("valid size"),
+                    Size::new(8.0, 16.0),
                 ),
                 0.0,
                 4.0,
@@ -14031,7 +14030,7 @@ mod tests {
         // A NaN radius reaches the backend, which reports it.
         let mut invalid = DisplayList::new();
         PaintContext::new(&mut invalid).backdrop_blur(
-            Rect::new(Point::ZERO, Size::new(8.0, 8.0).expect("valid size")),
+            Rect::new(Point::ZERO, Size::new(8.0, 8.0)),
             0.0,
             f32::NAN,
         );
@@ -14048,7 +14047,7 @@ mod tests {
             let mut paint = PaintContext::new(&mut faded);
             paint.push_opacity(0.0);
             paint.backdrop_blur(
-                Rect::new(Point::ZERO, Size::new(8.0, 8.0).expect("valid size")),
+                Rect::new(Point::ZERO, Size::new(8.0, 8.0)),
                 0.0,
                 4.0,
             );
@@ -14066,7 +14065,7 @@ mod tests {
 
         // A backdrop inside a culled layer is culled with it. The explicit
         // push reaches the recorder (`with_layer` would discard the scope).
-        let bounds = Rect::new(Point::ZERO, Size::new(8.0, 8.0).expect("valid size"));
+        let bounds = Rect::new(Point::ZERO, Size::new(8.0, 8.0));
         let mut nested = DisplayList::new();
         {
             let mut paint = PaintContext::new(&mut nested);
@@ -14103,10 +14102,10 @@ mod tests {
         };
         let error_scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
 
-        let half = Rect::new(Point::ZERO, Size::new(32.0, 64.0).expect("valid size"));
+        let half = Rect::new(Point::ZERO, Size::new(32.0, 64.0));
         let bounds = Rect::new(
             Point::new(16.0, 16.0),
-            Size::new(32.0, 32.0).expect("valid size"),
+            Size::new(32.0, 32.0),
         );
         let mut list = DisplayList::new();
         {
@@ -14115,7 +14114,7 @@ mod tests {
             paint.fill_rect(
                 Rect::new(
                     Point::new(32.0, 0.0),
-                    Size::new(32.0, 64.0).expect("valid size"),
+                    Size::new(32.0, 64.0),
                 ),
                 Color::WHITE,
             );
@@ -14537,7 +14536,7 @@ mod tests {
                 paint.backdrop_blur(
                     Rect::new(
                         Point::new(8.0, 8.0 + f32::from(i) * 4.0),
-                        Size::new(w, h).expect("valid card size"),
+                        Size::new(w, h),
                     ),
                     8.0,
                     12.0,
@@ -14546,7 +14545,7 @@ mod tests {
             paint.push_layer(
                 Rect::new(
                     Point::new(10.0, 10.0),
-                    Size::new(120.0, 44.0).expect("valid layer size"),
+                    Size::new(120.0, 44.0),
                 ),
                 8.0,
                 0.8,
@@ -14554,7 +14553,7 @@ mod tests {
             paint.backdrop_blur(
                 Rect::new(
                     Point::new(12.0, 12.0),
-                    Size::new(116.0, 40.0).expect("valid nested backdrop size"),
+                    Size::new(116.0, 40.0),
                 ),
                 4.0,
                 12.0,
@@ -14618,7 +14617,7 @@ mod tests {
             paint.backdrop_blur(
                 Rect::new(
                     Point::new(8.0, 8.0),
-                    Size::new(64.0, 32.0).expect("valid size"),
+                    Size::new(64.0, 32.0),
                 ),
                 0.0,
                 2.0,
@@ -14647,14 +14646,14 @@ mod tests {
 
     #[test]
     fn partial_damage_culls_unrelated_backdrops() {
-        let top_bar = Rect::new(Point::ZERO, Size::new(400.0, 40.0).expect("valid size"));
+        let top_bar = Rect::new(Point::ZERO, Size::new(400.0, 40.0));
         let card_left = Rect::new(
             Point::new(20.0, 80.0),
-            Size::new(120.0, 60.0).expect("valid size"),
+            Size::new(120.0, 60.0),
         );
         let card_right = Rect::new(
             Point::new(240.0, 80.0),
-            Size::new(120.0, 60.0).expect("valid size"),
+            Size::new(120.0, 60.0),
         );
         let mut list = DisplayList::new();
         {
@@ -14667,7 +14666,7 @@ mod tests {
         // Caret blink away from all glass surfaces: zero backdrops recorded.
         let caret = Rect::new(
             Point::new(180.0, 200.0),
-            Size::new(2.0, 16.0).expect("valid size"),
+            Size::new(2.0, 16.0),
         );
         let damage = list.expand_damage_rect_for_backdrops(caret);
         let mut frame = PreparedFrame::new(400, 300, 1.0);
@@ -14680,7 +14679,7 @@ mod tests {
         // card_right are culled.
         let hover = Rect::new(
             Point::new(40.0, 90.0),
-            Size::new(30.0, 20.0).expect("valid size"),
+            Size::new(30.0, 20.0),
         );
         let damage = list.expand_damage_rect_for_backdrops(hover);
         frame.reset(400, 300, 1.0);
@@ -14707,13 +14706,13 @@ mod tests {
             // Top half: white background with a large backdrop blur (56x28 ->
             // bucket 64x32) that fills the pooled target with white.
             paint.fill_rect(
-                Rect::new(Point::ZERO, Size::new(64.0, 32.0).expect("valid size")),
+                Rect::new(Point::ZERO, Size::new(64.0, 32.0)),
                 Color::WHITE,
             );
             paint.backdrop_blur(
                 Rect::new(
                     Point::new(4.0, 2.0),
-                    Size::new(56.0, 28.0).expect("valid size"),
+                    Size::new(56.0, 28.0),
                 ),
                 0.0,
                 8.0,
@@ -14725,14 +14724,14 @@ mod tests {
             paint.fill_rect(
                 Rect::new(
                     Point::new(0.0, 32.0),
-                    Size::new(64.0, 32.0).expect("valid size"),
+                    Size::new(64.0, 32.0),
                 ),
                 Color::BLACK,
             );
             paint.backdrop_blur(
                 Rect::new(
                     Point::new(4.0, 36.0),
-                    Size::new(40.0, 20.0).expect("valid size"),
+                    Size::new(40.0, 20.0),
                 ),
                 0.0,
                 8.0,

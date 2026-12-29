@@ -902,7 +902,7 @@ impl Widget for TextEdit {
                 self.padding.left + caret.origin.x,
                 self.padding.top + caret.origin.y - self.scroll_y,
             ),
-            Size::new(1.0, caret.size.height().max(1.0)).ok()?,
+            Size::try_new(1.0, caret.size.height().max(1.0)).ok()?,
         ))
     }
 
@@ -1300,7 +1300,7 @@ fn default_padding() -> Insets {
 }
 
 fn size(width: f32, height: f32) -> Size {
-    Size::new(width, height).expect("text edit sizes are non-negative and not NaN")
+    Size::new(width, height)
 }
 
 fn empty_layout() -> TextLayout {
@@ -1322,7 +1322,7 @@ mod tests {
     use super::*;
 
     fn viewport() -> Constraints {
-        Constraints::tight(Size::new(200.0, 80.0).expect("valid size")).expect("valid constraints")
+        Constraints::tight(Size::new(200.0, 80.0)).expect("valid constraints")
     }
 
     fn layout_edit(text: &str, viewport: Size) -> TextEdit {

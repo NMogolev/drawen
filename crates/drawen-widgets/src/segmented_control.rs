@@ -455,7 +455,7 @@ fn offset_rect(rect: Rect, offset: Point) -> Rect {
 }
 
 fn size(width: f32, height: f32) -> Size {
-    Size::new(width, height).expect("segmented control sizes are non-negative and not NaN")
+    Size::new(width, height)
 }
 
 fn usize_to_f32(value: usize) -> f32 {

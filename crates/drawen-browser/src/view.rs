@@ -78,7 +78,7 @@ mod tests {
         let texture = TextureId::new(7);
         let mut runtime = UiRuntime::new(BrowserView::new(
             texture,
-            Size::new(320.0, 200.0).expect("valid size"),
+            Size::new(320.0, 200.0),
         ));
         let mut list = DisplayList::new();
 
@@ -90,7 +90,7 @@ mod tests {
             .paint(&mut drawen_render::PaintContext::new(&mut list))
             .expect("browser paint succeeds");
 
-        assert_eq!(size, Size::new(320.0, 200.0).expect("valid size"));
+        assert_eq!(size, Size::new(320.0, 200.0));
         assert!(matches!(
             list.commands(),
             [DisplayCommand::DrawTexture {

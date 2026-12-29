@@ -19,7 +19,7 @@ fn main() -> Result<(), drawen_platform_winit::RunError> {
 
     drawen_platform_winit::run(RuntimeApp::new(
         "Drawen",
-        Size::new_clamped(480.0, 280.0),
+        Size::new(480.0, 280.0),
         runtime,
     ))
 }

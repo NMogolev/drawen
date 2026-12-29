@@ -406,7 +406,7 @@ fn approach(current: &mut f32, target: f32, step: f32) -> bool {
 }
 
 fn size(width: f32, height: f32) -> Size {
-    Size::new(width, height).expect("switch sizes are non-negative and not NaN")
+    Size::new(width, height)
 }
 
 #[cfg(test)]

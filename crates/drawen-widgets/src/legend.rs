@@ -505,7 +505,7 @@ fn inflate(rect: Rect, amount: f32) -> Rect {
 }
 
 fn size(width: f32, height: f32) -> Size {
-    Size::new(width.max(0.0), height.max(0.0)).expect("legend sizes are non-negative and finite")
+    Size::new(width.max(0.0), height.max(0.0))
 }
 
 #[cfg(test)]

@@ -653,7 +653,7 @@ fn parse_date(value: &str) -> Option<Date> {
 }
 
 fn size(width: f32, height: f32) -> Size {
-    Size::new(width, height).expect("date range picker sizes are non-negative and not NaN")
+    Size::new(width, height)
 }
 
 #[cfg(test)]
@@ -666,7 +666,7 @@ mod tests {
     use super::*;
 
     fn viewport() -> Constraints {
-        Constraints::tight(Size::new(280.0, 248.0).expect("valid size")).expect("valid constraints")
+        Constraints::tight(Size::new(280.0, 248.0)).expect("valid constraints")
     }
 
     fn key(key: NamedKey) -> InputEvent {

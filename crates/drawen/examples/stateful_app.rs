@@ -120,7 +120,7 @@ impl CounterApp {
             )
             .expect("button exists");
 
-        let size = Size::new(480.0, 280.0).expect("window size is valid");
+        let size = Size::new(480.0, 280.0);
         runtime
             .layout(Constraints::tight(size).expect("window constraints are valid"))
             .expect("layout succeeds");

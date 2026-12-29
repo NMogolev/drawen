@@ -206,7 +206,7 @@ impl AnimatedImage {
     #[must_use]
     pub fn with_size(mut self, width: f32, height: f32) -> Self {
         self.display_size = Some(
-            Size::new(width, height).expect("animated image sizes are non-negative and not NaN"),
+            Size::new(width, height),
         );
         self
     }
@@ -517,7 +517,7 @@ mod tests {
                 AnimatedImage::new(vec![frame(1), frame(2), frame(3)]),
             )
             .expect("sticker");
-        let viewport = Constraints::tight(Size::new(100.0, 100.0).expect("valid size"))
+        let viewport = Constraints::tight(Size::new(100.0, 100.0))
             .expect("valid viewport");
         runtime.layout(viewport).expect("layout succeeds");
 
@@ -607,7 +607,7 @@ mod tests {
         let mut list = DisplayList::new();
         runtime
             .layout(
-                Constraints::tight(Size::new(10.0, 10.0).expect("valid size"))
+                Constraints::tight(Size::new(10.0, 10.0))
                     .expect("valid constraints"),
             )
             .expect("animation layout succeeds");
@@ -617,7 +617,7 @@ mod tests {
         assert!(list.commands().iter().any(|command| matches!(
             command,
             drawen_render::DisplayCommand::DrawImage { destination, .. }
-                if destination.size == Size::new(10.0, 10.0).expect("valid size")
+                if destination.size == Size::new(10.0, 10.0)
         )));
     }
 }

@@ -154,7 +154,7 @@ impl Widget for ProgressBar {
 }
 
 fn size(width: f32, height: f32) -> Size {
-    Size::new(width, height).expect("progress bar sizes are non-negative and not NaN")
+    Size::new(width, height)
 }
 
 #[cfg(test)]

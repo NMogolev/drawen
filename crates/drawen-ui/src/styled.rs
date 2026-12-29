@@ -525,7 +525,7 @@ mod tests {
         let mut runtime = UiRuntime::new(styled);
         runtime
             .layout(Constraints::loose(
-                Size::new(10.0, 10.0).expect("test size is finite"),
+                Size::new(10.0, 10.0),
             ))
             .expect("layout succeeds");
         assert_eq!(counters.layout.get(), 1);

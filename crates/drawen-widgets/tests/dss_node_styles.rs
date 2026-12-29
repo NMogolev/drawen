@@ -60,7 +60,7 @@ fn per_corner_border_radius_reaches_the_painted_surface() {
         environment("box { background: #102030; border-radius: 8px 0 0 8px; }"),
     );
     runtime
-        .layout(Constraints::tight(Size::new(20.0, 20.0).expect("valid size")).expect("valid"))
+        .layout(Constraints::tight(Size::new(20.0, 20.0)).expect("valid"))
         .expect("layout succeeds");
     let mut list = DisplayList::new();
     runtime
@@ -295,7 +295,7 @@ fn hover_and_focus_states_participate_in_the_cascade() {
     let button = runtime.root();
     runtime
         .layout(
-            Constraints::tight(Size::new(40.0, 40.0).expect("valid size"))
+            Constraints::tight(Size::new(40.0, 40.0))
                 .expect("valid constraints"),
         )
         .expect("layout succeeds");
@@ -418,7 +418,7 @@ fn rgba_borders_parse_and_apply_to_standard_widgets() {
     let button = runtime.root();
     runtime
         .layout(
-            Constraints::tight(Size::new(30.0, 30.0).expect("valid size"))
+            Constraints::tight(Size::new(30.0, 30.0))
                 .expect("valid constraints"),
         )
         .expect("layout succeeds");

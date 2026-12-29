@@ -722,7 +722,7 @@ fn normalize_offset(offset: f32) -> f32 {
 }
 
 fn size(width: f32, height: f32) -> Size {
-    Size::new(width.max(0.0), height.max(0.0)).expect("json view sizes are non-negative and finite")
+    Size::new(width.max(0.0), height.max(0.0))
 }
 
 // ---------------------------------------------------------------------------

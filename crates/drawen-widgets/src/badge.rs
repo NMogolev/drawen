@@ -180,7 +180,7 @@ impl Widget for Badge {
 }
 
 fn size(width: f32, height: f32) -> Size {
-    Size::new(width, height).expect("badge sizes are non-negative and not NaN")
+    Size::new(width, height)
 }
 
 #[cfg(test)]

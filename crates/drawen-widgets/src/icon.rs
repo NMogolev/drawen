@@ -504,7 +504,7 @@ fn paint_dot(context: &mut PaintContext<'_>, center: Point, diameter: f32, color
 }
 
 fn size(width: f32, height: f32) -> Size {
-    Size::new(width, height).expect("icon geometry stays finite")
+    Size::new(width, height)
 }
 
 #[cfg(test)]
@@ -519,7 +519,7 @@ mod tests {
     fn bounds() -> Rect {
         Rect::new(
             Point::new(10.0, 20.0),
-            Size::new(18.0, 18.0).expect("valid icon bounds"),
+            Size::new(18.0, 18.0),
         )
     }
 
@@ -569,7 +569,7 @@ mod tests {
         let mut runtime = UiRuntime::new(Icon::new(IconName::Check));
         let result = runtime
             .layout(Constraints::loose(
-                Size::new(100.0, 100.0).expect("valid constraints"),
+                Size::new(100.0, 100.0),
             ))
             .expect("icon layout succeeds");
         assert!((result.size().width() - 16.0).abs() < f32::EPSILON);
@@ -578,7 +578,7 @@ mod tests {
         let mut small = UiRuntime::new(Icon::new(IconName::Check));
         let constrained = small
             .layout(
-                Constraints::tight(Size::new(10.0, 10.0).expect("valid constraints"))
+                Constraints::tight(Size::new(10.0, 10.0))
                     .expect("valid tight constraints"),
             )
             .expect("constrained layout succeeds");
@@ -790,7 +790,7 @@ mod tests {
         ));
         runtime
             .layout(Constraints::loose(
-                Size::new(40.0, 40.0).expect("valid constraints"),
+                Size::new(40.0, 40.0),
             ))
             .expect("icon layout succeeds");
         let mut list = DisplayList::new();

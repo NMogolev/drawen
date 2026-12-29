@@ -462,7 +462,7 @@ impl Widget for Tooltip {
 }
 
 fn size(width: f32, height: f32) -> Size {
-    Size::new(width, height).expect("tooltip sizes are non-negative and not NaN")
+    Size::new(width, height)
 }
 
 #[cfg(test)]
@@ -477,7 +477,7 @@ mod tests {
     use crate::Button;
 
     fn size(width: f32, height: f32) -> Size {
-        Size::new(width, height).expect("valid test size")
+        Size::new(width, height)
     }
 
     fn pointer(position: Point) -> InputEvent {

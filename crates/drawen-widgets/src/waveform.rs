@@ -479,7 +479,7 @@ fn normalize_range(range: Option<(f32, f32)>) -> Option<(f32, f32)> {
 }
 
 fn size(width: f32, height: f32) -> Size {
-    Size::new(width.max(0.0), height.max(0.0)).expect("waveform sizes are non-negative and finite")
+    Size::new(width.max(0.0), height.max(0.0))
 }
 
 #[cfg(test)]

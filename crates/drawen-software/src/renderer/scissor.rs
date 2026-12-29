@@ -107,8 +107,7 @@ impl Scissor {
         );
         Rect::new(
             Point::new(left / scale_factor, top / scale_factor),
-            Size::new((right - left) / scale_factor, (bottom - top) / scale_factor)
-                .expect("a scissor inside the target stays a valid rectangle"),
+            Size::new((right - left) / scale_factor, (bottom - top) / scale_factor),
         )
     }
 }
@@ -206,7 +205,7 @@ mod tests {
     fn rect(x: f32, y: f32, width: f32, height: f32) -> Rect {
         Rect::new(
             Point::new(x, y),
-            Size::new(width, height).expect("finite size"),
+            Size::new(width, height),
         )
     }
 

@@ -243,7 +243,7 @@ impl<'a> PaintContext<'a> {
             }
             let width = rect.size.width() + 2.0 * layer.spread;
             let height = rect.size.height() + 2.0 * layer.spread;
-            let Ok(size) = Size::new(width, height) else {
+            let Ok(size) = Size::try_new(width, height) else {
                 continue;
             };
             if size.width() <= 0.0 || size.height() <= 0.0 {
@@ -293,7 +293,7 @@ impl<'a> PaintContext<'a> {
         }
         let width = rect.size.width() + 2.0 * spread;
         let height = rect.size.height() + 2.0 * spread;
-        let Ok(size) = Size::new(width, height) else {
+        let Ok(size) = Size::try_new(width, height) else {
             return;
         };
         if size.width() <= 0.0 || size.height() <= 0.0 {
@@ -883,7 +883,7 @@ mod tests {
     use crate::{DisplayCommand, DisplayList, Easing, PaintContext, PaintTransition, TextureId};
 
     fn size(width: f32, height: f32) -> Size {
-        Size::new(width, height).expect("valid test size")
+        Size::new(width, height)
     }
 
     #[test]

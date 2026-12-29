@@ -47,7 +47,7 @@ fn context() -> Option<Context> {
 }
 
 fn rect(x: f32, y: f32, width: f32, height: f32) -> Rect {
-    Rect::new(Point::new(x, y), Size::new(width, height).unwrap())
+    Rect::new(Point::new(x, y), Size::new(width, height))
 }
 
 /// The parity scene. Every color is opaque, so a difference inside a shape can

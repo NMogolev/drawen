@@ -1054,7 +1054,7 @@ impl Widget for ToastHost {
 }
 
 fn size(width: f32, height: f32) -> Size {
-    Size::new(width, height).expect("toast sizes are non-negative and not NaN")
+    Size::new(width, height)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1136,7 +1136,7 @@ mod tests {
     use super::{Toast, ToastCorner, ToastHandle, ToastHost, ToastTone};
 
     fn size(width: f32, height: f32) -> Size {
-        Size::new(width, height).expect("valid test size")
+        Size::new(width, height)
     }
 
     fn pointer_event(position: Point) -> PointerEvent {

@@ -1049,7 +1049,7 @@ fn paint_glass_rim(
     let inset = 0.5;
     let width = rect.size.width() - inset * 2.0;
     let height = rect.size.height() - inset * 2.0;
-    let Ok(inner_size) = Size::new(width, height) else {
+    let Ok(inner_size) = Size::try_new(width, height) else {
         return;
     };
     if inner_size.width() <= 0.0 || inner_size.height() <= 0.0 {
@@ -2359,7 +2359,7 @@ mod tests {
         let mut list = drawen_render::DisplayList::new();
         let rect = super::Rect::new(
             super::Point::new(10.0, 20.0),
-            super::Size::new(120.0, 80.0).expect("valid size"),
+            super::Size::new(120.0, 80.0),
         );
         super::paint_glass_surface(
             &mut drawen_render::PaintContext::new(&mut list),
@@ -2386,7 +2386,7 @@ mod tests {
         let mut list = drawen_render::DisplayList::new();
         let rect = super::Rect::new(
             super::Point::new(0.0, 0.0),
-            super::Size::new(160.0, 96.0).expect("valid size"),
+            super::Size::new(160.0, 96.0),
         );
         let spec = super::GlassSpec::FROSTED;
         super::paint_glass_surface(

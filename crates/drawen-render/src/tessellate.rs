@@ -914,11 +914,11 @@ mod tests {
         let mut path = Path::new();
         path.rect(Rect::new(
             Point::new(0.0, 0.0),
-            Size::new(40.0, 40.0).expect("size"),
+            Size::new(40.0, 40.0),
         ));
         path.rect(Rect::new(
             Point::new(10.0, 10.0),
-            Size::new(20.0, 20.0).expect("size"),
+            Size::new(20.0, 20.0),
         ));
         let mesh = tessellate_fill(&path, FillRule::EvenOdd, 0.5);
         assert!(

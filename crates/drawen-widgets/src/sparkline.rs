@@ -307,7 +307,7 @@ impl Widget for Sparkline {
             self.default_height
         };
         self.size = constraints.constrain(
-            Size::new(width.max(0.0), height.max(0.0)).expect("sparkline sizes are non-negative"),
+            Size::new(width.max(0.0), height.max(0.0)),
         );
         self.prepare();
         LayoutResult::new(self.size)
@@ -355,8 +355,7 @@ impl Widget for Sparkline {
                                 context.fill_rect(
                                     Rect::new(
                                         Point::new(column as f32, top),
-                                        Size::new(1.0, self.size.height() - top)
-                                            .expect("area column is finite"),
+                                        Size::new(1.0, self.size.height() - top),
                                     ),
                                     fill,
                                 );
@@ -369,8 +368,7 @@ impl Widget for Sparkline {
                         context.fill_rounded_rect(
                             Rect::new(
                                 Point::new(endpoint.x - radius, endpoint.y - radius),
-                                Size::new(ENDPOINT_SIZE, ENDPOINT_SIZE)
-                                    .expect("endpoint size is valid"),
+                                Size::new(ENDPOINT_SIZE, ENDPOINT_SIZE),
                             ),
                             radius,
                             color,
@@ -449,7 +447,7 @@ mod tests {
     use super::*;
 
     fn viewport(width: f32, height: f32) -> Constraints {
-        Constraints::tight(Size::new(width, height).expect("valid test size"))
+        Constraints::tight(Size::new(width, height))
             .expect("valid viewport constraints")
     }
 
@@ -461,14 +459,14 @@ mod tests {
             .expect("sparkline layout succeeds");
         assert_eq!(
             result.size(),
-            Size::new(DEFAULT_WIDTH, DEFAULT_HEIGHT).expect("valid default size")
+            Size::new(DEFAULT_WIDTH, DEFAULT_HEIGHT)
         );
     }
 
     #[test]
     fn fills_the_available_viewport() {
         let mut runtime = UiRuntime::new(Sparkline::new([1.0, 2.0, 3.0]));
-        let expected = Size::new(80.0, 24.0).expect("valid size");
+        let expected = Size::new(80.0, 24.0);
         let result = runtime
             .layout(viewport(80.0, 24.0))
             .expect("sparkline layout succeeds");

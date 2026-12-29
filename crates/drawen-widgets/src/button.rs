@@ -595,7 +595,7 @@ fn approach(current: &mut f32, target: f32, step: f32) -> bool {
 }
 
 fn size(width: f32, height: f32) -> Size {
-    Size::new(width, height).expect("button layout sizes are non-negative and not NaN")
+    Size::new(width, height)
 }
 
 #[cfg(test)]
@@ -662,7 +662,7 @@ mod tests {
             UiRuntime::with_environment(Button::new(), drawen_ui::UiEnvironment::new(ButtonTheme));
         runtime
             .layout(
-                Constraints::tight(Size::new(20.0, 20.0).expect("valid button size"))
+                Constraints::tight(Size::new(20.0, 20.0))
                     .expect("valid constraints"),
             )
             .expect("button layout succeeds");
@@ -692,7 +692,7 @@ mod tests {
 
         runtime
             .layout(
-                Constraints::tight(Size::new(20.0, 20.0).expect("valid button size"))
+                Constraints::tight(Size::new(20.0, 20.0))
                     .expect("valid constraints"),
             )
             .expect("button layout succeeds");
@@ -734,7 +734,7 @@ mod tests {
 
         runtime
             .layout(
-                Constraints::tight(Size::new(20.0, 20.0).expect("valid button size"))
+                Constraints::tight(Size::new(20.0, 20.0))
                     .expect("valid constraints"),
             )
             .expect("button layout succeeds");
@@ -760,7 +760,7 @@ mod tests {
 
         runtime
             .layout(
-                Constraints::tight(Size::new(20.0, 20.0).expect("valid button size"))
+                Constraints::tight(Size::new(20.0, 20.0))
                     .expect("valid constraints"),
             )
             .expect("button layout succeeds");
@@ -953,7 +953,7 @@ mod tests {
         let mut runtime = UiRuntime::new(button);
         runtime
             .layout(
-                Constraints::tight(Size::new(40.0, 20.0).expect("valid button size"))
+                Constraints::tight(Size::new(40.0, 20.0))
                     .expect("valid constraints"),
             )
             .expect("button layout succeeds");
@@ -979,7 +979,7 @@ mod tests {
         let mut runtime = UiRuntime::new(button);
         runtime
             .layout(
-                Constraints::tight(Size::new(40.0, 20.0).expect("valid button size"))
+                Constraints::tight(Size::new(40.0, 20.0))
                     .expect("valid constraints"),
             )
             .expect("button layout succeeds");
@@ -1010,7 +1010,7 @@ mod tests {
         let _binding = runtime.bind(&enabled, &is_valid);
         runtime
             .layout(
-                Constraints::tight(Size::new(40.0, 20.0).expect("valid button size"))
+                Constraints::tight(Size::new(40.0, 20.0))
                     .expect("valid constraints"),
             )
             .expect("button layout succeeds");
@@ -1062,7 +1062,7 @@ mod tests {
         );
         runtime
             .layout(
-                Constraints::tight(Size::new(20.0, 20.0).expect("valid button size"))
+                Constraints::tight(Size::new(20.0, 20.0))
                     .expect("valid constraints"),
             )
             .expect("button layout succeeds");
@@ -1107,7 +1107,7 @@ mod tests {
             UiRuntime::with_environment(button, drawen_ui::UiEnvironment::new(ButtonTheme));
         runtime
             .layout(
-                Constraints::tight(Size::new(40.0, 20.0).expect("valid button size"))
+                Constraints::tight(Size::new(40.0, 20.0))
                     .expect("valid constraints"),
             )
             .expect("button layout succeeds");
@@ -1152,7 +1152,7 @@ mod tests {
         let mut runtime = UiRuntime::new(Button::new());
         runtime
             .layout(Constraints::loose(
-                Size::new(200.0, 100.0).expect("valid size"),
+                Size::new(200.0, 100.0),
             ))
             .expect("button layout succeeds");
         let bounds = runtime.bounds(runtime.root()).expect("root has bounds");

@@ -43,7 +43,7 @@ impl HelloDrawen {
         });
         let mut root = Container::new();
         root.set_background(Some(Color::WHITE));
-        let size = Size::new(480.0, 280.0).expect("initial window size is valid");
+        let size = Size::new(480.0, 280.0);
         let mut runtime = UiRuntime::new(root);
         let button = runtime
             .append_child(runtime.root(), button)

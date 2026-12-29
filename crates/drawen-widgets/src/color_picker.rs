@@ -1055,7 +1055,7 @@ fn empty_rect() -> Rect {
 }
 
 fn size(width: f32, height: f32) -> Size {
-    Size::new(width, height).expect("color picker sizes are non-negative and not NaN")
+    Size::new(width, height)
 }
 
 fn empty_layout() -> TextLayout {

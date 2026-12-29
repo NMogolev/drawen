@@ -398,7 +398,7 @@ fn indicator_bounds(bounds: Rect) -> Rect {
 }
 
 fn size(width: f32, height: f32) -> Size {
-    Size::new(width, height).expect("checkbox sizes are non-negative and not NaN")
+    Size::new(width, height)
 }
 
 #[cfg(test)]

@@ -157,34 +157,13 @@ impl Size {
         height: f32::INFINITY,
     };
 
-    /// Creates a non-negative size with the supplied extents.
-    ///
-    /// Positive infinity is accepted for an unbounded [`crate::Constraints`]
-    /// maximum. A measured widget size must be finite, which is enforced by
-    /// [`crate::Constraints`] when used as a minimum or tight size.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`SizeError`] when either extent is negative or NaN.
-    pub fn new(width: f32, height: f32) -> Result<Self, SizeError> {
-        if width.is_nan() || width < 0.0 {
-            return Err(SizeError::InvalidWidth);
-        }
-
-        if height.is_nan() || height < 0.0 {
-            return Err(SizeError::InvalidHeight);
-        }
-
-        Ok(Self { width, height })
-    }
-
     /// Creates a non-negative size, clamping negative or NaN extents to `0.0`.
     ///
-    /// Positive infinity is preserved for unbounded constraints. Use this when
-    /// computing window or layout sizes where negative or NaN values should
-    /// safely floor to zero instead of returning a `Result`.
+    /// Positive infinity is preserved for unbounded [`crate::Constraints`]
+    /// maxima. Use [`Self::try_new`] when invalid extents should be rejected
+    /// instead of floored to zero.
     #[must_use]
-    pub fn new_clamped(width: f32, height: f32) -> Self {
+    pub const fn new(width: f32, height: f32) -> Self {
         Self {
             width: if width.is_nan() || width < 0.0 {
                 0.0
@@ -199,11 +178,26 @@ impl Size {
         }
     }
 
-    /// Shorthand for [`Self::new_clamped`]: creates a non-negative size,
-    /// clamping negative or NaN extents to `0.0`.
-    #[must_use]
-    pub fn wh(width: f32, height: f32) -> Self {
-        Self::new_clamped(width, height)
+    /// Creates a non-negative size with the supplied extents, rejecting
+    /// negative or NaN values.
+    ///
+    /// Positive infinity is accepted for an unbounded [`crate::Constraints`]
+    /// maximum. A measured widget size must be finite, which is enforced by
+    /// [`crate::Constraints`] when used as a minimum or tight size.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SizeError`] when either extent is negative or NaN.
+    pub fn try_new(width: f32, height: f32) -> Result<Self, SizeError> {
+        if width.is_nan() || width < 0.0 {
+            return Err(SizeError::InvalidWidth);
+        }
+
+        if height.is_nan() || height < 0.0 {
+            return Err(SizeError::InvalidHeight);
+        }
+
+        Ok(Self { width, height })
     }
 
     /// Returns the horizontal extent.
@@ -647,7 +641,7 @@ mod tests {
     use super::{Affine, CornerRadii, Insets, Point, Rect, ShapeCorners, Size, SizeError};
 
     fn size(width: f32, height: f32) -> Size {
-        Size::new(width, height).expect("valid test size")
+        Size::new(width, height)
     }
 
     #[test]
@@ -685,8 +679,9 @@ mod tests {
 
     #[test]
     fn size_rejects_negative_and_nan_extents() {
-        assert_eq!(Size::new(-1.0, 0.0), Err(SizeError::InvalidWidth));
-        assert_eq!(Size::new(0.0, f32::NAN), Err(SizeError::InvalidHeight));
+        assert_eq!(Size::try_new(-1.0, 0.0), Err(SizeError::InvalidWidth));
+        assert_eq!(Size::try_new(0.0, f32::NAN), Err(SizeError::InvalidHeight));
+        assert_eq!(Size::new(-1.0, f32::NAN), Size::ZERO);
     }
 
     #[test]

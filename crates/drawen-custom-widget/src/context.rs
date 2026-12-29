@@ -25,7 +25,7 @@ pub fn safe_size(width: f32, height: f32) -> Size {
     } else {
         0.0
     };
-    Size::new(w, h).unwrap_or(Size::ZERO)
+    Size::new(w, h)
 }
 
 /// Sanitizes `width` and `height` and constrains them to `constraints`.

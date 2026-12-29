@@ -135,13 +135,13 @@ fn paint_square_border_sides(context: &mut PaintContext<'_>, bounds: Rect, sides
     let origin_y = bounds.origin.y;
 
     if let Some(top) = sides.top.filter(Border::is_visible)
-        && let Ok(size) = Size::new(width, top.width.min(height))
+        && let Ok(size) = Size::try_new(width, top.width.min(height))
     {
         context.fill_rect(Rect::new(Point::new(origin_x, origin_y), size), top.color);
     }
     if let Some(bottom) = sides.bottom.filter(Border::is_visible) {
         let band = bottom.width.min(height);
-        if let Ok(size) = Size::new(width, band) {
+        if let Ok(size) = Size::try_new(width, band) {
             context.fill_rect(
                 Rect::new(Point::new(origin_x, origin_y + height - band), size),
                 bottom.color,
@@ -149,13 +149,13 @@ fn paint_square_border_sides(context: &mut PaintContext<'_>, bounds: Rect, sides
         }
     }
     if let Some(left) = sides.left.filter(Border::is_visible)
-        && let Ok(size) = Size::new(left.width.min(width), height)
+        && let Ok(size) = Size::try_new(left.width.min(width), height)
     {
         context.fill_rect(Rect::new(Point::new(origin_x, origin_y), size), left.color);
     }
     if let Some(right) = sides.right.filter(Border::is_visible) {
         let band = right.width.min(width);
-        if let Ok(size) = Size::new(band, height) {
+        if let Ok(size) = Size::try_new(band, height) {
             context.fill_rect(
                 Rect::new(Point::new(origin_x + width - band, origin_y), size),
                 right.color,
@@ -208,7 +208,7 @@ fn paint_rounded_border_sides(
             has_top || has_bottom,
             width * 0.5,
         );
-        if let Ok(size) = Size::new(band, height) {
+        if let Ok(size) = Size::try_new(band, height) {
             paint_clipped(
                 context,
                 Rect::new(Point::new(origin_x, origin_y), size),
@@ -223,7 +223,7 @@ fn paint_rounded_border_sides(
             has_top || has_bottom,
             width * 0.5,
         );
-        if let Ok(size) = Size::new(band, height) {
+        if let Ok(size) = Size::try_new(band, height) {
             paint_clipped(
                 context,
                 Rect::new(Point::new(origin_x + width - band, origin_y), size),
@@ -238,7 +238,7 @@ fn paint_rounded_border_sides(
             has_left || has_right,
             height * 0.5,
         );
-        if let Ok(size) = Size::new(width, band) {
+        if let Ok(size) = Size::try_new(width, band) {
             paint_clipped(
                 context,
                 Rect::new(Point::new(origin_x, origin_y), size),
@@ -253,7 +253,7 @@ fn paint_rounded_border_sides(
             has_left || has_right,
             height * 0.5,
         );
-        if let Ok(size) = Size::new(width, band) {
+        if let Ok(size) = Size::try_new(width, band) {
             paint_clipped(
                 context,
                 Rect::new(Point::new(origin_x, origin_y + height - band), size),
