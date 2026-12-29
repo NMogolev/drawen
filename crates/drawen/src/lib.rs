@@ -178,8 +178,8 @@ pub mod prelude {
         Switch, Switcher, Text, TextEdit, TextField, TextRole, Theme, ThemeColor, UiEnvironment,
         UiRuntime, ValueControl, Visibility, Widget, WidgetId, batch,
         platform::{
-            AppHost, HostedApp, RuntimeApp, WindowAction, WindowApplication, WindowEvent,
-            WindowOptions, WindowPresentation,
+            AppHost, Capabilities, HostedApp, RuntimeApp, WindowAction, WindowApplication,
+            WindowEvent, WindowOptions, WindowPresentation,
         },
         render::{DisplayList, FrameDamage, PaintContext, TextStyle},
     };
@@ -199,15 +199,162 @@ pub mod platform {
         WindowManager, WindowOptions, WindowPresentation, WindowResizeDirection, WindowWaker,
     };
 
-    use std::time::Duration;
+    use std::{cell::RefCell, path::PathBuf, rc::Rc, time::Duration};
 
     use drawen_core::{
-        Clipboard, Color, FileDialog, InputEvent, Notifier, Rect, Size, SystemColorScheme,
-        TrayIcon,
+        AppMenu, Clipboard, Color, FileDialog, FileDialogOptions, InputEvent, Notifier, Rect, Size,
+        SystemColorScheme, SystemNotification, TrayIcon, TrayIconSpec,
     };
     use drawen_render::{DisplayList, FrameDamage};
     use drawen_tasks::UiDispatcher;
     use drawen_ui::{ResizeEdge, SystemTheme, UiRuntime, WindowCommand};
+
+    #[derive(Default)]
+    struct CapabilitiesInner {
+        waker: Option<WindowWaker>,
+        notifier: Option<Box<dyn Notifier>>,
+        file_dialog: Option<Box<dyn FileDialog>>,
+        tray_icon: Option<Box<dyn TrayIcon>>,
+        window_id: Option<WindowId>,
+        window_manager: Option<WindowManager>,
+    }
+
+    /// Shared, UI-thread-only handle to the native OS capabilities attached to
+    /// a [`RuntimeApp`].
+    ///
+    /// Create one with [`Self::new`] before building the widget tree and pass it
+    /// to [`RuntimeApp::with_capabilities`] (or clone [`RuntimeApp::capabilities`])
+    /// so widget signal handlers can open file dialogs, send system
+    /// notifications, update the tray icon, or manage windows without manually
+    /// wiring `Rc<RefCell<Option<...>>>` through `with_*_handler`.
+    #[derive(Clone, Default)]
+    pub struct Capabilities {
+        inner: Rc<RefCell<CapabilitiesInner>>,
+    }
+
+    impl Capabilities {
+        /// Creates an empty capability handle populated once the platform
+        /// adapter attaches native services to [`RuntimeApp`].
+        #[must_use]
+        pub fn new() -> Self {
+            Self::default()
+        }
+
+        /// Returns the attached [`WindowWaker`], if any.
+        #[must_use]
+        pub fn waker(&self) -> Option<WindowWaker> {
+            self.inner.borrow().waker.clone()
+        }
+
+        /// Returns the window's [`WindowId`], if attached.
+        #[must_use]
+        pub fn window_id(&self) -> Option<WindowId> {
+            self.inner.borrow().window_id
+        }
+
+        /// Returns the attached [`WindowManager`], if any.
+        #[must_use]
+        pub fn window_manager(&self) -> Option<WindowManager> {
+            self.inner.borrow().window_manager.clone()
+        }
+
+        /// Returns whether a [`Notifier`] has been attached.
+        #[must_use]
+        pub fn has_notifier(&self) -> bool {
+            self.inner.borrow().notifier.is_some()
+        }
+
+        /// Returns whether a [`FileDialog`] has been attached.
+        #[must_use]
+        pub fn has_file_dialog(&self) -> bool {
+            self.inner.borrow().file_dialog.is_some()
+        }
+
+        /// Returns whether a [`TrayIcon`] has been attached.
+        #[must_use]
+        pub fn has_tray_icon(&self) -> bool {
+            self.inner.borrow().tray_icon.is_some()
+        }
+
+        /// Shows `notification` through the attached [`Notifier`], returning
+        /// `false` if no notifier is attached.
+        pub fn show_notification(&self, notification: SystemNotification) -> bool {
+            self.with_notifier(|notifier| notifier.show(notification))
+                .is_some()
+        }
+
+        /// Opens a single-file picker through the attached [`FileDialog`].
+        #[must_use]
+        pub fn pick_file(&self, options: &FileDialogOptions) -> Option<PathBuf> {
+            self.with_file_dialog(|dialog| dialog.pick_file(options))
+                .flatten()
+        }
+
+        /// Opens a multi-file picker through the attached [`FileDialog`].
+        #[must_use]
+        pub fn pick_files(&self, options: &FileDialogOptions) -> Vec<PathBuf> {
+            self.with_file_dialog(|dialog| dialog.pick_files(options))
+                .unwrap_or_default()
+        }
+
+        /// Opens a folder picker through the attached [`FileDialog`].
+        #[must_use]
+        pub fn pick_folder(&self, options: &FileDialogOptions) -> Option<PathBuf> {
+            self.with_file_dialog(|dialog| dialog.pick_folder(options))
+                .flatten()
+        }
+
+        /// Opens a save-file dialog through the attached [`FileDialog`].
+        #[must_use]
+        pub fn save_file(&self, options: &FileDialogOptions) -> Option<PathBuf> {
+            self.with_file_dialog(|dialog| dialog.save_file(options))
+                .flatten()
+        }
+
+        /// Replaces the attached [`TrayIcon`]'s configuration, returning `false`
+        /// if no tray icon is attached.
+        pub fn update_tray(&self, spec: &TrayIconSpec) -> bool {
+            self.with_tray_icon(|tray| tray.update(spec)).is_some()
+        }
+
+        /// Updates the attached [`TrayIcon`]'s hover tooltip, returning `false`
+        /// if no tray icon is attached.
+        pub fn set_tray_tooltip(&self, tooltip: Option<&str>) -> bool {
+            self.with_tray_icon(|tray| tray.set_tooltip(tooltip))
+                .is_some()
+        }
+
+        /// Updates the attached [`TrayIcon`]'s context menu, returning `false`
+        /// if no tray icon is attached.
+        pub fn set_tray_menu(&self, menu: Option<&AppMenu>) -> bool {
+            self.with_tray_icon(|tray| tray.set_menu(menu)).is_some()
+        }
+
+        /// Shows or hides the attached [`TrayIcon`], returning `false` if no
+        /// tray icon is attached.
+        pub fn set_tray_visible(&self, visible: bool) -> bool {
+            self.with_tray_icon(|tray| tray.set_visible(visible))
+                .is_some()
+        }
+
+        /// Runs `f` with mutable access to the attached [`Notifier`], if any.
+        pub fn with_notifier<R>(&self, f: impl FnOnce(&mut dyn Notifier) -> R) -> Option<R> {
+            let mut inner = self.inner.borrow_mut();
+            inner.notifier.as_deref_mut().map(|notifier| f(notifier))
+        }
+
+        /// Runs `f` with mutable access to the attached [`FileDialog`], if any.
+        pub fn with_file_dialog<R>(&self, f: impl FnOnce(&mut dyn FileDialog) -> R) -> Option<R> {
+            let mut inner = self.inner.borrow_mut();
+            inner.file_dialog.as_deref_mut().map(|dialog| f(dialog))
+        }
+
+        /// Runs `f` with mutable access to the attached [`TrayIcon`], if any.
+        pub fn with_tray_icon<R>(&self, f: impl FnOnce(&mut dyn TrayIcon) -> R) -> Option<R> {
+            let mut inner = self.inner.borrow_mut();
+            inner.tray_icon.as_deref_mut().map(|tray| f(tray))
+        }
+    }
 
     type EventHandler = Box<dyn FnMut(&mut UiRuntime, &WindowEvent) -> Option<WindowAction>>;
     type ColorSchemeHandler = Box<dyn FnMut(&mut UiRuntime, SystemColorScheme) -> WindowAction>;
@@ -241,7 +388,7 @@ pub mod platform {
         runtime: UiRuntime,
         options: WindowOptions,
         follow_system_theme: bool,
-        waker: Option<WindowWaker>,
+        capabilities: Capabilities,
         dispatchers: Vec<DispatcherSlot>,
         pending_actions: Vec<WindowAction>,
         on_event: Option<EventHandler>,
@@ -271,7 +418,7 @@ pub mod platform {
                 runtime,
                 options,
                 follow_system_theme: false,
-                waker: None,
+                capabilities: Capabilities::new(),
                 dispatchers: Vec::new(),
                 pending_actions: Vec::new(),
                 on_event: None,
@@ -283,6 +430,20 @@ pub mod platform {
                 on_window_id: None,
                 on_window_manager: None,
             }
+        }
+
+        /// Replaces the shared [`Capabilities`] handle populated when the
+        /// platform adapter attaches native services.
+        #[must_use]
+        pub fn with_capabilities(mut self, capabilities: Capabilities) -> Self {
+            self.capabilities = capabilities;
+            self
+        }
+
+        /// Returns a clone of the shared [`Capabilities`] handle for this app.
+        #[must_use]
+        pub fn capabilities(&self) -> Capabilities {
+            self.capabilities.clone()
         }
 
         /// Installs [`SystemTheme::from_scheme`] automatically when the desktop
@@ -329,12 +490,11 @@ pub mod platform {
             dispatcher: UiDispatcher<T>,
             mut handler: impl FnMut(&mut UiRuntime, T) + 'static,
         ) -> Self {
-            let dispatcher = std::rc::Rc::new(dispatcher);
-            if let Some(waker) = &self.waker {
-                let waker = waker.clone();
+            let dispatcher = Rc::new(dispatcher);
+            if let Some(waker) = self.capabilities.waker() {
                 dispatcher.attach_wake(move || waker.wake());
             }
-            let attach_dispatcher = std::rc::Rc::clone(&dispatcher);
+            let attach_dispatcher = Rc::clone(&dispatcher);
             self.dispatchers.push(DispatcherSlot {
                 attach_waker: Box::new(move |waker| {
                     let waker = waker.clone();
@@ -477,7 +637,7 @@ pub mod platform {
             for slot in &mut self.dispatchers {
                 (slot.attach_waker)(&waker);
             }
-            self.waker = Some(waker.clone());
+            self.capabilities.inner.borrow_mut().waker = Some(waker.clone());
             if let Some(handler) = &mut self.on_waker {
                 handler(waker);
             }
@@ -486,28 +646,36 @@ pub mod platform {
         fn attach_notifier(&mut self, notifier: Box<dyn Notifier>) {
             if let Some(handler) = &mut self.on_notifier {
                 handler(notifier);
+            } else {
+                self.capabilities.inner.borrow_mut().notifier = Some(notifier);
             }
         }
 
         fn attach_file_dialog(&mut self, dialog: Box<dyn FileDialog>) {
             if let Some(handler) = &mut self.on_file_dialog {
                 handler(dialog);
+            } else {
+                self.capabilities.inner.borrow_mut().file_dialog = Some(dialog);
             }
         }
 
         fn attach_tray_icon(&mut self, tray: Box<dyn TrayIcon>) {
             if let Some(handler) = &mut self.on_tray_icon {
                 handler(tray);
+            } else {
+                self.capabilities.inner.borrow_mut().tray_icon = Some(tray);
             }
         }
 
         fn attach_window_id(&mut self, id: WindowId) {
+            self.capabilities.inner.borrow_mut().window_id = Some(id);
             if let Some(handler) = &mut self.on_window_id {
                 handler(id);
             }
         }
 
         fn attach_window_manager(&mut self, manager: WindowManager) {
+            self.capabilities.inner.borrow_mut().window_manager = Some(manager.clone());
             if let Some(handler) = &mut self.on_window_manager {
                 handler(manager);
             }
@@ -1452,5 +1620,57 @@ mod tests {
         );
         assert!(!dragging.get());
         assert_eq!(*dropped.borrow(), vec![PathBuf::from("report.pdf")]);
+    }
+
+    #[test]
+    fn runtime_app_populates_shared_capabilities_handle() {
+        use std::path::PathBuf;
+
+        use crate::{
+            Container, FileDialogOptions, MemoryFileDialog, MemoryNotifier, MemoryTrayIcon, Size,
+            SystemNotification, TrayIconSpec, UiRuntime,
+            platform::{Capabilities, RuntimeApp, WindowApplication, WindowId, WindowManager, WindowWaker},
+        };
+
+        let caps = Capabilities::new();
+        assert!(!caps.has_notifier());
+        assert!(!caps.has_file_dialog());
+        assert!(!caps.has_tray_icon());
+        assert!(caps.waker().is_none());
+        assert!(caps.window_id().is_none());
+        assert!(caps.window_manager().is_none());
+
+        let mut app = RuntimeApp::new(
+            "Caps",
+            Size::new(320.0, 200.0),
+            UiRuntime::new(Container::new()),
+        )
+        .with_capabilities(caps.clone());
+
+        let mut dialog = MemoryFileDialog::new();
+        dialog.push_pick_file(Some(PathBuf::from("notes.txt")));
+
+        app.attach_waker(WindowWaker::new(|| {}));
+        app.attach_window_id(WindowId(7));
+        app.attach_window_manager(WindowManager::new(|| {}));
+        app.attach_notifier(Box::new(MemoryNotifier::new()));
+        app.attach_file_dialog(Box::new(dialog));
+        app.attach_tray_icon(Box::new(MemoryTrayIcon::new()));
+
+        assert!(caps.waker().is_some());
+        assert_eq!(caps.window_id(), Some(WindowId(7)));
+        assert!(caps.window_manager().is_some());
+        assert!(caps.has_notifier());
+        assert!(caps.has_file_dialog());
+        assert!(caps.has_tray_icon());
+
+        assert!(caps.show_notification(SystemNotification::new("Hi", "Body")));
+        assert_eq!(
+            caps.pick_file(&FileDialogOptions::default()),
+            Some(PathBuf::from("notes.txt"))
+        );
+        assert!(caps.update_tray(&TrayIconSpec::new()));
+        assert!(caps.set_tray_tooltip(Some("Ready")));
+        assert!(caps.set_tray_visible(true));
     }
 }
