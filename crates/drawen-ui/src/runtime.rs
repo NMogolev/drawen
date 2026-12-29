@@ -7101,10 +7101,7 @@ impl UiRuntime {
         let right = ring.right() + reach;
         let bottom = ring.bottom() + reach;
         let band = |x: f32, y: f32, width: f32, height: f32| {
-            Rect::new(
-                Point::new(x, y),
-                Size::new(width, height),
-            )
+            Rect::new(Point::new(x, y), Size::new(width, height))
         };
         let bands = [
             band(left, top, right - left, ring.origin.y - top),
@@ -9362,9 +9359,7 @@ mod tests {
 
         fn layout(&mut self, _: &mut LayoutContext<'_>, constraints: Constraints) -> LayoutResult {
             let width = f32::from(u16::try_from(self.width.get()).expect("test width fits"));
-            LayoutResult::new(
-                constraints.constrain(Size::new(width, 10.0)),
-            )
+            LayoutResult::new(constraints.constrain(Size::new(width, 10.0)))
         }
     }
 
@@ -9387,9 +9382,7 @@ mod tests {
         fn layout(&mut self, _: &mut LayoutContext<'_>, constraints: Constraints) -> LayoutResult {
             self.layouts.set(self.layouts.get() + 1);
             let width = f32::from(u16::try_from(self.width.get()).expect("test width fits"));
-            LayoutResult::new(
-                constraints.constrain(Size::new(width, 10.0)),
-            )
+            LayoutResult::new(constraints.constrain(Size::new(width, 10.0)))
         }
 
         fn paint(&self, context: &mut PaintContext<'_>, _: &UiEnvironment, _: Rect) {

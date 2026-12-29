@@ -185,7 +185,8 @@ impl SoftwareRenderer {
                 let x_start = gx.max(i64::from(clip_left));
                 let y_start = gy.max(i64::from(clip_top));
                 let x_end = (gx + i64::try_from(bw).unwrap_or(i64::MAX)).min(i64::from(clip_right));
-                let y_end = (gy + i64::try_from(bh).unwrap_or(i64::MAX)).min(i64::from(clip_bottom));
+                let y_end =
+                    (gy + i64::try_from(bh).unwrap_or(i64::MAX)).min(i64::from(clip_bottom));
                 if x_start >= x_end || y_start >= y_end {
                     continue;
                 }

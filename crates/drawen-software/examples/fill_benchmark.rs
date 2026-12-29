@@ -27,10 +27,7 @@ fn main() {
 }
 
 fn benchmark(width: u32, height: u32) {
-    let full = Rect::new(
-        Point::ZERO,
-        Size::new(as_f32(width), as_f32(height)),
-    );
+    let full = Rect::new(Point::ZERO, Size::new(as_f32(width), as_f32(height)));
 
     let mut opaque = DisplayList::new();
     PaintContext::new(&mut opaque).fill_rect(full, Color::rgba8(32, 96, 160, 255));
@@ -61,10 +58,7 @@ fn benchmark(width: u32, height: u32) {
 
     let mut clipped = DisplayList::new();
     PaintContext::new(&mut clipped).with_clip(
-        Rect::new(
-            Point::ZERO,
-            Size::new(as_f32(width) / 2.0, as_f32(height)),
-        ),
+        Rect::new(Point::ZERO, Size::new(as_f32(width) / 2.0, as_f32(height))),
         |context| context.fill_rounded_rect(full, 32.0, Color::rgba8(32, 96, 160, 255)),
     );
 

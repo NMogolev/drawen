@@ -863,8 +863,8 @@ impl TextField {
                 let delta = match wheel.delta {
                     WheelDelta::Pixels(delta) => delta,
                     WheelDelta::Lines(delta) => Point::new(delta.x * 24.0, delta.y * 24.0),
-            _ => Point::ZERO,
-        };
+                    _ => Point::ZERO,
+                };
                 let total_width = self.text_layout.size().width() + self.padding.horizontal();
                 if total_width <= self.viewport.width() {
                     return EventStatus::Ignored;

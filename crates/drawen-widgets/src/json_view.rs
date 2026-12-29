@@ -524,7 +524,7 @@ impl Widget for JsonView {
                 let delta = match wheel.delta {
                     WheelDelta::Pixels(d) => -d.y,
                     WheelDelta::Lines(d) => -d.y * self.row_height * 3.0,
-            _ => 0.0,
+                    _ => 0.0,
                 };
                 let status = self.scroll_by(delta, context);
                 if status == EventStatus::Handled {

@@ -544,9 +544,7 @@ mod tests {
         });
         let mut runtime = UiRuntime::new(section);
         runtime
-            .layout(Constraints::loose(
-                Size::new(120.0, 200.0),
-            ))
+            .layout(Constraints::loose(Size::new(120.0, 200.0)))
             .expect("expander layout succeeds");
 
         // A programmatic write emits the property signal, never the user one.

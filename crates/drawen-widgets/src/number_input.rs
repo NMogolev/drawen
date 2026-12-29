@@ -636,8 +636,8 @@ impl Widget for NumberInput {
                 let delta = match wheel.delta {
                     WheelDelta::Pixels(delta) => delta,
                     WheelDelta::Lines(delta) => Point::new(delta.x * 24.0, delta.y * 24.0),
-            _ => Point::ZERO,
-        };
+                    _ => Point::ZERO,
+                };
                 if self.focused && self.is_enabled() && delta.y != 0.0 {
                     // A focused input steps its value; an unfocused one leaves
                     // the wheel to ancestors unless the text needs scrolling.

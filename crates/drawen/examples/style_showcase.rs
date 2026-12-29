@@ -25,38 +25,30 @@ use std::{
 };
 
 use drawen::{
-    Binding,
-    Color,
-    Constraints,
-    CornerRadii,
-    Font,
-    FontWeight,
-    Insets,
-    KeyChord,
-    LayoutContext,
-    LayoutResult,
-    Point,
-    Property,
-    Rect,
-    ShapeCorners,
-    Size,
-    Subscription,
-    UiEnvironment,
-    UiRuntime,
-    Widget,
-    charts::{Bar, BarChart, CalendarHeatmap, Gauge, Heatmap, Histogram, Legend, LegendItem, PieChart, Plot, PlotSeries, PlotView, RadialProgress, Slice, Sparkline, Waveform},
-    dss::Styled,
-    layout::{Align, AlignItems, Alignment, AspectRatio, Center, ChildLayout, Container, Divider, Flexible, Grid, JustifyContent, Padding, Row, ScrollView, SizedBox, Spacer, SplitAxis, Splitter, Stack, Wrap},
-    overlays::{BottomSheet, CommandPalette, ContextMenu, Drawer, DrawerEdge, Menu, MenuBar, MenuEntry, Modal, PaletteCommand, Popover, PopoverTrigger, Toast, ToastHandle, ToastHost, ToastTone, Tooltip},
-    platform::{Clipboard, FileDialog, NoopFileDialog},
-    theme::{ColorSchemePreference, GlassSpec, SurfaceStyle, SystemColorScheme, SystemTheme, Theme, paint_glass_surface, paint_glass_surface_with_tint, tint_surface},
-    widgets::{Alert, AlertTone, Autocomplete, Avatar, AvatarStatus, Background, Badge, BadgeTone, BreadcrumbItem, Breadcrumbs, Button, Canvas, Card, CardStyle, Checkbox, Chip, CodeLanguage, CodeView, ColorPicker, ColorSwatch, Date, DatePicker, DateRangePicker, DiffMode, DiffView, DropZone, Dropdown, EmptyState, ErrorState, Expander, Form, FormField, GradientEditor, GradientStop, GraphEdge, GraphNode, GraphPort, Icon, IconName, Image, ImageViewer, JsonView, Keybind, KeybindInput, Knob, ListView, LogEntry, LogLevel, LogView, MarkdownView, MiniMap, MiniMapBand, MultiSelect, NavigationItem, NavigationRail, NavigationSplitView, NodeGraph, NumberInput, Pagination, PasswordField, PatternKind, PinInput, ProgressBar, PropertyEntry, PropertyGrid, PropertyValue, RadioButton, RadioGroup, RangeSlider, Rating, SearchField, SegmentedControl, SelectionMode, Sidebar, Skeleton, Slider, Spinner, SplitButton, Stepper, StepperStep, Switch, TabBar, TagInput, Terminal, Text, TextEdit, TextField, Time, TimePicker, TitleBar, TitleBarStyle, Toolbar, TreeNode, TreeTable, TreeTableRow, TreeView, VirtualDataSource, VirtualList, VirtualTable, VirtualTableSource, WindowChromeState, WindowControl, WindowFrame, Wizard},
-    workspace::{DockArea, DockAxis, LayoutNode, PanelId, WorkspaceLayout},
+    Binding, Color, Constraints, CornerRadii, Font, FontWeight, Insets, KeyChord, LayoutContext,
+    LayoutResult, Point, Property, Rect, ShapeCorners, Size, Subscription, UiEnvironment,
+    UiRuntime, Widget,
+    charts::{
+        Bar, BarChart, CalendarHeatmap, Gauge, Heatmap, Histogram, Legend, LegendItem, PieChart,
+        Plot, PlotSeries, PlotView, RadialProgress, Slice, Sparkline, Waveform,
+    },
     custom_widget::{
         BindingBag, ComponentBuilder, CustomWidget, EventCtx, EventStatus, InputEvent, LayoutCtx,
         PaintCtx, PressOutcome, PressTracker, PropertyRegistration, PseudoClass, StyleTarget,
         constrain_size,
     },
+    dss::Styled,
+    layout::{
+        Align, AlignItems, Alignment, AspectRatio, Center, ChildLayout, Container, Divider,
+        Flexible, Grid, JustifyContent, Padding, Row, ScrollView, SizedBox, Spacer, SplitAxis,
+        Splitter, Stack, Wrap,
+    },
+    overlays::{
+        BottomSheet, CommandPalette, ContextMenu, Drawer, DrawerEdge, Menu, MenuBar, MenuEntry,
+        Modal, PaletteCommand, Popover, PopoverTrigger, Toast, ToastHandle, ToastHost, ToastTone,
+        Tooltip,
+    },
+    platform::{Clipboard, FileDialog, NoopFileDialog},
     platform::{
         WindowAction, WindowApplication, WindowEvent, WindowOptions, WindowPresentation,
         WindowWaker, action_for,
@@ -67,6 +59,27 @@ use drawen::{
         TextLayout, TextOverflow, TextSpan, TextStyle, Tracking,
     },
     tasks::{TaskHandle, TaskPool, UiDispatcher, UiSender},
+    theme::{
+        ColorSchemePreference, GlassSpec, SurfaceStyle, SystemColorScheme, SystemTheme, Theme,
+        paint_glass_surface, paint_glass_surface_with_tint, tint_surface,
+    },
+    widgets::{
+        Alert, AlertTone, Autocomplete, Avatar, AvatarStatus, Background, Badge, BadgeTone,
+        BreadcrumbItem, Breadcrumbs, Button, Canvas, Card, CardStyle, Checkbox, Chip, CodeLanguage,
+        CodeView, ColorPicker, ColorSwatch, Date, DatePicker, DateRangePicker, DiffMode, DiffView,
+        DropZone, Dropdown, EmptyState, ErrorState, Expander, Form, FormField, GradientEditor,
+        GradientStop, GraphEdge, GraphNode, GraphPort, Icon, IconName, Image, ImageViewer,
+        JsonView, Keybind, KeybindInput, Knob, ListView, LogEntry, LogLevel, LogView, MarkdownView,
+        MiniMap, MiniMapBand, MultiSelect, NavigationItem, NavigationRail, NavigationSplitView,
+        NodeGraph, NumberInput, Pagination, PasswordField, PatternKind, PinInput, ProgressBar,
+        PropertyEntry, PropertyGrid, PropertyValue, RadioButton, RadioGroup, RangeSlider, Rating,
+        SearchField, SegmentedControl, SelectionMode, Sidebar, Skeleton, Slider, Spinner,
+        SplitButton, Stepper, StepperStep, Switch, TabBar, TagInput, Terminal, Text, TextEdit,
+        TextField, Time, TimePicker, TitleBar, TitleBarStyle, Toolbar, TreeNode, TreeTable,
+        TreeTableRow, TreeView, VirtualDataSource, VirtualList, VirtualTable, VirtualTableSource,
+        WindowChromeState, WindowControl, WindowFrame, Wizard,
+    },
+    workspace::{DockArea, DockAxis, LayoutNode, PanelId, WorkspaceLayout},
 };
 
 #[cfg(feature = "cubex")]
@@ -74,14 +87,14 @@ use drawen::{
     cubex::CubeXView,
     cubex::{
         AlphaMode, Camera, Color as SceneColor, DirectionalLight, FilterMode, Fog, Material, Mesh,
-        PointLight, Sampler, Scene, Texture, TextureArray, Transform, Vec2, Vec3, Vertex,
-        WrapMode,
+        PointLight, Sampler, Scene, Texture, TextureArray, Transform, Vec2, Vec3, Vertex, WrapMode,
     },
 };
 
 #[cfg(feature = "media")]
-use drawen::{
-    media::{AnimatedImage, AnimationFrame, AudioPlayer, AudioPlayerLayout, PlayerBehavior, PlayerTheme, Video, VideoControls},
+use drawen::media::{
+    AnimatedImage, AnimationFrame, AudioPlayer, AudioPlayerLayout, PlayerBehavior, PlayerTheme,
+    Video, VideoControls,
 };
 
 const WINDOW_WIDTH: f32 = 1_440.0;
@@ -143,9 +156,7 @@ const SHOWCASE_DSS: &str = r"
 
 #[cfg(test)]
 mod system_theme {
-    use drawen::{
-    theme::{DarkTheme, LightTheme, SystemPalette},
-};
+    use drawen::theme::{DarkTheme, LightTheme, SystemPalette};
 
     use super::*;
 
@@ -356,9 +367,7 @@ mod text_memo {
         // A width change is a real geometry change and must reshape.
         runtime.invalidate_layout();
         runtime
-            .layout(Constraints::loose(
-                Size::new(40.0, 40.0),
-            ))
+            .layout(Constraints::loose(Size::new(40.0, 40.0)))
             .expect("resized layout succeeds");
         assert_eq!(calls.get(), 2);
     }
@@ -3891,7 +3900,9 @@ fn append_entry_page(
         .append_child(number_width, number)
         .expect("max-width wrapper exists");
 
-    let range = RangeSlider::new().with_range(0.0, 100.0).with_value(20.0, 80.0);
+    let range = RangeSlider::new()
+        .with_range(0.0, 100.0)
+        .with_value(20.0, 80.0);
     subscriptions.push(range.changed().subscribe(|(lower, upper)| {
         println!("RangeSlider: {lower:.0} – {upper:.0}");
     }));
@@ -5563,11 +5574,7 @@ fn place_tree(grid: &mut VoxelGrid, tx: usize, ty: usize, tz: usize, height: usi
                 let x = tx as i32 + dx;
                 let y = top as i32 + dy;
                 let z = tz as i32 + dz;
-                if x >= 0
-                    && y >= 0
-                    && z >= 0
-                    && grid.get(x, y, z) == Block::Air
-                {
+                if x >= 0 && y >= 0 && z >= 0 && grid.get(x, y, z) == Block::Air {
                     grid.set(x as usize, y as usize, z as usize, Block::Leaves);
                 }
             }
@@ -5720,15 +5727,7 @@ fn build_voxel_diorama() -> (Mesh, Mesh, Mesh, Vec<Vec3>) {
     }
 
     // Cobblestone garden path from the cottage door to the pond dock.
-    for (px, pz) in [
-        (5, 9),
-        (5, 10),
-        (6, 10),
-        (7, 10),
-        (7, 11),
-        (8, 11),
-        (9, 11),
-    ] {
+    for (px, pz) in [(5, 9), (5, 10), (6, 10), (7, 10), (7, 11), (8, 11), (9, 11)] {
         grid.set(px, 3, pz, Block::Cobble);
     }
 
@@ -5749,7 +5748,11 @@ fn build_voxel_diorama() -> (Mesh, Mesh, Mesh, Vec<Vec3>) {
     place_tree(&mut grid, 13, 4, 7, 4);
 
     let lantern_positions = vec![
-        Vec3::new((cx + 1) as f32 + 0.5 - 8.0, (base_y + 1) as f32 + 0.6 - 3.5, (cz + cd) as f32 + 0.5 - 8.0),
+        Vec3::new(
+            (cx + 1) as f32 + 0.5 - 8.0,
+            (base_y + 1) as f32 + 0.6 - 3.5,
+            (cz + cd) as f32 + 0.5 - 8.0,
+        ),
         Vec3::new(10.5 - 8.0, (water_level + 2) as f32 + 0.6 - 3.5, 10.5 - 8.0),
     ];
 
@@ -5764,17 +5767,71 @@ fn build_voxel_diorama() -> (Mesh, Mesh, Mesh, Vec<Vec3>) {
     // (normal, 4 CCW corners, UV per corner)
     let faces: [([i32; 3], [[f32; 3]; 4], [[f32; 2]; 4]); 6] = [
         // +Y top
-        ([0, 1, 0], [[0.0, 1.0, 1.0], [1.0, 1.0, 1.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]], [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]]),
+        (
+            [0, 1, 0],
+            [
+                [0.0, 1.0, 1.0],
+                [1.0, 1.0, 1.0],
+                [1.0, 1.0, 0.0],
+                [0.0, 1.0, 0.0],
+            ],
+            [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]],
+        ),
         // -Y bottom
-        ([0, -1, 0], [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 0.0, 1.0], [0.0, 0.0, 1.0]], [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]]),
+        (
+            [0, -1, 0],
+            [
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [1.0, 0.0, 1.0],
+                [0.0, 0.0, 1.0],
+            ],
+            [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]],
+        ),
         // +Z front
-        ([0, 0, 1], [[0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [1.0, 1.0, 1.0], [0.0, 1.0, 1.0]], [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]]),
+        (
+            [0, 0, 1],
+            [
+                [0.0, 0.0, 1.0],
+                [1.0, 0.0, 1.0],
+                [1.0, 1.0, 1.0],
+                [0.0, 1.0, 1.0],
+            ],
+            [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]],
+        ),
         // -Z back
-        ([0, 0, -1], [[1.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 1.0, 0.0]], [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]]),
+        (
+            [0, 0, -1],
+            [
+                [1.0, 0.0, 0.0],
+                [0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [1.0, 1.0, 0.0],
+            ],
+            [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]],
+        ),
         // +X right
-        ([1, 0, 0], [[1.0, 0.0, 1.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [1.0, 1.0, 1.0]], [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]]),
+        (
+            [1, 0, 0],
+            [
+                [1.0, 0.0, 1.0],
+                [1.0, 0.0, 0.0],
+                [1.0, 1.0, 0.0],
+                [1.0, 1.0, 1.0],
+            ],
+            [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]],
+        ),
         // -X left
-        ([-1, 0, 0], [[0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0, 1.0], [0.0, 1.0, 0.0]], [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]]),
+        (
+            [-1, 0, 0],
+            [
+                [0.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0],
+                [0.0, 1.0, 1.0],
+                [0.0, 1.0, 0.0],
+            ],
+            [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]],
+        ),
     ];
 
     for y in 0..VOXEL_H as i32 {
@@ -8459,11 +8516,7 @@ fn append_surfaces_page(
     let icon_byte = icon_source
         .find('\u{FFFC}')
         .expect("sample text contains an icon placeholder");
-    let icon = TextIcon::new(
-        icon_byte,
-        Arc::new(drawen_logo()),
-        Size::new(18.0, 18.0),
-    );
+    let icon = TextIcon::new(icon_byte, Arc::new(drawen_logo()), Size::new(18.0, 18.0));
     runtime
         .append_child(
             text_card,

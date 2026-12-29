@@ -926,7 +926,7 @@ impl Widget for DropdownPopup {
                 let delta = match wheel.delta {
                     WheelDelta::Pixels(delta) => delta.y,
                     WheelDelta::Lines(delta) => delta.y * self.row_height * 3.0,
-            _ => 0.0,
+                    _ => 0.0,
                 };
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
                 let steps = (-delta / self.row_height).round() as i32;

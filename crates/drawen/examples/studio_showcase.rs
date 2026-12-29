@@ -18,36 +18,33 @@ use std::{
 };
 
 use drawen::{
-    Binding,
-    Color,
-    Constraints,
-    Font,
-    FontWeight,
-    InputEvent,
-    Insets,
-    Key,
-    Modifiers,
-    NamedKey,
-    Property,
-    Size,
-    Subscription,
-    UiEnvironment,
-    UiRuntime,
-    Widget,
-    WidgetId,
+    Binding, Color, Constraints, Font, FontWeight, InputEvent, Insets, Key, Modifiers, NamedKey,
+    Property, Size, Subscription, UiEnvironment, UiRuntime, Widget, WidgetId,
     charts::{CalendarHeatmap, Legend, LegendItem, PieChart, RadialProgress, Slice, Sparkline},
     dss::{PseudoClass, Styled},
-    layout::{AlignItems, Column, Divider, Flexible, Grid, JustifyContent, Padding, Row, ScrollView, SizedBox, Spacer},
-    overlays::{CommandPalette, Modal, ModalHandle, PaletteCommand, Toast, ToastHandle, ToastHost, ToastTone},
-    stratagem::{SlotKey, Slots, Stratagem},
-    theme::{SurfaceStyle, Theme},
-    widgets::{Avatar, AvatarStatus, Badge, BadgeTone, BreadcrumbItem, Breadcrumbs, Button, Card, CardStyle, Checkbox, CodeLanguage, CodeView, DiffMode, DiffView, FormField, LogEntry, LogLevel, LogView, LogViewHandle, MarkdownView, NavigationItem, ProgressBar, Rating, SegmentedControl, Sidebar, Skeleton, Slider, Switch, TabBar, TextEdit, TextField, TreeNode, TreeView, WindowChromeState, WindowControl, WindowFrame, Wizard},
+    layout::{
+        AlignItems, Column, Divider, Flexible, Grid, JustifyContent, Padding, Row, ScrollView,
+        SizedBox, Spacer,
+    },
+    overlays::{
+        CommandPalette, Modal, ModalHandle, PaletteCommand, Toast, ToastHandle, ToastHost,
+        ToastTone,
+    },
     platform::{
         WindowAction, WindowApplication, WindowEvent, WindowOptions, WindowPresentation,
         WindowWaker, action_for,
     },
     render::{DisplayList, FrameDamage, PaintContext, TextLayout, TextStyle},
+    stratagem::{SlotKey, Slots, Stratagem},
     tasks::{TaskPool, UiDispatcher, UiSender},
+    theme::{SurfaceStyle, Theme},
+    widgets::{
+        Avatar, AvatarStatus, Badge, BadgeTone, BreadcrumbItem, Breadcrumbs, Button, Card,
+        CardStyle, Checkbox, CodeLanguage, CodeView, DiffMode, DiffView, FormField, LogEntry,
+        LogLevel, LogView, LogViewHandle, MarkdownView, NavigationItem, ProgressBar, Rating,
+        SegmentedControl, Sidebar, Skeleton, Slider, Switch, TabBar, TextEdit, TextField, TreeNode,
+        TreeView, WindowChromeState, WindowControl, WindowFrame, Wizard,
+    },
 };
 
 const WINDOW_WIDTH: f32 = 1_440.0;
@@ -1499,7 +1496,8 @@ impl StudioApp {
 
     fn apply_theme(&mut self) {
         let palette = palette_for(self.appearance.dark.get(), self.appearance.hue.get());
-        let sheet = drawen::dss::StyleSheet::parse(&studio_dss(palette)).expect("studio DSS is valid");
+        let sheet =
+            drawen::dss::StyleSheet::parse(&studio_dss(palette)).expect("studio DSS is valid");
         self.runtime.environment_mut().set_stylesheet(Some(sheet));
         self.runtime.invalidate_layout();
     }

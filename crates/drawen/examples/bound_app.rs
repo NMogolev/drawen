@@ -13,9 +13,9 @@
 use std::rc::Rc;
 
 use drawen::{
-    widgets::{NumberInput, RangeSlider},
     prelude::*,
     render::FontdueTextShaper,
+    widgets::{NumberInput, RangeSlider},
 };
 
 fn main() -> Result<(), drawen_platform_winit::RunError> {
@@ -74,9 +74,7 @@ impl Widget for FormView {
                 let (id, _) = context
                     .layout_child(
                         index,
-                        Constraints::loose(
-                            Size::new(size.width(), size.height()),
-                        ),
+                        Constraints::loose(Size::new(size.width(), size.height())),
                     )
                     .expect("form view owns its children");
                 children.push(ChildLayout::new(id, Point::new(24.0, 48.0)));
@@ -90,10 +88,7 @@ impl Widget for FormView {
                 size.width()
             };
             let (id, layout) = context
-                .layout_child(
-                    index,
-                    Constraints::loose(Size::new(width, size.height())),
-                )
+                .layout_child(index, Constraints::loose(Size::new(width, size.height())))
                 .expect("form view owns its children");
             children.push(ChildLayout::new(id, Point::new(24.0, y)));
             y += layout.size().height() + 16.0;
@@ -183,10 +178,13 @@ fn build_app() -> RuntimeApp {
 
             // An interval synced with state as one pair property.
             root.add_with(
-                RangeSlider::new().with_range(0.0, 100.0).with_value(20.0, 80.0),
+                RangeSlider::new()
+                    .with_range(0.0, 100.0)
+                    .with_value(20.0, 80.0),
                 |range| {
-                range.sync(&state.span);
-            });
+                    range.sync(&state.span);
+                },
+            );
 
             root.add_with(Button::labeled("Submit"), |button| {
                 button

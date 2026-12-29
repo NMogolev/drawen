@@ -14,25 +14,18 @@ use std::{
 };
 
 use drawen::{
-    Color,
-    Constraints,
-    LayoutContext,
-    LayoutResult,
-    Point,
-    Rect,
-    Size,
-    Subscription,
-    UiEnvironment,
-    UiRuntime,
-    Widget,
+    Color, Constraints, LayoutContext, LayoutResult, Point, Rect, Size, Subscription,
+    UiEnvironment, UiRuntime, Widget,
     layout::ChildLayout,
     overlays::FloatingHost,
-    widgets::{Button, Date, DatePicker, TreeNode, TreeView},
-    workspace::{DockArea, DocumentId, LayoutNode, PanelId, PanelMeta, WorkspaceHistory, WorkspaceLayout},
     platform::{
         WindowAction, WindowApplication, WindowEvent, WindowOptions, WindowPresentation, action_for,
     },
     render::{DisplayList, FontdueTextShaper, FrameDamage, PaintContext, TextStyle},
+    widgets::{Button, Date, DatePicker, TreeNode, TreeView},
+    workspace::{
+        DockArea, DocumentId, LayoutNode, PanelId, PanelMeta, WorkspaceHistory, WorkspaceLayout,
+    },
 };
 
 const TOOLBAR_HEIGHT: f32 = 44.0;
@@ -586,7 +579,11 @@ fn append_project_panel(
 }
 
 fn label(text: &str, size: f32, color: Color) -> drawen::widgets::Text {
-    drawen::widgets::Text::new(FontdueTextShaper::bundled().layout(text, &TextStyle::new(size, color), None))
+    drawen::widgets::Text::new(FontdueTextShaper::bundled().layout(
+        text,
+        &TextStyle::new(size, color),
+        None,
+    ))
 }
 
 fn available_size(constraints: Constraints) -> Size {
@@ -606,6 +603,5 @@ fn available_size(constraints: Constraints) -> Size {
 }
 
 fn tight(width: f32, height: f32) -> Constraints {
-    Constraints::tight(Size::new(width, height))
-        .expect("shell constraints are valid")
+    Constraints::tight(Size::new(width, height)).expect("shell constraints are valid")
 }

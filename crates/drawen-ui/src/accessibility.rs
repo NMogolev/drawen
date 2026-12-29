@@ -1077,10 +1077,7 @@ mod tests {
     /// A list container with two synthetic menu-item children.
     fn synthetic_tree() -> (SemanticTree, WidgetId, WidgetId, WidgetId) {
         let parent = WidgetId::new(0, 0);
-        let bounds = Rect::new(
-            Point::new(10.0, 20.0),
-            Size::new(100.0, 40.0),
-        );
+        let bounds = Rect::new(Point::new(10.0, 20.0), Size::new(100.0, 40.0));
         let mut builder = SemanticsBuilder::new(None);
         builder.push(
             parent,
@@ -1098,10 +1095,7 @@ mod tests {
             Accessibility::new(AccessibilityRole::MenuItem)
                 .with_label("Open")
                 .with_actions(AccessibilityActions::CLICK)
-                .with_bounds(Rect::new(
-                    Point::ZERO,
-                    Size::new(100.0, 20.0),
-                )),
+                .with_bounds(Rect::new(Point::ZERO, Size::new(100.0, 20.0))),
         );
         builder.push_synthetic(
             parent,
@@ -1111,10 +1105,7 @@ mod tests {
                 .with_label("Save")
                 .with_states(AccessibilityState::SELECTED)
                 .with_actions(AccessibilityActions::CLICK)
-                .with_bounds(Rect::new(
-                    Point::new(0.0, 20.0),
-                    Size::new(100.0, 20.0),
-                )),
+                .with_bounds(Rect::new(Point::new(0.0, 20.0), Size::new(100.0, 20.0))),
         );
         let tree = builder.finish(Some(parent));
         let children = tree.node(parent).expect("parent exists").children();

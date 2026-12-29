@@ -1553,11 +1553,20 @@ impl Billboard {
         let view = camera.view_matrix();
         let (base_right, base_up) = match self.mode {
             BillboardMode::Spherical => {
-                let right = Vec3::new(view.col(0).x, view.col(1).x, view.col(2).x).normalize_or_zero();
+                let right =
+                    Vec3::new(view.col(0).x, view.col(1).x, view.col(2).x).normalize_or_zero();
                 let up = Vec3::new(view.col(0).y, view.col(1).y, view.col(2).y).normalize_or_zero();
                 (
-                    if right.length_squared() > 0.0 { right } else { Vec3::X },
-                    if up.length_squared() > 0.0 { up } else { Vec3::Y },
+                    if right.length_squared() > 0.0 {
+                        right
+                    } else {
+                        Vec3::X
+                    },
+                    if up.length_squared() > 0.0 {
+                        up
+                    } else {
+                        Vec3::Y
+                    },
                 )
             }
             BillboardMode::CylindricalY => {
@@ -1574,7 +1583,11 @@ impl Billboard {
                 };
                 let right = Vec3::Y.cross(forward).normalize_or_zero();
                 (
-                    if right.length_squared() > 0.0 { right } else { Vec3::X },
+                    if right.length_squared() > 0.0 {
+                        right
+                    } else {
+                        Vec3::X
+                    },
                     Vec3::Y,
                 )
             }
@@ -2031,11 +2044,7 @@ impl Scene {
         if !self.shadows || self.lights.is_empty() || self.instances.is_empty() {
             return None;
         }
-        if !self
-            .instances
-            .iter()
-            .any(Instance::effective_casts_shadows)
-        {
+        if !self.instances.iter().any(Instance::effective_casts_shadows) {
             return None;
         }
         let direction = self.lights[0].direction().normalize_or_zero();
@@ -2099,11 +2108,7 @@ impl Scene {
         if !self.shadows || self.lights.is_empty() || self.instances.is_empty() {
             return Vec::new();
         }
-        if !self
-            .instances
-            .iter()
-            .any(Instance::effective_casts_shadows)
-        {
+        if !self.instances.iter().any(Instance::effective_casts_shadows) {
             return Vec::new();
         }
         let count = (self.shadow_config.cascade_count as usize).clamp(1, MAX_SHADOW_CASCADES);

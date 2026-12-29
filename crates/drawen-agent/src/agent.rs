@@ -413,9 +413,7 @@ mod tests {
             )
             .expect("button exists");
         runtime
-            .layout(
-                Constraints::tight(Size::new(320.0, 240.0)).expect("valid"),
-            )
+            .layout(Constraints::tight(Size::new(320.0, 240.0)).expect("valid"))
             .expect("layout succeeds");
         Demo {
             runtime,
@@ -626,9 +624,7 @@ mod tests {
             )
             .expect("button exists");
         runtime
-            .layout(
-                Constraints::tight(Size::new(320.0, 200.0)).expect("valid"),
-            )
+            .layout(Constraints::tight(Size::new(320.0, 200.0)).expect("valid"))
             .expect("layout succeeds");
 
         let reply = Agent::new().execute(
@@ -701,9 +697,7 @@ mod tests {
             _: &mut drawen::LayoutContext<'_>,
             constraints: Constraints,
         ) -> drawen::LayoutResult {
-            drawen::LayoutResult::new(
-                constraints.constrain(Size::new(10.0, 10.0)),
-            )
+            drawen::LayoutResult::new(constraints.constrain(Size::new(10.0, 10.0)))
         }
 
         fn is_animating(&self) -> bool {
@@ -718,9 +712,7 @@ mod tests {
             .append_child(runtime.root(), LiveLoop)
             .expect("root exists");
         runtime
-            .layout(
-                Constraints::tight(Size::new(320.0, 200.0)).expect("valid"),
-            )
+            .layout(Constraints::tight(Size::new(320.0, 200.0)).expect("valid"))
             .expect("layout succeeds");
         let reply = Agent::new().execute(
             &mut runtime,
@@ -751,9 +743,7 @@ mod tests {
             )
             .expect("button exists");
         runtime
-            .layout(
-                Constraints::tight(Size::new(320.0, 200.0)).expect("valid"),
-            )
+            .layout(Constraints::tight(Size::new(320.0, 200.0)).expect("valid"))
             .expect("layout succeeds");
 
         let reply = Agent::new().execute(

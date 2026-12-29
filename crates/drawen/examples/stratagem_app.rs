@@ -15,17 +15,13 @@
 use std::sync::Arc;
 
 use drawen::{
-    Constraints,
-    Property,
-    Size,
-    UiEnvironment,
-    UiRuntime,
+    Constraints, Property, Size, UiEnvironment, UiRuntime,
     layout::{Column, Row, Spacer},
+    platform::{WindowAction, WindowApplication, WindowEvent, WindowOptions, WindowPresentation},
+    render::{DisplayList, FrameDamage, PaintContext, RasterImage},
     stratagem::{SlotKey, Slots, Stratagem},
     theme::LightTheme,
     widgets::{Button, Image, Text},
-    platform::{WindowAction, WindowApplication, WindowEvent, WindowOptions, WindowPresentation},
-    render::{DisplayList, FrameDamage, PaintContext, RasterImage},
 };
 
 fn main() -> Result<(), drawen_platform_winit::RunError> {

@@ -360,7 +360,7 @@ impl Widget for MiniMap {
                 let delta = match wheel.delta {
                     WheelDelta::Lines(d) => -d.y * 0.08,
                     WheelDelta::Pixels(d) => -d.y / self.size.height().max(1.0),
-            _ => 0.0,
+                    _ => 0.0,
                 };
                 self.scroll_user(self.viewport_start.get() + delta, context);
                 context.stop_propagation();

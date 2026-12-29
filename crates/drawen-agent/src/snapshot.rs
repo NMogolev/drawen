@@ -394,9 +394,7 @@ mod tests {
             )
             .expect("button exists");
         runtime
-            .layout(
-                Constraints::tight(Size::new(320.0, 200.0)).expect("valid"),
-            )
+            .layout(Constraints::tight(Size::new(320.0, 200.0)).expect("valid"))
             .expect("layout succeeds");
         runtime
     }
@@ -428,9 +426,7 @@ mod tests {
                 .expect("column exists");
         }
         runtime
-            .layout(
-                Constraints::tight(Size::new(320.0, 900.0)).expect("valid"),
-            )
+            .layout(Constraints::tight(Size::new(320.0, 900.0)).expect("valid"))
             .expect("layout succeeds");
 
         let tree = runtime.semantic_tree();

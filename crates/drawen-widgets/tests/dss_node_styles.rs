@@ -294,10 +294,7 @@ fn hover_and_focus_states_participate_in_the_cascade() {
     );
     let button = runtime.root();
     runtime
-        .layout(
-            Constraints::tight(Size::new(40.0, 40.0))
-                .expect("valid constraints"),
-        )
+        .layout(Constraints::tight(Size::new(40.0, 40.0)).expect("valid constraints"))
         .expect("layout succeeds");
 
     let _ = runtime.dispatch_event(&pointer_move(Point::new(20.0, 20.0)));
@@ -417,10 +414,7 @@ fn rgba_borders_parse_and_apply_to_standard_widgets() {
     );
     let button = runtime.root();
     runtime
-        .layout(
-            Constraints::tight(Size::new(30.0, 30.0))
-                .expect("valid constraints"),
-        )
+        .layout(Constraints::tight(Size::new(30.0, 30.0)).expect("valid constraints"))
         .expect("layout succeeds");
 
     let border = runtime

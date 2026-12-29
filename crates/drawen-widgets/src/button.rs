@@ -662,10 +662,7 @@ mod tests {
         let mut runtime =
             UiRuntime::with_environment(Button::new(), drawen_ui::UiEnvironment::new(ButtonTheme));
         runtime
-            .layout(
-                Constraints::tight(Size::new(20.0, 20.0))
-                    .expect("valid constraints"),
-            )
+            .layout(Constraints::tight(Size::new(20.0, 20.0)).expect("valid constraints"))
             .expect("button layout succeeds");
         let _ = runtime.dispatch_event(&pointer_move(Point::new(10.0, 10.0)));
         runtime.advance_animations(ButtonTheme.animation_duration() / 2);
@@ -692,10 +689,7 @@ mod tests {
         let mut list = DisplayList::new();
 
         runtime
-            .layout(
-                Constraints::tight(Size::new(20.0, 20.0))
-                    .expect("valid constraints"),
-            )
+            .layout(Constraints::tight(Size::new(20.0, 20.0)).expect("valid constraints"))
             .expect("button layout succeeds");
         runtime
             .paint(&mut drawen_render::PaintContext::new(&mut list))
@@ -734,10 +728,7 @@ mod tests {
         let mut list = DisplayList::new();
 
         runtime
-            .layout(
-                Constraints::tight(Size::new(20.0, 20.0))
-                    .expect("valid constraints"),
-            )
+            .layout(Constraints::tight(Size::new(20.0, 20.0)).expect("valid constraints"))
             .expect("button layout succeeds");
         runtime
             .paint(&mut drawen_render::PaintContext::new(&mut list))
@@ -760,10 +751,7 @@ mod tests {
             UiRuntime::with_environment(button, drawen_ui::UiEnvironment::new(ButtonTheme));
 
         runtime
-            .layout(
-                Constraints::tight(Size::new(20.0, 20.0))
-                    .expect("valid constraints"),
-            )
+            .layout(Constraints::tight(Size::new(20.0, 20.0)).expect("valid constraints"))
             .expect("button layout succeeds");
         let _ = runtime.dispatch_event(&pointer_move(Point::ZERO));
         runtime.settle_animations();
@@ -953,10 +941,7 @@ mod tests {
 
         let mut runtime = UiRuntime::new(button);
         runtime
-            .layout(
-                Constraints::tight(Size::new(40.0, 20.0))
-                    .expect("valid constraints"),
-            )
+            .layout(Constraints::tight(Size::new(40.0, 20.0)).expect("valid constraints"))
             .expect("button layout succeeds");
         let inside = Point::new(10.0, 10.0);
 
@@ -979,10 +964,7 @@ mod tests {
         });
         let mut runtime = UiRuntime::new(button);
         runtime
-            .layout(
-                Constraints::tight(Size::new(40.0, 20.0))
-                    .expect("valid constraints"),
-            )
+            .layout(Constraints::tight(Size::new(40.0, 20.0)).expect("valid constraints"))
             .expect("button layout succeeds");
         let inside = Point::new(10.0, 10.0);
 
@@ -1010,10 +992,7 @@ mod tests {
         let mut runtime = UiRuntime::new(button);
         let _binding = runtime.bind(&enabled, &is_valid);
         runtime
-            .layout(
-                Constraints::tight(Size::new(40.0, 20.0))
-                    .expect("valid constraints"),
-            )
+            .layout(Constraints::tight(Size::new(40.0, 20.0)).expect("valid constraints"))
             .expect("button layout succeeds");
         let inside = Point::new(10.0, 10.0);
 
@@ -1062,10 +1041,7 @@ mod tests {
             drawen_ui::UiEnvironment::new(ButtonTheme),
         );
         runtime
-            .layout(
-                Constraints::tight(Size::new(20.0, 20.0))
-                    .expect("valid constraints"),
-            )
+            .layout(Constraints::tight(Size::new(20.0, 20.0)).expect("valid constraints"))
             .expect("button layout succeeds");
         let expected = ButtonTheme
             .control_background()
@@ -1107,10 +1083,7 @@ mod tests {
         let mut runtime =
             UiRuntime::with_environment(button, drawen_ui::UiEnvironment::new(ButtonTheme));
         runtime
-            .layout(
-                Constraints::tight(Size::new(40.0, 20.0))
-                    .expect("valid constraints"),
-            )
+            .layout(Constraints::tight(Size::new(40.0, 20.0)).expect("valid constraints"))
             .expect("button layout succeeds");
         let mut painted = DisplayList::new();
         runtime
@@ -1152,9 +1125,7 @@ mod tests {
     fn pressed_scales_the_whole_subtree() {
         let mut runtime = UiRuntime::new(Button::new());
         runtime
-            .layout(Constraints::loose(
-                Size::new(200.0, 100.0),
-            ))
+            .layout(Constraints::loose(Size::new(200.0, 100.0)))
             .expect("button layout succeeds");
         let bounds = runtime.bounds(runtime.root()).expect("root has bounds");
         let center = Point::new(

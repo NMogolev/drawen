@@ -61,8 +61,7 @@ impl SnapshotDiff {
         max_channel_delta: u8,
         max_differing_pixels: usize,
     ) -> bool {
-        self.max_channel_delta <= max_channel_delta
-            && self.differing_pixels <= max_differing_pixels
+        self.max_channel_delta <= max_channel_delta && self.differing_pixels <= max_differing_pixels
     }
 }
 
@@ -471,14 +470,18 @@ mod tests {
         let field = TextField::new();
         let text_prop = field.text();
 
-        let mut harness = TestHarness::build(Column::new().with_gap(8.0), Size::new(260.0, 120.0), |col| {
-            button_id = Some(col.add_with(Button::labeled("Submit"), |btn| {
-                btn.on(Button::activated, move |()| {
-                    clicks_ref.set(clicks_ref.get() + 1);
-                });
-            }));
-            field_id = Some(col.add(field));
-        });
+        let mut harness = TestHarness::build(
+            Column::new().with_gap(8.0),
+            Size::new(260.0, 120.0),
+            |col| {
+                button_id = Some(col.add_with(Button::labeled("Submit"), |btn| {
+                    btn.on(Button::activated, move |()| {
+                        clicks_ref.set(clicks_ref.get() + 1);
+                    });
+                }));
+                field_id = Some(col.add(field));
+            },
+        );
 
         assert!(harness.click_text("Submit"));
         assert_eq!(clicks.get(), 1);

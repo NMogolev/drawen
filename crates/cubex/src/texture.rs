@@ -718,7 +718,8 @@ fn build_mip_chain(width: u32, height: u32, format: TextureFormat, base: &[u8]) 
                 );
                 let encoded = match format {
                     TextureFormat::Rgba8Srgb => avg.to_srgb8(),
-                    TextureFormat::Rgba8Linear => {
+                    TextureFormat::Rgba8Linear =>
+                    {
                         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
                         [
                             (avg.red.clamp(0.0, 1.0) * 255.0).round() as u8,

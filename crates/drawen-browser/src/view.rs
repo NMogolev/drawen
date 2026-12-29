@@ -76,10 +76,7 @@ mod tests {
     #[test]
     fn lays_out_and_records_a_texture_draw() {
         let texture = TextureId::new(7);
-        let mut runtime = UiRuntime::new(BrowserView::new(
-            texture,
-            Size::new(320.0, 200.0),
-        ));
+        let mut runtime = UiRuntime::new(BrowserView::new(texture, Size::new(320.0, 200.0)));
         let mut list = DisplayList::new();
 
         let layout = runtime

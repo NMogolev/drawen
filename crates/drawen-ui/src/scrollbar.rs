@@ -359,10 +359,7 @@ fn offset_rect(rect: Rect, origin: Point) -> Rect {
 }
 
 fn rect(x: f32, y: f32, width: f32, height: f32) -> Rect {
-    Rect::new(
-        Point::new(x, y),
-        Size::new(width.max(0.0), height.max(0.0)),
-    )
+    Rect::new(Point::new(x, y), Size::new(width.max(0.0), height.max(0.0)))
 }
 
 fn axis_length(size: Size, axis: ScrollbarAxis) -> f32 {
@@ -403,10 +400,7 @@ mod tests {
     }
 
     fn viewport() -> Rect {
-        Rect::new(
-            Point::ZERO,
-            Size::new(100.0, 200.0),
-        )
+        Rect::new(Point::ZERO, Size::new(100.0, 200.0))
     }
 
     fn geometry(offset: f32) -> ScrollbarGeometry {

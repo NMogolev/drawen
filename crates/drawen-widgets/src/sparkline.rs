@@ -306,9 +306,7 @@ impl Widget for Sparkline {
         } else {
             self.default_height
         };
-        self.size = constraints.constrain(
-            Size::new(width.max(0.0), height.max(0.0)),
-        );
+        self.size = constraints.constrain(Size::new(width.max(0.0), height.max(0.0)));
         self.prepare();
         LayoutResult::new(self.size)
     }
@@ -447,8 +445,7 @@ mod tests {
     use super::*;
 
     fn viewport(width: f32, height: f32) -> Constraints {
-        Constraints::tight(Size::new(width, height))
-            .expect("valid viewport constraints")
+        Constraints::tight(Size::new(width, height)).expect("valid viewport constraints")
     }
 
     #[test]
@@ -457,10 +454,7 @@ mod tests {
         let result = runtime
             .layout(Constraints::UNBOUNDED)
             .expect("sparkline layout succeeds");
-        assert_eq!(
-            result.size(),
-            Size::new(DEFAULT_WIDTH, DEFAULT_HEIGHT)
-        );
+        assert_eq!(result.size(), Size::new(DEFAULT_WIDTH, DEFAULT_HEIGHT));
     }
 
     #[test]

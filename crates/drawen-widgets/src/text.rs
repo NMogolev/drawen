@@ -1195,9 +1195,7 @@ mod tests {
         ));
 
         let result = runtime
-            .layout(Constraints::loose(
-                drawen_core::Size::new(30.0, 200.0),
-            ))
+            .layout(Constraints::loose(drawen_core::Size::new(30.0, 200.0)))
             .expect("wrapping text layout succeeds");
 
         assert!(result.size().height() > 16.0);
@@ -1214,9 +1212,7 @@ mod tests {
                 .with_letter_spacing(1.0),
         ));
         let result = runtime
-            .layout(Constraints::loose(
-                Size::new(60.0, 200.0),
-            ))
+            .layout(Constraints::loose(Size::new(60.0, 200.0)))
             .expect("styled layout succeeds");
         assert!(
             (result.size().width() - 60.0).abs() < f32::EPSILON,
@@ -1270,9 +1266,7 @@ mod tests {
                 .with_cap_height_centering(true),
         ));
         runtime
-            .layout(Constraints::loose(
-                Size::new(200.0, 200.0),
-            ))
+            .layout(Constraints::loose(Size::new(200.0, 200.0)))
             .expect("styled layout succeeds");
         let label = runtime
             .widget_as::<Text>(runtime.root())
@@ -1298,9 +1292,7 @@ mod tests {
             TextStyle::new(16.0, Color::BLACK).with_overflow(TextOverflow::Ellipsis),
         ));
         runtime
-            .layout(Constraints::loose(
-                Size::new(50.0, 200.0),
-            ))
+            .layout(Constraints::loose(Size::new(50.0, 200.0)))
             .expect("styled layout succeeds");
         let label = runtime
             .widget_as::<Text>(runtime.root())
@@ -1339,9 +1331,7 @@ mod tests {
         assert_eq!(calls.get(), 1);
 
         runtime
-            .layout(Constraints::loose(
-                Size::new(40.0, 40.0),
-            ))
+            .layout(Constraints::loose(Size::new(40.0, 40.0)))
             .expect("resized layout succeeds");
         assert_eq!(calls.get(), 2);
     }
@@ -1574,9 +1564,7 @@ mod selection_tests {
         let clipboard = SharedClipboard::default();
         runtime.set_clipboard(clipboard.clone());
         runtime
-            .layout(Constraints::loose(
-                Size::new(400.0, 100.0),
-            ))
+            .layout(Constraints::loose(Size::new(400.0, 100.0)))
             .expect("layout succeeds");
         (layout, runtime, clipboard)
     }
@@ -1702,9 +1690,7 @@ mod selection_tests {
         );
         let mut runtime = UiRuntime::new(Text::new(layout).selectable());
         runtime
-            .layout(Constraints::loose(
-                Size::new(400.0, 100.0),
-            ))
+            .layout(Constraints::loose(Size::new(400.0, 100.0)))
             .expect("layout succeeds");
         runtime
             .focus_widget(runtime.root())
@@ -1733,9 +1719,7 @@ mod selection_tests {
         let mut runtime = UiRuntime::new(label);
         runtime.watch_layout(&text);
         runtime
-            .layout(Constraints::loose(
-                Size::new(400.0, 100.0),
-            ))
+            .layout(Constraints::loose(Size::new(400.0, 100.0)))
             .expect("layout succeeds");
         runtime
             .focus_widget(runtime.root())
@@ -1777,9 +1761,7 @@ mod selection_tests {
         let clipboard = SharedClipboard::default();
         runtime.set_clipboard(clipboard.clone());
         runtime
-            .layout(Constraints::loose(
-                Size::new(400.0, 100.0),
-            ))
+            .layout(Constraints::loose(Size::new(400.0, 100.0)))
             .expect("layout succeeds");
         assert!(runtime.focus_widget(runtime.root()).is_ok());
         assert!(runtime.focused_widget().is_none());
@@ -1824,9 +1806,7 @@ mod selection_tests {
         );
         let mut runtime = UiRuntime::new(Text::new(layout).selectable());
         runtime
-            .layout(Constraints::loose(
-                Size::new(400.0, 100.0),
-            ))
+            .layout(Constraints::loose(Size::new(400.0, 100.0)))
             .expect("layout succeeds");
         let label = runtime
             .widget_mut_as::<Text>(runtime.root())
@@ -1899,9 +1879,7 @@ mod selection_tests {
         );
         let mut runtime = UiRuntime::new(Text::new(layout));
         runtime
-            .layout(Constraints::loose(
-                Size::new(400.0, 100.0),
-            ))
+            .layout(Constraints::loose(Size::new(400.0, 100.0)))
             .expect("layout succeeds");
         let label = runtime
             .widget_mut_as::<Text>(runtime.root())
@@ -1951,18 +1929,14 @@ mod rich_text_tests {
     fn mount(widget: Text) -> UiRuntime {
         let mut runtime = UiRuntime::new(widget);
         runtime
-            .layout(Constraints::loose(
-                Size::new(400.0, 100.0),
-            ))
+            .layout(Constraints::loose(Size::new(400.0, 100.0)))
             .expect("layout succeeds");
         runtime
     }
 
     fn relayout(runtime: &mut UiRuntime) {
         runtime
-            .layout(Constraints::loose(
-                Size::new(400.0, 100.0),
-            ))
+            .layout(Constraints::loose(Size::new(400.0, 100.0)))
             .expect("layout succeeds");
     }
 
@@ -2187,11 +2161,7 @@ mod rich_text_tests {
         runtime
             .widget_mut_as::<Text>(runtime.root())
             .expect("label")
-            .set_icons(vec![TextIcon::new(
-                1,
-                icon_image(),
-                Size::new(40.0, 16.0),
-            )]);
+            .set_icons(vec![TextIcon::new(1, icon_image(), Size::new(40.0, 16.0))]);
         relayout(&mut runtime);
         let after = runtime
             .widget_as::<Text>(runtime.root())

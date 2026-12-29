@@ -255,12 +255,24 @@ impl ParticleSystem {
                 emitter.origin.z + self.next_signed() * emitter.spread.z,
             );
             let velocity = Vec3::new(
-                lerp(emitter.velocity_min.x, emitter.velocity_max.x, self.next_unit()),
-                lerp(emitter.velocity_min.y, emitter.velocity_max.y, self.next_unit()),
-                lerp(emitter.velocity_min.z, emitter.velocity_max.z, self.next_unit()),
+                lerp(
+                    emitter.velocity_min.x,
+                    emitter.velocity_max.x,
+                    self.next_unit(),
+                ),
+                lerp(
+                    emitter.velocity_min.y,
+                    emitter.velocity_max.y,
+                    self.next_unit(),
+                ),
+                lerp(
+                    emitter.velocity_min.z,
+                    emitter.velocity_max.z,
+                    self.next_unit(),
+                ),
             );
-            let lifetime = lerp(emitter.lifetime_min, emitter.lifetime_max, self.next_unit())
-                .max(1.0e-4);
+            let lifetime =
+                lerp(emitter.lifetime_min, emitter.lifetime_max, self.next_unit()).max(1.0e-4);
             let rotation = self.next_signed() * emitter.rotation_spread;
             let angular_velocity = self.next_signed() * emitter.angular_velocity_spread;
             self.particles.push(Particle {

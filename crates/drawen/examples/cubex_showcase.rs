@@ -12,15 +12,13 @@
 use std::sync::Arc;
 
 use drawen::{
-    Constraints,
-    Size,
-    UiRuntime,
+    Constraints, Size, UiRuntime,
     cubex::CubeXView,
-    layout::Container,
     cubex::{
         Camera, Color as SceneColor, DirectionalLight, Fog, Material, PointLight, Quat, Sampler,
         Scene, SpotLight, Texture, Transform, Vec3, WrapMode, primitives,
     },
+    layout::Container,
     platform::{WindowAction, WindowApplication, WindowEvent, WindowOptions, WindowPresentation},
     render::{DisplayList, FrameDamage, PaintContext},
 };

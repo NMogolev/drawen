@@ -2250,10 +2250,7 @@ mod tests {
 
     #[test]
     fn square_opaque_layer_records_a_plain_clip() {
-        let bounds = Rect::new(
-            Point::new(10.0, 10.0),
-            Size::new(20.0, 20.0),
-        );
+        let bounds = Rect::new(Point::new(10.0, 10.0), Size::new(20.0, 20.0));
         let full = test_rect(100.0, 100.0);
         let mut list = DisplayList::new();
         {
@@ -2291,10 +2288,7 @@ mod tests {
 
     #[test]
     fn rounded_layer_retargets_recording_and_composites_once() {
-        let bounds = Rect::new(
-            Point::new(10.0, 10.0),
-            Size::new(20.0, 20.0),
-        );
+        let bounds = Rect::new(Point::new(10.0, 10.0), Size::new(20.0, 20.0));
         let full = test_rect(100.0, 100.0);
         let mut list = DisplayList::new();
         PaintContext::new(&mut list).with_layer(bounds, 4.0, 0.5, |paint| {
@@ -2345,10 +2339,7 @@ mod tests {
     #[test]
     fn nested_layers_fade_once_per_level() {
         let outer = test_rect(40.0, 40.0);
-        let inner = Rect::new(
-            Point::new(10.0, 10.0),
-            Size::new(20.0, 20.0),
-        );
+        let inner = Rect::new(Point::new(10.0, 10.0), Size::new(20.0, 20.0));
         let full = test_rect(100.0, 100.0);
         let mut list = DisplayList::new();
         {
@@ -2405,10 +2396,7 @@ mod tests {
             paint.fill_rect(full, Color::WHITE);
             paint.pop_layer();
             paint.push_layer(
-                Rect::new(
-                    Point::new(200.0, 200.0),
-                    Size::new(10.0, 10.0),
-                ),
+                Rect::new(Point::new(200.0, 200.0), Size::new(10.0, 10.0)),
                 4.0,
                 0.5,
             );
@@ -2515,10 +2503,7 @@ mod tests {
 
     #[test]
     fn damage_clips_the_composite_not_the_layer_content() {
-        let bounds = Rect::new(
-            Point::new(10.0, 10.0),
-            Size::new(20.0, 20.0),
-        );
+        let bounds = Rect::new(Point::new(10.0, 10.0), Size::new(20.0, 20.0));
         let full = test_rect(100.0, 100.0);
         let mut list = DisplayList::new();
         PaintContext::new(&mut list).with_layer(bounds, 4.0, 0.5, |paint| {
@@ -2527,10 +2512,7 @@ mod tests {
         let mut frame = layer_frame(100, 100, 1.0);
         // Partially overlaps `bounds` (10..30), so the layer records in full
         // and only its composite is clipped to the damage region.
-        let damage = Rect::new(
-            Point::new(20.0, 20.0),
-            Size::new(10.0, 10.0),
-        );
+        let damage = Rect::new(Point::new(20.0, 20.0), Size::new(10.0, 10.0));
 
         frame.record(&list, &[damage]).expect("valid display list");
 
@@ -2550,10 +2532,7 @@ mod tests {
 
         // A damage region disjoint from `bounds` culls the offscreen layer and
         // all of its children entirely.
-        let disjoint = Rect::new(
-            Point::new(60.0, 60.0),
-            Size::new(10.0, 10.0),
-        );
+        let disjoint = Rect::new(Point::new(60.0, 60.0), Size::new(10.0, 10.0));
         frame.reset(100, 100, 1.0);
         frame
             .record(&list, &[disjoint])
@@ -2566,10 +2545,7 @@ mod tests {
 
     #[test]
     fn transformed_layer_bakes_origin_uv_and_translated_clips() {
-        let bounds = Rect::new(
-            Point::new(10.0, 10.0),
-            Size::new(20.0, 20.0),
-        );
+        let bounds = Rect::new(Point::new(10.0, 10.0), Size::new(20.0, 20.0));
         let mut list = DisplayList::new();
         {
             let mut paint = PaintContext::new(&mut list);
@@ -2619,17 +2595,11 @@ mod tests {
             let mut paint = PaintContext::new(&mut list);
             paint.fill_rect(test_rect(8.0, 16.0), Color::BLACK);
             paint.fill_rect(
-                Rect::new(
-                    Point::new(8.0, 0.0),
-                    Size::new(8.0, 16.0),
-                ),
+                Rect::new(Point::new(8.0, 0.0), Size::new(8.0, 16.0)),
                 Color::WHITE,
             );
             paint.backdrop_blur(
-                Rect::new(
-                    Point::new(4.0, 0.0),
-                    Size::new(8.0, 16.0),
-                ),
+                Rect::new(Point::new(4.0, 0.0), Size::new(8.0, 16.0)),
                 0.0,
                 4.0,
             );

@@ -5,26 +5,12 @@
 use std::{cell::RefCell, rc::Rc, time::Instant};
 
 use drawen::{
-    Color,
-    Constraints,
-    EventContext,
-    EventPhase,
-    EventStatus,
-    InputEvent,
-    Key,
-    LayoutContext,
-    LayoutResult,
-    NamedKey,
-    Point,
-    Rect,
-    Size,
-    UiEnvironment,
-    UiRuntime,
-    Widget,
-    theme::Theme,
-    workspace::{DockArea, DockAxis, LayoutNode, PanelId, WorkspaceLayout},
+    Color, Constraints, EventContext, EventPhase, EventStatus, InputEvent, Key, LayoutContext,
+    LayoutResult, NamedKey, Point, Rect, Size, UiEnvironment, UiRuntime, Widget,
     platform::{WindowAction, WindowApplication, WindowEvent, WindowOptions, WindowPresentation},
     render::{DisplayList, FontdueTextShaper, FrameDamage, PaintContext, TextStyle},
+    theme::Theme,
+    workspace::{DockArea, DockAxis, LayoutNode, PanelId, WorkspaceLayout},
 };
 
 const WINDOW_WIDTH: f32 = 1_140.0;
@@ -344,7 +330,10 @@ impl Widget for StudioShell {
             .expect("studio shell owns one dock area");
         LayoutResult::with_children(
             size,
-            vec![drawen::layout::ChildLayout::new(dock, Point::new(0.0, height))],
+            vec![drawen::layout::ChildLayout::new(
+                dock,
+                Point::new(0.0, height),
+            )],
         )
     }
 

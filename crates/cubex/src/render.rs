@@ -513,10 +513,8 @@ impl Renderer {
                 let layer = triangle[0].texture_layer;
                 let build_view_vertex = |v: crate::mesh::Vertex| -> ViewVertex {
                     let (position, shadow) = if has_sway {
-                        let world = material.apply_sway(
-                            model.transform_point(v.position).truncate(),
-                            time,
-                        );
+                        let world =
+                            material.apply_sway(model.transform_point(v.position).truncate(), time);
                         (view.transform_point(world).truncate(), shadow_of(world))
                     } else {
                         (
@@ -661,10 +659,8 @@ impl Renderer {
                     let layer = triangle[0].texture_layer;
                     let build_view_vertex = |v: crate::mesh::Vertex| -> ViewVertex {
                         let (position, shadow) = if has_sway {
-                            let world = material.apply_sway(
-                                model.transform_point(v.position).truncate(),
-                                time,
-                            );
+                            let world = material
+                                .apply_sway(model.transform_point(v.position).truncate(), time);
                             (view.transform_point(world).truncate(), shadow_of(world))
                         } else {
                             (
@@ -1000,9 +996,12 @@ fn render_shadow_cascade(scene: &Scene, light_vp: Mat4, slice: &mut [f32]) {
         let model = instance.transform().matrix();
         if material.sway_amplitude() > 0.0 {
             for triangle in instance.mesh().triangles() {
-                let p0 = material.apply_sway(model.transform_point(triangle[0].position).truncate(), time);
-                let p1 = material.apply_sway(model.transform_point(triangle[1].position).truncate(), time);
-                let p2 = material.apply_sway(model.transform_point(triangle[2].position).truncate(), time);
+                let p0 = material
+                    .apply_sway(model.transform_point(triangle[0].position).truncate(), time);
+                let p1 = material
+                    .apply_sway(model.transform_point(triangle[1].position).truncate(), time);
+                let p2 = material
+                    .apply_sway(model.transform_point(triangle[2].position).truncate(), time);
                 rasterize_shadow(
                     light_vp.transform_point(p0).truncate(),
                     light_vp.transform_point(p1).truncate(),
@@ -1341,9 +1340,7 @@ fn rasterize_prepared_band(
                     Vec3::ZERO
                 };
                 let sample_shadow = || -> f32 {
-                    if needs_shadow
-                        && let Some((cascades, maps)) = shadow_maps
-                    {
+                    if needs_shadow && let Some((cascades, maps)) = shadow_maps {
                         let view_depth = -position.z;
                         let cascade_idx = cascades
                             .iter()
@@ -1563,7 +1560,8 @@ fn rasterize(
             let dv1 = b.uv.y - a.uv.y;
             let du2 = c.uv.x - a.uv.x;
             let dv2 = c.uv.y - a.uv.y;
-            let texel_area = (du1 * dv2 - dv1 * du2).abs() * tex.width() as f32 * tex.height() as f32;
+            let texel_area =
+                (du1 * dv2 - dv1 * du2).abs() * tex.width() as f32 * tex.height() as f32;
             let ratio = (texel_area / area.max(1.0e-6)).max(1.0);
             0.5 * ratio.log2()
         } else {
@@ -1683,9 +1681,7 @@ fn rasterize(
                     Vec3::ZERO
                 };
                 let sample_shadow = || -> f32 {
-                    if needs_shadow
-                        && let Some((cascades, maps)) = shadow_maps
-                    {
+                    if needs_shadow && let Some((cascades, maps)) = shadow_maps {
                         let view_depth = -position.z;
                         let cascade_idx = cascades
                             .iter()
@@ -1830,10 +1826,22 @@ fn rasterize_billboard(
     let half_h = up * (billboard.size.y * 0.5);
     let c = billboard.position;
     let corners = [
-        (c - half_w - half_h, Vec2::new(billboard.uv_min.x, billboard.uv_max.y)),
-        (c + half_w - half_h, Vec2::new(billboard.uv_max.x, billboard.uv_max.y)),
-        (c + half_w + half_h, Vec2::new(billboard.uv_max.x, billboard.uv_min.y)),
-        (c - half_w + half_h, Vec2::new(billboard.uv_min.x, billboard.uv_min.y)),
+        (
+            c - half_w - half_h,
+            Vec2::new(billboard.uv_min.x, billboard.uv_max.y),
+        ),
+        (
+            c + half_w - half_h,
+            Vec2::new(billboard.uv_max.x, billboard.uv_max.y),
+        ),
+        (
+            c + half_w + half_h,
+            Vec2::new(billboard.uv_max.x, billboard.uv_min.y),
+        ),
+        (
+            c - half_w + half_h,
+            Vec2::new(billboard.uv_min.x, billboard.uv_min.y),
+        ),
     ];
     let mut mat = Material::new(billboard.color)
         .with_unlit(true)
@@ -3114,7 +3122,10 @@ mod tests {
         let renderer = render(&scene, &camera, 64);
         let center = renderer.frame().pixel(32, 36).expect("center pixel");
         // Centroid mixes all three RGB channels evenly.
-        assert!(center[0] > 80 && center[1] > 80 && center[2] > 80, "{center:?}");
+        assert!(
+            center[0] > 80 && center[1] > 80 && center[2] > 80,
+            "{center:?}"
+        );
     }
 
     #[test]
@@ -3186,7 +3197,10 @@ mod tests {
         );
         let renderer = render(&scene, &camera, 32);
         let center = renderer.frame().pixel(16, 16).expect("center");
-        assert!(center[1] > 240 && center[0] < 10 && center[2] < 10, "{center:?}");
+        assert!(
+            center[1] > 240 && center[0] < 10 && center[2] < 10,
+            "{center:?}"
+        );
     }
 
     #[test]
@@ -3381,8 +3395,13 @@ mod tests {
         let sy = ((0.5 - clip.y / clip.w * 0.5) * 64.0) as u32;
 
         let baseline_lit = render(
-            &build_scene(Material::new(Color::WHITE), true, Material::new(Color::WHITE), true)
-                .with_shadows(false),
+            &build_scene(
+                Material::new(Color::WHITE),
+                true,
+                Material::new(Color::WHITE),
+                true,
+            )
+            .with_shadows(false),
             &camera,
             64,
         )
@@ -3391,14 +3410,22 @@ mod tests {
         .unwrap()[0];
 
         let shadowed = render(
-            &build_scene(Material::new(Color::WHITE), true, Material::new(Color::WHITE), true),
+            &build_scene(
+                Material::new(Color::WHITE),
+                true,
+                Material::new(Color::WHITE),
+                true,
+            ),
             &camera,
             64,
         )
         .frame()
         .pixel(sx, sy)
         .unwrap()[0];
-        assert!(shadowed < baseline_lit, "baseline caster should cast shadow");
+        assert!(
+            shadowed < baseline_lit,
+            "baseline caster should cast shadow"
+        );
 
         // Material cast_shadows = false skips shadow pass when no caster remains.
         let no_cast_mat = build_scene(
@@ -3409,7 +3436,10 @@ mod tests {
         );
         assert!(no_cast_mat.shadow_view_projection().is_none());
         assert_eq!(
-            render(&no_cast_mat, &camera, 64).frame().pixel(sx, sy).unwrap()[0],
+            render(&no_cast_mat, &camera, 64)
+                .frame()
+                .pixel(sx, sy)
+                .unwrap()[0],
             baseline_lit
         );
 
@@ -3422,7 +3452,10 @@ mod tests {
         );
         assert!(no_cast_inst.shadow_view_projection().is_none());
         assert_eq!(
-            render(&no_cast_inst, &camera, 64).frame().pixel(sx, sy).unwrap()[0],
+            render(&no_cast_inst, &camera, 64)
+                .frame()
+                .pixel(sx, sy)
+                .unwrap()[0],
             baseline_lit
         );
 
@@ -3434,7 +3467,10 @@ mod tests {
             true,
         );
         assert_eq!(
-            render(&no_recv_mat, &camera, 64).frame().pixel(sx, sy).unwrap()[0],
+            render(&no_recv_mat, &camera, 64)
+                .frame()
+                .pixel(sx, sy)
+                .unwrap()[0],
             baseline_lit
         );
 
@@ -3599,16 +3635,14 @@ mod tests {
         p.color_end = Color::from_srgb8(40, 220, 90, 255);
         particles.spawn(p);
 
-        let mut scene = Scene::new()
-            .with_background(background())
-            .with_billboard(
-                Billboard::new(
-                    Vec3::new(0.0, 0.0, 0.0),
-                    Vec2::new(0.5, 0.5),
-                    Color::from_srgb8(240, 60, 60, 255),
-                )
-                .with_mode(BillboardMode::CylindricalY),
-            );
+        let mut scene = Scene::new().with_background(background()).with_billboard(
+            Billboard::new(
+                Vec3::new(0.0, 0.0, 0.0),
+                Vec2::new(0.5, 0.5),
+                Color::from_srgb8(240, 60, 60, 255),
+            )
+            .with_mode(BillboardMode::CylindricalY),
+        );
         scene.clear_billboards();
         scene.add_particles(&particles);
         let frame = render(&scene, &camera, 48);

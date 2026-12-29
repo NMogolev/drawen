@@ -1055,8 +1055,7 @@ impl Widget for AudioPlayer {
                 AudioPlayerLayout::Compact => COMPACT_HEIGHT,
             }
         };
-        self.viewport =
-            constraints.constrain(Size::new(width, height));
+        self.viewport = constraints.constrain(Size::new(width, height));
         LayoutResult::new(self.viewport)
     }
 
@@ -1173,8 +1172,8 @@ impl Widget for AudioPlayer {
                             WheelDelta::Lines(delta) | WheelDelta::Pixels(delta) => {
                                 if delta.y < 0.0 { 1.0 } else { -1.0 }
                             }
-            _ => 0.0,
-        };
+                            _ => 0.0,
+                        };
                     self.change_volume(direction * self.behavior.volume_step, context);
                     // Consumed the wheel for volume; do not also scroll an ancestor.
                     context.stop_propagation();
@@ -1303,10 +1302,7 @@ fn audio_geometry(bounds: Rect, theme: &PlayerTheme, player: &AudioPlayer) -> Au
         .min(inner.size.height())
         .min(inner.size.width());
     let cover = if controls.cover && player.cover.is_some() && cover_size > 0.0 {
-        Rect::new(
-            inner.origin,
-            Size::new(cover_size, cover_size),
-        )
+        Rect::new(inner.origin, Size::new(cover_size, cover_size))
     } else {
         empty
     };
@@ -1320,16 +1316,10 @@ fn audio_geometry(bounds: Rect, theme: &PlayerTheme, player: &AudioPlayer) -> Au
 
     if compact {
         let row_y = inner.origin.y + (inner.size.height() - button) / 2.0;
-        let play = Rect::new(
-            Point::new(content_x, row_y),
-            Size::new(button, button),
-        );
+        let play = Rect::new(Point::new(content_x, row_y), Size::new(button, button));
         let mute = {
             let x = content_right - button;
-            Rect::new(
-                Point::new(x, row_y),
-                Size::new(button, button),
-            )
+            Rect::new(Point::new(x, row_y), Size::new(button, button))
         };
         let title = Rect::new(
             Point::new(play.right() + spacing, inner.origin.y),
@@ -1380,30 +1370,21 @@ fn audio_geometry(bounds: Rect, theme: &PlayerTheme, player: &AudioPlayer) -> Au
 
     let mut x = content_x;
     let play = if controls.play_pause {
-        let rect = Rect::new(
-            Point::new(x, row_y),
-            Size::new(button, button),
-        );
+        let rect = Rect::new(Point::new(x, row_y), Size::new(button, button));
         x += button + spacing;
         rect
     } else {
         empty
     };
     let previous = if controls.previous {
-        let rect = Rect::new(
-            Point::new(x, row_y),
-            Size::new(button, button),
-        );
+        let rect = Rect::new(Point::new(x, row_y), Size::new(button, button));
         x += button + spacing;
         rect
     } else {
         empty
     };
     let next = if controls.next {
-        let rect = Rect::new(
-            Point::new(x, row_y),
-            Size::new(button, button),
-        );
+        let rect = Rect::new(Point::new(x, row_y), Size::new(button, button));
         x += button + spacing;
         rect
     } else {
@@ -1417,10 +1398,7 @@ fn audio_geometry(bounds: Rect, theme: &PlayerTheme, player: &AudioPlayer) -> Au
     let mut right = content_right;
     let shuffle = if controls.shuffle {
         right -= button;
-        let rect = Rect::new(
-            Point::new(right, row_y),
-            Size::new(button, button),
-        );
+        let rect = Rect::new(Point::new(right, row_y), Size::new(button, button));
         right -= spacing;
         rect
     } else {
@@ -1428,10 +1406,7 @@ fn audio_geometry(bounds: Rect, theme: &PlayerTheme, player: &AudioPlayer) -> Au
     };
     let repeat = if controls.repeat {
         right -= button;
-        let rect = Rect::new(
-            Point::new(right, row_y),
-            Size::new(button, button),
-        );
+        let rect = Rect::new(Point::new(right, row_y), Size::new(button, button));
         right -= spacing;
         rect
     } else {
@@ -1439,10 +1414,7 @@ fn audio_geometry(bounds: Rect, theme: &PlayerTheme, player: &AudioPlayer) -> Au
     };
     let rate = if controls.rate && !player.behavior.playback_rates.is_empty() {
         right -= button;
-        let rect = Rect::new(
-            Point::new(right, row_y),
-            Size::new(button, button),
-        );
+        let rect = Rect::new(Point::new(right, row_y), Size::new(button, button));
         right -= spacing;
         rect
     } else {
@@ -1460,10 +1432,7 @@ fn audio_geometry(bounds: Rect, theme: &PlayerTheme, player: &AudioPlayer) -> Au
     };
     let mute = if controls.mute || controls.volume {
         right -= button;
-        Rect::new(
-            Point::new(right, row_y),
-            Size::new(button, button),
-        )
+        Rect::new(Point::new(right, row_y), Size::new(button, button))
     } else {
         empty
     };
@@ -1693,10 +1662,7 @@ mod tests {
         let mut runtime = UiRuntime::new(player);
         let mut list = DisplayList::new();
         runtime
-            .layout(
-                Constraints::tight(Size::new(320.0, 64.0))
-                    .expect("valid constraints"),
-            )
+            .layout(Constraints::tight(Size::new(320.0, 64.0)).expect("valid constraints"))
             .expect("audio layout succeeds");
         runtime
             .paint(&mut PaintContext::new(&mut list))

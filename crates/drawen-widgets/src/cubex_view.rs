@@ -126,7 +126,11 @@ impl FirstPersonState {
         let forward = (camera.target() - camera.position())
             .try_normalize()
             .unwrap_or(Vec3::NEG_Z);
-        let pitch = forward.y.clamp(-1.0, 1.0).asin().clamp(-MAXIMUM_PITCH, MAXIMUM_PITCH);
+        let pitch = forward
+            .y
+            .clamp(-1.0, 1.0)
+            .asin()
+            .clamp(-MAXIMUM_PITCH, MAXIMUM_PITCH);
         // yaw = 0 faces -Z; +yaw turns left around +Y.
         let yaw = (-forward.x).atan2(-forward.z);
         Self {
@@ -823,8 +827,7 @@ impl Widget for CubeXView {
         } else {
             DEFAULT_LOGICAL_HEIGHT
         };
-        let size = constraints
-            .constrain(Size::new(width, height));
+        let size = constraints.constrain(Size::new(width, height));
         self.size = size;
         LayoutResult::new(size)
     }
@@ -892,7 +895,10 @@ impl Widget for CubeXView {
                     if !self.pointer_locked {
                         self.set_pointer_lock_internal(context, true);
                     } else if let Some(id) = self
-                        .pick(Point::new(self.size.width() * 0.5, self.size.height() * 0.5))
+                        .pick(Point::new(
+                            self.size.width() * 0.5,
+                            self.size.height() * 0.5,
+                        ))
                         .and_then(|hit| hit.instance_id)
                     {
                         self.clicked.emit(&id);
@@ -1020,7 +1026,7 @@ impl Widget for CubeXView {
                 let delta = match wheel.delta {
                     WheelDelta::Pixels(delta) => delta.y,
                     WheelDelta::Lines(delta) => delta.y * WHEEL_LINE_PIXELS,
-            _ => 0.0,
+                    _ => 0.0,
                 };
                 if delta.abs() <= f32::EPSILON {
                     return EventStatus::Ignored;
@@ -1047,14 +1053,15 @@ impl Widget for CubeXView {
                 // most `max_fixed_substeps` steps so the simulation cannot
                 // spiral.
                 let max_accum = step.saturating_mul(self.max_fixed_substeps);
-                self.fixed_accumulator = self.fixed_accumulator.saturating_add(delta).min(max_accum);
+                self.fixed_accumulator =
+                    self.fixed_accumulator.saturating_add(delta).min(max_accum);
                 let mut steps = 0u32;
                 while self.fixed_accumulator >= step && steps < self.max_fixed_substeps {
                     self.fixed_accumulator -= step;
                     self.fixed_tick_count = self.fixed_tick_count.wrapping_add(1);
                     steps += 1;
-                    let alpha = (self.fixed_accumulator.as_secs_f32() / step.as_secs_f32())
-                        .clamp(0.0, 1.0);
+                    let alpha =
+                        (self.fixed_accumulator.as_secs_f32() / step.as_secs_f32()).clamp(0.0, 1.0);
                     self.pending_ticks.push(FixedTick {
                         dt: step.as_secs_f32(),
                         tick: self.fixed_tick_count,
@@ -1243,10 +1250,7 @@ mod tests {
         let mut runtime = UiRuntime::new(view);
         let mut list = DisplayList::new();
         runtime
-            .layout(
-                Constraints::tight(Size::new(320.0, 180.0))
-                    .expect("valid constraints"),
-            )
+            .layout(Constraints::tight(Size::new(320.0, 180.0)).expect("valid constraints"))
             .expect("CubeX view layout succeeds");
         runtime
             .paint(&mut PaintContext::new(&mut list))
@@ -1265,10 +1269,7 @@ mod tests {
         let mut runtime = UiRuntime::new(view);
         let mut list = DisplayList::new();
         runtime
-            .layout(
-                Constraints::tight(Size::new(320.0, 180.0))
-                    .expect("valid constraints"),
-            )
+            .layout(Constraints::tight(Size::new(320.0, 180.0)).expect("valid constraints"))
             .expect("CubeX view layout succeeds");
         runtime
             .paint(&mut PaintContext::new(&mut list))
@@ -1373,10 +1374,7 @@ mod tests {
 
         let mut runtime = UiRuntime::new(view);
         runtime
-            .layout(
-                Constraints::tight(Size::new(320.0, 180.0))
-                    .expect("valid constraints"),
-            )
+            .layout(Constraints::tight(Size::new(320.0, 180.0)).expect("valid constraints"))
             .expect("layout succeeds");
 
         let center = Point::new(160.0, 90.0);
@@ -1427,10 +1425,7 @@ mod tests {
             .with_first_person(FirstPersonConfig::default());
         let mut runtime = UiRuntime::new(view);
         runtime
-            .layout(
-                Constraints::tight(Size::new(320.0, 180.0))
-                    .expect("valid constraints"),
-            )
+            .layout(Constraints::tight(Size::new(320.0, 180.0)).expect("valid constraints"))
             .expect("layout succeeds");
 
         // Primary click locks the pointer and focuses the view.
@@ -1504,10 +1499,7 @@ mod tests {
 
         let mut runtime = UiRuntime::new(view);
         runtime
-            .layout(
-                Constraints::tight(Size::new(320.0, 180.0))
-                    .expect("valid constraints"),
-            )
+            .layout(Constraints::tight(Size::new(320.0, 180.0)).expect("valid constraints"))
             .expect("layout succeeds");
 
         // 50ms -> 2 steps of 20ms, 10ms remainder (alpha = 0.5).
@@ -1533,8 +1525,12 @@ mod tests {
         let mesh_a = Arc::new(primitives::cube(1.0));
         let mesh_b = Arc::new(primitives::sphere(0.5, 8, 6));
         let mut s = Scene::new();
-        s.add_instance(Instance::from_shared(Arc::clone(&mesh_a), Material::default()).with_id(id_a));
-        s.add_instance(Instance::from_shared(Arc::clone(&mesh_b), Material::default()).with_id(id_b));
+        s.add_instance(
+            Instance::from_shared(Arc::clone(&mesh_a), Material::default()).with_id(id_a),
+        );
+        s.add_instance(
+            Instance::from_shared(Arc::clone(&mesh_b), Material::default()).with_id(id_b),
+        );
 
         let mut view = CubeXView::new(s, camera()).with_gpu(true);
         let replacement = Arc::new(primitives::plane(2.0));

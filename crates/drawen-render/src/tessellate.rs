@@ -912,14 +912,8 @@ mod tests {
     fn fill_carves_hole_under_even_odd_and_opposite_winding() {
         // 40x40 outer square (1600) minus 20x20 inner hole (400) = 1200 px^2.
         let mut path = Path::new();
-        path.rect(Rect::new(
-            Point::new(0.0, 0.0),
-            Size::new(40.0, 40.0),
-        ));
-        path.rect(Rect::new(
-            Point::new(10.0, 10.0),
-            Size::new(20.0, 20.0),
-        ));
+        path.rect(Rect::new(Point::new(0.0, 0.0), Size::new(40.0, 40.0)));
+        path.rect(Rect::new(Point::new(10.0, 10.0), Size::new(20.0, 20.0)));
         let mesh = tessellate_fill(&path, FillRule::EvenOdd, 0.5);
         assert!(
             (triangle_area(&mesh) - 1200.0).abs() < 1.0,

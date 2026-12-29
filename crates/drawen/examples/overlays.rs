@@ -20,24 +20,17 @@ use std::{
 };
 
 use drawen::{
-    Color,
-    Constraints,
-    Insets,
-    LayoutContext,
-    LayoutResult,
-    Rect,
-    Size,
-    Subscription,
-    UiEnvironment,
-    UiRuntime,
-    Widget,
-    WidgetId,
+    Color, Constraints, Insets, LayoutContext, LayoutResult, Rect, Size, Subscription,
+    UiEnvironment, UiRuntime, Widget, WidgetId,
     layout::{Column, Container, Padding, Row, SizedBox},
-    overlays::{CommandPalette, Dialog, Menu, MenuEntry, Modal, OverlayPlacement, PaletteCommand, Popover, PopoverTrigger, Toast, ToastHost, ToastTone, Tooltip},
-    theme::Border,
-    widgets::{Button, SplitButton, Text},
+    overlays::{
+        CommandPalette, Dialog, Menu, MenuEntry, Modal, OverlayPlacement, PaletteCommand, Popover,
+        PopoverTrigger, Toast, ToastHost, ToastTone, Tooltip,
+    },
     platform::{WindowAction, WindowApplication, WindowEvent, WindowOptions, WindowPresentation},
     render::{DisplayList, FontdueTextShaper, FrameDamage, PaintContext, TextStyle},
+    theme::Border,
+    widgets::{Button, SplitButton, Text},
 };
 
 fn main() -> Result<(), drawen_platform_winit::RunError> {
@@ -71,9 +64,7 @@ impl Widget for StatusView {
     }
 
     fn layout(&mut self, _: &mut LayoutContext<'_>, constraints: Constraints) -> LayoutResult {
-        LayoutResult::new(
-            constraints.constrain(Size::new(420.0, 20.0)),
-        )
+        LayoutResult::new(constraints.constrain(Size::new(420.0, 20.0)))
     }
 
     fn paint(&self, context: &mut PaintContext<'_>, _: &UiEnvironment, bounds: Rect) {

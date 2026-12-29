@@ -1217,7 +1217,7 @@ impl Widget for Plot {
                 let delta = match wheel.delta {
                     WheelDelta::Pixels(delta) => delta.y,
                     WheelDelta::Lines(delta) => delta.y * WHEEL_LINE_PIXELS,
-            _ => 0.0,
+                    _ => 0.0,
                 };
                 if delta.abs() <= f32::EPSILON || self.area.is_empty() {
                     return EventStatus::Ignored;

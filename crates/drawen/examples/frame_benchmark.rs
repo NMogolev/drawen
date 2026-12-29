@@ -12,20 +12,11 @@ use std::{
 };
 
 use drawen::{
-    Color,
-    Constraints,
-    InputEvent,
-    Modifiers,
-    Point,
-    Rect,
-    Size,
-    UiRuntime,
-    WheelDelta,
-    WheelEvent,
-    Widget,
-    widgets::{VirtualDataSource, VirtualList},
+    Color, Constraints, InputEvent, Modifiers, Point, Rect, Size, UiRuntime, WheelDelta,
+    WheelEvent, Widget,
     render::{DisplayList, FrameDamage, PaintContext},
     software::{PixelBuffer, SoftwareRenderer},
+    widgets::{VirtualDataSource, VirtualList},
 };
 
 const SAMPLES: usize = 240;

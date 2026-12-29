@@ -1002,8 +1002,7 @@ mod tests {
 
     #[test]
     fn new_options_enable_native_decorations() {
-        let options =
-            WindowOptions::new("Drawen", Size::new(640.0, 480.0));
+        let options = WindowOptions::new("Drawen", Size::new(640.0, 480.0));
 
         assert!(options.decorations);
         assert!(options.resizable);
@@ -1035,8 +1034,7 @@ mod tests {
     #[test]
     fn builders_configure_custom_chrome() {
         let minimum = Size::new(320.0, 240.0);
-        let defaults =
-            WindowOptions::new("Drawen", Size::new(640.0, 480.0));
+        let defaults = WindowOptions::new("Drawen", Size::new(640.0, 480.0));
         assert!(!defaults.transparent);
         assert_eq!(defaults.backdrop, WindowBackdrop::None);
 

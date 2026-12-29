@@ -448,14 +448,8 @@ impl CustomWidget for FullHookWidget {
 
 #[test]
 fn host_forwards_floating_ime_a11y_children_and_styled_paint_above() {
-    let floating_rect = Rect::new(
-        Point::new(120.0, 10.0),
-        Size::new(40.0, 20.0),
-    );
-    let ime_rect = Rect::new(
-        Point::new(8.0, 6.0),
-        Size::new(2.0, 18.0),
-    );
+    let floating_rect = Rect::new(Point::new(120.0, 10.0), Size::new(40.0, 20.0));
+    let ime_rect = Rect::new(Point::new(8.0, 6.0), Size::new(2.0, 18.0));
     let floating_painted = Rc::new(Cell::new(false));
     let above_bg = Rc::new(Cell::new(None));
     let child_action_index = Rc::new(Cell::new(None));

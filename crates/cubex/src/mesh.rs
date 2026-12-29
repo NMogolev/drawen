@@ -529,7 +529,11 @@ impl Mesh {
         match &self.vertices {
             VertexStorage::Standard(vertices) => Self {
                 vertices: VertexStorage::Compact(
-                    vertices.iter().copied().map(CompactVertex::from_vertex).collect(),
+                    vertices
+                        .iter()
+                        .copied()
+                        .map(CompactVertex::from_vertex)
+                        .collect(),
                 ),
                 indices: self.indices.clone(),
             },
@@ -570,7 +574,9 @@ impl Mesh {
     pub fn vertex(&self, index: usize) -> Option<Vertex> {
         match &self.vertices {
             VertexStorage::Standard(vertices) => vertices.get(index).copied(),
-            VertexStorage::Compact(vertices) => vertices.get(index).copied().map(CompactVertex::to_vertex),
+            VertexStorage::Compact(vertices) => {
+                vertices.get(index).copied().map(CompactVertex::to_vertex)
+            }
         }
     }
 
@@ -673,9 +679,7 @@ impl Mesh {
                     .map(|vertex| {
                         let (normal, layer) = decode_normal_and_layer(vertex.normal_and_layer);
                         let pos = matrix.transform_point(vertex.position()).truncate();
-                        let new_normal = normal_matrix
-                            .transform_vector(normal)
-                            .normalize_or_zero();
+                        let new_normal = normal_matrix.transform_vector(normal).normalize_or_zero();
                         CompactVertex {
                             position: [pos.x, pos.y, pos.z],
                             uv_f16: vertex.uv_f16,
@@ -709,9 +713,11 @@ impl Mesh {
             ) else {
                 break;
             };
-            let (Ok(i0), Ok(i1), Ok(i2)) =
-                (usize::try_from(i0), usize::try_from(i1), usize::try_from(i2))
-            else {
+            let (Ok(i0), Ok(i1), Ok(i2)) = (
+                usize::try_from(i0),
+                usize::try_from(i1),
+                usize::try_from(i2),
+            ) else {
                 continue;
             };
             let (Some(p0), Some(p1), Some(p2)) = (

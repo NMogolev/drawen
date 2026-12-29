@@ -303,8 +303,8 @@ mod tests {
             Container::new().with_theme_background(ThemeColor::Background),
             UiEnvironment::new(LightTheme),
         );
-        let size = Constraints::tight(drawen_core::Size::new(24.0, 24.0))
-            .expect("valid constraints");
+        let size =
+            Constraints::tight(drawen_core::Size::new(24.0, 24.0)).expect("valid constraints");
         runtime.layout(size).expect("box layout succeeds");
 
         let fill_color = |runtime: &mut UiRuntime| {
@@ -348,8 +348,8 @@ mod tests {
     #[test]
     fn backdrop_blur_records_before_fill_and_skips_when_zero() {
         let background = Color::rgba8(255, 255, 255, 128);
-        let size = Constraints::tight(drawen_core::Size::new(32.0, 24.0))
-            .expect("valid constraints");
+        let size =
+            Constraints::tight(drawen_core::Size::new(32.0, 24.0)).expect("valid constraints");
 
         let mut runtime = UiRuntime::new(
             Container::new()

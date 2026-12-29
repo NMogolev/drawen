@@ -811,7 +811,7 @@ impl Widget for LogView {
                 let vertical = match wheel.delta {
                     WheelDelta::Pixels(delta) => delta.y,
                     WheelDelta::Lines(delta) => delta.y * self.row_height * 3.0,
-            _ => 0.0,
+                    _ => 0.0,
                 };
                 let old = self.offset.get();
                 self.offset

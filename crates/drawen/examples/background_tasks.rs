@@ -180,19 +180,17 @@ fn build_app() -> RuntimeApp {
         },
     );
 
-    RuntimeApp::new(
-        "Drawen background tasks",
-        Size::new(480.0, 240.0),
-        runtime,
-    )
-    .with_dispatcher(dispatcher, move |runtime, message| {
-        match message {
-            Message::Progress(fraction) => state.progress.set(fraction),
-            Message::Finished(checksum) => {
-                state.busy.set(false);
-                *state.status.borrow_mut() = format!("Checksum {checksum}");
+    RuntimeApp::new("Drawen background tasks", Size::new(480.0, 240.0), runtime).with_dispatcher(
+        dispatcher,
+        move |runtime, message| {
+            match message {
+                Message::Progress(fraction) => state.progress.set(fraction),
+                Message::Finished(checksum) => {
+                    state.busy.set(false);
+                    *state.status.borrow_mut() = format!("Checksum {checksum}");
+                }
             }
-        }
-        runtime.invalidate_paint();
-    })
+            runtime.invalidate_paint();
+        },
+    )
 }

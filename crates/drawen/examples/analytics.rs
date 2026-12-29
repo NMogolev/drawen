@@ -14,25 +14,16 @@ use std::{
 };
 
 use drawen::{
-    Binding,
-    Color,
-    Constraints,
-    LayoutContext,
-    LayoutResult,
-    Point,
-    Property,
-    Rect,
-    Size,
-    Subscription,
-    UiEnvironment,
-    UiRuntime,
-    Widget,
-    WidgetId,
-    charts::{Bar, BarChart, Histogram, Legend, LegendItem, PieChart, Plot, PlotSeries, PlotView, Slice, Sparkline},
+    Binding, Color, Constraints, LayoutContext, LayoutResult, Point, Property, Rect, Size,
+    Subscription, UiEnvironment, UiRuntime, Widget, WidgetId,
+    charts::{
+        Bar, BarChart, Histogram, Legend, LegendItem, PieChart, Plot, PlotSeries, PlotView, Slice,
+        Sparkline,
+    },
     layout::ChildLayout,
-    widgets::{Slider, Text},
     platform::{WindowAction, WindowApplication, WindowEvent, WindowOptions, WindowPresentation},
     render::{DisplayList, FontdueTextShaper, FrameDamage, PaintContext, TextStyle},
+    widgets::{Slider, Text},
 };
 
 fn main() -> Result<(), drawen_platform_winit::RunError> {
@@ -487,18 +478,16 @@ fn tight(width: f32, height: f32) -> Constraints {
 fn available_size(constraints: Constraints) -> Size {
     let maximum = constraints.max();
     let minimum = constraints.min();
-    constraints.constrain(
-        Size::new(
-            if maximum.width().is_finite() {
-                maximum.width()
-            } else {
-                minimum.width()
-            },
-            if maximum.height().is_finite() {
-                maximum.height()
-            } else {
-                minimum.height()
-            },
-        ),
-    )
+    constraints.constrain(Size::new(
+        if maximum.width().is_finite() {
+            maximum.width()
+        } else {
+            minimum.width()
+        },
+        if maximum.height().is_finite() {
+            maximum.height()
+        } else {
+            minimum.height()
+        },
+    ))
 }

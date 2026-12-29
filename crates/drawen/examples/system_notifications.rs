@@ -16,22 +16,13 @@ use std::{
 };
 
 use drawen::{
-    Color,
-    Constraints,
-    LayoutContext,
-    LayoutResult,
-    Point,
-    Rect,
-    Size,
-    Subscription,
-    UiEnvironment,
-    UiRuntime,
-    Widget,
+    Color, Constraints, LayoutContext, LayoutResult, Point, Rect, Size, Subscription,
+    UiEnvironment, UiRuntime, Widget,
     layout::ChildLayout,
     platform::{MemoryNotifier, NotificationEvent, Notifier, SystemNotification},
-    widgets::{Button, Text},
     platform::{WindowAction, WindowApplication, WindowEvent, WindowOptions, WindowPresentation},
     render::{DisplayList, FontdueTextShaper, FrameDamage, PaintContext, TextStyle},
+    widgets::{Button, Text},
 };
 
 fn main() -> Result<(), drawen_platform_winit::RunError> {
@@ -269,18 +260,16 @@ impl WindowApplication for MessengerApp {
 fn available_size(constraints: Constraints) -> Size {
     let maximum = constraints.max();
     let minimum = constraints.min();
-    constraints.constrain(
-        Size::new(
-            if maximum.width().is_finite() {
-                maximum.width()
-            } else {
-                minimum.width()
-            },
-            if maximum.height().is_finite() {
-                maximum.height()
-            } else {
-                minimum.height()
-            },
-        ),
-    )
+    constraints.constrain(Size::new(
+        if maximum.width().is_finite() {
+            maximum.width()
+        } else {
+            minimum.width()
+        },
+        if maximum.height().is_finite() {
+            maximum.height()
+        } else {
+            minimum.height()
+        },
+    ))
 }

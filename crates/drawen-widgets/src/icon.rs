@@ -518,10 +518,7 @@ mod tests {
     use crate::glyphs;
 
     fn bounds() -> Rect {
-        Rect::new(
-            Point::new(10.0, 20.0),
-            Size::new(18.0, 18.0),
-        )
+        Rect::new(Point::new(10.0, 20.0), Size::new(18.0, 18.0))
     }
 
     fn painted(icon: &Icon) -> DisplayList {
@@ -569,19 +566,14 @@ mod tests {
     fn defaults_to_a_sixteen_pixel_square() {
         let mut runtime = UiRuntime::new(Icon::new(IconName::Check));
         let result = runtime
-            .layout(Constraints::loose(
-                Size::new(100.0, 100.0),
-            ))
+            .layout(Constraints::loose(Size::new(100.0, 100.0)))
             .expect("icon layout succeeds");
         assert!((result.size().width() - 16.0).abs() < f32::EPSILON);
         assert!((result.size().height() - 16.0).abs() < f32::EPSILON);
 
         let mut small = UiRuntime::new(Icon::new(IconName::Check));
         let constrained = small
-            .layout(
-                Constraints::tight(Size::new(10.0, 10.0))
-                    .expect("valid tight constraints"),
-            )
+            .layout(Constraints::tight(Size::new(10.0, 10.0)).expect("valid tight constraints"))
             .expect("constrained layout succeeds");
         assert!((constrained.size().width() - 10.0).abs() < f32::EPSILON);
     }
@@ -788,9 +780,7 @@ mod tests {
             StyleSheet::parse("icon { color: #ff0000; }").expect("valid DSS"),
         ));
         runtime
-            .layout(Constraints::loose(
-                Size::new(40.0, 40.0),
-            ))
+            .layout(Constraints::loose(Size::new(40.0, 40.0)))
             .expect("icon layout succeeds");
         let mut list = DisplayList::new();
         runtime

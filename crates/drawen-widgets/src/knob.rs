@@ -374,7 +374,7 @@ impl Widget for Knob {
                 let lines = match wheel.delta {
                     WheelDelta::Lines(delta) => delta.y,
                     WheelDelta::Pixels(delta) => delta.y / 24.0,
-            _ => 0.0,
+                    _ => 0.0,
                 };
                 let fine = wheel.modifiers.contains(Modifiers::SHIFT);
                 let next = self.value.get() + lines * self.effective_step(fine);

@@ -2737,7 +2737,8 @@ impl GpuRenderer {
         }
         let mut image_batch = self.prepare_image_batch(&prepared.images);
         let mut gradient_batch = self.prepare_gradient_batch(&prepared.gradients);
-        let single_damage_scissor = (self.damage_regions.len() == 1).then(|| self.damage_regions[0].1);
+        let single_damage_scissor =
+            (self.damage_regions.len() == 1).then(|| self.damage_regions[0].1);
         if let Some(damage_scissor) = single_damage_scissor {
             restrict_to_damage(
                 &mut prepared,
@@ -2868,8 +2869,10 @@ impl GpuRenderer {
             && !has_partial_damage
             && prepared.scenes.len() == 1
             && prepared.scenes[0].fullscreen_direct_eligible
-            && matches!(prepared.operations.first(), Some(PreparedOperation::Scene(0)))
-        {
+            && matches!(
+                prepared.operations.first(),
+                Some(PreparedOperation::Scene(0))
+            ) {
             if prepared.operations.len() == 1 {
                 DirectSceneMode::Swapchain
             } else {
@@ -2879,8 +2882,11 @@ impl GpuRenderer {
             DirectSceneMode::Off
         };
         #[cfg(feature = "cubex")]
-        let direct_swapchain_view = (direct_scene_mode == DirectSceneMode::Swapchain)
-            .then(|| frame.texture.create_view(&wgpu::TextureViewDescriptor::default()));
+        let direct_swapchain_view = (direct_scene_mode == DirectSceneMode::Swapchain).then(|| {
+            frame
+                .texture
+                .create_view(&wgpu::TextureViewDescriptor::default())
+        });
         #[cfg(feature = "cubex")]
         let direct_color_view = match direct_scene_mode {
             DirectSceneMode::Swapchain => direct_swapchain_view.as_ref(),
@@ -3384,8 +3390,7 @@ impl GpuRenderer {
             });
             scene.globals_offset =
                 u32::try_from(globals.len()).map_err(|_| GpuRendererError::SceneTooLarge)?;
-            let globals_value =
-                scene_globals(&scene.scene, scene.camera, width, height, &cascades);
+            let globals_value = scene_globals(&scene.scene, scene.camera, width, height, &cascades);
             globals.extend_from_slice(bytemuck::bytes_of(&globals_value));
             globals.resize(globals.len() + (globals_stride - globals_size), 0);
 
@@ -3508,11 +3513,9 @@ impl GpuRenderer {
             for batch_key in opaque_non_caster_order {
                 let indices = &opaque_non_caster_batches[&batch_key];
                 let first = &scene.scene.instances()[indices[0]];
-                let handle = self.scene_meshes.get_or_insert(
-                    first.shared_mesh(),
-                    &self.device,
-                    &self.queue,
-                );
+                let handle =
+                    self.scene_meshes
+                        .get_or_insert(first.shared_mesh(), &self.device, &self.queue);
                 let material = first.material();
                 let texture_bind_group = if let Some(array) = material.base_color_texture_array() {
                     self.scene_textures.get_or_insert_array(
@@ -3616,11 +3619,9 @@ impl GpuRenderer {
             for batch_key in opaque_caster_order {
                 let indices = &opaque_caster_batches[&batch_key];
                 let first = &scene.scene.instances()[indices[0]];
-                let handle = self.scene_meshes.get_or_insert(
-                    first.shared_mesh(),
-                    &self.device,
-                    &self.queue,
-                );
+                let handle =
+                    self.scene_meshes
+                        .get_or_insert(first.shared_mesh(), &self.device, &self.queue);
                 let material = first.material();
                 let texture_bind_group = if let Some(array) = material.base_color_texture_array() {
                     self.scene_textures.get_or_insert_array(
@@ -3663,11 +3664,9 @@ impl GpuRenderer {
             for mesh_key in shadow_only_order {
                 let indices = &shadow_only_batches[&mesh_key];
                 let first = &scene.scene.instances()[indices[0]];
-                let handle = self.scene_meshes.get_or_insert(
-                    first.shared_mesh(),
-                    &self.device,
-                    &self.queue,
-                );
+                let handle =
+                    self.scene_meshes
+                        .get_or_insert(first.shared_mesh(), &self.device, &self.queue);
                 let instance_start =
                     u32::try_from(instances.len()).map_err(|_| GpuRendererError::SceneTooLarge)?;
                 for &idx in indices {
@@ -4906,7 +4905,12 @@ fn quad_ndc_bounds(origin: [f32; 2], basis: [f32; 4]) -> [f32; 4] {
 }
 
 fn ndc_bounds_union(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
-    [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]
+    [
+        a[0].min(b[0]),
+        a[1].min(b[1]),
+        a[2].max(b[2]),
+        a[3].max(b[3]),
+    ]
 }
 
 fn ndc_bounds_overlap(a: [f32; 4], b: [f32; 4]) -> bool {
@@ -4914,7 +4918,12 @@ fn ndc_bounds_overlap(a: [f32; 4], b: [f32; 4]) -> bool {
 }
 
 fn shape_range_ndc_bounds(shapes: &[ShapeInstance], range: Range<u32>) -> [f32; 4] {
-    let mut bounds = [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY];
+    let mut bounds = [
+        f32::INFINITY,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        f32::NEG_INFINITY,
+    ];
     for inst in &shapes[range.start as usize..range.end as usize] {
         bounds = ndc_bounds_union(bounds, quad_ndc_bounds(inst.ndc_origin, inst.ndc_basis));
     }
@@ -4922,7 +4931,12 @@ fn shape_range_ndc_bounds(shapes: &[ShapeInstance], range: Range<u32>) -> [f32; 
 }
 
 fn text_range_ndc_bounds(texts: &[PreparedText], range: Range<u32>) -> [f32; 4] {
-    let mut bounds = [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY];
+    let mut bounds = [
+        f32::INFINITY,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        f32::NEG_INFINITY,
+    ];
     for inst in &texts[range.start as usize..range.end as usize] {
         bounds = ndc_bounds_union(bounds, quad_ndc_bounds(inst.ndc_origin, inst.ndc_basis));
     }
@@ -6393,7 +6407,12 @@ fn build_billboard_instance(
         emissive: [0.0; 4],
         params: [0.0, 1.0, 0.0, layer],
         flags: [2.0, 1.0, 0.0, alpha_cutoff],
-        uv_transform: [billboard.uv_min.x, billboard.uv_min.y, uv_scale_x, uv_scale_y],
+        uv_transform: [
+            billboard.uv_min.x,
+            billboard.uv_min.y,
+            uv_scale_x,
+            uv_scale_y,
+        ],
         anim_params: [0.0; 4],
     }
 }
@@ -6413,7 +6432,11 @@ fn material_texture_key(material: &cubex::Material) -> usize {
     material
         .base_color_texture_array()
         .map(|a| Arc::as_ptr(a) as usize)
-        .or_else(|| material.base_color_texture().map(|t| Arc::as_ptr(t) as usize))
+        .or_else(|| {
+            material
+                .base_color_texture()
+                .map(|t| Arc::as_ptr(t) as usize)
+        })
         .unwrap_or(0)
 }
 
@@ -7176,7 +7199,11 @@ impl ArcSegmentCache {
         start_angle: f32,
         sweep_angle: f32,
     ) -> Arc<Vec<ArcSegment>> {
-        let key = (radius.to_bits(), start_angle.to_bits(), sweep_angle.to_bits());
+        let key = (
+            radius.to_bits(),
+            start_angle.to_bits(),
+            sweep_angle.to_bits(),
+        );
         if let Some(cached) = self.entries.get(&key) {
             return Arc::clone(cached);
         }
@@ -7381,7 +7408,7 @@ impl PreparedFrame {
         self.backdrop_vertices.clear();
     }
 
-#[cfg(test)]
+    #[cfg(test)]
     fn record(
         &mut self,
         display_list: &DisplayList,
@@ -7643,9 +7670,9 @@ impl PreparedFrame {
                 } => {
                     let w = stroke.width.max(0.0);
                     if w > 0.0 {
-                        let segments = self
-                            .arc_cache
-                            .get_or_build(*radius, *start_angle, *sweep_angle);
+                        let segments =
+                            self.arc_cache
+                                .get_or_build(*radius, *start_angle, *sweep_angle);
                         let saved = self.state.transform;
                         for &(from_rel, angle, len) in segments.iter() {
                             if let Ok(size) = drawen_core::Size::try_new(len, w) {
@@ -8584,8 +8611,8 @@ impl PreparedFrame {
         if scissor.is_empty() {
             return Ok(());
         }
-        let start = u32::try_from(self.texts.len())
-            .map_err(|_| GpuRendererError::NonFiniteGeometry)?;
+        let start =
+            u32::try_from(self.texts.len()).map_err(|_| GpuRendererError::NonFiniteGeometry)?;
         let mut layout_index: Option<u32> = None;
         for (run_index, run) in layout.glyph_runs().iter().enumerate() {
             let raster_size = run.font_size() * self.scale_factor;
@@ -8687,8 +8714,8 @@ impl PreparedFrame {
                 });
             }
         }
-        let end = u32::try_from(self.texts.len())
-            .map_err(|_| GpuRendererError::NonFiniteGeometry)?;
+        let end =
+            u32::try_from(self.texts.len()).map_err(|_| GpuRendererError::NonFiniteGeometry)?;
         self.push_text_draw(start..end, scissor);
         Ok(())
     }
@@ -10579,7 +10606,8 @@ fn scene_globals(
         spot[spot_count * 4 + 3] = [light.outer_angle().cos(), 0.0, 0.0, 0.0];
         spot_count += 1;
     }
-    let mut light_view_projection = [mat4_columns(cubex::Mat4::IDENTITY); SCENE_MAX_SHADOW_CASCADES];
+    let mut light_view_projection =
+        [mat4_columns(cubex::Mat4::IDENTITY); SCENE_MAX_SHADOW_CASCADES];
     let mut cascade_splits = [f32::MAX; 4];
     let cascade_count = cascades.len().min(SCENE_MAX_SHADOW_CASCADES);
     for (idx, cascade) in cascades.iter().take(cascade_count).enumerate() {
@@ -10927,8 +10955,8 @@ mod tests {
     use super::{
         Clip, ClipStack, DisplayList, GlyphAtlasKey, GpuRendererError, GradientBatch,
         GradientRampCache, IMAGE_SHADER, ImageBatch, PreparedFrame, PreparedOperation, Scissor,
-        TEXT_ATLAS_INITIAL_SIZE, TEXT_ATLAS_MAX_SIZE, TEXTURE_SHADER, TextAtlas,
-        TextureId, TexturePool, compose_text_bitmap, quantize_subpixel, raster_image_fits_device,
+        TEXT_ATLAS_INITIAL_SIZE, TEXT_ATLAS_MAX_SIZE, TEXTURE_SHADER, TextAtlas, TextureId,
+        TexturePool, compose_text_bitmap, quantize_subpixel, raster_image_fits_device,
         restrict_to_damage, source_over_alpha, vertex_buffer_capacity,
     };
 
@@ -11189,10 +11217,7 @@ mod tests {
         let mut list = DisplayList::new();
         PaintContext::new(&mut list).draw_texture(
             TextureId::new(1),
-            Rect::new(
-                Point::new(2.0, 3.0),
-                Size::new(10.0, 20.0),
-            ),
+            Rect::new(Point::new(2.0, 3.0), Size::new(10.0, 20.0)),
         );
         let mut frame = PreparedFrame::new(100, 100, 1.0);
 
@@ -11289,10 +11314,7 @@ mod tests {
 
     #[test]
     fn square_opaque_layer_records_a_plain_clip() {
-        let bounds = Rect::new(
-            Point::new(10.0, 10.0),
-            Size::new(20.0, 20.0),
-        );
+        let bounds = Rect::new(Point::new(10.0, 10.0), Size::new(20.0, 20.0));
         let full = Rect::new(Point::ZERO, Size::new(100.0, 100.0));
         let mut list = DisplayList::new();
         {
@@ -11330,10 +11352,7 @@ mod tests {
 
     #[test]
     fn rounded_layer_retargets_recording_and_composites_once() {
-        let bounds = Rect::new(
-            Point::new(10.0, 10.0),
-            Size::new(20.0, 20.0),
-        );
+        let bounds = Rect::new(Point::new(10.0, 10.0), Size::new(20.0, 20.0));
         let full = Rect::new(Point::ZERO, Size::new(100.0, 100.0));
         let mut list = DisplayList::new();
         PaintContext::new(&mut list).with_layer(bounds, 4.0, 0.5, |paint| {
@@ -11391,10 +11410,7 @@ mod tests {
     #[test]
     fn nested_layers_fade_once_per_level() {
         let outer = Rect::new(Point::ZERO, Size::new(40.0, 40.0));
-        let inner = Rect::new(
-            Point::new(10.0, 10.0),
-            Size::new(20.0, 20.0),
-        );
+        let inner = Rect::new(Point::new(10.0, 10.0), Size::new(20.0, 20.0));
         let full = Rect::new(Point::ZERO, Size::new(100.0, 100.0));
         let mut list = DisplayList::new();
         {
@@ -11451,10 +11467,7 @@ mod tests {
             paint.fill_rect(full, Color::WHITE);
             paint.pop_layer();
             paint.push_layer(
-                Rect::new(
-                    Point::new(200.0, 200.0),
-                    Size::new(10.0, 10.0),
-                ),
+                Rect::new(Point::new(200.0, 200.0), Size::new(10.0, 10.0)),
                 4.0,
                 0.5,
             );
@@ -11561,10 +11574,7 @@ mod tests {
 
     #[test]
     fn damage_clips_the_composite_not_the_layer_content() {
-        let bounds = Rect::new(
-            Point::new(10.0, 10.0),
-            Size::new(20.0, 20.0),
-        );
+        let bounds = Rect::new(Point::new(10.0, 10.0), Size::new(20.0, 20.0));
         let full = Rect::new(Point::ZERO, Size::new(100.0, 100.0));
         let mut list = DisplayList::new();
         PaintContext::new(&mut list).with_layer(bounds, 4.0, 0.5, |paint| {
@@ -11573,10 +11583,7 @@ mod tests {
         let mut frame = PreparedFrame::new(100, 100, 1.0);
         // Partially overlaps `bounds` (10..30), so the layer records in full
         // and only its composite is clipped to the damage region.
-        let damage = Rect::new(
-            Point::new(20.0, 20.0),
-            Size::new(10.0, 10.0),
-        );
+        let damage = Rect::new(Point::new(20.0, 20.0), Size::new(10.0, 10.0));
 
         frame
             .record(&list, Some(damage))
@@ -11603,10 +11610,7 @@ mod tests {
 
         // A damage region disjoint from `bounds` culls the offscreen layer and
         // all of its children entirely.
-        let disjoint = Rect::new(
-            Point::new(60.0, 60.0),
-            Size::new(10.0, 10.0),
-        );
+        let disjoint = Rect::new(Point::new(60.0, 60.0), Size::new(10.0, 10.0));
         frame.reset(100, 100, 1.0);
         frame
             .record(&list, Some(disjoint))
@@ -11619,18 +11623,12 @@ mod tests {
 
     #[test]
     fn transformed_layer_bakes_origin_uv_and_translated_clips() {
-        let bounds = Rect::new(
-            Point::new(10.0, 10.0),
-            Size::new(20.0, 20.0),
-        );
+        let bounds = Rect::new(Point::new(10.0, 10.0), Size::new(20.0, 20.0));
         let mut list = DisplayList::new();
         {
             let mut paint = PaintContext::new(&mut list);
             paint.transform(Affine::scale(2.0, 2.0));
-            paint.push_clip(Rect::new(
-                Point::ZERO,
-                Size::new(15.0, 15.0),
-            ));
+            paint.push_clip(Rect::new(Point::ZERO, Size::new(15.0, 15.0)));
             paint.with_layer(bounds, 4.0, 0.5, |paint| {
                 paint.fill_rect(bounds, Color::WHITE);
             });
@@ -11696,10 +11694,8 @@ mod tests {
     #[test]
     fn prepared_frame_reset_keeps_capacity_and_clears_content() {
         let mut list = DisplayList::new();
-        PaintContext::new(&mut list).fill_rect(
-            Rect::new(Point::ZERO, Size::new(10.0, 10.0)),
-            Color::BLACK,
-        );
+        PaintContext::new(&mut list)
+            .fill_rect(Rect::new(Point::ZERO, Size::new(10.0, 10.0)), Color::BLACK);
         let mut frame = PreparedFrame::new(100, 100, 1.0);
         frame.record(&list, None).expect("valid display list");
         let shape_capacity = frame.shape_vertices.capacity();
@@ -11739,15 +11735,9 @@ mod tests {
     fn batches_consecutive_shapes_with_the_same_scissor() {
         let mut list = DisplayList::new();
         let mut paint = PaintContext::new(&mut list);
+        paint.fill_rect(Rect::new(Point::ZERO, Size::new(10.0, 10.0)), Color::BLACK);
         paint.fill_rect(
-            Rect::new(Point::ZERO, Size::new(10.0, 10.0)),
-            Color::BLACK,
-        );
-        paint.fill_rect(
-            Rect::new(
-                Point::new(12.0, 0.0),
-                Size::new(10.0, 10.0),
-            ),
+            Rect::new(Point::new(12.0, 0.0), Size::new(10.0, 10.0)),
             Color::WHITE,
         );
         let mut frame = PreparedFrame::new(100, 100, 1.0);
@@ -11766,39 +11756,24 @@ mod tests {
     fn culls_commands_outside_the_damage_region() {
         let mut list = DisplayList::new();
         let mut paint = PaintContext::new(&mut list);
+        paint.fill_rect(Rect::new(Point::ZERO, Size::new(10.0, 10.0)), Color::BLACK);
         paint.fill_rect(
-            Rect::new(Point::ZERO, Size::new(10.0, 10.0)),
-            Color::BLACK,
-        );
-        paint.fill_rect(
-            Rect::new(
-                Point::new(50.0, 50.0),
-                Size::new(10.0, 10.0),
-            ),
+            Rect::new(Point::new(50.0, 50.0), Size::new(10.0, 10.0)),
             Color::WHITE,
         );
 
         let mut far = PreparedFrame::new(100, 100, 1.0);
         far.record(
             &list,
-            Some(Rect::new(
-                Point::new(40.0, 40.0),
-                Size::new(30.0, 30.0),
-            )),
+            Some(Rect::new(Point::new(40.0, 40.0), Size::new(30.0, 30.0))),
         )
         .expect("valid display list");
         assert_eq!(far.shape_vertices.len(), 1);
         assert_eq!(far.operations.len(), 1);
 
         let mut near = PreparedFrame::new(100, 100, 1.0);
-        near.record(
-            &list,
-            Some(Rect::new(
-                Point::ZERO,
-                Size::new(15.0, 15.0),
-            )),
-        )
-        .expect("valid display list");
+        near.record(&list, Some(Rect::new(Point::ZERO, Size::new(15.0, 15.0))))
+            .expect("valid display list");
         assert_eq!(near.shape_vertices.len(), 1);
 
         let mut full = PreparedFrame::new(100, 100, 1.0);
@@ -11811,24 +11786,15 @@ mod tests {
         let mut list = DisplayList::new();
         let mut paint = PaintContext::new(&mut list);
         paint.save();
-        paint.with_clip(
-            Rect::new(Point::ZERO, Size::new(10.0, 10.0)),
-            |paint| {
-                paint.fill_rect(
-                    Rect::new(Point::ZERO, Size::new(10.0, 10.0)),
-                    Color::BLACK,
-                );
-            },
-        );
+        paint.with_clip(Rect::new(Point::ZERO, Size::new(10.0, 10.0)), |paint| {
+            paint.fill_rect(Rect::new(Point::ZERO, Size::new(10.0, 10.0)), Color::BLACK);
+        });
         paint.restore();
         let mut frame = PreparedFrame::new(100, 100, 1.0);
         frame
             .record(
                 &list,
-                Some(Rect::new(
-                    Point::new(50.0, 50.0),
-                    Size::new(10.0, 10.0),
-                )),
+                Some(Rect::new(Point::new(50.0, 50.0), Size::new(10.0, 10.0))),
             )
             .expect("state commands stay balanced when draws are culled");
         assert!(frame.operations.is_empty());
@@ -11844,10 +11810,7 @@ mod tests {
             transform: Affine::IDENTITY,
         };
         let right = Clip {
-            rect: Rect::new(
-                Point::new(20.0, 0.0),
-                Size::new(20.0, 10.0),
-            ),
+            rect: Rect::new(Point::new(20.0, 0.0), Size::new(20.0, 10.0)),
             transform: Affine::IDENTITY,
         };
         let mut stack = ClipStack::default();
@@ -11865,10 +11828,7 @@ mod tests {
     #[test]
     fn restore_returns_to_the_saved_clip_snapshot() {
         let left = Rect::new(Point::ZERO, Size::new(20.0, 10.0));
-        let overlap = Rect::new(
-            Point::new(10.0, 0.0),
-            Size::new(20.0, 10.0),
-        );
+        let overlap = Rect::new(Point::new(10.0, 0.0), Size::new(20.0, 10.0));
         let whole = Rect::new(Point::ZERO, Size::new(40.0, 10.0));
         let mut list = DisplayList::new();
         let mut paint = PaintContext::new(&mut list);
@@ -12046,12 +12006,7 @@ mod tests {
             width: 10,
             height: 10,
         };
-        restrict_to_damage(
-            &mut frame,
-            &mut ImageBatch::default(),
-            &mut batch,
-            damage,
-        );
+        restrict_to_damage(&mut frame, &mut ImageBatch::default(), &mut batch, damage);
         assert_eq!(batch.draws[0].scissor, damage);
     }
 
@@ -12103,10 +12058,7 @@ mod tests {
             Transform::IDENTITY,
             Material::new(cubex::Color::WHITE),
         );
-        let destination = Rect::new(
-            Point::new(10.0, 20.0),
-            Size::new(30.0, 40.0),
-        );
+        let destination = Rect::new(Point::new(10.0, 20.0), Size::new(30.0, 40.0));
         let mut list = DisplayList::new();
         PaintContext::new(&mut list).draw_scene(
             Arc::new(scene),
@@ -12167,10 +12119,7 @@ mod tests {
         let mut paint = PaintContext::new(&mut list);
         paint.draw_text(layout.clone(), Point::ZERO);
         paint.draw_text(layout.clone(), Point::ZERO);
-        paint.fill_rect(
-            Rect::new(Point::ZERO, Size::new(8.0, 8.0)),
-            Color::BLACK,
-        );
+        paint.fill_rect(Rect::new(Point::ZERO, Size::new(8.0, 8.0)), Color::BLACK);
         paint.draw_text(layout, Point::ZERO);
         let mut frame = PreparedFrame::new(64, 64, 1.0);
 
@@ -12211,7 +12160,13 @@ mod tests {
         for text in &cold.texts {
             assert!(text.bitmap.is_some());
             let (_, _, uploaded) = atlas
-                .place_with_offset(text.key, text.width, text.height, text.offset_x, text.offset_y)
+                .place_with_offset(
+                    text.key,
+                    text.width,
+                    text.height,
+                    text.offset_x,
+                    text.offset_y,
+                )
                 .expect("glyph fits in atlas");
             assert!(uploaded);
         }
@@ -12224,7 +12179,10 @@ mod tests {
             .expect("warm record succeeds");
         assert_eq!(warm.texts.len(), cold.texts.len());
         for (cold_g, warm_g) in cold.texts.iter().zip(warm.texts.iter()) {
-            assert!(warm_g.bitmap.is_none(), "resident glyph must skip CPU rasterization");
+            assert!(
+                warm_g.bitmap.is_none(),
+                "resident glyph must skip CPU rasterization"
+            );
             assert_eq!(warm_g.key, cold_g.key);
             assert_eq!(warm_g.ndc_origin, cold_g.ndc_origin);
             assert_eq!(warm_g.ndc_basis, cold_g.ndc_basis);
@@ -13370,7 +13328,10 @@ mod tests {
         let Some(no_cast) = headless_scene_pixels(&no_cast_scene, camera, 64, 1) else {
             return;
         };
-        assert_eq!(no_cast[index], lit[index], "cast_shadows=false should not darken ground");
+        assert_eq!(
+            no_cast[index], lit[index],
+            "cast_shadows=false should not darken ground"
+        );
 
         // Disabling receive_shadows on the ground ignores the cube's cast shadow.
         let mut no_recv_scene = Scene::new()
@@ -13396,7 +13357,10 @@ mod tests {
         let Some(no_recv) = headless_scene_pixels(&no_recv_scene, camera, 64, 1) else {
             return;
         };
-        assert_eq!(no_recv[index], lit[index], "receive_shadows=false should ignore shadow map");
+        assert_eq!(
+            no_recv[index], lit[index],
+            "receive_shadows=false should ignore shadow map"
+        );
     }
 
     #[test]
@@ -13495,7 +13459,10 @@ mod tests {
         let standard_cube = primitives::cube(1.6);
         let compact_cube = standard_cube.to_compact();
         assert!(compact_cube.is_compact());
-        assert_eq!(compact_cube.vertex_bytes(), compact_cube.vertex_count() * 24);
+        assert_eq!(
+            compact_cube.vertex_bytes(),
+            compact_cube.vertex_count() * 24
+        );
 
         let build_scene = |mesh: cubex::Mesh| {
             let mut scene = Scene::new()
@@ -13614,8 +13581,8 @@ mod tests {
         )
         .expect("valid quad");
         // Layer 0 is red, layer 1 is white (so vertex green should come through).
-        let layer0 = cubex::Texture::from_rgba8(2, 2, [255, 0, 0, 255].repeat(4))
-            .expect("valid layer 0");
+        let layer0 =
+            cubex::Texture::from_rgba8(2, 2, [255, 0, 0, 255].repeat(4)).expect("valid layer 0");
         let layer1 = cubex::Texture::from_rgba8(2, 2, [255, 255, 255, 255].repeat(4))
             .expect("valid layer 1");
         let array = Arc::new(
@@ -13732,10 +13699,7 @@ mod tests {
         // A black backdrop, then two coincident white fills inside a rounded
         // half-opacity layer: the group must fade once, not per draw.
         let full = Rect::new(Point::ZERO, Size::new(64.0, 64.0));
-        let bounds = Rect::new(
-            Point::new(16.0, 16.0),
-            Size::new(32.0, 32.0),
-        );
+        let bounds = Rect::new(Point::new(16.0, 16.0), Size::new(32.0, 32.0));
         let mut list = DisplayList::new();
         {
             let mut paint = PaintContext::new(&mut list);
@@ -13983,22 +13947,13 @@ mod tests {
         let mut list = DisplayList::new();
         {
             let mut paint = PaintContext::new(&mut list);
+            paint.fill_rect(Rect::new(Point::ZERO, Size::new(8.0, 16.0)), Color::BLACK);
             paint.fill_rect(
-                Rect::new(Point::ZERO, Size::new(8.0, 16.0)),
-                Color::BLACK,
-            );
-            paint.fill_rect(
-                Rect::new(
-                    Point::new(8.0, 0.0),
-                    Size::new(8.0, 16.0),
-                ),
+                Rect::new(Point::new(8.0, 0.0), Size::new(8.0, 16.0)),
                 Color::WHITE,
             );
             paint.backdrop_blur(
-                Rect::new(
-                    Point::new(4.0, 0.0),
-                    Size::new(8.0, 16.0),
-                ),
+                Rect::new(Point::new(4.0, 0.0), Size::new(8.0, 16.0)),
                 0.0,
                 4.0,
             );
@@ -14046,11 +14001,7 @@ mod tests {
         {
             let mut paint = PaintContext::new(&mut faded);
             paint.push_opacity(0.0);
-            paint.backdrop_blur(
-                Rect::new(Point::ZERO, Size::new(8.0, 8.0)),
-                0.0,
-                4.0,
-            );
+            paint.backdrop_blur(Rect::new(Point::ZERO, Size::new(8.0, 8.0)), 0.0, 4.0);
             paint.pop_opacity();
         }
         let mut frame = PreparedFrame::new(16, 16, 1.0);
@@ -14103,19 +14054,13 @@ mod tests {
         let error_scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
 
         let half = Rect::new(Point::ZERO, Size::new(32.0, 64.0));
-        let bounds = Rect::new(
-            Point::new(16.0, 16.0),
-            Size::new(32.0, 32.0),
-        );
+        let bounds = Rect::new(Point::new(16.0, 16.0), Size::new(32.0, 32.0));
         let mut list = DisplayList::new();
         {
             let mut paint = PaintContext::new(&mut list);
             paint.fill_rect(half, Color::BLACK);
             paint.fill_rect(
-                Rect::new(
-                    Point::new(32.0, 0.0),
-                    Size::new(32.0, 64.0),
-                ),
+                Rect::new(Point::new(32.0, 0.0), Size::new(32.0, 64.0)),
                 Color::WHITE,
             );
             paint.backdrop_blur(bounds, 0.0, 8.0);
@@ -14534,27 +14479,18 @@ mod tests {
                 let w = 110.0 + f32::from(i) * 2.0;
                 let h = 38.0 + f32::from(i % 5) * 2.0;
                 paint.backdrop_blur(
-                    Rect::new(
-                        Point::new(8.0, 8.0 + f32::from(i) * 4.0),
-                        Size::new(w, h),
-                    ),
+                    Rect::new(Point::new(8.0, 8.0 + f32::from(i) * 4.0), Size::new(w, h)),
                     8.0,
                     12.0,
                 );
             }
             paint.push_layer(
-                Rect::new(
-                    Point::new(10.0, 10.0),
-                    Size::new(120.0, 44.0),
-                ),
+                Rect::new(Point::new(10.0, 10.0), Size::new(120.0, 44.0)),
                 8.0,
                 0.8,
             );
             paint.backdrop_blur(
-                Rect::new(
-                    Point::new(12.0, 12.0),
-                    Size::new(116.0, 40.0),
-                ),
+                Rect::new(Point::new(12.0, 12.0), Size::new(116.0, 40.0)),
                 4.0,
                 12.0,
             );
@@ -14615,10 +14551,7 @@ mod tests {
         {
             let mut paint = PaintContext::new(&mut list);
             paint.backdrop_blur(
-                Rect::new(
-                    Point::new(8.0, 8.0),
-                    Size::new(64.0, 32.0),
-                ),
+                Rect::new(Point::new(8.0, 8.0), Size::new(64.0, 32.0)),
                 0.0,
                 2.0,
             );
@@ -14647,14 +14580,8 @@ mod tests {
     #[test]
     fn partial_damage_culls_unrelated_backdrops() {
         let top_bar = Rect::new(Point::ZERO, Size::new(400.0, 40.0));
-        let card_left = Rect::new(
-            Point::new(20.0, 80.0),
-            Size::new(120.0, 60.0),
-        );
-        let card_right = Rect::new(
-            Point::new(240.0, 80.0),
-            Size::new(120.0, 60.0),
-        );
+        let card_left = Rect::new(Point::new(20.0, 80.0), Size::new(120.0, 60.0));
+        let card_right = Rect::new(Point::new(240.0, 80.0), Size::new(120.0, 60.0));
         let mut list = DisplayList::new();
         {
             let mut paint = PaintContext::new(&mut list);
@@ -14664,10 +14591,7 @@ mod tests {
         }
 
         // Caret blink away from all glass surfaces: zero backdrops recorded.
-        let caret = Rect::new(
-            Point::new(180.0, 200.0),
-            Size::new(2.0, 16.0),
-        );
+        let caret = Rect::new(Point::new(180.0, 200.0), Size::new(2.0, 16.0));
         let damage = list.expand_damage_rect_for_backdrops(caret);
         let mut frame = PreparedFrame::new(400, 300, 1.0);
         frame
@@ -14677,10 +14601,7 @@ mod tests {
 
         // Hover inside card_left: only card_left is recorded; top_bar and
         // card_right are culled.
-        let hover = Rect::new(
-            Point::new(40.0, 90.0),
-            Size::new(30.0, 20.0),
-        );
+        let hover = Rect::new(Point::new(40.0, 90.0), Size::new(30.0, 20.0));
         let damage = list.expand_damage_rect_for_backdrops(hover);
         frame.reset(400, 300, 1.0);
         frame
@@ -14705,15 +14626,9 @@ mod tests {
             let mut paint = PaintContext::new(&mut list);
             // Top half: white background with a large backdrop blur (56x28 ->
             // bucket 64x32) that fills the pooled target with white.
-            paint.fill_rect(
-                Rect::new(Point::ZERO, Size::new(64.0, 32.0)),
-                Color::WHITE,
-            );
+            paint.fill_rect(Rect::new(Point::ZERO, Size::new(64.0, 32.0)), Color::WHITE);
             paint.backdrop_blur(
-                Rect::new(
-                    Point::new(4.0, 2.0),
-                    Size::new(56.0, 28.0),
-                ),
+                Rect::new(Point::new(4.0, 2.0), Size::new(56.0, 28.0)),
                 0.0,
                 8.0,
             );
@@ -14722,17 +14637,11 @@ mod tests {
             // in the Kawase passes, stale white texels at x >= 40 / y >= 20
             // would bleed into the black blur's right and bottom edges.
             paint.fill_rect(
-                Rect::new(
-                    Point::new(0.0, 32.0),
-                    Size::new(64.0, 32.0),
-                ),
+                Rect::new(Point::new(0.0, 32.0), Size::new(64.0, 32.0)),
                 Color::BLACK,
             );
             paint.backdrop_blur(
-                Rect::new(
-                    Point::new(4.0, 36.0),
-                    Size::new(40.0, 20.0),
-                ),
+                Rect::new(Point::new(4.0, 36.0), Size::new(40.0, 20.0)),
                 0.0,
                 8.0,
             );

@@ -2354,10 +2354,7 @@ mod tests {
     #[test]
     fn paint_glass_surface_solid_records_only_the_fill() {
         let mut list = drawen_render::DisplayList::new();
-        let rect = super::Rect::new(
-            super::Point::new(10.0, 20.0),
-            super::Size::new(120.0, 80.0),
-        );
+        let rect = super::Rect::new(super::Point::new(10.0, 20.0), super::Size::new(120.0, 80.0));
         super::paint_glass_surface(
             &mut drawen_render::PaintContext::new(&mut list),
             rect,
@@ -2381,10 +2378,7 @@ mod tests {
     #[test]
     fn paint_glass_surface_records_elevation_blur_tint_specular_and_rim_in_order() {
         let mut list = drawen_render::DisplayList::new();
-        let rect = super::Rect::new(
-            super::Point::new(0.0, 0.0),
-            super::Size::new(160.0, 96.0),
-        );
+        let rect = super::Rect::new(super::Point::new(0.0, 0.0), super::Size::new(160.0, 96.0));
         let spec = super::GlassSpec::FROSTED;
         super::paint_glass_surface(
             &mut drawen_render::PaintContext::new(&mut list),

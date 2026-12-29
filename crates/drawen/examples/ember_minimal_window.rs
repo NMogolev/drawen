@@ -8,15 +8,11 @@
 //! `cargo run -p drawen --example ember_minimal_window --no-default-features --features gpu-vulkan`.
 
 use drawen::{
-    Color,
-    Constraints,
-    Size,
-    Subscription,
-    UiRuntime,
+    Color, Constraints, Size, Subscription, UiRuntime,
     layout::Container,
-    widgets::{Button, Text},
     platform::{WindowAction, WindowApplication, WindowEvent, WindowOptions, WindowPresentation},
     render::{DisplayList, FrameDamage, PaintContext, TextStyle},
+    widgets::{Button, Text},
 };
 
 fn main() -> Result<(), drawen_platform_winit::RunError> {

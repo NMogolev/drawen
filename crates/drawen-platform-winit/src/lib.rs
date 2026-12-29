@@ -1589,9 +1589,7 @@ fn throttle_frame_delay(
 fn should_refresh_accessibility(event: &WindowEvent) -> bool {
     match event {
         WindowEvent::Input(
-            InputEvent::PointerMove(_)
-            | InputEvent::PointerMotion(_)
-            | InputEvent::PointerLeave(_),
+            InputEvent::PointerMove(_) | InputEvent::PointerMotion(_) | InputEvent::PointerLeave(_),
         )
         | WindowEvent::Maximized(_)
         | WindowEvent::Fullscreen(_)

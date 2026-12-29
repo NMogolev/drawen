@@ -640,8 +640,8 @@ impl Widget for SearchField {
                 let delta = match wheel.delta {
                     WheelDelta::Pixels(delta) => delta,
                     WheelDelta::Lines(delta) => Point::new(delta.x * 24.0, delta.y * 24.0),
-            _ => Point::ZERO,
-        };
+                    _ => Point::ZERO,
+                };
                 if self.text_layout.size().width() <= self.text_rect.size.width() {
                     return EventStatus::Ignored;
                 }

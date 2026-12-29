@@ -19,10 +19,7 @@ use super::{Pixel, PixelBuffer, RenderError, SoftwareRenderer};
 use reference::{ReferenceShape, View, to_encoded, to_linear};
 
 fn rect(x: f32, y: f32, width: f32, height: f32) -> Rect {
-    Rect::new(
-        Point::new(x, y),
-        Size::new(width, height),
-    )
+    Rect::new(Point::new(x, y), Size::new(width, height))
 }
 
 fn render(list: &DisplayList, width: u32, height: u32) -> PixelBuffer {

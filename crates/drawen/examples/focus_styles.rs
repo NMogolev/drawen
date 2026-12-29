@@ -14,22 +14,14 @@
 //! Run it with `cargo run -p drawen --example focus_styles`.
 
 use drawen::{
-    Color,
-    Constraints,
-    LayoutContext,
-    LayoutResult,
-    Point,
-    Rect,
-    Size,
-    UiEnvironment,
-    UiRuntime,
+    Color, Constraints, LayoutContext, LayoutResult, Point, Rect, Size, UiEnvironment, UiRuntime,
     Widget,
     layout::{ChildLayout, Column, SizedBox},
     platform::Clipboard,
-    theme::{FocusStyle, LightTheme},
-    widgets::{Button, Checkbox, Text, TextField, VirtualDataSource, VirtualList},
     platform::{WindowAction, WindowApplication, WindowEvent, WindowOptions, WindowPresentation},
     render::{DisplayList, FontdueTextShaper, FrameDamage, PaintContext, TextStyle},
+    theme::{FocusStyle, LightTheme},
+    widgets::{Button, Checkbox, Text, TextField, VirtualDataSource, VirtualList},
 };
 
 fn main() -> Result<(), drawen_platform_winit::RunError> {
@@ -274,18 +266,16 @@ impl WindowApplication for FocusApp {
 fn available_size(constraints: Constraints) -> Size {
     let maximum = constraints.max();
     let minimum = constraints.min();
-    constraints.constrain(
-        Size::new(
-            if maximum.width().is_finite() {
-                maximum.width()
-            } else {
-                minimum.width()
-            },
-            if maximum.height().is_finite() {
-                maximum.height()
-            } else {
-                minimum.height()
-            },
-        ),
-    )
+    constraints.constrain(Size::new(
+        if maximum.width().is_finite() {
+            maximum.width()
+        } else {
+            minimum.width()
+        },
+        if maximum.height().is_finite() {
+            maximum.height()
+        } else {
+            minimum.height()
+        },
+    ))
 }

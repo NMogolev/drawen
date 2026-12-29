@@ -19,38 +19,30 @@ use std::{
 };
 
 use drawen::{
-    Binding,
-    Color,
-    Constraints,
-    CornerRadii,
-    Font,
-    FontWeight,
-    Insets,
-    KeyChord,
-    LayoutContext,
-    LayoutResult,
-    Point,
-    Property,
-    Rect,
-    ShapeCorners,
-    Size,
-    Subscription,
-    UiEnvironment,
-    UiRuntime,
-    Widget,
-    charts::{Bar, BarChart, CalendarHeatmap, Gauge, Heatmap, Histogram, Legend, LegendItem, PieChart, Plot, PlotSeries, PlotView, RadialProgress, Slice, Sparkline, Waveform},
-    dss::Styled,
-    layout::{Align, AlignItems, Alignment, AspectRatio, Center, ChildLayout, Container, Divider, Flexible, Grid, JustifyContent, Padding, Row, ScrollView, SizedBox, Spacer, SplitAxis, Splitter, Stack, Wrap},
-    overlays::{BottomSheet, CommandPalette, ContextMenu, Drawer, DrawerEdge, Menu, MenuBar, MenuEntry, Modal, PaletteCommand, Popover, PopoverTrigger, Toast, ToastHandle, ToastHost, ToastTone, Tooltip},
-    platform::{Clipboard, FileDialog, NoopFileDialog},
-    theme::{ColorSchemePreference, GlassSpec, SurfaceStyle, SystemColorScheme, SystemTheme, Theme, paint_glass_surface, paint_glass_surface_with_tint, tint_surface},
-    widgets::{Alert, AlertTone, Autocomplete, Avatar, AvatarStatus, Background, Badge, BadgeTone, BreadcrumbItem, Breadcrumbs, Button, Canvas, Card, CardStyle, Checkbox, Chip, CodeLanguage, CodeView, ColorPicker, ColorSwatch, Date, DatePicker, DateRangePicker, DiffMode, DiffView, DropZone, Dropdown, EmptyState, ErrorState, Expander, Form, FormField, GradientEditor, GradientStop, GraphEdge, GraphNode, GraphPort, Icon, IconName, Image, ImageViewer, JsonView, Keybind, KeybindInput, Knob, ListView, LogEntry, LogLevel, LogView, MarkdownView, MiniMap, MiniMapBand, MultiSelect, NavigationItem, NavigationRail, NavigationSplitView, NodeGraph, NumberInput, Pagination, PasswordField, PatternKind, PinInput, ProgressBar, PropertyEntry, PropertyGrid, PropertyValue, RadioButton, RadioGroup, RangeSlider, Rating, SearchField, SegmentedControl, SelectionMode, Sidebar, Skeleton, Slider, Spinner, SplitButton, Stepper, StepperStep, Switch, TabBar, TagInput, Terminal, Text, TextEdit, TextField, Time, TimePicker, TitleBar, TitleBarStyle, Toolbar, TreeNode, TreeTable, TreeTableRow, TreeView, VirtualDataSource, VirtualList, VirtualTable, VirtualTableSource, WindowChromeState, WindowControl, WindowFrame, Wizard},
-    workspace::{DockArea, DockAxis, LayoutNode, PanelId, WorkspaceLayout},
+    Binding, Color, Constraints, CornerRadii, Font, FontWeight, Insets, KeyChord, LayoutContext,
+    LayoutResult, Point, Property, Rect, ShapeCorners, Size, Subscription, UiEnvironment,
+    UiRuntime, Widget,
+    charts::{
+        Bar, BarChart, CalendarHeatmap, Gauge, Heatmap, Histogram, Legend, LegendItem, PieChart,
+        Plot, PlotSeries, PlotView, RadialProgress, Slice, Sparkline, Waveform,
+    },
     custom_widget::{
         BindingBag, ComponentBuilder, CustomWidget, EventCtx, EventStatus, InputEvent, LayoutCtx,
         PaintCtx, PressOutcome, PressTracker, PropertyRegistration, PseudoClass, StyleTarget,
         constrain_size,
     },
+    dss::Styled,
+    layout::{
+        Align, AlignItems, Alignment, AspectRatio, Center, ChildLayout, Container, Divider,
+        Flexible, Grid, JustifyContent, Padding, Row, ScrollView, SizedBox, Spacer, SplitAxis,
+        Splitter, Stack, Wrap,
+    },
+    overlays::{
+        BottomSheet, CommandPalette, ContextMenu, Drawer, DrawerEdge, Menu, MenuBar, MenuEntry,
+        Modal, PaletteCommand, Popover, PopoverTrigger, Toast, ToastHandle, ToastHost, ToastTone,
+        Tooltip,
+    },
+    platform::{Clipboard, FileDialog, NoopFileDialog},
     platform::{
         WindowAction, WindowApplication, WindowEvent, WindowOptions, WindowPresentation,
         WindowWaker, action_for,
@@ -61,11 +53,33 @@ use drawen::{
         TextLayout, TextOverflow, TextSpan, TextStyle, Tracking,
     },
     tasks::{TaskHandle, TaskPool, UiDispatcher, UiSender},
+    theme::{
+        ColorSchemePreference, GlassSpec, SurfaceStyle, SystemColorScheme, SystemTheme, Theme,
+        paint_glass_surface, paint_glass_surface_with_tint, tint_surface,
+    },
+    widgets::{
+        Alert, AlertTone, Autocomplete, Avatar, AvatarStatus, Background, Badge, BadgeTone,
+        BreadcrumbItem, Breadcrumbs, Button, Canvas, Card, CardStyle, Checkbox, Chip, CodeLanguage,
+        CodeView, ColorPicker, ColorSwatch, Date, DatePicker, DateRangePicker, DiffMode, DiffView,
+        DropZone, Dropdown, EmptyState, ErrorState, Expander, Form, FormField, GradientEditor,
+        GradientStop, GraphEdge, GraphNode, GraphPort, Icon, IconName, Image, ImageViewer,
+        JsonView, Keybind, KeybindInput, Knob, ListView, LogEntry, LogLevel, LogView, MarkdownView,
+        MiniMap, MiniMapBand, MultiSelect, NavigationItem, NavigationRail, NavigationSplitView,
+        NodeGraph, NumberInput, Pagination, PasswordField, PatternKind, PinInput, ProgressBar,
+        PropertyEntry, PropertyGrid, PropertyValue, RadioButton, RadioGroup, RangeSlider, Rating,
+        SearchField, SegmentedControl, SelectionMode, Sidebar, Skeleton, Slider, Spinner,
+        SplitButton, Stepper, StepperStep, Switch, TabBar, TagInput, Terminal, Text, TextEdit,
+        TextField, Time, TimePicker, TitleBar, TitleBarStyle, Toolbar, TreeNode, TreeTable,
+        TreeTableRow, TreeView, VirtualDataSource, VirtualList, VirtualTable, VirtualTableSource,
+        WindowChromeState, WindowControl, WindowFrame, Wizard,
+    },
+    workspace::{DockArea, DockAxis, LayoutNode, PanelId, WorkspaceLayout},
 };
 
 #[cfg(feature = "media")]
-use drawen::{
-    media::{AnimatedImage, AnimationFrame, AudioPlayer, AudioPlayerLayout, PlayerBehavior, PlayerTheme, Video, VideoControls},
+use drawen::media::{
+    AnimatedImage, AnimationFrame, AudioPlayer, AudioPlayerLayout, PlayerBehavior, PlayerTheme,
+    Video, VideoControls,
 };
 
 const WINDOW_WIDTH: f32 = 1_440.0;
@@ -127,9 +141,7 @@ const SHOWCASE_DSS: &str = r"
 
 #[cfg(test)]
 mod system_theme {
-    use drawen::{
-    theme::{DarkTheme, LightTheme, SystemPalette},
-};
+    use drawen::theme::{DarkTheme, LightTheme, SystemPalette};
 
     use super::*;
 
@@ -340,9 +352,7 @@ mod text_memo {
         // A width change is a real geometry change and must reshape.
         runtime.invalidate_layout();
         runtime
-            .layout(Constraints::loose(
-                Size::new(40.0, 40.0),
-            ))
+            .layout(Constraints::loose(Size::new(40.0, 40.0)))
             .expect("resized layout succeeds");
         assert_eq!(calls.get(), 2);
     }
@@ -3814,7 +3824,9 @@ fn append_entry_page(
         .append_child(number_width, number)
         .expect("max-width wrapper exists");
 
-    let range = RangeSlider::new().with_range(0.0, 100.0).with_value(20.0, 80.0);
+    let range = RangeSlider::new()
+        .with_range(0.0, 100.0)
+        .with_value(20.0, 80.0);
     subscriptions.push(range.changed().subscribe(|(lower, upper)| {
         println!("RangeSlider: {lower:.0} – {upper:.0}");
     }));
@@ -7528,11 +7540,7 @@ fn append_surfaces_page(
     let icon_byte = icon_source
         .find('\u{FFFC}')
         .expect("sample text contains an icon placeholder");
-    let icon = TextIcon::new(
-        icon_byte,
-        Arc::new(drawen_logo()),
-        Size::new(18.0, 18.0),
-    );
+    let icon = TextIcon::new(icon_byte, Arc::new(drawen_logo()), Size::new(18.0, 18.0));
     runtime
         .append_child(
             text_card,

@@ -205,9 +205,7 @@ impl AnimatedImage {
     /// Panics when either dimension is negative or NaN.
     #[must_use]
     pub fn with_size(mut self, width: f32, height: f32) -> Self {
-        self.display_size = Some(
-            Size::new(width, height),
-        );
+        self.display_size = Some(Size::new(width, height));
         self
     }
 
@@ -517,8 +515,7 @@ mod tests {
                 AnimatedImage::new(vec![frame(1), frame(2), frame(3)]),
             )
             .expect("sticker");
-        let viewport = Constraints::tight(Size::new(100.0, 100.0))
-            .expect("valid viewport");
+        let viewport = Constraints::tight(Size::new(100.0, 100.0)).expect("valid viewport");
         runtime.layout(viewport).expect("layout succeeds");
 
         // The sticker sits at content y=300, far below the 100px scroll viewport:
@@ -606,10 +603,7 @@ mod tests {
         let mut runtime = UiRuntime::new(animation);
         let mut list = DisplayList::new();
         runtime
-            .layout(
-                Constraints::tight(Size::new(10.0, 10.0))
-                    .expect("valid constraints"),
-            )
+            .layout(Constraints::tight(Size::new(10.0, 10.0)).expect("valid constraints"))
             .expect("animation layout succeeds");
         runtime
             .paint(&mut PaintContext::new(&mut list))

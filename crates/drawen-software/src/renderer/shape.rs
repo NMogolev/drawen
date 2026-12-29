@@ -943,10 +943,7 @@ mod tests {
     use drawen_core::{Affine, Rect, Size};
 
     fn rect(width: f32, height: f32) -> Rect {
-        Rect::new(
-            Point::ZERO,
-            Size::new(width, height),
-        )
+        Rect::new(Point::ZERO, Size::new(width, height))
     }
 
     /// The shaders take the `length` of the legs beyond the inner edges.

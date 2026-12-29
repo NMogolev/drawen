@@ -135,7 +135,12 @@ fn the_window_media_and_sql_stacks_stay_independent() {
         "media",
     ]);
     assert!(media.contains("paleo"));
-    for crate_name in ["drawen-browser", "drawen-platform-winit", "drawen-wgpu", "wgpu"] {
+    for crate_name in [
+        "drawen-browser",
+        "drawen-platform-winit",
+        "drawen-wgpu",
+        "wgpu",
+    ] {
         assert!(
             !media.contains(crate_name),
             "the media feature pulls {crate_name}"

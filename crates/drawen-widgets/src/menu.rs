@@ -543,8 +543,8 @@ impl Widget for Menu {
                 let delta = match wheel.delta {
                     drawen_core::WheelDelta::Pixels(delta) => delta.y,
                     drawen_core::WheelDelta::Lines(delta) => delta.y * self.item_height,
-            _ => 0.0,
-        };
+                    _ => 0.0,
+                };
                 let next = (self.scroll_y - delta).clamp(0.0, self.max_scroll_y());
                 if (next - self.scroll_y).abs() > f32::EPSILON {
                     self.scroll_y = next;

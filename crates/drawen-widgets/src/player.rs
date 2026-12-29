@@ -1131,10 +1131,7 @@ pub(crate) fn paint_play_pause(
         for offset in [-1.0_f32, 1.0] {
             let x = center.x + offset * (bar + gap) / 2.0 - bar / 2.0;
             context.fill_rounded_rect(
-                Rect::new(
-                    Point::new(x, y),
-                    Size::new(bar, height),
-                ),
+                Rect::new(Point::new(x, y), Size::new(bar, height)),
                 bar / 2.0,
                 color,
             );
@@ -1187,10 +1184,7 @@ fn paint_triangle(context: &mut PaintContext<'_>, bounds: Rect, direction: f32, 
         let y = bounds.origin.y + row as f32 * row_height;
         let height = (row_height + 0.4).min(bounds.bottom() - y);
         context.fill_rect(
-            Rect::new(
-                Point::new(x, y),
-                Size::new(row_width, height),
-            ),
+            Rect::new(Point::new(x, y), Size::new(row_width, height)),
             color,
         );
     }
@@ -1524,10 +1518,7 @@ mod tests {
     }
 
     fn fade_rect() -> Rect {
-        Rect::new(
-            Point::ZERO,
-            Size::new(80.0, 40.0),
-        )
+        Rect::new(Point::ZERO, Size::new(80.0, 40.0))
     }
 
     fn painted_fade_gradient(fade: &VerticalFade, top: Color, bottom: Color) -> Arc<Gradient> {

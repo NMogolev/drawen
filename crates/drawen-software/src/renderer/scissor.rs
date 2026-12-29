@@ -203,10 +203,7 @@ mod tests {
     use super::Scissor;
 
     fn rect(x: f32, y: f32, width: f32, height: f32) -> Rect {
-        Rect::new(
-            Point::new(x, y),
-            Size::new(width, height),
-        )
+        Rect::new(Point::new(x, y), Size::new(width, height))
     }
 
     #[test]

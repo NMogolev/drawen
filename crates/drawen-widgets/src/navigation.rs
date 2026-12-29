@@ -593,7 +593,7 @@ impl Widget for Sidebar {
                 let delta = match wheel.delta {
                     WheelDelta::Pixels(delta) => delta.y,
                     WheelDelta::Lines(delta) => delta.y * SIDEBAR_ITEM_HEIGHT * 3.0,
-            _ => 0.0,
+                    _ => 0.0,
                 };
                 let old = self.scroll_y;
                 self.scroll_y = (old - delta).clamp(0.0, self.max_scroll_y());
@@ -1038,7 +1038,7 @@ impl Widget for NavigationRail {
                 let delta = match wheel.delta {
                     WheelDelta::Pixels(delta) => delta.y,
                     WheelDelta::Lines(delta) => delta.y * self.item_height() * 3.0,
-            _ => 0.0,
+                    _ => 0.0,
                 };
                 let old = self.scroll_y;
                 self.scroll_y = (old - delta).clamp(0.0, self.max_scroll_y());

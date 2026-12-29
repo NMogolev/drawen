@@ -875,8 +875,7 @@ impl Widget for Video {
         } else {
             DEFAULT_HEIGHT
         };
-        self.viewport =
-            constraints.constrain(Size::new(width, height));
+        self.viewport = constraints.constrain(Size::new(width, height));
         LayoutResult::new(self.viewport)
     }
 
@@ -1169,8 +1168,8 @@ impl Widget for Video {
                             WheelDelta::Lines(delta) | WheelDelta::Pixels(delta) => {
                                 if delta.y < 0.0 { 1.0 } else { -1.0 }
                             }
-            _ => 0.0,
-        };
+                            _ => 0.0,
+                        };
                     self.change_volume(direction * self.behavior.volume_step, context);
                     // Consumed the wheel for volume; do not also scroll an ancestor.
                     context.stop_propagation();
@@ -1346,10 +1345,7 @@ impl Video {
         let filled_width = track.size.width() * ratio;
         if filled_width > 0.0 {
             context.fill_rounded_rect(
-                Rect::new(
-                    paint_track.origin,
-                    Size::new(filled_width, height),
-                ),
+                Rect::new(paint_track.origin, Size::new(filled_width, height)),
                 height / 2.0,
                 accent,
             );
@@ -1389,10 +1385,7 @@ impl Video {
                 .clamp(track.origin.x, (track.right() - width).max(track.origin.x));
             let top = (track.origin.y - height - 10.0).max(0.0);
             context.fill_rounded_rect(
-                Rect::new(
-                    Point::new(x, top),
-                    Size::new(width, height),
-                ),
+                Rect::new(Point::new(x, top), Size::new(width, height)),
                 height / 2.0,
                 self.theme.overlay(),
             );
@@ -1511,10 +1504,7 @@ impl Video {
         let width = slider.size.width() * self.volume();
         if width > 0.0 {
             context.fill_rounded_rect(
-                Rect::new(
-                    slider.origin,
-                    Size::new(width, slider.size.height()),
-                ),
+                Rect::new(slider.origin, Size::new(width, slider.size.height())),
                 slider.size.height() / 2.0,
                 foreground,
             );
@@ -1638,30 +1628,21 @@ fn video_geometry(bounds: Rect, theme: &PlayerTheme, video: &Video) -> VideoGeom
     let empty = Rect::new(Point::ZERO, Size::ZERO);
     let mut x = bar.origin.x + padding;
     let play = if controls.play_pause {
-        let rect = Rect::new(
-            Point::new(x, button_y),
-            Size::new(button, button),
-        );
+        let rect = Rect::new(Point::new(x, button_y), Size::new(button, button));
         x += button + spacing;
         rect
     } else {
         empty
     };
     let back = if controls.seek_seconds {
-        let rect = Rect::new(
-            Point::new(x, button_y),
-            Size::new(button, button),
-        );
+        let rect = Rect::new(Point::new(x, button_y), Size::new(button, button));
         x += button + spacing;
         rect
     } else {
         empty
     };
     let forward = if controls.seek_seconds {
-        let rect = Rect::new(
-            Point::new(x, button_y),
-            Size::new(button, button),
-        );
+        let rect = Rect::new(Point::new(x, button_y), Size::new(button, button));
         x += button + spacing;
         rect
     } else {
@@ -1672,10 +1653,7 @@ fn video_geometry(bounds: Rect, theme: &PlayerTheme, video: &Video) -> VideoGeom
     let mut right = bar.right() - padding;
     let fullscreen = if controls.fullscreen {
         right -= button;
-        let rect = Rect::new(
-            Point::new(right, button_y),
-            Size::new(button, button),
-        );
+        let rect = Rect::new(Point::new(right, button_y), Size::new(button, button));
         right -= spacing;
         rect
     } else {
@@ -1683,10 +1661,7 @@ fn video_geometry(bounds: Rect, theme: &PlayerTheme, video: &Video) -> VideoGeom
     };
     let loop_button = if controls.loop_button {
         right -= button;
-        let rect = Rect::new(
-            Point::new(right, button_y),
-            Size::new(button, button),
-        );
+        let rect = Rect::new(Point::new(right, button_y), Size::new(button, button));
         right -= spacing;
         rect
     } else {
@@ -1694,10 +1669,7 @@ fn video_geometry(bounds: Rect, theme: &PlayerTheme, video: &Video) -> VideoGeom
     };
     let rate = if controls.rate && !video.behavior.playback_rates.is_empty() {
         right -= button;
-        let rect = Rect::new(
-            Point::new(right, button_y),
-            Size::new(button, button),
-        );
+        let rect = Rect::new(Point::new(right, button_y), Size::new(button, button));
         right -= spacing;
         rect
     } else {
@@ -1705,10 +1677,7 @@ fn video_geometry(bounds: Rect, theme: &PlayerTheme, video: &Video) -> VideoGeom
     };
     let mute = if controls.mute || controls.volume {
         right -= button;
-        let rect = Rect::new(
-            Point::new(right, button_y),
-            Size::new(button, button),
-        );
+        let rect = Rect::new(Point::new(right, button_y), Size::new(button, button));
         right -= spacing;
         rect
     } else {
@@ -1902,8 +1871,7 @@ mod tests {
     }
 
     fn viewport() -> Constraints {
-        Constraints::tight(Size::new(320.0, 180.0))
-            .expect("valid constraints")
+        Constraints::tight(Size::new(320.0, 180.0)).expect("valid constraints")
     }
 
     #[test]

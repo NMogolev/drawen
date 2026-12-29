@@ -852,8 +852,8 @@ impl Widget for TreeView {
                 let delta = match wheel.delta {
                     WheelDelta::Pixels(delta) => delta,
                     WheelDelta::Lines(delta) => Point::new(delta.x * 24.0, delta.y * 24.0),
-            _ => Point::ZERO,
-        };
+                    _ => Point::ZERO,
+                };
                 if self.max_scroll() <= 0.0 {
                     return EventStatus::Ignored;
                 }

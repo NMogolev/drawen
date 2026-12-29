@@ -557,7 +557,9 @@ mod tests {
 
     #[test]
     fn dragging_the_nearest_thumb_stops_at_the_other_thumb() {
-        let slider = RangeSlider::new().with_range(0.0, 100.0).with_value(20.0, 80.0);
+        let slider = RangeSlider::new()
+            .with_range(0.0, 100.0)
+            .with_value(20.0, 80.0);
         let value = slider.value();
         let changes = Rc::new(RefCell::new(Vec::new()));
         let _subscription = slider.changed().subscribe({
@@ -580,7 +582,9 @@ mod tests {
 
     #[test]
     fn coincident_thumbs_pick_the_upper_one_when_pressed_on_the_right() {
-        let slider = RangeSlider::new().with_range(0.0, 100.0).with_value(50.0, 50.0);
+        let slider = RangeSlider::new()
+            .with_range(0.0, 100.0)
+            .with_value(50.0, 50.0);
         let value = slider.value();
         let mut runtime = UiRuntime::new(slider);
         runtime
@@ -594,7 +598,9 @@ mod tests {
 
     #[test]
     fn keyboard_selects_and_steps_each_thumb_within_the_interval() {
-        let slider = RangeSlider::new().with_range(0.0, 100.0).with_value(20.0, 80.0);
+        let slider = RangeSlider::new()
+            .with_range(0.0, 100.0)
+            .with_value(20.0, 80.0);
         let value = slider.value();
         let mut runtime = UiRuntime::new(slider);
         runtime

@@ -19,20 +19,12 @@
 use std::{cell::RefCell, rc::Rc};
 
 use drawen::{
-    Constraints,
-    LayoutContext,
-    LayoutResult,
-    Point,
-    Rect,
-    Size,
-    UiEnvironment,
-    UiRuntime,
-    Widget,
+    Constraints, LayoutContext, LayoutResult, Point, Rect, Size, UiEnvironment, UiRuntime, Widget,
     layout::ChildLayout,
-    theme::{ColorSchemePreference, SystemColorScheme, SystemTheme},
-    widgets::{Button, ProgressBar, Slider, Switch, Text, TextField},
     platform::{WindowAction, WindowApplication, WindowEvent, WindowOptions, WindowPresentation},
     render::{DisplayList, FrameDamage, PaintContext, TextStyle},
+    theme::{ColorSchemePreference, SystemColorScheme, SystemTheme},
+    widgets::{Button, ProgressBar, Slider, Switch, Text, TextField},
 };
 
 fn main() -> Result<(), drawen_platform_winit::RunError> {
@@ -205,10 +197,7 @@ impl Widget for SchemeView {
         let mut y = 96.0;
         for index in 0..context.child_count() {
             let (id, layout) = context
-                .layout_child(
-                    index,
-                    Constraints::loose(Size::new(width, size.height())),
-                )
+                .layout_child(index, Constraints::loose(Size::new(width, size.height())))
                 .expect("scheme view owns its children");
             children.push(ChildLayout::new(id, Point::new(padding, y)));
             y += layout.size().height() + gap;
@@ -284,28 +273,26 @@ fn channel(value: f32) -> u8 {
 fn available_size(constraints: Constraints) -> Size {
     let maximum = constraints.max();
     let minimum = constraints.min();
-    constraints.constrain(
-        Size::new(
-            if maximum.width().is_finite() {
-                maximum.width()
-            } else {
-                minimum.width()
-            },
-            if maximum.height().is_finite() {
-                maximum.height()
-            } else {
-                minimum.height()
-            },
-        ),
-    )
+    constraints.constrain(Size::new(
+        if maximum.width().is_finite() {
+            maximum.width()
+        } else {
+            minimum.width()
+        },
+        if maximum.height().is_finite() {
+            maximum.height()
+        } else {
+            minimum.height()
+        },
+    ))
 }
 
 #[cfg(test)]
 mod tests {
     use drawen::{
-    Color,
-    theme::{DarkTheme, LightTheme, SystemPalette, Theme},
-};
+        Color,
+        theme::{DarkTheme, LightTheme, SystemPalette, Theme},
+    };
 
     use super::*;
 

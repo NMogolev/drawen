@@ -1098,10 +1098,7 @@ impl TextureDrawOptions {
             let v = source_pixels.origin.y / texture_height;
             let w = source_pixels.size.width() / texture_width;
             let h = source_pixels.size.height() / texture_height;
-            self.source = Some(Rect::new(
-                Point::new(u, v),
-                drawen_core::Size::new(w, h),
-            ));
+            self.source = Some(Rect::new(Point::new(u, v), drawen_core::Size::new(w, h)));
         }
         self
     }
@@ -1899,10 +1896,7 @@ mod tests {
     #[test]
     fn bounds_accumulate_incrementally_across_record_share_and_clear() {
         let a = Rect::new(Point::ZERO, Size::new(10.0, 10.0));
-        let b = Rect::new(
-            Point::new(20.0, 5.0),
-            Size::new(10.0, 10.0),
-        );
+        let b = Rect::new(Point::new(20.0, 5.0), Size::new(10.0, 10.0));
         let mut list = DisplayList::new();
         assert_eq!(list.bounds(), None);
         list.push(DisplayCommand::FillRect {
@@ -1926,10 +1920,7 @@ mod tests {
         assert_eq!(frame.bounds(), Some(union));
 
         // Recording into the shared frame copies on write and unions the new rect.
-        let c = Rect::new(
-            Point::new(-5.0, 30.0),
-            Size::new(4.0, 4.0),
-        );
+        let c = Rect::new(Point::new(-5.0, 30.0), Size::new(4.0, 4.0));
         frame.push(DisplayCommand::FillRect {
             rect: c,
             color: Color::BLACK,
@@ -1977,19 +1968,13 @@ mod tests {
     fn stroke_bounds_include_the_border_width() {
         let mut list = DisplayList::new();
         list.push(DisplayCommand::StrokeRect {
-            rect: Rect::new(
-                Point::new(10.0, 10.0),
-                Size::new(20.0, 20.0),
-            ),
+            rect: Rect::new(Point::new(10.0, 10.0), Size::new(20.0, 20.0)),
             width: 4.0,
             color: Color::WHITE,
         });
         assert_eq!(
             list.bounds(),
-            Some(Rect::new(
-                Point::new(8.0, 8.0),
-                Size::new(24.0, 24.0)
-            ))
+            Some(Rect::new(Point::new(8.0, 8.0), Size::new(24.0, 24.0)))
         );
     }
 
@@ -2004,10 +1989,7 @@ mod tests {
             .expect("finite geometry is bounded");
         assert_eq!(
             bounds,
-            Rect::new(
-                Point::new(98.0, 48.0),
-                Size::new(14.0, 14.0)
-            )
+            Rect::new(Point::new(98.0, 48.0), Size::new(14.0, 14.0))
         );
         assert!(
             command
@@ -2134,23 +2116,11 @@ mod tests {
     #[test]
     fn expand_damage_only_absorbs_intersecting_backdrops_transitively() {
         let top_bar = Rect::new(Point::ZERO, Size::new(1280.0, 48.0));
-        let sidebar = Rect::new(
-            Point::new(0.0, 48.0),
-            Size::new(240.0, 600.0),
-        );
-        let card_a = Rect::new(
-            Point::new(400.0, 200.0),
-            Size::new(200.0, 100.0),
-        );
+        let sidebar = Rect::new(Point::new(0.0, 48.0), Size::new(240.0, 600.0));
+        let card_a = Rect::new(Point::new(400.0, 200.0), Size::new(200.0, 100.0));
         // Overlaps card_a so transitive expansion must absorb it when card_a is hit.
-        let card_b = Rect::new(
-            Point::new(550.0, 250.0),
-            Size::new(150.0, 100.0),
-        );
-        let far_card = Rect::new(
-            Point::new(900.0, 500.0),
-            Size::new(200.0, 100.0),
-        );
+        let card_b = Rect::new(Point::new(550.0, 250.0), Size::new(150.0, 100.0));
+        let far_card = Rect::new(Point::new(900.0, 500.0), Size::new(200.0, 100.0));
 
         let mut list = DisplayList::new();
         for rect in [top_bar, sidebar, card_a, card_b, far_card] {
@@ -2158,18 +2128,12 @@ mod tests {
         }
 
         // A blinking caret away from all glass surfaces leaves damage untouched.
-        let caret = Rect::new(
-            Point::new(300.0, 500.0),
-            Size::new(2.0, 18.0),
-        );
+        let caret = Rect::new(Point::new(300.0, 500.0), Size::new(2.0, 18.0));
         assert_eq!(list.expand_damage_rect_for_backdrops(caret), caret);
 
         // A small hover inside card_a expands to card_a + overlapping card_b,
         // without touching top_bar, sidebar, or far_card.
-        let hover = Rect::new(
-            Point::new(420.0, 220.0),
-            Size::new(40.0, 24.0),
-        );
+        let hover = Rect::new(Point::new(420.0, 220.0), Size::new(40.0, 24.0));
         let expanded = list.expand_damage_rect_for_backdrops(hover);
         let expected = card_a.union(card_b);
         assert!(expanded.origin.x <= expected.origin.x);
@@ -2257,10 +2221,7 @@ mod tests {
         assert_eq!(FrameDamage::from(region), FrameDamage::Unchanged);
 
         let a = Rect::new(Point::new(0.0, 0.0), Size::new(20.0, 20.0));
-        let b = Rect::new(
-            Point::new(1000.0, 800.0),
-            Size::new(20.0, 20.0),
-        );
+        let b = Rect::new(Point::new(1000.0, 800.0), Size::new(20.0, 20.0));
         region.add(a);
         assert_eq!(FrameDamage::from(region), FrameDamage::Region(a));
         region.add(b);
@@ -2280,10 +2241,7 @@ mod tests {
         for i in 0..=(MAX_DAMAGE_RECTS + 2) {
             #[allow(clippy::cast_precision_loss)]
             let x = (i as f32) * 50.0;
-            many.add(Rect::new(
-                Point::new(x, 0.0),
-                Size::new(10.0, 10.0),
-            ));
+            many.add(Rect::new(Point::new(x, 0.0), Size::new(10.0, 10.0)));
         }
         assert!(many.len() <= MAX_DAMAGE_RECTS);
         for i in 0..many.len() {

@@ -334,13 +334,7 @@ impl ImageViewer {
                 };
                 let width = (right - x).min(CHECKER_SIZE);
                 let height = (bottom - y).min(CHECKER_SIZE);
-                context.fill_rect(
-                    Rect::new(
-                        Point::new(x, y),
-                        Size::new(width, height),
-                    ),
-                    color,
-                );
+                context.fill_rect(Rect::new(Point::new(x, y), Size::new(width, height)), color);
                 x += CHECKER_SIZE;
                 column += 1;
             }
@@ -384,8 +378,7 @@ impl Widget for ImageViewer {
         } else {
             DEFAULT_HEIGHT
         };
-        self.viewport = constraints
-            .constrain(Size::new(width, height));
+        self.viewport = constraints.constrain(Size::new(width, height));
         self.clamp_pan();
         LayoutResult::new(self.viewport)
     }
@@ -458,7 +451,7 @@ impl Widget for ImageViewer {
                 let delta = match wheel.delta {
                     WheelDelta::Pixels(delta) => delta.y,
                     WheelDelta::Lines(delta) => delta.y * WHEEL_LINE_PIXELS,
-            _ => 0.0,
+                    _ => 0.0,
                 };
                 if delta.abs() <= f32::EPSILON {
                     return EventStatus::Ignored;

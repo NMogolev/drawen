@@ -3,21 +3,12 @@
 use std::{cell::Cell, path::PathBuf, rc::Rc};
 
 use drawen::{
-    Color,
-    Constraints,
-    InputEvent,
-    Modifiers,
-    Point,
-    PointerButton,
-    PointerButtons,
-    PointerEvent,
-    PointerId,
-    Size,
-    UiRuntime,
+    Color, Constraints, InputEvent, Modifiers, Point, PointerButton, PointerButtons, PointerEvent,
+    PointerId, Size, UiRuntime,
     layout::Container,
-    widgets::{Button, Text},
     render::{DisplayList, FontdueTextShaper, PaintContext, TextStyle},
     software::{PixelBuffer, SoftwareRenderer},
+    widgets::{Button, Text},
 };
 
 fn main() -> Result<(), std::boxed::Box<dyn std::error::Error>> {

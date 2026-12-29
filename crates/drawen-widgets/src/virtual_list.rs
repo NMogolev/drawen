@@ -1304,7 +1304,7 @@ impl<D: VirtualDataSource + 'static> Widget for VirtualList<D> {
                 let delta = match wheel.delta {
                     WheelDelta::Pixels(delta) => delta.y,
                     WheelDelta::Lines(delta) => delta.y * self.row_height * 3.0,
-            _ => 0.0,
+                    _ => 0.0,
                 };
                 let old = self.offset.get();
                 self.set_offset(old - delta);
@@ -2705,8 +2705,8 @@ impl<D: VirtualTableSource + 'static> Widget for VirtualTable<D> {
                         delta.x * self.row_height * 3.0,
                         delta.y * self.row_height * 3.0,
                     ),
-            _ => (0.0, 0.0),
-        };
+                    _ => (0.0, 0.0),
+                };
                 let shift = wheel.modifiers.contains(Modifiers::SHIFT);
                 let horizontal = if shift { dy } else { dx };
                 let vertical = if shift { 0.0 } else { dy };
@@ -3484,8 +3484,7 @@ mod tests {
     }
 
     fn viewport(width: f32, height: f32) -> Constraints {
-        Constraints::tight(Size::new(width, height))
-            .expect("valid tight constraints")
+        Constraints::tight(Size::new(width, height)).expect("valid tight constraints")
     }
 
     fn pointer_down(x: f32, y: f32) -> InputEvent {

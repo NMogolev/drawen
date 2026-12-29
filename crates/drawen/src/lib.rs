@@ -94,8 +94,8 @@ pub use drawen_core::{
     DiagnosticReporter, DiagnosticSeverity, FocusChanged, GesturePhase, InputEvent, Insets, Key,
     KeyCode, KeyEvent, Modifiers, NamedKey, Oklab, PanicOnDiagnostic, PinchEvent, Point,
     PointerButton, PointerButtons, PointerEvent, PointerId, PointerType, Rect, RotationEvent,
-    ShapeCorners, Size, SizeError, TextPreedit, WheelDelta, WheelEvent, WidgetId,
-    linear_to_srgb, srgb_to_linear,
+    ShapeCorners, Size, SizeError, TextPreedit, WheelDelta, WheelEvent, WidgetId, linear_to_srgb,
+    srgb_to_linear,
 };
 #[cfg(any(feature = "window", feature = "window-vulkan"))]
 pub use drawen_platform_winit::{
