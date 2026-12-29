@@ -11,19 +11,11 @@ use drawen_ui::{
 /// one child to this node. The child is placed at the top-left corner, inset by
 /// the optional surface padding.
 #[derive(Default)]
+#[doc(alias = "Box")]
 pub struct Container {
     style: SurfaceStyle,
     theme_background: Option<ThemeColor>,
 }
-
-/// Deprecated alias for [`Container`].
-///
-/// Prefer [`Container`] so `std::boxed::Box` is never shadowed.
-#[deprecated(
-    since = "1.0.0",
-    note = "renamed to `Container` to avoid shadowing `std::boxed::Box`"
-)]
-pub type Box = Container;
 
 impl Container {
     /// Creates an empty transparent box.

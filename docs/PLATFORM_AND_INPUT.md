@@ -373,7 +373,7 @@ and clip pipelines.
 
 - `drawen::prelude::*` re-exports the common runtime, reactivity, geometry,
   container/control, render, and platform types without shadowing
-  `std::boxed::Box` (use `Container` or import `drawen::Box as DrawenBox`).
+  `std::boxed::Box` (the single-child container is [`Container`]).
 - `drawen::platform::RuntimeApp` (also in `drawen::prelude`) is a default
   `WindowApplication` adapter over `UiRuntime` handling resize, input, window
   commands, clipboard, presentation, reduced-motion, IME cursor area, frame

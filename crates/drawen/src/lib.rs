@@ -105,13 +105,6 @@ pub use drawen_ui::{
 };
 #[cfg(feature = "audio")]
 pub use drawen_widgets::AudioPaleoSession;
-/// Deprecated alias for [`Container`].
-#[deprecated(
-    since = "1.0.0",
-    note = "renamed to `Container` to avoid shadowing `std::boxed::Box`"
-)]
-#[allow(deprecated)]
-pub use drawen_widgets::Box;
 /// A [`VirtualTable`] column's display metadata.
 ///
 /// Re-exported under a distinct name because [`Column`] is the vertical layout
@@ -177,9 +170,6 @@ pub use drawen_workspace::{
 /// Re-exports the runtime, reactivity primitives, geometry and color types,
 /// core layout containers and controls, and the essential `render` and
 /// `platform` types so an application can start with `use drawen::prelude::*;`.
-///
-/// Deliberately omits the deprecated [`crate::Box`] alias so `std::boxed::Box`
-/// is never shadowed; use [`Container`].
 pub mod prelude {
     pub use crate::{
         AlignItems, Binding, Button, Card, Center, Checkbox, ChildBuilder, ChildLayout, Clipboard,

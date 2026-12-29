@@ -188,8 +188,6 @@ pub use avatar::{Avatar, AvatarStatus};
 pub use background::{Background, BackgroundCacheStats, GradientStop, PatternKind};
 pub use badge::{Badge, BadgeTone};
 pub use bar_chart::{Bar, BarChart, BarChartHandle};
-#[allow(deprecated)]
-pub use box_widget::Box;
 pub use box_widget::Container;
 pub use breadcrumbs::{BreadcrumbItem, Breadcrumbs};
 pub use button::{Button, ButtonStyle};

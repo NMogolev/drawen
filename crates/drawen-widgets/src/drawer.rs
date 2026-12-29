@@ -103,7 +103,7 @@ impl DrawerHandle {
 ///     └── column      (title, body, actions)
 /// ```
 ///
-/// Give the child its own surface, such as a [`crate::Box`] or
+/// Give the child its own surface, such as a [`crate::Container`] or
 /// [`crate::Dialog`]; the drawer host itself paints nothing. Use
 /// [`Self::handle`] to open and close it from application code:
 ///
@@ -111,7 +111,7 @@ impl DrawerHandle {
 /// let drawer = Drawer::new(DrawerEdge::Left);
 /// let handle = drawer.handle();
 /// let drawer = runtime.append_child(root, drawer)?;
-/// let panel = runtime.append_child(drawer, Box::new())?;
+/// let panel = runtime.append_child(drawer, Container::new())?;
 /// // ...
 /// handle.open();
 /// runtime.invalidate_layout();
